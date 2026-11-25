@@ -33,6 +33,7 @@ import { NotificationsSettingsV1Schema } from '@happier-dev/protocol';
 import { useTrackScreens } from '@/track/useTrackScreens';
 import { RealtimeProvider } from '@/realtime/RealtimeProvider';
 import { FaviconPermissionIndicator } from '@/components/web/FaviconPermissionIndicator';
+import { SessionDocumentTitle } from '@/components/web/SessionDocumentTitle';
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { StatusBarProvider } from '@/components/ui/layout/StatusBarProvider';
 import { ThemeProfileRuntimeSync } from '@/theme/profiles/ThemeProfileRuntimeSync';
@@ -784,8 +785,18 @@ function RootAppShell(props: Readonly<{
 
     const shellContent = (
         <View style={{ flex: 1, position: 'relative' }}>
+<<<<<<< HEAD
             <ActionOperationRuntime enabled={auth.isAuthenticated && !props.isDesktopPetOverlayWindow} />
             <UpdateFactsBackgroundRuntime enabled={auth.isAuthenticated && !props.isDesktopPetOverlayWindow} />
+=======
+            {Platform.OS === 'web' && typeof document !== 'undefined' && !isAuxiliaryWindow ? (
+                <SessionDocumentTitle enabled={auth.isAuthenticated && !props.isAppLocked} />
+            ) : null}
+            <ActionOperationRuntime enabled={auth.isAuthenticated && !isAuxiliaryWindow} />
+            <AppLockAccountSyncRuntime enabled={auth.isAuthenticated && !isAuxiliaryWindow} />
+            <UpdateFactsBackgroundRuntime enabled={auth.isAuthenticated && !isAuxiliaryWindow} />
+            {Platform.OS === 'android' && auth.isAuthenticated ? <ShareIntakeRuntime /> : null}
+>>>>>>> 53ae2e2cee1 (fix(web): show session names in browser history)
             {/*
               * R5/INV4 — deliberately NOT behind `auth.isAuthenticated`. This is the app's one
               * pre-auth mount: the moment the desktop window opens it starts acquiring the
