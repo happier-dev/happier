@@ -269,5 +269,12 @@
   "pencil-circle": "PencilEdit02Icon",
   "crop": "CropIcon",
   "highlighter": "HighlighterIcon",
-  "arrow-counter-clockwise": "UndoIcon"
+  "arrow-counter-clockwise": "UndoIcon",
+  "command": "CommandIcon",
+  "option": "OptionIcon",
+  "control": "ArrowUp01Icon",
+  "arrow-fat-up": "ArrowUpBigIcon",
+  "arrow-line-right": "ArrowRightToLineIcon",
+  "arrow-line-left": "ArrowLeftToLineIcon",
+  "arrow-circle-up-left": "CircleArrowUpLeftIcon"
 }

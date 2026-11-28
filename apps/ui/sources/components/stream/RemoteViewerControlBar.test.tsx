@@ -82,13 +82,16 @@ describe('remote viewer control bar', () => {
         const tabs = [t('browserPresence.remoteControls.touch'), t('browserPresence.remoteControls.modifiers'),
             t('browserPresence.remoteControls.arrows'), t('browserPresence.remoteControls.clipboard')];
         try {
-            expect((await inventory()).map(row => row.title).sort()).toEqual([...tabs,
-                t('browserPresence.stream.directMode'), t('browserPresence.stream.trackpadMode'), t('browserPresence.stream.resetZoom'),
-                t('browserPresence.interaction.showKeyboard')].sort());
+            // At rest the bar is one row: its drawers and the keyboard, no drawer's own controls.
+            expect((await inventory()).map(row => row.title).sort()).toEqual([...tabs, t('browserPresence.interaction.showKeyboard')].sort());
             await invoke(t('browserPresence.interaction.showKeyboard'));
             expect(nativeFocused).toBe(true);
             await screen.pressByTestIdAsync('controls-keyboard');
             expect(nativeFocused).toBe(false);
+            await invoke(t('browserPresence.remoteControls.touch'));
+            expect((await inventory()).map(row => row.title).sort()).toEqual([...tabs,
+                t('browserPresence.stream.directMode'), t('browserPresence.stream.trackpadMode'), t('browserPresence.stream.resetZoom'),
+                t('browserPresence.interaction.showKeyboard')].sort());
             const trackpadAddress = await invoke(t('browserPresence.stream.trackpadMode'));
             expect(selectedMode).toBe('trackpad');
             await screen.pressByTestIdAsync('controls-mode:direct');
@@ -99,6 +102,7 @@ describe('remote viewer control bar', () => {
             expect(resetCount).toBe(2);
             await invoke(t('browserPresence.remoteControls.arrows'));
             expect(screen.findByTestId('controls-key-ArrowLeft')).not.toBeNull();
+            expect(screen.findByTestId('controls-key-PageDown')).not.toBeNull();
             expect((await inventory()).map(row => row.title).sort()).toEqual([...tabs, t('browserPresence.interaction.showKeyboard')].sort());
             expect(await executor.execute('ui.current_context.command.invoke', { commandId: trackpadAddress }, caller)).toMatchObject({ ok: false });
             await screen.update(<Host enabled={false} />);

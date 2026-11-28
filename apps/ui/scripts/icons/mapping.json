@@ -366,5 +366,12 @@
   "pencil-circle": "pencil-circle",
   "crop": "crop",
   "highlighter": "highlighter",
-  "arrow-counter-clockwise": "arrow-counter-clockwise"
+  "arrow-counter-clockwise": "arrow-counter-clockwise",
+  "command": "command",
+  "option": "option",
+  "control": "control",
+  "arrow-fat-up": "arrow-fat-up",
+  "arrow-line-right": "arrow-line-right",
+  "arrow-line-left": "arrow-line-left",
+  "arrow-circle-up-left": "arrow-circle-up-left"
 }

@@ -14,13 +14,16 @@ import ArrowExpand01Icon from '@hugeicons/core-free-icons/ArrowExpand01Icon';
 import ArrowLeft01Icon from '@hugeicons/core-free-icons/ArrowLeft01Icon';
 import ArrowLeft02Icon from '@hugeicons/core-free-icons/ArrowLeft02Icon';
 import ArrowLeftRightIcon from '@hugeicons/core-free-icons/ArrowLeftRightIcon';
+import ArrowLeftToLineIcon from '@hugeicons/core-free-icons/ArrowLeftToLineIcon';
 import ArrowRight01Icon from '@hugeicons/core-free-icons/ArrowRight01Icon';
 import ArrowRight02Icon from '@hugeicons/core-free-icons/ArrowRight02Icon';
+import ArrowRightToLineIcon from '@hugeicons/core-free-icons/ArrowRightToLineIcon';
 import ArrowShrink01Icon from '@hugeicons/core-free-icons/ArrowShrink01Icon';
 import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardIcon';
 import ArrowTurnForwardIcon from '@hugeicons/core-free-icons/ArrowTurnForwardIcon';
 import ArrowUp01Icon from '@hugeicons/core-free-icons/ArrowUp01Icon';
 import ArrowUp02Icon from '@hugeicons/core-free-icons/ArrowUp02Icon';
+import ArrowUpBigIcon from '@hugeicons/core-free-icons/ArrowUpBigIcon';
 import ArrowUpDownIcon from '@hugeicons/core-free-icons/ArrowUpDownIcon';
 import ArrowUpRight01Icon from '@hugeicons/core-free-icons/ArrowUpRight01Icon';
 import AtIcon from '@hugeicons/core-free-icons/AtIcon';
@@ -54,6 +57,7 @@ import CheckmarkSquare01Icon from '@hugeicons/core-free-icons/CheckmarkSquare01I
 import CircleArrowDown01Icon from '@hugeicons/core-free-icons/CircleArrowDown01Icon';
 import CircleArrowRight01Icon from '@hugeicons/core-free-icons/CircleArrowRight01Icon';
 import CircleArrowUp01Icon from '@hugeicons/core-free-icons/CircleArrowUp01Icon';
+import CircleArrowUpLeftIcon from '@hugeicons/core-free-icons/CircleArrowUpLeftIcon';
 import CircleIcon from '@hugeicons/core-free-icons/CircleIcon';
 import ClipboardIcon from '@hugeicons/core-free-icons/ClipboardIcon';
 import Clock01Icon from '@hugeicons/core-free-icons/Clock01Icon';
@@ -62,6 +66,7 @@ import CloudDownloadIcon from '@hugeicons/core-free-icons/CloudDownloadIcon';
 import CloudIcon from '@hugeicons/core-free-icons/CloudIcon';
 import CloudOffIcon from '@hugeicons/core-free-icons/CloudOffIcon';
 import CloudUploadIcon from '@hugeicons/core-free-icons/CloudUploadIcon';
+import CommandIcon from '@hugeicons/core-free-icons/CommandIcon';
 import Comment01Icon from '@hugeicons/core-free-icons/Comment01Icon';
 import ComputerPhoneSyncIcon from '@hugeicons/core-free-icons/ComputerPhoneSyncIcon';
 import ContrastIcon from '@hugeicons/core-free-icons/ContrastIcon';
@@ -179,6 +184,7 @@ import NoteIcon from '@hugeicons/core-free-icons/NoteIcon';
 import Notification01Icon from '@hugeicons/core-free-icons/Notification01Icon';
 import NotificationOff01Icon from '@hugeicons/core-free-icons/NotificationOff01Icon';
 import OctagonXIcon from '@hugeicons/core-free-icons/OctagonXIcon';
+import OptionIcon from '@hugeicons/core-free-icons/OptionIcon';
 import PackageIcon from '@hugeicons/core-free-icons/PackageIcon';
 import PaintBoardIcon from '@hugeicons/core-free-icons/PaintBoardIcon';
 import PaintBrush01Icon from '@hugeicons/core-free-icons/PaintBrush01Icon';
@@ -278,6 +284,7 @@ export const HUGE_ICON_REGISTRY = {
     'arrow-circle-down': CircleArrowDown01Icon,
     'arrow-circle-right': CircleArrowRight01Icon,
     'arrow-circle-up': CircleArrowUp01Icon,
+    'arrow-circle-up-left': CircleArrowUpLeftIcon,
     'arrow-clockwise': Refresh04Icon,
     'arrow-counter-clockwise': UndoIcon,
     'arrow-down': ArrowDown02Icon,
@@ -285,7 +292,10 @@ export const HUGE_ICON_REGISTRY = {
     'arrow-elbow-down-right': CornerDownRightIcon,
     'arrow-elbow-up-left': CornerUpLeftIcon,
     'arrow-elbow-up-right': CornerUpRightIcon,
+    'arrow-fat-up': ArrowUpBigIcon,
     'arrow-left': ArrowLeft02Icon,
+    'arrow-line-left': ArrowLeftToLineIcon,
+    'arrow-line-right': ArrowRightToLineIcon,
     'arrow-right': ArrowRight02Icon,
     'arrow-square-out': ExternalLinkIcon,
     'arrow-up': ArrowUp02Icon,
@@ -340,6 +350,8 @@ export const HUGE_ICON_REGISTRY = {
     'cloud-check': CloudCheckIcon,
     'cloud-slash': CloudOffIcon,
     'code': SourceCodeIcon,
+    'command': CommandIcon,
+    'control': ArrowUp01Icon,
     'copy': Copy01Icon,
     'cpu': CpuIcon,
     'credit-card': CreditCardIcon,
@@ -443,6 +455,7 @@ export const HUGE_ICON_REGISTRY = {
     'note': NoteIcon,
     'note-pencil': PencilEdit01Icon,
     'octagon-x': OctagonXIcon,
+    'option': OptionIcon,
     'package': PackageIcon,
     'paint-brush': PaintBrush01Icon,
     'palette': PaintBoardIcon,

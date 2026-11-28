@@ -240,15 +240,15 @@ describe('ComputerScreenViewer', () => {
     const screen = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
     const stage = pictureStage(screen);
     await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 320, height: 380 } } }));
-    await screen.pressByTestIdAsync('v-input-controls-tabs:arrows');
+    await screen.pressByTestIdAsync('v-input-controls-tabs:touch');
 
     // The viewport owns picture/input geometry; the existing inline primitive owns the footer's
     // reserved space. Actual browser hit testing remains a loaded-runtime QA check.
     expect(stage.findAllByType(BrowserPresenceCapsule).length).toBe(0);
-    // A finger in control: the presence rides in the touch bar's surface, never a band of its own.
+    // A finger in control: the presence rides in the touch bar's touch drawer, never a band of its own.
     expect(screen.root.findAllByType(BrowserPresenceCapsule).length).toBe(0);
-    expect(screen.findByTestId('v-input-controls-surface-hand-back-row')).not.toBeNull();
-    // Escape is one of the keys in the open keys panel; the bar's row keeps one control style.
+    expect(screen.findByTestId('v-input-controls-surface-hand-back')).not.toBeNull();
+    // Escape stands in the bar's own row, one press from the picture.
     expect(screen.findByTestId('v-input-controls-key-Escape')?.props.disabled).toBe(false);
     expect(screen.findByTestId('v-input-controls-keyboard')?.props.disabled).toBe(false);
 
@@ -277,13 +277,14 @@ describe('ComputerScreenViewer', () => {
     pointer.coarse = true;
     const touch = await renderScreen(<ComputerScreenViewer {...viewerProps} />);
     await act(async () => pictureStage(touch).props.onLayout({ nativeEvent: { layout: { width: 800, height: 400 } } }));
-    // The bar stands 12 above the stage's foot and is 88 tall: its top edge is at 300.
+    // The bar's box stands on the stage's foot and is 100 tall (its capsule floats clear of the foot inside it):
+    // its top edge is at 300.
     await act(async () => touch.findHostByTestId('v-input-controls')!.props.onLayout({
-      nativeEvent: { layout: { x: 12, y: 300, width: 776, height: 88 } } }));
+      nativeEvent: { layout: { x: 0, y: 300, width: 800, height: 100 } } }));
     expect(pictureBottom(touch)).toBeLessThanOrEqual(300);
-    // Closing a panel shortens the bar; the picture does not jump back under it.
+    // A shorter bar never lets the picture jump back under where it stood.
     await act(async () => touch.findHostByTestId('v-input-controls')!.props.onLayout({
-      nativeEvent: { layout: { x: 12, y: 344, width: 776, height: 44 } } }));
+      nativeEvent: { layout: { x: 0, y: 344, width: 800, height: 56 } } }));
     expect(pictureBottom(touch)).toBeLessThanOrEqual(300);
     await touch.unmount();
   });
@@ -299,6 +300,7 @@ describe('ComputerScreenViewer', () => {
     expect(screen.findHostByTestId('v-input-controls')).not.toBeNull();
     // No second band: the presence footer steps aside while the bar carries its control.
     expect(screen.findByTestId('v-presence-frame')).toBeNull();
+    await screen.pressByTestIdAsync('v-input-controls-tabs:touch');
     await screen.pressByTestIdAsync('v-input-controls-surface-hand-back');
     expect(onHandBack).toHaveBeenCalledTimes(1);
     await screen.unmount();
@@ -323,7 +325,7 @@ describe('ComputerScreenViewer', () => {
     expect(screen.findByTestId('v-input-controls')).not.toBeNull();
     await screen.pressByTestIdAsync('v-input-controls-tabs:modifiers');
     await screen.pressByTestIdAsync('v-input-controls-modifier-control');
-    // A held modifier waits across panels for the next key: Escape is in the keys panel.
+    // A held modifier waits across drawers for the next key: Escape stands in the bar's own row.
     await screen.pressByTestIdAsync('v-input-controls-tabs:arrows');
     await screen.pressByTestIdAsync('v-input-controls-key-Escape');
     expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'keyboard_key', key: 'Escape', modifiers: ['control'] }));

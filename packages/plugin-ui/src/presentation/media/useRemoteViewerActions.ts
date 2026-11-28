@@ -5,7 +5,7 @@ import type { HappierLiveStreamInputGesture as LiveStreamInputGesture } from './
 export type RemoteViewerClipboardResult = Readonly<{ ok: true }> | Readonly<{ ok: false; reason: string }>;
 export type RemoteViewerClipboardShortcut = (action: 'copy' | 'cut' | 'paste') => Promise<RemoteViewerClipboardResult>;
 
-export const REMOTE_VIEWER_KEYS = ['Escape', 'Tab', 'Enter', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'ArrowRight', 'Home', 'End'] as const;
+export const REMOTE_VIEWER_KEYS = ['Escape', 'Tab', 'Enter', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'] as const;
 type KeyGesture = Extract<LiveStreamInputGesture, { kind: 'keyboard_key' }>;
 export type RemoteViewerModifier = NonNullable<KeyGesture['modifiers']>[number];
 export type RemoteViewerModifierState = 'off' | 'once' | 'locked';

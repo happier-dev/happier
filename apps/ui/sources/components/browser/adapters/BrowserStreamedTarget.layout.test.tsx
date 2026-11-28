@@ -108,22 +108,23 @@ describe('BrowserStreamedTarget page placement', () => {
     await act(async () => {
       screen.findHostByTestId('stream-live')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 700 } } });
     });
-    // The bar stands 12 above the stage's foot and is 128 tall: its top edge is at 560.
+    // The bar's box stands on the stage's foot (its capsule floats clear of the foot inside it) and is 128 tall:
+    // its top edge is at 572.
     await act(async () => {
-      screen.findHostByTestId('stream-input-controls')!.props.onLayout({ nativeEvent: { layout: { x: 12, y: 560, width: 366, height: 128 } } });
+      screen.findHostByTestId('stream-input-controls')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 572, width: 390, height: 128 } } });
     });
     const rect = rects.filter(Boolean).at(-1)!;
-    expect(rect.y + rect.height).toBeLessThanOrEqual(560);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(572);
     // Taking control brings the presence capsule in under the stage: the stage shortens to 470, and the bar
     // reports its new place before the stage does. The page still ends above the bar.
     await act(async () => {
-      screen.findHostByTestId('stream-input-controls')!.props.onLayout({ nativeEvent: { layout: { x: 12, y: 330, width: 366, height: 128 } } });
+      screen.findHostByTestId('stream-input-controls')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 342, width: 390, height: 128 } } });
     });
     await act(async () => {
       screen.findHostByTestId('stream-live')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 470 } } });
     });
     const shortened = rects.filter(Boolean).at(-1)!;
-    expect(shortened.y + shortened.height).toBeLessThanOrEqual(330);
+    expect(shortened.y + shortened.height).toBeLessThanOrEqual(342);
     await screen.unmount();
   });
 });

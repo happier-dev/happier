@@ -13,6 +13,7 @@ import { ArrowArcRightIcon } from 'phosphor-react-native/src/icons/ArrowArcRight
 import { ArrowCircleDownIcon } from 'phosphor-react-native/src/icons/ArrowCircleDown';
 import { ArrowCircleRightIcon } from 'phosphor-react-native/src/icons/ArrowCircleRight';
 import { ArrowCircleUpIcon } from 'phosphor-react-native/src/icons/ArrowCircleUp';
+import { ArrowCircleUpLeftIcon } from 'phosphor-react-native/src/icons/ArrowCircleUpLeft';
 import { ArrowClockwiseIcon } from 'phosphor-react-native/src/icons/ArrowClockwise';
 import { ArrowCounterClockwiseIcon } from 'phosphor-react-native/src/icons/ArrowCounterClockwise';
 import { ArrowDownIcon } from 'phosphor-react-native/src/icons/ArrowDown';
@@ -20,7 +21,10 @@ import { ArrowElbowDownLeftIcon } from 'phosphor-react-native/src/icons/ArrowElb
 import { ArrowElbowDownRightIcon } from 'phosphor-react-native/src/icons/ArrowElbowDownRight';
 import { ArrowElbowUpLeftIcon } from 'phosphor-react-native/src/icons/ArrowElbowUpLeft';
 import { ArrowElbowUpRightIcon } from 'phosphor-react-native/src/icons/ArrowElbowUpRight';
+import { ArrowFatUpIcon } from 'phosphor-react-native/src/icons/ArrowFatUp';
 import { ArrowLeftIcon } from 'phosphor-react-native/src/icons/ArrowLeft';
+import { ArrowLineLeftIcon } from 'phosphor-react-native/src/icons/ArrowLineLeft';
+import { ArrowLineRightIcon } from 'phosphor-react-native/src/icons/ArrowLineRight';
 import { ArrowRightIcon } from 'phosphor-react-native/src/icons/ArrowRight';
 import { ArrowSquareOutIcon } from 'phosphor-react-native/src/icons/ArrowSquareOut';
 import { ArrowUpIcon } from 'phosphor-react-native/src/icons/ArrowUp';
@@ -75,6 +79,8 @@ import { CloudCheckIcon } from 'phosphor-react-native/src/icons/CloudCheck';
 import { CloudIcon } from 'phosphor-react-native/src/icons/Cloud';
 import { CloudSlashIcon } from 'phosphor-react-native/src/icons/CloudSlash';
 import { CodeIcon } from 'phosphor-react-native/src/icons/Code';
+import { CommandIcon } from 'phosphor-react-native/src/icons/Command';
+import { ControlIcon } from 'phosphor-react-native/src/icons/Control';
 import { CopyIcon } from 'phosphor-react-native/src/icons/Copy';
 import { CpuIcon } from 'phosphor-react-native/src/icons/Cpu';
 import { CreditCardIcon } from 'phosphor-react-native/src/icons/CreditCard';
@@ -176,6 +182,7 @@ import { NavigationArrowIcon } from 'phosphor-react-native/src/icons/NavigationA
 import { NewspaperIcon } from 'phosphor-react-native/src/icons/Newspaper';
 import { NoteIcon } from 'phosphor-react-native/src/icons/Note';
 import { NotePencilIcon } from 'phosphor-react-native/src/icons/NotePencil';
+import { OptionIcon } from 'phosphor-react-native/src/icons/Option';
 import { PackageIcon } from 'phosphor-react-native/src/icons/Package';
 import { PaintBrushIcon } from 'phosphor-react-native/src/icons/PaintBrush';
 import { PaletteIcon } from 'phosphor-react-native/src/icons/Palette';
@@ -288,6 +295,7 @@ export const ICON_REGISTRY = {
     get 'arrow-circle-down'() { return ArrowCircleDownIcon; },
     get 'arrow-circle-right'() { return ArrowCircleRightIcon; },
     get 'arrow-circle-up'() { return ArrowCircleUpIcon; },
+    get 'arrow-circle-up-left'() { return ArrowCircleUpLeftIcon; },
     get 'arrow-clockwise'() { return ArrowClockwiseIcon; },
     get 'arrow-counter-clockwise'() { return ArrowCounterClockwiseIcon; },
     get 'arrow-down'() { return ArrowDownIcon; },
@@ -295,7 +303,10 @@ export const ICON_REGISTRY = {
     get 'arrow-elbow-down-right'() { return ArrowElbowDownRightIcon; },
     get 'arrow-elbow-up-left'() { return ArrowElbowUpLeftIcon; },
     get 'arrow-elbow-up-right'() { return ArrowElbowUpRightIcon; },
+    get 'arrow-fat-up'() { return ArrowFatUpIcon; },
     get 'arrow-left'() { return ArrowLeftIcon; },
+    get 'arrow-line-left'() { return ArrowLineLeftIcon; },
+    get 'arrow-line-right'() { return ArrowLineRightIcon; },
     get 'arrow-right'() { return ArrowRightIcon; },
     get 'arrow-square-out'() { return ArrowSquareOutIcon; },
     get 'arrow-up'() { return ArrowUpIcon; },
@@ -351,6 +362,8 @@ export const ICON_REGISTRY = {
     get 'cloud-check'() { return CloudCheckIcon; },
     get 'cloud-slash'() { return CloudSlashIcon; },
     get 'code'() { return CodeIcon; },
+    get 'command'() { return CommandIcon; },
+    get 'control'() { return ControlIcon; },
     get 'copy'() { return CopyIcon; },
     get 'cpu'() { return CpuIcon; },
     get 'credit-card'() { return CreditCardIcon; },
@@ -456,6 +469,7 @@ export const ICON_REGISTRY = {
     get 'note'() { return NoteIcon; },
     get 'note-pencil'() { return NotePencilIcon; },
     get 'octagon-x'() { return ProhibitIcon; },
+    get 'option'() { return OptionIcon; },
     get 'package'() { return PackageIcon; },
     get 'paint-brush'() { return PaintBrushIcon; },
     get 'palette'() { return PaletteIcon; },

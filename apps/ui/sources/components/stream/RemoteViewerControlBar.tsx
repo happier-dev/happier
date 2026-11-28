@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import {
     RemoteViewerControlBar as SharedRemoteViewerControlBar,
@@ -11,13 +11,18 @@ import {
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
-import { SegmentedTabBar, type SegmentedTabBarProps } from '@/components/ui/navigation/SegmentedTabBar';
-import { CORE_CAPSULE_HOST, useCoreCapsuleColors } from '@/components/ui/status/capsuleHost';
-import { KeyHint } from '@/components/ui/keyboard/KeyHint';
+import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
+import { Icon } from '@/components/ui/icons/Icon';
+import { FloatingTabBarSurface } from '@/components/ui/navigation/FloatingTabBarSurface';
+import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
+import { CORE_CAPSULE_HOST } from '@/components/ui/status/capsuleHost';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 
 /** Who has the picture and the one control that gives it back (the presence capsule's human state). */
-export type RemoteViewerHandBack = Readonly<{ title: string; label: string; onPress: () => void }>;
+export type RemoteViewerHandBack = NonNullable<RemoteViewerControlBarProps['handBack']>;
 
 type HandBackSlot = Readonly<{
     handBack: RemoteViewerHandBack | null;
@@ -27,12 +32,11 @@ type HandBackSlot = Readonly<{
     setBarHolds: (holds: boolean) => void;
 }>;
 const HandBackSlotContext = React.createContext<HandBackSlot | null>(null);
-const BarHandBackContext = React.createContext<RemoteViewerHandBack | null>(null);
 
 /**
  * One remote viewer (its picture, its touch bar and its presence footer). While a finger controls the picture the
- * bar stands at the stage's foot; the presence capsule's "You have control · Hand back" then rides in the bar's own
- * surface instead of a second band under it. The footer publishes the offer, the bar takes it while it stands.
+ * bar stands at the stage's foot; the presence capsule's "Hand back" then rides in the bar's touch drawer instead of
+ * a second band under it. The footer publishes the offer, the bar takes it while it stands.
  */
 export function RemoteViewerHandBackScope(props: Readonly<{ children: React.ReactNode }>) {
     const [handBack, publish] = React.useState<RemoteViewerHandBack | null>(null);
@@ -56,54 +60,73 @@ export function useRemoteViewerHandBackOffer(offer: RemoteViewerHandBack | null)
     return Boolean(slot?.barHolds && offer);
 }
 
-/** The bar's surface: the host's floating material, led by the hand back while the bar carries it. */
-function RemoteViewerBarSurface(props: React.ComponentProps<RemoteViewerControlBarHost['Surface']>) {
-    const handBack = React.useContext(BarHandBackContext);
+type Theme = ReturnType<typeof useUnistyles>['theme'];
+type HostIconButtonProps = React.ComponentProps<RemoteViewerControlBarHost['IconButton']>;
+
+/** One key of the bar is one tab of the floating tab bars, at the person's tab bar size. */
+function useViewerKeyMetrics() {
+    const metrics = resolveTabBarMetrics(useSetting('tabBarSize'), false);
+    return { width: metrics.tabMinWidth, height: metrics.iconSize + metrics.tabPaddingVertical * 2, iconSize: metrics.iconSize };
+}
+
+const styles = StyleSheet.create((theme) => ({
+    glyph: {
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    keyLabel: {
+        ...Typography.variant('title', 'regular'),
+    },
+    // A held-down modifier (double tap) wears a dot under its glyph; a one-shot one only its accent.
+    lockMark: {
+        position: 'absolute',
+        bottom: -theme.space.s6,
+        width: theme.space.s4,
+        height: theme.space.s4,
+        borderRadius: theme.space.s2,
+    },
+}));
+
+/** The bar's glyph: the chrome ink at rest, the accent while it is on (its drawer open, its key held, its mode chosen). */
+function ViewerGlyph(props: Readonly<{ glyph: Pick<HostIconButtonProps, 'iconName' | 'keyLabel'>; size: number; accent: string | null; locked: boolean }>) {
+    const { iconName, keyLabel } = props.glyph;
+    return <View style={styles.glyph}>
+        {iconName ? props.accent ? <Icon name={iconName} size={props.size} color={props.accent} /> : <ChromeGlyph name={iconName} size={props.size} />
+            : <ChromeGlyph size={props.size}>{ink => <Text style={[styles.keyLabel, { color: props.accent ?? ink.color }, props.accent ? null : ink.style]}>{keyLabel}</Text>}</ChromeGlyph>}
+        {props.locked && props.accent ? <View style={[styles.lockMark, { backgroundColor: props.accent }]} /> : null}
+    </View>;
+}
+
+function ViewerIconButton(props: HostIconButtonProps) {
     const { theme } = useUnistyles();
-    const colors = useCoreCapsuleColors();
-    const Surface = CORE_CAPSULE_HOST.Surface;
-    const Text = CORE_CAPSULE_HOST.Text;
-    const Button = CORE_CAPSULE_HOST.Button;
-    return <Surface {...props}>
-        {/* The surface is a capsule: the row keeps the bar's own inset clear of its rounded ends. */}
-        {handBack ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: controlBarSpacing(theme).gap,
-            paddingHorizontal: controlBarSpacing(theme).inset, paddingTop: controlBarSpacing(theme).gap }}
-            testID={`${props.testID}-hand-back-row`}>
-            <View style={{ flex: 1, minWidth: 0 }}><Text role="title" color={colors.text} numberOfLines={1}>{handBack.title}</Text></View>
-            <Button emphasis="primary" title={handBack.label} onPress={handBack.onPress} testID={`${props.testID}-hand-back`} />
-        </View> : null}
-        {props.children}
-    </Surface>;
-}
-
-function ViewerTabs<T extends string>(props: Pick<SegmentedTabBarProps<T>, 'tabs' | 'activeTabId' | 'onSelectTab' | 'testIDPrefix' | 'compact'>) {
-    useCurrentUiContextLocalCommands(props.tabs.map(tab => ({
-        key: tab.id,
-        title: tab.label,
-        invoke: () => props.onSelectTab(tab.id),
-    })), { contextKey: props.testIDPrefix });
-    return <SegmentedTabBar {...props} />;
-}
-
-function ViewerIconButton(props: React.ComponentProps<RemoteViewerControlBarHost['IconButton']>) {
-    // The shared bar's keys and clipboard remain with their existing input Actions.
-    // Only these two existing buttons change the local viewer presentation.
-    useCurrentUiContextLocalCommands(!props.disabled && (props.iconName === 'keyboard' || props.iconName === 'arrows-in') ? [{
-        key: 'press',
+    const key = useViewerKeyMetrics();
+    // Only presses that change this viewer's own presentation are offered as local commands; keys and clipboard stay
+    // with their existing input Actions.
+    useCurrentUiContextLocalCommands(props.localCommand && !props.disabled ? [{
+        key: props.testID,
         title: props.accessibilityLabel,
         invoke: props.onPress,
     }] : [], { contextKey: props.testID });
-    return <IconButton {...props} />;
+    return <IconButton variant="plain" size={key.height} iconSize={key.iconSize} surfaceRadius={key.height / 2}
+        accessibilityLabel={props.accessibilityLabel} accessibilityRole={props.accessibilityRole} checked={props.checked}
+        selected={props.selected} expanded={props.expanded} disabled={props.disabled} preserveFocusOnPress={props.preserveFocusOnPress}
+        onPress={props.onPress} testID={props.testID}
+        icon={<ViewerGlyph glyph={props} size={key.iconSize} accent={props.selected ? theme.colors.text.link : null}
+            locked={props.checked === 'mixed'} />} />;
+}
+
+/** The bar's capsule is the floating tab bar's own glass, growing upward from its row when a drawer opens. */
+function ViewerSurface(props: React.ComponentProps<RemoteViewerControlBarHost['Surface']>) {
+    const key = useViewerKeyMetrics();
+    return <FloatingTabBarSurface bottomInset={0} reshape={{ rowHeight: key.height }} testID={props.testID}>{props.children}</FloatingTabBarSurface>;
 }
 
 // Cold Browser imports can reach this binding before capsuleHost finishes loading.
 // Keep the host stable and resolve its canonical leaves when the bar renders.
 const HOST: RemoteViewerControlBarHost = {
-    Surface: RemoteViewerBarSurface,
+    Surface: ViewerSurface,
     get Button() { return CORE_CAPSULE_HOST.Button; },
     IconButton: ViewerIconButton,
-    SegmentedTabBar: ViewerTabs,
-    KeyHint,
 };
 
 /**
@@ -115,18 +138,18 @@ const HOST: RemoteViewerControlBarHost = {
  * never washes a dark bar out.
  */
 type Size = Readonly<{ width: number; height: number }>;
-type Theme = ReturnType<typeof useUnistyles>['theme'];
 
-/** The bar's gap to the stage's foot and between its controls: one value for the bar and the room it takes. */
+/** The gap between the bar's rows, and between the picture and the bar: one value for the bar and the room it takes. */
 function controlBarSpacing(theme: Theme) {
     return { inset: theme.space.s12, gap: theme.space.s8 };
 }
 
 /**
  * The finger's control bar has its own row at the foot of the stage: the picture fits above it, with the bar's own
- * gap, so the bar never covers the page or screen and its labels never stand on remote pixels. The tallest bar seen
- * while it stands holds that room (closing a panel never slides the picture back under it); without the bar (a mouse,
- * or a viewer who only watches) the picture has the whole stage. One rule for every remote viewer.
+ * gap, so the bar never covers the page or screen and its keys never stand on remote pixels. The bar holds the room
+ * of its open drawer even while it is closed, and the tallest bar seen while it stands holds that room, so opening or
+ * closing a drawer never moves the picture; without the bar (a mouse, or a viewer who only watches) the picture has
+ * the whole stage. One rule for every remote viewer.
  */
 export function useRemoteViewerControlsRoom(viewport: Size | null, barShown: boolean): Readonly<{
     pictureArea: Size | null;
@@ -136,13 +159,14 @@ export function useRemoteViewerControlsRoom(viewport: Size | null, barShown: boo
     const [room, setRoom] = React.useState(0);
     if (!barShown && room !== 0) setRoom(0);
     const stageHeight = viewport?.height ?? 0;
-    // The bar's own height with its gap above and below: never derived from where the stage stood when the bar
-    // was measured (taking control brings the presence capsule in under the stage, which shortens it).
-    const inset = controlBarSpacing(theme).inset;
+    // The bar's own box (it floats its capsule clear of the stage's foot) and the gap above it: never derived from
+    // where the stage stood when the bar was measured (taking control brings the presence capsule in under the stage,
+    // which shortens it).
+    const gap = controlBarSpacing(theme).gap;
     const onControlsLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const next = event.nativeEvent.layout.height + 2 * inset;
+        const next = event.nativeEvent.layout.height + gap;
         setRoom(current => next > current ? next : current);
-    }, [inset]);
+    }, [gap]);
     const width = viewport?.width ?? 0;
     const pictureArea = React.useMemo(() => !viewport ? null
         : barShown && room > 0 && room < stageHeight ? { width, height: stageHeight - room } : viewport,
@@ -158,17 +182,20 @@ export function RemoteViewerControlBar(props: Pick<RemoteViewerControlBarProps, 
 
 function TouchRemoteViewerControlBar(props: Pick<RemoteViewerControlBarProps, 'actions' | 'controls' | 'enabled' | 'testID' | 'onLayout'>) {
     const { theme } = useUnistyles();
+    const key = useViewerKeyMetrics();
     const slot = React.useContext(HandBackSlotContext);
     const handBack = slot?.handBack ?? null;
     const setBarHolds = slot?.setBarHolds;
-    // Before paint, so the footer's band and the bar's row never show the same control together.
+    // Before paint, so the footer's band and the bar's drawer never show the same control together.
     React.useLayoutEffect(() => {
         if (!setBarHolds || !handBack) return undefined;
         setBarHolds(true);
         return () => setBarHolds(false);
     }, [handBack, setBarHolds]);
-    return <GlassLivePictureBackdropContext.Provider value><BarHandBackContext.Provider value={handBack}><SharedRemoteViewerControlBar {...props} host={HOST}
-        spacing={controlBarSpacing(theme)} labels={{
+    const spacing = React.useMemo(() => ({ ...controlBarSpacing(theme), key: { width: key.width, height: key.height } }),
+        [key.height, key.width, theme]);
+    return <GlassLivePictureBackdropContext.Provider value><SharedRemoteViewerControlBar {...props} host={HOST}
+        handBack={handBack} spacing={spacing} labels={{
             directMode: t('browserPresence.stream.directMode'),
             trackpadMode: t('browserPresence.stream.trackpadMode'),
             resetZoom: t('browserPresence.stream.resetZoom'),
@@ -180,5 +207,5 @@ function TouchRemoteViewerControlBar(props: Pick<RemoteViewerControlBarProps, 'a
             clipboard: t('browserPresence.remoteControls.clipboard'),
             hideKeyboard: t('browserPresence.remoteControls.hideKeyboard'),
             showKeyboard: t('browserPresence.interaction.showKeyboard'),
-        }} /></BarHandBackContext.Provider></GlassLivePictureBackdropContext.Provider>;
+        }} /></GlassLivePictureBackdropContext.Provider>;
 }

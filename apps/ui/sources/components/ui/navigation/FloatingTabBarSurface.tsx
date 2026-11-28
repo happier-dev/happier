@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
 import { layout } from '@/components/ui/layout/layout';
+import { ContentMorphBackdrop } from '@/components/ui/motion/ContentMorphBackdrop';
 import { resolveFloatingTabBarBottomPadding } from './floatingTabBarBottomInset';
 
 /**
@@ -35,6 +36,8 @@ const PILL_PADDING_HORIZONTAL = 4;
 // bar by roughly this much, and it matches the widest tab gap so the two capsules read as one
 // system rather than as one control cut in half.
 const ACCESSORY_GAP = 8;
+/** A reshaping glass fills the frame `ContentMorphBackdrop` sizes to the rows. */
+const MORPH_FILL_FRAME = { flex: 1 } as const;
 
 /** The accessory is a square as tall as the bar: a tab's height plus the capsule's padding above and below. */
 function accessorySquareFor(tabHeight: number): number {
@@ -177,6 +180,13 @@ export type FloatingTabBarSurfaceProps = Readonly<{
      * black footage in light. Over the plain page that coat lands on the same paint; customized glass stays as set.
      */
     overPicture?: boolean;
+    /**
+     * The bar grows a row above its own (the remote viewer's drawer of keys over its icon row): the rows lay out at
+     * once and the glass travels to their new height from its foot on the standard curve (`ContentMorphBackdrop`),
+     * keeping the corners of the one-row capsule (`rowHeight` is that row's height), concentric with the row,
+     * instead of turning into a stadium.
+     */
+    reshape?: Readonly<{ rowHeight: number }>;
     testID?: string;
 }>;
 
@@ -194,7 +204,23 @@ export const FloatingTabBarSurface = React.memo(function FloatingTabBarSurface(p
         [barHeightPx],
     );
 
-    const panel = (
+    const panel = props.reshape ? (
+        <ContentMorphBackdrop
+            contentStyle={styles.pill}
+            backdrop={(
+                <GlassPanel
+                    testID={props.testID}
+                    radius={props.reshape.rowHeight / 2 + PILL_PADDING_VERTICAL}
+                    softShadow={props.opaqueBand === true}
+                    frameStyle={MORPH_FILL_FRAME}
+                >
+                    {null}
+                </GlassPanel>
+            )}
+        >
+            {props.children}
+        </ContentMorphBackdrop>
+    ) : (
         <GlassPanel
             testID={props.testID}
             radius={TAB_BAR_RADIUS}
