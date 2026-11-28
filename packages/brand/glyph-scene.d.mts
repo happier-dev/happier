@@ -16,6 +16,8 @@ export type PlanetGlyphOptions = Readonly<{
     digits: boolean;
     /** Visible digit cadence. Defaults to the scene clock for callers that choreograph their own digits. */
     digitTimeS?: number;
+    /** Scene time at which a share of the body's cells retype to a neighbouring density (`planetRetypeLevel`); none when absent. */
+    retypeTimeS?: number;
     fade?: Readonly<{ from: number; to: number }>;
     assemble?: AssembleTiming;
     fall?: Timing & Readonly<{ from: Pick<GlyphPlanetGeometry, 'cx' | 'cy' | 'R'> }>;
@@ -113,6 +115,12 @@ export function markGlyphLayer(options: MarkGlyphOptions): MarkGlyphLayer;
 export function markGlyphTone(layer: Pick<MarkGlyphOptions, 'centre' | 'size'>, x: number, y: number): number;
 export function travellerGlyphLayer(options: TravellerGlyphOptions): TravellerGlyphLayer;
 export const loadingPlanetSize: number;
+/** The Loading planet's resting radius in its box. */
+export const loadingPlanetRadius: number;
+/** The body's retyping cycle; the retyping repeats every two cycles. */
+export const planetRetypeCycleS: number;
+/** A body cell's ramp level (1..10) at `seconds`: a share of cells hold a neighbouring density for a moment, in turn. */
+export function planetRetypeLevel(i: number, j: number, level: number, seconds: number): number;
 /** How long the Loading planet decodes in when nothing was on screen before it. */
 export const loadingPlanetDecodeS: number;
 /** The Loading planet's breath period and depth (shared with the HTML shell's CSS breath). */

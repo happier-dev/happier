@@ -30,8 +30,10 @@ export const frontGlyphLayer = (options) => ({ kind: 'front', ...options });
 export const placedGlyphLayer = (cells) => ({ kind: 'placed', cells });
 
 export const loadingPlanetSize = 320;
+/** The Loading planet's resting radius in its box (the posters, the HTML shell's digits and the live planet share it). */
+export const loadingPlanetRadius = 77;
 const loadingPlanetCentre = loadingPlanetSize / 2;
-const loadingPlanetOrigin = { cx: loadingPlanetCentre, cy: loadingPlanetCentre, R: 88 };
+const loadingPlanetOrigin = { cx: loadingPlanetCentre, cy: loadingPlanetCentre, R: loadingPlanetRadius };
 const loadingPlanetHalo = { top: 1, right: 1, bottom: 1, left: 1 };
 // Lit more from the front than Home's resting planet, so the whole disc reads at this small size; the hand-off
 // to Home turns the light to Home's own.
@@ -98,7 +100,7 @@ export function createLoadingPlanetScene() {
         }
         const geometry = { ...origin, R, rotate: -1.5, halo: loadingPlanetHalo, light: loadingPlanetLight, glow: 1 + 0.25 * breath };
         const decoding = decodeFromS !== undefined && since < loadingPlanetDecodeS;
-        const planet = planetGlyphLayer({ geometry, digits: false,
+        const planet = planetGlyphLayer({ geometry, digits: false, retypeTimeS: since,
             ...decoding ? { assemble: { startS: start, durationS: loadingPlanetDecodeS, from: 'centre' } } : {} });
         const digits = { ...gathering, presentationTimeS: since, alpha: gathering.alpha * digitOpacity };
         if (!decoding) return [planet, digits];
@@ -110,6 +112,27 @@ export function createLoadingPlanetScene() {
             alpha: 0.5 * (1 - smooth((progress - 0.55) / 0.45)), ink: 'sunrise', mode: 'decode' });
         return [planet, front, digits];
     };
+}
+
+/** The body's retyping cycle: each retyping cell holds a neighbouring density once per cycle, up and down in turn. */
+export const planetRetypeCycleS = 4;
+const retypeHoldS = 1.1;
+const retypeShare = 0.2;
+const rampLevels = 10;
+
+/**
+ * A body cell's ramp level (1..10) at `seconds` on the scene clock: a share of the cells, each on its own phase, hold
+ * the next density up or down for a moment and come back, so the planet reads alive and never as noise. Periodic over
+ * two cycles (the HTML shell plays the same cells in CSS), and at rest at 0 (the Still frame).
+ */
+export function planetRetypeLevel(i, j, level, seconds) {
+    if (cellHash(i + 41, j + 17) >= retypeShare) return level;
+    const since = seconds - 0.1 - (planetRetypeCycleS - retypeHoldS - 0.1) * cellHash(i + 5, j + 23);
+    const cycle = Math.floor(since / planetRetypeCycleS);
+    if (since - cycle * planetRetypeCycleS >= retypeHoldS) return level;
+    const up = ((cycle % 2) + 2 + (cellHash(i + 2, j + 3) < 0.5 ? 0 : 1)) % 2 === 0;
+    const next = level + (up ? 1 : -1);
+    return next < 1 || next > rampLevels ? level + (up ? -1 : 1) : next;
 }
 
 function frontEdge(shape, dx, dy, front, ragged, i, j) {
@@ -325,13 +348,20 @@ function samplePlanet(out, grid, layer, time, theme, palette, previous) {
     const planet = planetPresentation(layer, time);
     const body = planetBody(out, grid, planet, layer.fade, palette, previous, theme, layer.soft === true);
     const { cells, opacity } = body;
+    const retypeS = layer.retypeTimeS;
+    const [cellW, cellH] = grid.cell;
     for (let r = 0; r < cells.ramp; r++) {
         const alpha = Math.round(cells.rampRgba[r * 4 + 3] * opacity);
         if (alpha <= 0 || out.count >= out.glyph.length) continue;
         const at = out.count++;
-        out.at[at * 2] = cells.rampAt[r * 2];
-        out.at[at * 2 + 1] = cells.rampAt[r * 2 + 1];
-        out.glyph[at] = cells.rampGlyph[r];
+        const x = cells.rampAt[r * 2], y = cells.rampAt[r * 2 + 1];
+        let glyph = cells.rampGlyph[r];
+        if (retypeS !== undefined && glyph >= glyphRampFirstTile && glyph < glyphRampFirstTile + rampLevels) {
+            glyph = glyphRampFirstTile - 1 + planetRetypeLevel(Math.floor(x / cellW), Math.floor(y / cellH), glyph - glyphRampFirstTile + 1, retypeS);
+        }
+        out.at[at * 2] = x;
+        out.at[at * 2 + 1] = y;
+        out.glyph[at] = glyph;
         out.rgba[at * 4] = cells.rampRgba[r * 4];
         out.rgba[at * 4 + 1] = cells.rampRgba[r * 4 + 1];
         out.rgba[at * 4 + 2] = cells.rampRgba[r * 4 + 2];

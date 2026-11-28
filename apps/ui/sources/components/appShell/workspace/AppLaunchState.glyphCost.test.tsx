@@ -91,7 +91,7 @@ it('breathes the HTML shell on the Loading planet\'s own cycle', () => {
     expect(html).toContain(`scale(${1 + loadingPlanetBreathScale})`);
 });
 
-it('draws the shell\'s gathering digits from the Loading planet\'s own flights', () => {
+it('draws the shell\'s gathering digits and retyping cells from the Loading planet\'s own flights and retyping', () => {
     // Regenerate with `node apps/ui/scripts/launchShellDigits.mjs --write` after a brand change.
     const html = readFileSync(resolve(__dirname, '../../../../public/index.html'), 'utf8');
     expect(withLaunchShellDigits(html)).toBe(html);

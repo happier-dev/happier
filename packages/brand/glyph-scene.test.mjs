@@ -142,6 +142,50 @@ test('the Loading planet breathes visibly within a short load, in step with the 
     assert.equal(PLANET_BREATH_SECONDS % loadingPlanetBreathS, 0);
 });
 
+test('the Loading planet\'s body retypes calmly: a few cells at a time, each to a neighbouring density in its own ink', async () => {
+    const { createLoadingPlanetScene, loadingPlanetSize, planetRetypeCycleS } = await import('./glyph-scene.mjs');
+    const scene = createLoadingPlanetScene();
+    assert.equal(scene(3.7)[0].retypeTimeS, 3.7, 'the scene retypes on its own clock');
+    // Fixed geometry, so the breath does not change the cells under the comparison.
+    const { geometry } = scene(0)[0];
+    const still = loadingDraw([planetGlyphLayer({ geometry, digits: false })], loadingPlanetSize, 0);
+    const cells = (frame) => {
+        const out = new Map();
+        for (let n = 0; n < frame.sprites.glyph.length; n++) {
+            const tile = frame.sprites.glyph[n];
+            if (!isPlanetInk(tile) || tile >= glyphRampFirstTile + 10) continue;
+            out.set(`${frame.sprites.at[n * 2]}:${frame.sprites.at[n * 2 + 1]}`, { tile, rgba: [...frame.sprites.rgba.subarray(n * 4, n * 4 + 4)] });
+        }
+        return out;
+    };
+    const base = cells(still);
+    const retyped = (t) => cells(loadingDraw([planetGlyphLayer({ geometry, digits: false, retypeTimeS: t })], loadingPlanetSize, t));
+    assert.deepEqual(retyped(0), base, 'the Still frame does not retype');
+    const loop = planetRetypeCycleS * 2;
+    const moved = new Set();
+    let quiet = 0, samples = 0;
+    for (let t = 0.05; t < loop * 2; t += 0.1) {
+        const frame = retyped(t);
+        assert.equal(frame.size, base.size, 'retyping never adds or drops a cell');
+        let changed = 0;
+        for (const [key, cell] of frame) {
+            const before = base.get(key);
+            assert.ok(before, `cell ${key} exists at rest`);
+            assert.deepEqual(cell.rgba, before.rgba, 'a retyped cell keeps its shading and ink');
+            if (cell.tile === before.tile) continue;
+            changed++;
+            moved.add(key);
+            assert.equal(Math.abs(cell.tile - before.tile), 1, 'a cell moves to a neighbouring density');
+        }
+        samples++;
+        if (changed === 0) quiet++;
+        assert.ok(changed <= base.size * 0.08, `${changed} of ${base.size} cells retyped at ${t.toFixed(2)} s`);
+        assert.deepEqual(frame, retyped(t + loop), 'the retyping repeats on its loop, so the HTML shell can play it in CSS');
+    }
+    assert.ok(quiet / samples < 0.2, `the body is alive most of the time (${quiet} of ${samples} samples quiet)`);
+    assert.ok(moved.size >= 12, `many cells take turns (${moved.size})`);
+});
+
 test('travellers land at the specified endpoint and fronts sample deterministically', () => {
     const particle = travellerGlyphLayer({ particles: new Float32Array([4, 8, 84, 120, 0.5, 1, 16, 0]), ink: [200, 100, 50, 255] });
     const front = frontGlyphLayer({ shape: 'roundRect', rect: { x: 0, y: 0, width: 80, height: 90 }, front: 48, band: 16, ragged: 8, alpha: 1, ink: [200, 100, 50, 255], mode: 'eat' });
