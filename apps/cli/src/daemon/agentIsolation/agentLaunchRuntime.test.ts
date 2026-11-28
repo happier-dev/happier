@@ -16,7 +16,7 @@ import { ensureAgentIsolationMember } from './agentIsolationProvisioner';
 import { readAgentIsolationMemberLaunchIdentity, writeAgentIsolationMemberBinding } from './memberBindings';
 
 const boundary = vi.hoisted(() => ({ home: '', member: undefined as undefined | { path: string; uid: number },
-  memberFrames: [] as Array<{ username: string; agentUid: number; home: string }> }));
+  retireCalls: 0, memberFrames: [] as Array<{ username: string; agentUid: number; home: string }> }));
 // Replace only getent/sudo OS dispatch. Preparation, framing, cleanup and children stay real.
 vi.mock('@happier-dev/cli-common/process', async importOriginal => {
   const actual = await importOriginal<typeof import('@happier-dev/cli-common/process')>();
@@ -34,6 +34,7 @@ vi.mock('@happier-dev/cli-common/process', async importOriginal => {
         return readiness;
       }
       expect('action' in frame && frame.action).toBe('retire_operation');
+      boundary.retireCalls += 1;
       expect(args[1]?.slice(0, 4)).toEqual(['-n', '-u', frame.nativeIdentity?.username ?? 'happier-agent', '--']);
       if (frame.nativeIdentity) boundary.memberFrames.push(frame.nativeIdentity);
       // OS RunAs maps the canonical native home/UID to this test's real temp home.
@@ -296,5 +297,28 @@ describe.skipIf(process.platform !== 'linux')('finite native operation runtime',
       await expect(stat(entry.runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
       if (index === 0) expect(await stat(observed[1]!.runtimeHome)).toBeDefined();
     }
+  });
+
+  it('skips the separate retire_operation spawn in dispose() after the launch shim self-retires, while keeping fallback when unretired', async () => {
+    const agentHome = await home();
+    const selfRetiredLease = await operation(agentHome, 'self-retired-op');
+    const input = { ...launch(agentHome, 'self-retired-op', ''), retireOperationRuntime: true as const };
+    expect(await executeAgentLaunchPayload(input, io(agentHome))).toEqual({ code: 0, signal: null });
+    await expect(stat(input.runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const retireCountBefore = boundary.retireCalls;
+    selfRetiredLease.agentIsolation.read()?.launch?.onOperationRuntimeSelfRetired?.();
+    // Should skip spawning sudo agent-launch retire_operation cleanly.
+    await selfRetiredLease.dispose();
+    expect(boundary.retireCalls).toBe(retireCountBefore);
+
+    // Without self-retirement notification, dispose() still retires the operation runtime via fallback.
+    const fallbackLease = await operation(agentHome, 'fallback-retire-op');
+    const fallbackInput = launch(agentHome, 'fallback-retire-op', '');
+    expect(await executeAgentLaunchPayload(fallbackInput, io(agentHome))).toEqual({ code: 0, signal: null });
+    expect(await stat(fallbackInput.runtimeHome)).toBeDefined();
+    await fallbackLease.dispose();
+    expect(boundary.retireCalls).toBe(retireCountBefore + 1);
+    await expect(stat(fallbackInput.runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

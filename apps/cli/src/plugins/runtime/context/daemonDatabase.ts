@@ -1116,6 +1116,7 @@ function queueEntry<T>(params: Readonly<{
     isOccurrenceCurrent: () => boolean;
     assertOwnerUsable?: () => void;
     operationSignal?: AbortSignal;
+    releaseImmediatelyOnDrain?: boolean;
     operation: () => Promise<T>;
 }>): Promise<T> {
     params.assertOwnerUsable?.();
@@ -1151,9 +1152,13 @@ function queueEntry<T>(params: Readonly<{
             return await params.operation();
         } finally {
             try {
-                // A successor already in the queue can reuse the connection.
-                // A later arrival waits for this close before opening again.
-                if (params.entry.tail === tail) await params.entry.worker.release();
+                // Startup preparation releases its worker immediately when drained
+                // so idle databases consume zero background processes; live query
+                // bursts keep the worker warm under a bounded unref'd idle TTL.
+                if (params.entry.tail === tail) {
+                    if (params.releaseImmediatelyOnDrain) await params.entry.worker.release();
+                    else params.entry.worker.scheduleIdleRelease();
+                }
             } finally {
                 release();
             }
@@ -1347,6 +1352,8 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     onRetention?(databaseId: string, change: DaemonDatabaseRetentionChange): void;
     /** Exact adopted prior-generation fixtures, keyed by declared database id. */
     incumbentContracts?: ReadonlyMap<string, PreparedDatabaseContract>;
+    /** Overrides the default idle TTL before releasing a warm SQLite worker child. */
+    workerIdleTimeoutMs?: number;
 }>): PluginDaemonDatabaseOwner {
     const limits = validateLimits(params.limits);
     const declarations = Object.freeze(params.declarations.map((declaration) => (
@@ -1407,7 +1414,10 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         return {
             localId,
             filePath,
-            worker: createDaemonDatabaseWorkerClient(filePath),
+            worker: createDaemonDatabaseWorkerClient(
+                filePath,
+                params.workerIdleTimeoutMs === undefined ? undefined : { idleTimeoutMs: params.workerIdleTimeoutMs },
+            ),
             tail: Promise.resolve(),
             initialized: null,
             pageBytes: null,
@@ -1588,6 +1598,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                     isOccurrenceCurrent: params.isOccurrenceCurrent,
                     assertOwnerUsable: () => assertOwnerUsable(options.signal),
                     ...(options.signal ? { operationSignal: options.signal } : {}),
+                    releaseImmediatelyOnDrain: true,
                     operation: async () => await prepareEntry(entry, normalizedOptions, declaration),
                 }).catch(async (error) => {
                     if (entries.get(localId) === entry) {

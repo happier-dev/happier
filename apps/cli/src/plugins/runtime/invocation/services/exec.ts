@@ -471,6 +471,8 @@ export type HostAuthorizedPluginExecLaunch = Readonly<{
     deploymentReferenceAddresses?: import('@/deployments/secrets/deploymentExecEnvPort').DeploymentExecEnvironmentMaterialForHost['referenceAddresses'];
     /** Actual finalized direct-native prefix, captured by the private P41 projection. */
     nativeExecutablePrefix?: readonly string[];
+    /** Marks that a single-command operation launch retired its ephemeral runtimeHome on clean exit. */
+    onOperationRuntimeSelfRetired?: () => void;
     /** Helper-only AM-9 files are no native mount: retire after actual CLI settlement,
      * even while the existing native effect retains uncertain-command custody. */
     retireDeploymentRuntimeFiles?(): Promise<void>;
@@ -1192,6 +1194,9 @@ async function finalizeHostExecLaunch(input: Readonly<{
             ...(stdinPreamble ? { stdinPreamble: new Uint8Array(stdinPreamble) } : {}),
             ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
             ...(isolated?.onNativeLaunchFailure ? { onNativeLaunchFailure: isolated.onNativeLaunchFailure } : {}),
+            ...(isolated?.snapshot.launch?.onOperationRuntimeSelfRetired
+                ? { onOperationRuntimeSelfRetired: isolated.snapshot.launch.onOperationRuntimeSelfRetired }
+                : {}),
             release,
         });
     } catch (error) {

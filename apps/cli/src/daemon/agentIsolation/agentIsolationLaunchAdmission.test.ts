@@ -261,3 +261,135 @@ it.skipIf(process.platform !== 'linux')('skips deleted unrelated historical work
         }));
     });
 });
+
+it.skipIf(process.platform !== 'linux')('skips resolve_cwd RunAs spawn for a daemon-traversable external cwd while still enforcing symlink root confinement', async () => {
+    await withTempDir('member-direct-cwd-', async root => {
+        await filesystem.chmod(root, 0o755);
+        const inside = join(root, 'sub');
+        await filesystem.mkdir(inside, { mode: 0o755 });
+        const outside = await filesystem.mkdtemp(join(root, '..', 'member-outside-'));
+        await filesystem.chmod(outside, 0o755);
+        const escapeLink = join(root, 'escape-link');
+        await filesystem.symlink(outside, escapeLink);
+        const memberIdentity = {
+            ...deriveAgentIsolationMemberIdentity({ ...requester, homeServerIdentityId: 'home' }),
+            agentUid: 2401,
+            agentGid: 2401,
+        };
+        const execSpy = vi.mocked(nativeProcess.execFileWithDeadline);
+        execSpy.mockClear();
+        try {
+            const admitted = await admitAgentIsolationLaunchForHost({
+                cwd: inside,
+                requestedCwd: inside,
+                requesterIdentity: requester,
+                agentLaunchKind: 'workspaceExec',
+                context: {
+                    requesterIdentity: requester,
+                    read: () => ({
+                        ...snapshot(root),
+                        memberIdentity,
+                        launch: { ...snapshot(root).launch!, runtimeHome: join(memberIdentity.home, 'runtime/operations/op1') },
+                    }),
+                },
+            });
+            expect(admitted?.cwd).toBe(await filesystem.realpath(inside));
+            // External daemon-traversable cwd requires zero resolve_cwd agent-launch spawns.
+            expect(execSpy).not.toHaveBeenCalled();
+
+            await expect(admitAgentIsolationLaunchForHost({
+                cwd: escapeLink,
+                requestedCwd: escapeLink,
+                requesterIdentity: requester,
+                agentLaunchKind: 'workspaceExec',
+                context: {
+                    requesterIdentity: requester,
+                    read: () => ({
+                        ...snapshot(root),
+                        memberIdentity,
+                        launch: { ...snapshot(root).launch!, runtimeHome: join(memberIdentity.home, 'runtime/operations/op2') },
+                    }),
+                },
+            })).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'workspace_not_ready' } });
+            expect(execSpy).not.toHaveBeenCalled();
+        } finally {
+            await filesystem.rm(outside, { recursive: true, force: true });
+        }
+    });
+});
+
+it.skipIf(process.platform !== 'linux')('falls back to resolve_cwd when any ancestor of an external cwd lacks member traverse permission', async () => {
+    await withTempDir('member-restricted-ancestor-', async root => {
+        const restrictedParent = join(root, 'private-parent');
+        const leaf = join(restrictedParent, 'leaf');
+        await filesystem.chmod(root, 0o755);
+        await filesystem.mkdir(restrictedParent, { mode: 0o700 });
+        await filesystem.mkdir(leaf, { mode: 0o755 });
+        const canonicalLeaf = await filesystem.realpath(leaf);
+        const memberIdentity = {
+            ...deriveAgentIsolationMemberIdentity({ ...requester, homeServerIdentityId: 'home' }),
+            agentUid: 2401,
+            agentGid: 2401,
+        };
+        const execSpy = vi.mocked(nativeProcess.execFileWithDeadline).mockImplementation(async () => ({
+            stdout: JSON.stringify({ status: 'resolved', cwd: canonicalLeaf, workspaceRoots: [] }),
+            stderr: '',
+        }));
+        const admitted = await admitAgentIsolationLaunchForHost({
+            cwd: leaf,
+            requestedCwd: leaf,
+            requesterIdentity: requester,
+            agentLaunchKind: 'workspaceExec',
+            context: {
+                requesterIdentity: requester,
+                read: () => ({
+                    ...snapshot(root),
+                    memberIdentity,
+                    launch: { ...snapshot(root).launch!, runtimeHome: join(memberIdentity.home, 'runtime/operations/op-ancestor') },
+                }),
+            },
+        });
+        expect(admitted?.cwd).toBe(canonicalLeaf);
+        // Must NOT skip resolve_cwd when a 0700 ancestor sits above a 0755 leaf.
+        expect(execSpy).toHaveBeenCalledTimes(1);
+    });
+});
+
+it.skipIf(process.platform !== 'linux')('skips member-proven deleted historical roots under member.home without invoking daemon realpath', async () => {
+    const memberIdentity = {
+        ...deriveAgentIsolationMemberIdentity({ ...requester, homeServerIdentityId: 'home' }),
+        agentUid: 2401,
+        agentGid: 2401,
+    };
+    const deletedRoot = join(memberIdentity.home, 'deleted-historical');
+    const activeRoot = join(memberIdentity.home, 'active-work');
+    const activeCwd = join(activeRoot, 'repo');
+    const { realpath } = await vi.importActual<typeof filesystem>('node:fs/promises');
+    const realpathSpy = vi.mocked(filesystem.realpath).mockImplementation(path => {
+        if (String(path).startsWith(memberIdentity.home + '/')) {
+            return Promise.reject(Object.assign(new Error('daemon cannot traverse 0700 member home'), { code: 'EACCES' }));
+        }
+        return realpath(path);
+    });
+    vi.mocked(nativeProcess.execFileWithDeadline).mockImplementation(async () => ({
+        stdout: JSON.stringify({ status: 'resolved', cwd: activeCwd, workspaceRoots: [null, activeRoot] }),
+        stderr: '',
+    }));
+    const admitted = await admitAgentIsolationLaunchForHost({
+        cwd: activeCwd,
+        requestedCwd: activeCwd,
+        requesterIdentity: requester,
+        agentLaunchKind: 'workspaceExec',
+        context: {
+            requesterIdentity: requester,
+            read: () => ({
+                ...snapshot(activeRoot),
+                workspaceRoots: [deletedRoot, activeRoot],
+                memberIdentity,
+                launch: { ...snapshot(activeRoot).launch!, runtimeHome: join(memberIdentity.home, 'runtime/operations/op-null-root') },
+            }),
+        },
+    });
+    expect(admitted?.cwd).toBe(activeCwd);
+    expect(realpathSpy.mock.calls.filter(([p]) => String(p) === deletedRoot)).toEqual([]);
+});

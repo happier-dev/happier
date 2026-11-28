@@ -4,7 +4,7 @@ import type { Duplex } from 'node:stream';
 import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { REMOTE_SHA256_FILE_FUNCTION, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { selectRequiredAgentLaunchFiles } from '@/daemon/agentIsolation/requiredLaunchFiles';
-import { relativeMaterialPath } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { isRelativeMaterialPath } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { writeManagedChannelFile } from '@/machines/managed/channelFileDelivery';
 import type { SessionTargetLaunch } from './sessionTargetRelay';
 
@@ -37,7 +37,7 @@ export async function prepareSessionTargetLaunchFiles(input: Readonly<{
     };
     try {
         for (const file of selected.selectedMaterials) {
-            if (!relativeMaterialPath.safeParse(file.relativePath).success) {
+            if (!isRelativeMaterialPath(file.relativePath)) {
                 throw new PluginError({ code: 'agent_launch_required_file_unavailable', retryable: false,
                     message: 'Required Agent configuration has an invalid target path',
                     details: { phase: 'materialization', reason: 'publication_failed' } });

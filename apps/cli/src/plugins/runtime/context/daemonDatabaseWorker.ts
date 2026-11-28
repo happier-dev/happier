@@ -36,6 +36,7 @@ type WorkerSession = {
     readonly pendingById: Map<string, PendingRequest>;
     termination: Promise<void>;
     retired: boolean;
+    closing: boolean;
 };
 
 type WorkerRequestWithoutId =
@@ -82,9 +83,18 @@ export type DaemonDatabaseWorkerLease = Readonly<{
 
 export type DaemonDatabaseWorkerClient = Readonly<{
     acquire(options?: DaemonDatabaseWorkerRequestOptions): Promise<DaemonDatabaseWorkerLease>;
+    /** Schedules an unref'd idle release so burst traffic reuses the warm worker without holding exit. */
+    scheduleIdleRelease(): void;
     /** Closes the current connection and waits for process exit. The next acquire may reopen it. */
     release(): Promise<void>;
     close(): Promise<void>;
+}>;
+
+/** Keeps a plugin SQLite worker warm across bursts without leaving idle processes alive indefinitely. */
+export const DEFAULT_DAEMON_DATABASE_WORKER_IDLE_TTL_MS = 30_000;
+
+export type DaemonDatabaseWorkerClientOptions = Readonly<{
+    idleTimeoutMs?: number;
 }>;
 
 const WORKER_SUBCOMMAND = ['daemon', 'database-worker'] as const;
@@ -116,11 +126,24 @@ function requestFailureFromResponse(response: Extract<WorkerResponse, { ok: fals
     return error;
 }
 
-export function createDaemonDatabaseWorkerClient(filePath: string): DaemonDatabaseWorkerClient {
+export function createDaemonDatabaseWorkerClient(
+    filePath: string,
+    clientOptions?: DaemonDatabaseWorkerClientOptions,
+): DaemonDatabaseWorkerClient {
+    const idleTimeoutMs = clientOptions?.idleTimeoutMs ?? DEFAULT_DAEMON_DATABASE_WORKER_IDLE_TTL_MS;
     let closed = false;
     let active: WorkerSession | null = null;
     let starting: Promise<WorkerSession> | null = null;
     let retiring: Promise<void> | null = null;
+    let releasing: Promise<void> | null = null;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearIdleTimer = (): void => {
+        if (idleTimer !== null) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
+        }
+    };
 
     const failPending = (session: WorkerSession, error: unknown): void => {
         const pending = [...session.pendingById.values()];
@@ -177,10 +200,14 @@ export function createDaemonDatabaseWorkerClient(filePath: string): DaemonDataba
             pendingById: new Map(),
             termination: Promise.resolve(),
             retired: false,
+            closing: false,
         };
         const termination = managed.waitForTermination().then(() => {
             session.retired = true;
-            if (active === session) active = null;
+            if (active === session) {
+                active = null;
+                clearIdleTimer();
+            }
             failPending(session, workerUnavailableError());
         });
         session.termination = termination;
@@ -265,16 +292,19 @@ export function createDaemonDatabaseWorkerClient(filePath: string): DaemonDataba
     };
 
     const acquireSession = async (options?: DaemonDatabaseWorkerRequestOptions): Promise<WorkerSession> => {
+        clearIdleTimer();
         if (closed) {
             throw new PluginContextServiceError('daemon_database_closed', 'Plugin daemon database handle is closed');
         }
-        if (active && !active.retired) return active;
+        if (active && !active.retired && !active.closing) return active;
         if (starting) return await starting;
         starting = (async () => {
+            if (releasing) await releasing;
             if (retiring) await retiring;
             if (closed) {
                 throw new PluginContextServiceError('daemon_database_closed', 'Plugin daemon database handle is closed');
             }
+            if (active && !active.retired && !active.closing) return active;
             const session = await createSession();
             try {
                 const opened = await request(session, { kind: 'open', filePath }, options);
@@ -337,33 +367,62 @@ export function createDaemonDatabaseWorkerClient(filePath: string): DaemonDataba
                     lastInsertRowId: result.lastInsertRowId === null ? undefined : decodeDatabaseValue(result.lastInsertRowId),
                 });
             },
-            isRetired: () => session.retired || active !== session,
+            isRetired: () => session.retired || session.closing || active !== session,
         });
     };
 
     const release = async (): Promise<void> => {
-        const pendingStart = starting;
-        if (pendingStart) await pendingStart.catch(() => undefined);
-        const session = active;
-        if (!session || session.retired) {
-            if (retiring) await retiring;
+        clearIdleTimer();
+        if (releasing) return await releasing;
+        const run = (async () => {
+            const pendingStart = starting;
+            if (pendingStart) await pendingStart.catch(() => undefined);
+            const session = active;
+            if (!session || session.retired) {
+                if (retiring) await retiring;
+                return;
+            }
+            session.closing = true;
+            try {
+                const result = await request(session, { kind: 'close' });
+                if (result.kind !== 'void') throw workerProtocolError();
+                session.child.stdin?.end();
+            } catch {
+                void retire(session, true);
+            }
+            await retire(session, false);
+        })();
+        releasing = run;
+        try {
+            await run;
+        } finally {
+            if (releasing === run) releasing = null;
+        }
+    };
+
+    const scheduleIdleRelease = (): void => {
+        clearIdleTimer();
+        if (closed || !active || active.retired || active.closing) return;
+        if (idleTimeoutMs <= 0) {
+            void release();
             return;
         }
-        try {
-            const result = await request(session, { kind: 'close' });
-            if (result.kind !== 'void') throw workerProtocolError();
-            session.child.stdin?.end();
-        } catch {
-            void retire(session, true);
-        }
-        await retire(session, false);
+        const timer = setTimeout(() => {
+            idleTimer = null;
+            void release();
+        }, idleTimeoutMs);
+        timer.unref();
+        idleTimer = timer;
     };
 
     return Object.freeze({
         acquire: async (options) => leaseFor(await acquireSession(options)),
+        scheduleIdleRelease,
         release,
         close: async () => {
+            clearIdleTimer();
             if (closed) {
+                if (releasing) await releasing;
                 if (retiring) await retiring;
                 return;
             }

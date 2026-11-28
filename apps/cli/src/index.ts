@@ -30,7 +30,10 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
   });
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'daemon' && readCliProcessArgs()[1] === 'database-worker' && readCliProcessArgs().length === 2) {
   // SQLite workers are restarted on demand. They only serve the parent's stdin protocol.
-  void import('./plugins/runtime/context/daemonDatabaseWorkerEntry').then(async ({ runDaemonDatabaseWorkerChild }) => {
+  void import('./cli/compileCache').then(({ enableCliCompileCache }) => {
+    enableCliCompileCache({ quiet: true });
+    return import('./plugins/runtime/context/daemonDatabaseWorkerEntry');
+  }).then(async ({ runDaemonDatabaseWorkerChild }) => {
     await runDaemonDatabaseWorkerChild();
     process.exit(0);
   }).catch(() => { process.stderr.write('daemon_database_worker_unavailable\n'); process.exitCode = 1; });
@@ -73,7 +76,10 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'agent-launch') {
   // The RunAs shim cannot enter Account/bootstrap initialization under the
   // Agent identity. Its static descriptor also reserves this internal command.
-  void import('./cli/commands/agentLaunch').then(({ handleAgentLaunchCliCommand }) =>
+  void import('./cli/compileCache').then(({ enableCliCompileCache }) => {
+    enableCliCompileCache({ quiet: true });
+    return import('./cli/commands/agentLaunch');
+  }).then(({ handleAgentLaunchCliCommand }) =>
     handleAgentLaunchCliCommand({ args: readCliProcessArgs(), rawArgv: process.argv, terminalRuntime: null }))
     .catch(() => { process.stderr.write('agent_launch_unavailable\n'); process.exitCode = 1; });
 } else {

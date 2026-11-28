@@ -34,8 +34,32 @@ function decodePageSize(auxv: Buffer): number | null {
     return null;
 }
 
+// Bound concurrent procfs file reads so full-host scans on multi-thousand-PID
+// hosts do not flood libuv's threadpool or exhaust file descriptors while
+// concurrent daemon RPCs are in flight.
+const LINUX_PROCFS_READ_CONCURRENCY = 64;
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    const workerCount = Math.min(Math.max(1, concurrency), items.length);
+    let cursor = 0;
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (true) {
+            const index = cursor++;
+            if (index >= items.length) return;
+            results[index] = await worker(items[index]!);
+        }
+    }));
+    return results;
+}
+
 type LinuxCensusInput = Readonly<{
-    selfPid: number; pids?: readonly number[]; capturedAtMs: number; logicalCpus: number;
+    selfPid: number; pids?: readonly number[]; scope?: 'own_principal' | 'all'; capturedAtMs: number; logicalCpus: number;
     fields?: readonly ProcessCensusField[]; commandRoots?: readonly number[]; includeAncestors?: boolean; includeDescendants?: boolean;
 }>;
 
@@ -86,10 +110,32 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
             const base = `${root}/${pid}`;
             const missing: string[] = [];
             let stat: string;
-            try { stat = await text(`${base}/stat`); }
-            catch (error) {
-                if (!isProcessGone(error)) partial.push({ pid, missing: ['start'] });
-                return null;
+            let status: string | undefined = selfStatus;
+            if (pid === selfPid) {
+                try { stat = await text(`${base}/stat`); }
+                catch (error) {
+                    if (!isProcessGone(error)) partial.push({ pid, missing: ['start'] });
+                    return null;
+                }
+            } else {
+                const [statResult, statusResult] = await Promise.allSettled([
+                    text(`${base}/stat`),
+                    text(`${base}/status`),
+                ]);
+                if (statResult.status === 'rejected') {
+                    if (!isProcessGone(statResult.reason)) partial.push({ pid, missing: ['start'] });
+                    return null;
+                }
+                stat = statResult.value;
+                if (statusResult.status === 'fulfilled') {
+                    status = statusResult.value;
+                } else {
+                    // The generation can exit while stat/status are read. A vanished status
+                    // is absence, not a live row with an unverifiable principal.
+                    if (isProcessGone(statusResult.reason)) return null;
+                    missing.push('status');
+                    status = undefined;
+                }
             }
             const end = stat.lastIndexOf(')');
             const parsed = parseLinuxProcStat(stat);
@@ -98,17 +144,6 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 return null;
             }
             const { fields, startTicks, startTimeMs } = parsed;
-            let status: string | undefined = selfStatus;
-            if (pid !== selfPid) {
-                try { status = await text(`${base}/status`); }
-                catch (error) {
-                    // The generation can exit after stat was read. A vanished status
-                    // is absence, not a live row with an unverifiable principal.
-                    if (isProcessGone(error)) return null;
-                    missing.push('status');
-                    status = undefined;
-                }
-            }
             const uid = status === undefined ? undefined : /^Uid:\s+(\d+)/mu.exec(status)?.[1];
             if (uid === undefined && !missing.includes('status')) missing.push('principal');
             const principal = uid === undefined ? null : { kind: 'uid' as const, value: uid };
@@ -139,7 +174,8 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
             };
             return row;
         };
-        const rows = (await Promise.all(pids.map(readRow))).filter((row): row is ProcessCensusRow => row !== null);
+        const rows = (await mapWithConcurrency(pids, LINUX_PROCFS_READ_CONCURRENCY, readRow))
+            .filter((row): row is ProcessCensusRow => row !== null);
         if (input.pids && input.includeDescendants) {
             const seen = new Set(pids);
             const observed = new Set(rows.map(row => row.pid));
@@ -199,9 +235,10 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
         const index = indexCensus(rows);
         const missingByPid = new Map(partial.map(item => [item.pid, item.missing]));
         const commandPids = input.commandRoots ? new Set(input.commandRoots.flatMap(pid => [pid, ...ancestorsOf(index, pid).map(row => row.pid)])) : null;
-        const enriched = await Promise.all(rows.map(async row => {
+        const enriched = await mapWithConcurrency(rows, LINUX_PROCFS_READ_CONCURRENCY, async row => {
             const missing = missingByPid.get(row.pid) ?? [];
             const own = row.principal?.value !== undefined && row.principal.value === selfUid;
+            const readCgroup = input.scope !== 'own_principal' || own || row.principal === null || selfUid === undefined;
             const command = own && (!commandPids || commandPids.has(row.pid));
             async function optional(field: ProcessCensusField, name: string, requested: boolean, link = false) {
                 if (!requested || !wants(field)) return undefined;
@@ -209,7 +246,7 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 catch { missing.push(name); return undefined; }
             }
             const [cgroup, cmdline, cwd, executablePath, environ] = await Promise.all([
-                optional('cgroup', 'cgroup', true), optional('argv', 'cmdline', command),
+                optional('cgroup', 'cgroup', readCgroup), optional('argv', 'cmdline', command),
                 optional('cwd', 'cwd', command, true), optional('executablePath', 'exe', command, true),
                 optional('ownershipEnvironment', 'environ', own),
             ]);
@@ -225,7 +262,7 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 ...(ownerTag !== undefined ? { ownerTag } : {}),
                 ...(ownershipEnvironment !== undefined ? { ownershipEnvironment } : {}),
             };
-        }));
+        });
         return { status: 'ok', capturedAtMs: input.capturedAtMs, logicalCpus: input.logicalCpus, rows: enriched,
             ...(partial.length ? { partial: partial.sort((a, b) => a.pid - b.pid) } : {}) };
     };

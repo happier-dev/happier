@@ -41,6 +41,7 @@ import type { HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocatio
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { resolveTerminalShell } from './shells';
 import { createTerminalNativeLaunch } from './nativeLaunch';
+import { withAgentLaunchOperationSelfRetirement } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { readAgentLaunchTerminalExecFailure } from '@/daemon/agentIsolation/agentLaunchDiagnostics';
 import type { AgentIsolationMemberNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { createTerminalUrlDetector, type DetectedTerminalUrl } from './urlDetection';
@@ -396,6 +397,8 @@ type PtySession = {
   ownerCapture?: Promise<OwnerRemainderCapture | undefined>;
   ownerRetirement?: Promise<void>;
   nativeLaunch?: ReturnType<typeof createTerminalNativeLaunch>;
+  selfRetiredRuntimeHome?: boolean;
+  onOperationRuntimeSelfRetired?: () => void;
   nativeExecutionIdentity?: AgentIsolationMemberNativeIdentity;
   agent?: TerminalPtyAgentLaunch;
   /** The size each viewer last asked for. */
@@ -610,8 +613,10 @@ export function createTerminalPtySessionManager(params: Readonly<{
     session.ownerRetirement = capture.then(async captured => {
       closePty?.();
       unregister();
-      await remainder.observeEnd({ kind: 'terminal', terminalId: session.terminalId,
-        ...(session.sessionId ? { sessionId: session.sessionId } : {}) }, captured);
+      await remainder.observeEnd(
+        { kind: 'terminal', terminalId: session.terminalId, ...(session.sessionId ? { sessionId: session.sessionId } : {}) },
+        captured,
+      );
     }).catch(() => { /* Shared observation owns diagnostics; terminal bytes never reach a durable sink. */ });
   };
 
@@ -805,11 +810,27 @@ export function createTerminalPtySessionManager(params: Readonly<{
       seenLimit: config.urlDedupeLimit,
     });
     // An adopted held Agent consumed its launch preamble when the previous runner started it.
-    const stdinPreamble = authorizedProjectLaunch?.stdinPreamble ?? (held?.adopted ? undefined : input.agent?.stdinPreamble);
+    const rawStdinPreamble = authorizedProjectLaunch?.stdinPreamble ?? (held?.adopted ? undefined : input.agent?.stdinPreamble);
+    const selfRetiringPreamble = input.holdUntilExit && authorizedProjectLaunch?.onOperationRuntimeSelfRetired && rawStdinPreamble?.byteLength
+      ? withAgentLaunchOperationSelfRetirement(rawStdinPreamble)
+      : null;
+    const stdinPreamble = selfRetiringPreamble ?? rawStdinPreamble;
+    const onSelfRetired = selfRetiringPreamble ? authorizedProjectLaunch?.onOperationRuntimeSelfRetired : undefined;
     const nativeLaunch = stdinPreamble?.byteLength
-      ? createTerminalNativeLaunch(stdinPreamble, data => pty.write(data)) : undefined;
+      ? createTerminalNativeLaunch(
+        stdinPreamble,
+        data => pty.write(data),
+        onSelfRetired ? {
+          onOperationRuntimeRetired: () => {
+            session.selfRetiredRuntimeHome = true;
+            onSelfRetired();
+          },
+        } : undefined,
+      )
+      : undefined;
     const session: PtySession = {
       ...(nativeLaunch ? { nativeLaunch } : {}),
+      ...(onSelfRetired ? { onOperationRuntimeSelfRetired: onSelfRetired } : {}),
       ...(input.nativeExecutionIdentity ? { nativeExecutionIdentity: input.nativeExecutionIdentity } : {}),
       ...(input.agent ? { agent: input.agent } : {}),
       terminalId,
@@ -927,7 +948,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
 
     session.disposables.push(
       pty.onExit((e) => {
-        nativeLaunch?.finish();
+        nativeLaunch?.finish(publishOutput);
         if (outputSanitizer) consumePayloadBytes(Buffer.from(outputSanitizer.flushBytes()));
         session.lastActivityAtMs = now();
         const finalByteOffset = session.byteRing.bounds().totalBytesWritten;
@@ -1000,8 +1021,10 @@ export function createTerminalPtySessionManager(params: Readonly<{
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       });
       if (params.ownerRemainder) {
-        session.ownerCapture = params.ownerRemainder.capture({ kind: 'terminal', terminalId,
-          ...(input.sessionId ? { sessionId: input.sessionId } : {}) }).then(captured => {
+        session.ownerCapture = params.ownerRemainder.capture(
+          { kind: 'terminal', terminalId, ...(input.sessionId ? { sessionId: input.sessionId } : {}) },
+          session.finiteRun ? { pids: [pty.pid], includeDescendants: true } : undefined,
+        ).then(captured => {
           // Presenter removal can precede the pending native census. Preserve
           // the admitted birth only where that census could no longer read it.
           const custody = session.custody;

@@ -1,59 +1,49 @@
 import { isAbsolute } from 'node:path';
 import { Readable } from 'node:stream';
-import { z } from 'zod';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 
 /** Native state exists even when the selected Provider needs no credential file. */
 export const AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH = 'native-home';
 
 /** Host-private stdin framing; the remainder of stdin belongs to the Agent. */
 const magic = Buffer.from('HAPAGT1\n', 'ascii');
-const nonNullString = z.string().refine((value) => !value.includes('\0'));
-const absolutePath = nonNullString.refine(isAbsolute);
-export const relativeMaterialPath = nonNullString.refine((value) => value.length > 0
-  && !isAbsolute(value) && !value.includes('\\')
-  && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..'));
-const base64Bytes = z.string().refine((value) => Buffer.from(value, 'base64').toString('base64') === value);
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const INVALID_JSON = Symbol('invalid_strict_json');
 
-export const AgentLaunchNativeIdentitySchema = z.object({ username: nonNullString, agentUid: z.number().int().positive(),
-  agentGid: z.number().int().positive(), home: absolutePath }).strict();
+export type AgentLaunchStrictJsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly AgentLaunchStrictJsonValue[]
+  | { readonly [key: string]: AgentLaunchStrictJsonValue };
+
+export type AgentLaunchNativeIdentity = Readonly<{
+  username: string;
+  agentUid: number;
+  agentGid: number;
+  home: string;
+}>;
 
 /** A host-bound transient alias parent; the shim executes its exact UID grant. */
-export const AgentLaunchNativeSocketDirectorySchema = z.object({ path: absolutePath,
-  daemonUid: z.number().int().nonnegative() }).strict();
-export type AgentLaunchNativeSocketDirectory = z.infer<typeof AgentLaunchNativeSocketDirectorySchema>;
+export type AgentLaunchNativeSocketDirectory = Readonly<{
+  path: string;
+  daemonUid: number;
+}>;
 
 /** The private runner envelope and stdin frame consume the same file grammar. */
-const accountSettingsApplicationSchema = z.object({
-  pluginId: nonNullString,
-  pluginVersion: nonNullString,
-  cliVersion: nonNullString,
-  localAgentId: nonNullString,
-  account: z.record(z.string(), StrictJsonValueSchema),
-}).strict();
-export type AgentLaunchAccountSettingsApplication = z.infer<typeof accountSettingsApplicationSchema>;
-
-export const AgentLaunchMaterializationSchema = z.object({
-  /** Incumbent lease's retained Agent-owned runtime home, never the canonical Agent HOME. */
-  runtimeHome: absolutePath,
-  accountSettingsApplication: accountSettingsApplicationSchema.optional(),
-  environment: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u), nonNullString),
-  selectedMaterials: z.array(z.object({ relativePath: relativeMaterialPath, contentBase64: base64Bytes }).strict()),
-}).strict().refine((payload) => new Set(payload.selectedMaterials.map((file) => file.relativePath)).size === payload.selectedMaterials.length);
-
-const payloadSchema = AgentLaunchMaterializationSchema.safeExtend({
-  v: z.literal(1),
-  nativeIdentity: AgentLaunchNativeIdentitySchema.optional(),
-  nativeSocketDirectory: AgentLaunchNativeSocketDirectorySchema.optional(),
-  executable: absolutePath,
-  args: z.array(nonNullString),
-  cwd: absolutePath,
-});
+export type AgentLaunchAccountSettingsApplication = Readonly<{
+  pluginId: string;
+  pluginVersion: string;
+  cliVersion: string;
+  localAgentId: string;
+  account: Readonly<Record<string, AgentLaunchStrictJsonValue>>;
+}>;
 
 export type AgentLaunchSelectedMaterial = Readonly<{ relativePath: string; contentBase64: string }>;
 export type AgentLaunchPayload = Readonly<{
   v: 1;
-  nativeIdentity?: Readonly<{ username: string; agentUid: number; agentGid: number; home: string }>;
+  nativeIdentity?: AgentLaunchNativeIdentity;
   nativeSocketDirectory?: AgentLaunchNativeSocketDirectory;
   executable: string;
   args: readonly string[];
@@ -62,44 +52,33 @@ export type AgentLaunchPayload = Readonly<{
   accountSettingsApplication?: AgentLaunchAccountSettingsApplication;
   environment: Readonly<Record<string, string>>;
   selectedMaterials: readonly AgentLaunchSelectedMaterial[];
+  /** Ephemeral single-command operation launches may retire their own operation runtimeHome on clean exit. */
+  retireOperationRuntime?: true;
 }>;
 
 /** Operation lease retirement uses the same RunAs transport without executing a child. */
-const operationCleanupSchema = z.object({ v: z.literal(1), action: z.literal('retire_operation'),
-  runtimeHome: absolutePath, nativeIdentity: AgentLaunchNativeIdentitySchema.optional() }).strict();
-export type AgentLaunchOperationCleanup = z.infer<typeof operationCleanupSchema>;
+export type AgentLaunchOperationCleanup = Readonly<{
+  v: 1;
+  action: 'retire_operation';
+  runtimeHome: string;
+  nativeIdentity?: AgentLaunchNativeIdentity;
+}>;
 
 /** Read-only RunAs control. Identity is mandatory and there is no launch material. */
-const cwdResolutionSchema = z.object({
-  v: z.literal(1),
-  action: z.literal('resolve_cwd'),
-  nativeIdentity: AgentLaunchNativeIdentitySchema,
-  cwd: absolutePath,
-  workspaceRoots: z.array(absolutePath),
-}).strict();
-export type AgentLaunchCwdResolution = z.infer<typeof cwdResolutionSchema>;
+export type AgentLaunchCwdResolution = Readonly<{
+  v: 1;
+  action: 'resolve_cwd';
+  nativeIdentity: AgentLaunchNativeIdentity;
+  cwd: string;
+  workspaceRoots: readonly string[];
+}>;
+
 export type AgentLaunchFramePayload = AgentLaunchPayload | AgentLaunchOperationCleanup | AgentLaunchCwdResolution;
 
-const cwdResolutionResultSchema = z.union([
-  z.object({ status: z.literal('resolved'), cwd: absolutePath, workspaceRoots: z.array(absolutePath) }).strict(),
-  z.object({ status: z.literal('unavailable'), reason: z.literal('cwd_unavailable') }).strict(),
-  z.object({ status: z.literal('unavailable'), reason: z.literal('root_unavailable'),
-    rootIndex: z.number().int().nonnegative() }).strict(),
-]);
-export type AgentLaunchCwdResolutionResult = z.infer<typeof cwdResolutionResultSchema>;
-
-export function parseAgentLaunchCwdResolutionResult(stdout: string | Buffer, rootCount: number): AgentLaunchCwdResolutionResult {
-  const result = cwdResolutionResultSchema.parse(JSON.parse(String(stdout)));
-  if (result.status === 'resolved' ? result.workspaceRoots.length !== rootCount
-    : result.reason === 'root_unavailable' && result.rootIndex >= rootCount) throw new AgentLaunchFrameError();
-  return result;
-}
-
-function parseAgentLaunchControlFrame(input: unknown): AgentLaunchFramePayload {
-  const parsed = z.union([payloadSchema, operationCleanupSchema, cwdResolutionSchema]).safeParse(input);
-  if (!parsed.success) throw new AgentLaunchFrameError();
-  return parsed.data;
-}
+export type AgentLaunchCwdResolutionResult =
+  | Readonly<{ status: 'resolved'; cwd: string; workspaceRoots: readonly (string | null)[] }>
+  | Readonly<{ status: 'unavailable'; reason: 'cwd_unavailable' }>
+  | Readonly<{ status: 'unavailable'; reason: 'root_unavailable'; rootIndex: number }>;
 
 export class AgentLaunchFrameError extends Error {
   readonly code = 'agent_launch_frame_invalid';
@@ -110,10 +89,376 @@ export class AgentLaunchFrameError extends Error {
   }
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const key of Object.keys(record)) {
+    if (!allowed.has(key)) return false;
+  }
+  return true;
+}
+
+function isNonNullString(value: unknown): value is string {
+  return typeof value === 'string' && !value.includes('\0');
+}
+
+function isAbsolutePath(value: unknown): value is string {
+  return isNonNullString(value) && isAbsolute(value);
+}
+
+export function isRelativeMaterialPath(value: unknown): value is string {
+  return isNonNullString(value)
+    && value.length > 0
+    && !isAbsolute(value)
+    && !value.includes('\\')
+    && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+function isBase64Bytes(value: unknown): value is string {
+  return typeof value === 'string' && Buffer.from(value, 'base64').toString('base64') === value;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function readStrictArray(value: unknown): unknown[] | null {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return null;
+  if (Object.keys(value).length !== value.length) return null;
+  if (Object.getOwnPropertyNames(value).length !== value.length + 1) return null;
+  if (Object.getOwnPropertySymbols(value).length !== 0) return null;
+  const items = new Array<unknown>(value.length);
+  for (let i = 0; i < value.length; i += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
+    if (!descriptor || descriptor.enumerable !== true || descriptor.get !== undefined || descriptor.set !== undefined || !('value' in descriptor)) {
+      return null;
+    }
+    items[i] = descriptor.value;
+  }
+  return items;
+}
+
+function readPlainRecordEntries(value: unknown): Array<[string, unknown]> | null {
+  if (!isPlainRecord(value)) return null;
+  if (Object.getOwnPropertySymbols(value).length !== 0) return null;
+  const keys = Object.keys(value);
+  const entries: Array<[string, unknown]> = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (FORBIDDEN_RECORD_KEYS.has(key)) return null;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || descriptor.enumerable !== true || descriptor.get !== undefined || descriptor.set !== undefined || !('value' in descriptor)) {
+      return null;
+    }
+    entries.push([key, descriptor.value]);
+  }
+  return entries;
+}
+
+type CloneJsonFrame =
+  | { kind: 'array'; source: object; items: unknown[]; target: AgentLaunchStrictJsonValue[]; index: number }
+  | { kind: 'object'; source: object; entries: Array<[string, unknown]>; target: Record<string, AgentLaunchStrictJsonValue>; index: number };
+
+function cloneStrictJsonValue(root: unknown): AgentLaunchStrictJsonValue | typeof INVALID_JSON {
+  const activeAncestors = new Set<object>();
+  const stack: CloneJsonFrame[] = [];
+
+  const beginValue = (value: unknown): { done: true; value: AgentLaunchStrictJsonValue } | { done: false; frame: CloneJsonFrame } | typeof INVALID_JSON => {
+    if (value === null || typeof value === 'boolean' || typeof value === 'string') return { done: true, value };
+    if (typeof value === 'number') return Number.isFinite(value) ? { done: true, value } : INVALID_JSON;
+    if (typeof value !== 'object') return INVALID_JSON;
+    if (activeAncestors.has(value)) return INVALID_JSON;
+    if (Array.isArray(value)) {
+      const items = readStrictArray(value);
+      if (!items) return INVALID_JSON;
+      activeAncestors.add(value);
+      return { done: false, frame: { kind: 'array', source: value, items, target: new Array<AgentLaunchStrictJsonValue>(items.length), index: 0 } };
+    }
+    const entries = readPlainRecordEntries(value);
+    if (!entries) return INVALID_JSON;
+    activeAncestors.add(value);
+    const target = Object.create(null) as Record<string, AgentLaunchStrictJsonValue>;
+    return { done: false, frame: { kind: 'object', source: value, entries, target, index: 0 } };
+  };
+
+  const first = beginValue(root);
+  if (first === INVALID_JSON) return INVALID_JSON;
+  if (first.done) return first.value;
+  stack.push(first.frame);
+
+  let completed: AgentLaunchStrictJsonValue = null;
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1]!;
+    if (top.kind === 'array') {
+      if (top.index < top.items.length) {
+        const next = beginValue(top.items[top.index]);
+        if (next === INVALID_JSON) return INVALID_JSON;
+        if (next.done) {
+          top.target[top.index] = next.value;
+          top.index += 1;
+        } else {
+          stack.push(next.frame);
+        }
+        continue;
+      }
+      activeAncestors.delete(top.source);
+      completed = Object.freeze(top.target);
+      stack.pop();
+    } else {
+      if (top.index < top.entries.length) {
+        const [key, entryValue] = top.entries[top.index]!;
+        const next = beginValue(entryValue);
+        if (next === INVALID_JSON) return INVALID_JSON;
+        if (next.done) {
+          top.target[key] = next.value;
+          top.index += 1;
+        } else {
+          stack.push(next.frame);
+        }
+        continue;
+      }
+      activeAncestors.delete(top.source);
+      completed = Object.freeze(top.target);
+      stack.pop();
+    }
+    if (stack.length > 0) {
+      const parent = stack[stack.length - 1]!;
+      if (parent.kind === 'array') {
+        parent.target[parent.index] = completed;
+        parent.index += 1;
+      } else {
+        const [parentKey] = parent.entries[parent.index]!;
+        parent.target[parentKey] = completed;
+        parent.index += 1;
+      }
+    }
+  }
+  return completed;
+}
+
+const NATIVE_IDENTITY_KEYS = new Set(['username', 'agentUid', 'agentGid', 'home']);
+function parseNativeIdentity(value: unknown): AgentLaunchNativeIdentity | null {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, NATIVE_IDENTITY_KEYS)) return null;
+  if (
+    !isNonNullString(value.username)
+    || !isPositiveSafeInt(value.agentUid)
+    || !isPositiveSafeInt(value.agentGid)
+    || !isAbsolutePath(value.home)
+  ) {
+    return null;
+  }
+  return { username: value.username, agentUid: value.agentUid, agentGid: value.agentGid, home: value.home };
+}
+
+const NATIVE_SOCKET_DIRECTORY_KEYS = new Set(['path', 'daemonUid']);
+function parseNativeSocketDirectory(value: unknown): AgentLaunchNativeSocketDirectory | null {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, NATIVE_SOCKET_DIRECTORY_KEYS)) return null;
+  if (!isAbsolutePath(value.path) || !isNonNegativeSafeInt(value.daemonUid)) return null;
+  return { path: value.path, daemonUid: value.daemonUid };
+}
+
+const ACCOUNT_SETTINGS_KEYS = new Set(['pluginId', 'pluginVersion', 'cliVersion', 'localAgentId', 'account']);
+function parseAccountSettingsApplication(value: unknown): AgentLaunchAccountSettingsApplication | null {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, ACCOUNT_SETTINGS_KEYS)) return null;
+  if (
+    !isNonNullString(value.pluginId)
+    || !isNonNullString(value.pluginVersion)
+    || !isNonNullString(value.cliVersion)
+    || !isNonNullString(value.localAgentId)
+    || !isPlainRecord(value.account)
+  ) {
+    return null;
+  }
+  const clonedAccount = cloneStrictJsonValue(value.account);
+  if (clonedAccount === INVALID_JSON || clonedAccount === null || typeof clonedAccount !== 'object' || Array.isArray(clonedAccount)) {
+    return null;
+  }
+  return {
+    pluginId: value.pluginId,
+    pluginVersion: value.pluginVersion,
+    cliVersion: value.cliVersion,
+    localAgentId: value.localAgentId,
+    account: clonedAccount,
+  };
+}
+
+const SELECTED_MATERIAL_KEYS = new Set(['relativePath', 'contentBase64']);
+const PAYLOAD_KEYS = new Set([
+  'v', 'nativeIdentity', 'nativeSocketDirectory', 'executable', 'args', 'cwd',
+  'runtimeHome', 'accountSettingsApplication', 'environment', 'selectedMaterials',
+  'retireOperationRuntime',
+]);
+const OPERATION_CLEANUP_KEYS = new Set(['v', 'action', 'runtimeHome', 'nativeIdentity']);
+const CWD_RESOLUTION_KEYS = new Set(['v', 'action', 'nativeIdentity', 'cwd', 'workspaceRoots']);
+
+function tryParseLaunchPayload(input: unknown): AgentLaunchPayload | null {
+  if (!isPlainRecord(input) || !hasOnlyAllowedKeys(input, PAYLOAD_KEYS)) return null;
+  if (input.v !== 1 || !isAbsolutePath(input.executable) || !isAbsolutePath(input.cwd) || !isAbsolutePath(input.runtimeHome)) {
+    return null;
+  }
+  const rawArgs = readStrictArray(input.args);
+  if (!rawArgs) return null;
+  const args: string[] = [];
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const arg = rawArgs[i];
+    if (!isNonNullString(arg)) return null;
+    args.push(arg);
+  }
+  let nativeIdentity: AgentLaunchNativeIdentity | undefined;
+  if (input.nativeIdentity !== undefined) {
+    const parsed = parseNativeIdentity(input.nativeIdentity);
+    if (!parsed) return null;
+    nativeIdentity = parsed;
+  }
+  let nativeSocketDirectory: AgentLaunchNativeSocketDirectory | undefined;
+  if (input.nativeSocketDirectory !== undefined) {
+    const parsed = parseNativeSocketDirectory(input.nativeSocketDirectory);
+    if (!parsed) return null;
+    nativeSocketDirectory = parsed;
+  }
+  let accountSettingsApplication: AgentLaunchAccountSettingsApplication | undefined;
+  if (input.accountSettingsApplication !== undefined) {
+    const parsed = parseAccountSettingsApplication(input.accountSettingsApplication);
+    if (!parsed) return null;
+    accountSettingsApplication = parsed;
+  }
+  if (input.retireOperationRuntime !== undefined && input.retireOperationRuntime !== true) return null;
+  const envEntries = readPlainRecordEntries(input.environment);
+  if (!envEntries) return null;
+  const environment: Record<string, string> = Object.create(null);
+  for (let i = 0; i < envEntries.length; i += 1) {
+    const [key, val] = envEntries[i]!;
+    if (FORBIDDEN_RECORD_KEYS.has(key) || !ENV_KEY_PATTERN.test(key) || !isNonNullString(val)) return null;
+    environment[key] = val;
+  }
+  const rawMaterials = readStrictArray(input.selectedMaterials);
+  if (!rawMaterials) return null;
+  const selectedMaterials: AgentLaunchSelectedMaterial[] = [];
+  const seenPaths = new Set<string>();
+  for (let i = 0; i < rawMaterials.length; i += 1) {
+    const item = rawMaterials[i];
+    if (!isPlainRecord(item) || !hasOnlyAllowedKeys(item, SELECTED_MATERIAL_KEYS)) return null;
+    if (!isRelativeMaterialPath(item.relativePath) || !isBase64Bytes(item.contentBase64)) return null;
+    if (seenPaths.has(item.relativePath)) return null;
+    seenPaths.add(item.relativePath);
+    selectedMaterials.push({ relativePath: item.relativePath, contentBase64: item.contentBase64 });
+  }
+  return {
+    v: 1,
+    ...(nativeIdentity ? { nativeIdentity } : {}),
+    ...(nativeSocketDirectory ? { nativeSocketDirectory } : {}),
+    executable: input.executable,
+    args,
+    cwd: input.cwd,
+    runtimeHome: input.runtimeHome,
+    ...(accountSettingsApplication ? { accountSettingsApplication } : {}),
+    environment,
+    selectedMaterials,
+    ...(input.retireOperationRuntime === true ? { retireOperationRuntime: true as const } : {}),
+  };
+}
+
+function tryParseOperationCleanup(input: unknown): AgentLaunchOperationCleanup | null {
+  if (!isPlainRecord(input) || !hasOnlyAllowedKeys(input, OPERATION_CLEANUP_KEYS)) return null;
+  if (input.v !== 1 || input.action !== 'retire_operation' || !isAbsolutePath(input.runtimeHome)) return null;
+  let nativeIdentity: AgentLaunchNativeIdentity | undefined;
+  if (input.nativeIdentity !== undefined) {
+    const parsed = parseNativeIdentity(input.nativeIdentity);
+    if (!parsed) return null;
+    nativeIdentity = parsed;
+  }
+  return { v: 1, action: 'retire_operation', runtimeHome: input.runtimeHome, ...(nativeIdentity ? { nativeIdentity } : {}) };
+}
+
+function tryParseCwdResolution(input: unknown): AgentLaunchCwdResolution | null {
+  if (!isPlainRecord(input) || !hasOnlyAllowedKeys(input, CWD_RESOLUTION_KEYS)) return null;
+  if (input.v !== 1 || input.action !== 'resolve_cwd' || !isAbsolutePath(input.cwd)) return null;
+  const nativeIdentity = parseNativeIdentity(input.nativeIdentity);
+  if (!nativeIdentity) return null;
+  const rawRoots = readStrictArray(input.workspaceRoots);
+  if (!rawRoots) return null;
+  const workspaceRoots: string[] = [];
+  for (let i = 0; i < rawRoots.length; i += 1) {
+    const root = rawRoots[i];
+    if (!isAbsolutePath(root)) return null;
+    workspaceRoots.push(root);
+  }
+  return { v: 1, action: 'resolve_cwd', nativeIdentity, cwd: input.cwd, workspaceRoots };
+}
+
+const CWD_RESULT_RESOLVED_KEYS = new Set(['status', 'cwd', 'workspaceRoots']);
+const CWD_RESULT_CWD_UNAVAILABLE_KEYS = new Set(['status', 'reason']);
+const CWD_RESULT_ROOT_UNAVAILABLE_KEYS = new Set(['status', 'reason', 'rootIndex']);
+
+export function parseAgentLaunchCwdResolutionResult(stdout: string | Buffer, rootCount: number): AgentLaunchCwdResolutionResult {
+  let decoded: unknown;
+  try { decoded = JSON.parse(String(stdout)); } catch { throw new AgentLaunchFrameError(); }
+  if (!isPlainRecord(decoded)) throw new AgentLaunchFrameError();
+  if (decoded.status === 'resolved') {
+    const rawRoots = readStrictArray(decoded.workspaceRoots);
+    if (
+      !hasOnlyAllowedKeys(decoded, CWD_RESULT_RESOLVED_KEYS)
+      || !isAbsolutePath(decoded.cwd)
+      || !rawRoots
+      || rawRoots.length !== rootCount
+    ) {
+      throw new AgentLaunchFrameError();
+    }
+    const workspaceRoots: Array<string | null> = [];
+    let resolvedAnyRoot = false;
+    for (let i = 0; i < rawRoots.length; i += 1) {
+      const entry = rawRoots[i];
+      if (entry === null) {
+        workspaceRoots.push(null);
+      } else if (isAbsolutePath(entry)) {
+        workspaceRoots.push(entry);
+        resolvedAnyRoot = true;
+      } else {
+        throw new AgentLaunchFrameError();
+      }
+    }
+    if (rootCount > 0 && !resolvedAnyRoot) {
+      throw new AgentLaunchFrameError();
+    }
+    return { status: 'resolved', cwd: decoded.cwd, workspaceRoots };
+  }
+  if (decoded.status === 'unavailable') {
+    if (decoded.reason === 'cwd_unavailable') {
+      if (!hasOnlyAllowedKeys(decoded, CWD_RESULT_CWD_UNAVAILABLE_KEYS)) throw new AgentLaunchFrameError();
+      return { status: 'unavailable', reason: 'cwd_unavailable' };
+    }
+    if (decoded.reason === 'root_unavailable') {
+      if (
+        !hasOnlyAllowedKeys(decoded, CWD_RESULT_ROOT_UNAVAILABLE_KEYS)
+        || !isNonNegativeSafeInt(decoded.rootIndex)
+        || decoded.rootIndex >= rootCount
+      ) {
+        throw new AgentLaunchFrameError();
+      }
+      return { status: 'unavailable', reason: 'root_unavailable', rootIndex: decoded.rootIndex };
+    }
+  }
+  throw new AgentLaunchFrameError();
+}
+
+function parseAgentLaunchControlFrame(input: unknown): AgentLaunchFramePayload {
+  const parsed = tryParseLaunchPayload(input) ?? tryParseOperationCleanup(input) ?? tryParseCwdResolution(input);
+  if (!parsed) throw new AgentLaunchFrameError();
+  return parsed;
+}
+
 export function parseAgentLaunchPayload(input: unknown): AgentLaunchPayload {
-  const parsed = payloadSchema.safeParse(input);
-  if (!parsed.success) throw new AgentLaunchFrameError();
-  return parsed.data;
+  const parsed = tryParseLaunchPayload(input);
+  if (!parsed) throw new AgentLaunchFrameError();
+  return parsed;
 }
 
 export function encodeAgentLaunchFrame(payload: AgentLaunchFramePayload): Buffer {
@@ -125,13 +470,7 @@ export function encodeAgentLaunchFrame(payload: AgentLaunchFramePayload): Buffer
   return Buffer.concat([header, body]);
 }
 
-/** A RunAs launch carries the Agent environment in this frame rather than in the
- * wrapper's process environment. Rewrites that environment; returns null when the
- * preamble is not a launch payload frame. */
-export function transformAgentLaunchFrameEnvironment(
-  preamble: Uint8Array,
-  transform: (environment: Readonly<Record<string, string>>) => Readonly<Record<string, string>>,
-): Buffer | null {
+function decodeLaunchPayloadFromPreamble(preamble: Uint8Array): AgentLaunchPayload | null {
   const bytes = Buffer.from(preamble.buffer, preamble.byteOffset, preamble.byteLength);
   if (bytes.length < magic.length + 4 || !bytes.subarray(0, magic.length).equals(magic)) return null;
   if (bytes.length !== magic.length + 4 + bytes.readUInt32BE(magic.length)) throw new AgentLaunchFrameError();
@@ -139,7 +478,27 @@ export function transformAgentLaunchFrameEnvironment(
   try { decoded = JSON.parse(bytes.subarray(magic.length + 4).toString('utf8')); } catch { throw new AgentLaunchFrameError(); }
   const payload = parseAgentLaunchControlFrame(decoded);
   if (!('environment' in payload)) return null;
+  return payload;
+}
+
+/** A RunAs launch carries the Agent environment in this frame rather than in the
+ * wrapper's process environment. Rewrites that environment; returns null when the
+ * preamble is not a launch payload frame. */
+export function transformAgentLaunchFrameEnvironment(
+  preamble: Uint8Array,
+  transform: (environment: Readonly<Record<string, string>>) => Readonly<Record<string, string>>,
+): Buffer | null {
+  const payload = decodeLaunchPayloadFromPreamble(preamble);
+  if (!payload) return null;
   return encodeAgentLaunchFrame({ ...payload, environment: transform(payload.environment) });
+}
+
+/** Marks a single-command operation launch frame to retire its ephemeral operation
+ * runtimeHome in the same `agent-launch` process right after child exit. */
+export function withAgentLaunchOperationSelfRetirement(preamble: Uint8Array): Buffer | null {
+  const payload = decodeLaunchPayloadFromPreamble(preamble);
+  if (!payload) return null;
+  return encodeAgentLaunchFrame({ ...payload, retireOperationRuntime: true });
 }
 
 async function readExactly(input: Readable, length: number): Promise<Buffer> {
@@ -191,6 +550,7 @@ export async function readAgentLaunchFrame(input: Readable, transport?: 'termina
  * receiving shim has made that very terminal raw and emitted this marker. */
 export const AGENT_LAUNCH_TERMINAL_READY = '\x1b]777;happier-agent-launch-ready\x07';
 export const AGENT_LAUNCH_TERMINAL_ACCEPTED = '\x1b]777;happier-agent-launch-accepted\x07';
+export const AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED = '\x1b]777;happier-agent-launch-operation-runtime-retired\x07';
 
 /** Preserve the binary frame over PtyProcess's UTF-8 string write boundary. */
 export function encodeAgentLaunchTerminalFrame(frame: Uint8Array): string {

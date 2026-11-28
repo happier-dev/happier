@@ -1,6 +1,6 @@
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
-import { realpath } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -472,6 +472,8 @@ export type HostAgentIsolationLaunchSnapshot = Readonly<{
         accountSettingsApplication?: import('./agentLaunchFrame').AgentLaunchAccountSettingsApplication;
         /** Live Session lease output; never Machine metadata or general env. */
         sessionMcpContext?: SessionMcpLocalContext;
+        /** Marks that a single-command operation launch retired its ephemeral runtimeHome on clean exit. */
+        onOperationRuntimeSelfRetired?: () => void;
     }>;
 }>;
 
@@ -542,6 +544,31 @@ function createHostLaunchRefusal(input: Readonly<{
     } };
 }
 
+function memberCanTraverseStat(
+    entry: Readonly<{ uid: number; gid: number; mode: number; isDirectory(): boolean }>,
+    member: Pick<AgentIsolationMemberNativeIdentity, 'agentUid' | 'agentGid'>,
+): boolean {
+    if (!entry.isDirectory()) return false;
+    if (entry.uid === member.agentUid) return (entry.mode & 0o100) !== 0;
+    if (entry.gid === member.agentGid) return (entry.mode & 0o010) !== 0;
+    return (entry.mode & 0o001) !== 0;
+}
+
+/** Verify every directory ancestor up to `/` grants member traverse bits (stat bits only; ACLs fall back to RunAs). */
+async function canMemberTraverseDirectoryChain(
+    directoryPath: string,
+    member: Pick<AgentIsolationMemberNativeIdentity, 'agentUid' | 'agentGid'>,
+): Promise<boolean> {
+    let current = directoryPath;
+    while (true) {
+        const entry = await stat(current);
+        if (!memberCanTraverseStat(entry, member)) return false;
+        const parent = dirname(current);
+        if (parent === current) return true;
+        current = parent;
+    }
+}
+
 function resolveMemberLaunchCwd(managedBinary: string, member: AgentIsolationMemberNativeIdentity,
     cwd: string, workspaceRoots: string[], refuseProbe: () => never, signal?: AbortSignal) {
     return resolveUnixAgentLaunchCwd(managedBinary, {
@@ -585,8 +612,8 @@ export function createMemberProjectAccess(input: Readonly<{
             } satisfies HostAgentIsolationLaunchContext,
             async resolvePaths(cwd: string, root: string) {
                 const result = await resolveMemberLaunchCwd(launch.managedHappierBinaryPath, memberIdentity, cwd, [root], refuseProbe, signal);
-                if (result.status === 'unavailable') return null;
-                return [result.cwd, result.workspaceRoots[0]!] as const;
+                if (result.status === 'unavailable' || !result.workspaceRoots[0]) return null;
+                return [result.cwd, result.workspaceRoots[0]] as const;
             },
         };
     };
@@ -663,7 +690,7 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
     const launchCwd = input.cwd ?? requestedCwd;
     const member = requesterLaunch ? snapshot.memberIdentity : undefined;
     let canonicalCwd: string | null;
-    const memberRoots = new Map<string, string>();
+    const memberRoots = new Map<string, string | null>();
     if (member) {
         if (!snapshot.launch || !snapshot.localTransport) return refuse('launch_probe_failed');
         // The retained home and Workspace roots belong to the selected member. Other
@@ -671,12 +698,56 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
         const workspaceRoots = snapshot.workspaceRoots.filter(root => isAbsolute(root) && !root.includes('\0')
             && (isCanonicalAbsolutePathInsideRoot(member.home, root)
                 || isCanonicalAbsolutePathInsideRoot(member.workspaceRoot, root)));
-        const result = await resolveMemberLaunchCwd(snapshot.launch.managedHappierBinaryPath, member, launchCwd,
-            workspaceRoots, () => refuse('launch_probe_failed'), input.signal);
-        if (result.status === 'unavailable') return workspaceNotReady(result.reason,
-            result.reason === 'root_unavailable' ? workspaceRoots[result.rootIndex] : undefined);
-        canonicalCwd = result.cwd;
-        for (const [index, root] of workspaceRoots.entries()) memberRoots.set(root, result.workspaceRoots[index]!);
+        let resolvedDirect: Readonly<{ cwd: string; workspaceRoots: readonly (string | null)[] }> | null = null;
+        if (!isCanonicalAbsolutePathInsideRoot(member.home, launchCwd)) {
+            try {
+                const directCwd = await realpath(launchCwd);
+                const resolvedLaunchCwd = resolve(launchCwd);
+                const traversable = await canMemberTraverseDirectoryChain(directCwd, member)
+                    && (resolvedLaunchCwd === directCwd || await canMemberTraverseDirectoryChain(resolvedLaunchCwd, member));
+                if (traversable) {
+                    const directRoots: Array<string | null> = [];
+                    let resolvedCount = 0;
+                    let fallbackNeeded = false;
+                    for (const root of workspaceRoots) {
+                        try {
+                            directRoots.push(await realpath(root));
+                            resolvedCount += 1;
+                        } catch (error) {
+                            const code = error && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined;
+                            const lexicalMatch = isCanonicalAbsolutePathInsideRoot(root, launchCwd)
+                                || isCanonicalAbsolutePathInsideRoot(root, directCwd);
+                            if (!lexicalMatch && (code === 'ENOENT' || code === 'ENOTDIR')) {
+                                directRoots.push(null);
+                                continue;
+                            }
+                            fallbackNeeded = true;
+                            break;
+                        }
+                    }
+                    if (!fallbackNeeded && (workspaceRoots.length === 0 || resolvedCount > 0)) {
+                        resolvedDirect = { cwd: directCwd, workspaceRoots: directRoots };
+                    }
+                }
+            } catch { /* Member-private traversal or missing path falls back to RunAs below. */ }
+        }
+        if (resolvedDirect) {
+            canonicalCwd = resolvedDirect.cwd;
+            for (const [index, root] of workspaceRoots.entries()) {
+                const canonical = resolvedDirect.workspaceRoots[index];
+                if (canonical !== undefined) memberRoots.set(root, canonical);
+            }
+        } else {
+            const result = await resolveMemberLaunchCwd(snapshot.launch.managedHappierBinaryPath, member, launchCwd,
+                workspaceRoots, () => refuse('launch_probe_failed'), input.signal);
+            if (result.status === 'unavailable') return workspaceNotReady(result.reason,
+                result.reason === 'root_unavailable' ? workspaceRoots[result.rootIndex] : undefined);
+            canonicalCwd = result.cwd;
+            for (const [index, root] of workspaceRoots.entries()) {
+                const canonical = result.workspaceRoots[index];
+                if (canonical !== undefined) memberRoots.set(root, canonical);
+            }
+        }
     } else {
         canonicalCwd = await realpath(launchCwd).catch(() => null);
         if (!canonicalCwd) return workspaceNotReady('cwd_unavailable');
@@ -688,8 +759,15 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
     for (const root of snapshot.workspaceRoots) {
         if (!isAbsolute(root)) return workspaceNotReady('root_invalid', root);
         const lexicalMatch = isCanonicalAbsolutePathInsideRoot(root, requestedCwd);
-        let canonicalRoot: string | null = memberRoots.get(root) ?? null;
-        if (canonicalRoot === null) {
+        let canonicalRoot: string | null;
+        if (memberRoots.has(root)) {
+            canonicalRoot = memberRoots.get(root) ?? null;
+            if (canonicalRoot === null) {
+                if (lexicalMatch) return workspaceNotReady('root_unavailable', root);
+                firstMissingRoot ??= root;
+                continue;
+            }
+        } else {
             try {
                 canonicalRoot = await realpath(root);
             } catch (error) {

@@ -1,10 +1,16 @@
 import { constants, userInfo } from 'node:os';
 import type { CommandHandler } from '../commandRegistry';
-import { AGENT_LAUNCH_TERMINAL_READY, AGENT_LAUNCH_TERMINAL_ACCEPTED, AgentLaunchFrameError, readAgentLaunchFrame } from '../../daemon/agentIsolation/agentLaunchFrame';
+import {
+  AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED,
+  AGENT_LAUNCH_TERMINAL_ACCEPTED,
+  AGENT_LAUNCH_TERMINAL_READY,
+  AgentLaunchFrameError,
+  readAgentLaunchFrame,
+} from '../../daemon/agentIsolation/agentLaunchFrame';
 import { executeAgentLaunchPayload, resolveAgentLaunchCwd } from '../../daemon/agentIsolation/agentLaunchShim';
 import { classifySpawnFailure } from '../../processes/spawnFailure/classifySpawnFailure';
 import { AgentLaunchDiagnosticError } from '../../daemon/agentIsolation/agentLaunchDiagnostics';
-import { observeCurrentAgentIsolationLaunchIdentity } from '../../daemon/agentIsolation/agentIsolationNativeIdentity';
+import { assertCurrentAgentIsolationLaunchIdentity } from '../../daemon/agentIsolation/observeCurrentAgentLaunchIdentity';
 
 type AgentLaunchStopSignal = 'SIGTERM' | 'SIGINT' | 'SIGHUP';
 
@@ -45,7 +51,7 @@ export async function runAgentLaunchShim(args: readonly string[]): Promise<void>
       process.stdin.setRawMode(false);
       readingTerminalFrame = false;
     }
-    try { await observeCurrentAgentIsolationLaunchIdentity(identity, payload.nativeIdentity, controller.signal); }
+    try { assertCurrentAgentIsolationLaunchIdentity(identity, payload.nativeIdentity, controller.signal); }
     catch (cause) {
       if (controller.signal.aborted) throw cause;
       throw Object.assign(new Error('agent_launch_identity_unavailable', { cause }), { code: 'agent_launch_identity_unavailable' });
@@ -60,12 +66,14 @@ export async function runAgentLaunchShim(args: readonly string[]): Promise<void>
     }
     const result = await executeAgentLaunchPayload(payload, { agentHome: identity.homedir,
       input: process.stdin, stdout: process.stdout, stderr: process.stderr, signal: controller.signal,
-      ...(terminal ? { terminal: { accepted: () => { process.stdout.write(AGENT_LAUNCH_TERMINAL_ACCEPTED); } } } : {}) });
+      ...(terminal ? { terminal: {
+        accepted: () => { process.stdout.write(AGENT_LAUNCH_TERMINAL_ACCEPTED); },
+        operationRuntimeRetired: () => { process.stdout.write(AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED); },
+      } } : {}) });
+    // In terminal mode, stdout and stderr share the PTY stream and the parent
+    // observes the child's exit code directly from pty.onExit; never pollute
+    // command output with synthetic child_exit diagnostics.
     process.exitCode = result.code ?? (result.signal ? 128 + constants.signals[result.signal] : 1);
-    if (terminal && (result.code !== 0 || result.signal)) {
-      process.stderr.write(`${new AgentLaunchDiagnosticError(controller.signal.aborted
-        ? { stage: 'caller_cancelled' } : { stage: 'child_exit', exitCode: result.code, signal: result.signal }).message}\n`);
-    }
   } catch (error) {
     if (requestedSignal) {
       process.exitCode = 128 + constants.signals[requestedSignal];

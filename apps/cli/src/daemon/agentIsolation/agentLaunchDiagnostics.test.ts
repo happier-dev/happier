@@ -13,7 +13,7 @@ import { encodeAgentLaunchFrame, readAgentLaunchFrame, type AgentLaunchPayload }
 import { spawnSupervisedPluginProcess } from '../../plugins/runtime/exec/processSupervisor';
 import { createPluginExecClientExitError } from '../../plugins/runtime/exec/errors';
 import { classifyPrimarySessionRuntimeIssue } from '../../agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { createAgentLaunchStderr } from './agentLaunchDiagnostics';
+import { createAgentLaunchStderr } from './agentLaunchStderr';
 
 const cleanupFault = vi.hoisted(() => ({ path: '' }));
 // Fault only the selected file's OS unlink; launch, publication and all other
@@ -202,8 +202,10 @@ describe.skipIf(process.platform !== 'linux')('Agent launch initiating diagnosti
       tsconfig: fileURLToPath(new URL('../../../tsconfig.runtime.json', import.meta.url)),
       banner: { js: `
         require = require('node:module').createRequire(${JSON.stringify(fileURLToPath(new URL('../../../package.json', import.meta.url)))});
-        const os = require('node:os'), current = os.userInfo();
-        os.userInfo = () => ({ ...current, username: 'happier-agent', homedir: ${JSON.stringify(payload.cwd)} });
+        (() => {
+          const os = require('node:os'), current = os.userInfo();
+          os.userInfo = () => ({ ...current, username: 'happier-agent', homedir: ${JSON.stringify(payload.cwd)} });
+        })();
       ` },
     });
     const supervised = spawnSupervisedPluginProcess({ command: runtime === 'bun' ? bunCommand : process.execPath,

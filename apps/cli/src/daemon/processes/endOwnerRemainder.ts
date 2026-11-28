@@ -18,8 +18,12 @@ export type OwnerRemainderResult = Readonly<{
     outcomes: ProcessTreeTerminationResult['outcomes'];
     processFailure?: SessionStopProcessFailure;
 }>;
+export type OwnerRemainderTargetedReadOptions = Readonly<{
+    pids?: readonly number[];
+    includeDescendants?: boolean;
+}>;
 export type OwnerRemainderPort = Readonly<{
-    capture(owner: ProcessOwnerRef): Promise<OwnerRemainderCapture | undefined>;
+    capture(owner: ProcessOwnerRef, options?: OwnerRemainderTargetedReadOptions): Promise<OwnerRemainderCapture | undefined>;
     captureTree(owner: ProcessOwnerRef, root: Readonly<{ pid: number; start?: ProcessStartIdentity }>): Promise<OwnerRemainderCapture | undefined>;
     end(owner: ProcessOwnerRef, captured?: OwnerRemainderCapture): Promise<OwnerRemainderResult>;
     /** Terminal close leaves nohup survivors alive, retaining evidence for LeftBehind. */
@@ -31,7 +35,10 @@ export function createEndOwnerRemainder(input: Readonly<{
     processOwnershipRuntime: ReturnType<typeof createProcessOwnershipRuntime>;
     daemonScopeKey: string;
     platform?: NodeJS.Platform;
-    firstPass(owner: ProcessOwnerRef): void | Promise<void>;
+    firstPass(
+        owner: ProcessOwnerRef,
+        view?: Awaited<ReturnType<ReturnType<typeof createProcessOwnershipRuntime>['readOwners']>>,
+    ): void | Promise<void>;
     retainEndedRoots?(roots: readonly HappierProcessRoot[]): void;
     /** OS boundary used by the canonical terminator, not a replacement ownership/signal path. */
     systemBoundary?: Parameters<typeof createProcessTreeTerminator>[0];
@@ -65,8 +72,11 @@ export function createEndOwnerRemainder(input: Readonly<{
         input.retainEndedRoots?.(ended);
         return { roots, ended };
     }
-    async function firstPass(owner: ProcessOwnerRef) {
-        await Promise.resolve().then(() => input.firstPass(owner)).catch(() => {
+    async function firstPass(
+        owner: ProcessOwnerRef,
+        view?: Awaited<ReturnType<typeof input.processOwnershipRuntime.readOwners>>,
+    ) {
+        await Promise.resolve().then(() => input.firstPass(owner, view)).catch(() => {
             logger.infoFile('[process-remainder] Left-behind observation unavailable', { code: 'left_behind_observation_unavailable' });
         });
     }
@@ -85,8 +95,11 @@ export function createEndOwnerRemainder(input: Readonly<{
         return new Set([...live.map(root => root.pid), ...descendantsOf(index, live.map(root => root.pid)).map(row => row.pid)]);
     }
     return {
-        async capture(owner) {
-            const view = await input.processOwnershipRuntime.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' });
+        async capture(owner, options) {
+            const view = await input.processOwnershipRuntime.readOwners({
+                freshness: 'fresh', requesterAttribution: 'retained',
+                ...(options?.pids?.length ? { pids: options.pids, includeDescendants: options.includeDescendants === true } : {}),
+            });
             if (view.status !== 'ok') return unavailableCapture('ownership_view', view.reason);
             const key = processOwnerKey(owner);
             return { roots: view.roots.filter(root => processOwnerKey(root.owner) === key),
@@ -130,14 +143,23 @@ export function createEndOwnerRemainder(input: Readonly<{
             }) };
         },
         async observeEnd(owner, captured) {
+            let observedView: Awaited<ReturnType<typeof input.processOwnershipRuntime.readOwners>> | undefined;
             try {
-                const view = await input.processOwnershipRuntime.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' });
+                // Full-host census detects setsid/double-fork survivors and keeps
+                // leftBehindPass's global candidate set intact without a second scan.
+                const view = await input.processOwnershipRuntime.readOwners({
+                    freshness: 'fresh', requesterAttribution: 'retained',
+                });
+                observedView = view;
                 const processFailure = view.status !== 'ok' ? reportUnavailable('ownership_view', view.reason) : captured?.processFailure;
                 const key = processOwnerKey(owner);
                 if (captured?.scope === 'subtree') {
                     // These exact native generations ended with their own spawner;
                     // the shared daemon owner and its unrelated peers remain live.
                     endedRoots([], key, captured);
+                    if (view.status === 'ok') {
+                        observedView = await input.processOwnershipRuntime.resolveSnapshot(view.snapshot, undefined, { requesterAttribution: 'retained' });
+                    }
                     return { status: processFailure ? 'unavailable' : 'complete', outcomes: [], ...(processFailure ? { processFailure } : {}) };
                 }
                 if (view.status === 'ok' && view.roots.some(root => root.live && processOwnerKey(root.owner) === key
@@ -145,8 +167,19 @@ export function createEndOwnerRemainder(input: Readonly<{
                     return { status: 'complete', outcomes: [] };
                 }
                 endedRoots(view.status === 'ok' ? view.roots : [], key, captured);
+                // Re-resolve the already-captured OS snapshot against the newly-ended
+                // roots in memory so leftBehindPass observes ownerEnded without a second /proc scan.
+                if (view.status === 'ok') {
+                    observedView = await input.processOwnershipRuntime.resolveSnapshot(view.snapshot, undefined, { requesterAttribution: 'retained' });
+                }
                 return { status: processFailure ? 'unavailable' : 'complete', outcomes: [], ...(processFailure ? { processFailure } : {}) };
-            } finally { await firstPass(owner); }
+            } finally {
+                // Defensive guard: never forward a pids-filtered partial view to leftBehindPass.
+                const reusableView = observedView && (observedView.status !== 'ok' || !observedView.scopedToPids)
+                    ? observedView
+                    : undefined;
+                await firstPass(owner, reusableView);
+            }
         },
         async end(owner, captured) {
             let departedCapturedTreeWithoutOtherMembers = false;

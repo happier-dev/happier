@@ -104,7 +104,7 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
         try {
             if (platform === 'linux') {
                 const read = () => readLinux({
-                    selfPid, pids: requested, capturedAtMs, logicalCpus: dependencies.logicalCpus ?? cpus().length,
+                    selfPid, pids: requested, scope: input.scope ?? 'own_principal', capturedAtMs, logicalCpus: dependencies.logicalCpus ?? cpus().length,
                     fields: input.fields, commandRoots: input.commandRoots, includeAncestors: input.includeAncestors,
                     includeDescendants: input.includeDescendants,
                 });

@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { readFile, readdir, readlink } from 'node:fs/promises';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createProcessOwnershipRuntime } from './ownership/processOwnershipRuntime';
 import { createEndOwnerRemainder } from './endOwnerRemainder';
 import { readProcessCensus, type ProcessStartIdentity } from '@/processes/census/processCensus';
@@ -666,3 +666,147 @@ it.skipIf(process.platform !== 'linux')('spares a crashed runner\'s held Agent t
         for (const pid of Object.values(pids)) { try { process.kill(pid, 'SIGKILL'); } catch { /* already ended */ } }
     }
 }, 60_000);
+
+it('runs a single /proc census across observeEnd and leftBehindPass while still observing left-behind survivors', async () => {
+    const scope = '123456789abc';
+    const owner = { kind: 'terminal', terminalId: 'term-single-census' } as const;
+    const ownerTag = `v1.${scope}.terminal.term-single-census`;
+    let procDirReads = 0;
+    const rows = new Map<number, { parent: number; ticks: number; tag: string }>([
+        [process.pid, { parent: 1, ticks: 10, tag: '' }],
+        [6201, { parent: 1, ticks: 200, tag: ownerTag }],
+    ]);
+    const censusDependencies: ProcessCensusDependencies = {
+        platform: 'linux',
+        selfPid: process.pid,
+        now: () => 5_000,
+        linuxBoundary: {
+            async readdir() { procDirReads += 1; return [...rows.keys()].map(String); },
+            async readlink() { return '/fixture'; },
+            async readFile(path) {
+                const pid = Number(path.split('/')[2]);
+                const row = rows.get(pid);
+                if (!row) throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+                if (path.endsWith('/status')) return 'Uid:\t1000\n';
+                if (path.endsWith('/stat')) return `${pid} (survivor) ${['S', String(row.parent), '6200', '1', '0', '0', ...Array(13).fill('0'), String(row.ticks), '0', '0'].join(' ')}`;
+                if (path.endsWith('/environ')) return row.tag ? `HAPPIER_PROCESS_OWNER=${row.tag}\0` : '';
+                return '';
+            },
+        },
+    };
+    const retained: HappierProcessRoot[] = [];
+    const runtime = createProcessOwnershipRuntime({
+        platform: 'linux',
+        daemonScopeKey: scope,
+        censusDependencies,
+        listRoots: snapshot => listHappierProcessRoots({ snapshot, platform: 'linux', daemonScopeKey: scope, endedRoots: retained }),
+    });
+    const leftBehind = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    try {
+        const remainder = createEndOwnerRemainder({
+            platform: 'linux',
+            processOwnershipRuntime: runtime,
+            daemonScopeKey: scope,
+            retainEndedRoots: roots => { retained.push(...roots); },
+            firstPass: leftBehind.firstPass,
+        });
+        const captured: HappierProcessRoot = {
+            owner, pid: 6200, start: { startTimeMs: 1000 }, live: true, ownerCreatedAtMs: 0,
+        };
+        const result = await remainder.observeEnd(owner, { roots: [captured], ownership: [] });
+        expect(result).toEqual({ status: 'complete', outcomes: [] });
+        // Cost contract: observeEnd + leftBehindPass share one census read (not two).
+        expect(procDirReads).toBe(1);
+        expect(retained).toHaveLength(1);
+        expect(retained[0]).toMatchObject({ pid: 6200, live: false });
+    } finally {
+        leftBehind.dispose();
+    }
+});
+
+it('preserves unrelated left-behind candidates and confirmation timers when a finite terminal exits', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const scope = '123456789abc';
+    const unrelatedOwner = { kind: 'terminal', terminalId: 'term-unrelated' } as const;
+    const finiteOwner = { kind: 'terminal', terminalId: 'term-finite' } as const;
+    const unrelatedTag = `v1.${scope}.terminal.term-unrelated`;
+    const rows = new Map<number, { parent: number; ticks: number; tag: string }>([
+        [process.pid, { parent: 1, ticks: 10, tag: '' }],
+        [7101, { parent: 1, ticks: 200, tag: unrelatedTag }],
+    ]);
+    let fullProcScans = 0;
+    const censusDependencies: ProcessCensusDependencies = {
+        platform: 'linux',
+        selfPid: process.pid,
+        now: () => Date.now(),
+        linuxBoundary: {
+            async readdir(path) {
+                if (path === '/proc') {
+                    fullProcScans += 1;
+                    return [...rows.keys()].map(String);
+                }
+                return [];
+            },
+            async readlink() { return '/fixture'; },
+            async readFile(path) {
+                const pid = Number(path.split('/')[2]);
+                const row = rows.get(pid);
+                if (!row) throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+                if (path.endsWith('/status')) return 'Uid:\t1000\n';
+                if (path.endsWith('/stat')) return `${pid} (survivor) ${['S', String(row.parent), '7100', '1', '0', '0', ...Array(13).fill('0'), String(row.ticks), '0', '0'].join(' ')}`;
+                if (path.endsWith('/environ')) return row.tag ? `HAPPIER_PROCESS_OWNER=${row.tag}\0` : '';
+                return '';
+            },
+        },
+    };
+    const retained: HappierProcessRoot[] = [
+        { owner: unrelatedOwner, pid: 7100, start: { startTimeMs: 1000 }, live: false, ownerCreatedAtMs: 0, endedAtMs: 10_000 },
+    ];
+    const runtime = createProcessOwnershipRuntime({
+        platform: 'linux',
+        daemonScopeKey: scope,
+        censusDependencies,
+        listRoots: snapshot => listHappierProcessRoots({ snapshot, platform: 'linux', daemonScopeKey: scope, endedRoots: retained }),
+    });
+    const leftBehind = createLeftBehindPass({ processOwnershipRuntime: runtime });
+    try {
+        const remainder = createEndOwnerRemainder({
+            platform: 'linux',
+            processOwnershipRuntime: runtime,
+            daemonScopeKey: scope,
+            retainEndedRoots: roots => { retained.push(...roots); },
+            firstPass: leftBehind.firstPass,
+        });
+        // Prime unrelated owner's left-behind candidate and 60s confirmation timer.
+        await leftBehind.firstPass(unrelatedOwner);
+        expect(leftBehind.confirmed()).toEqual([]);
+
+        // Finite terminal exits after targeted spawn capture. observeEnd must NOT pass a
+        // pids-filtered partial view that wipes unrelatedOwner's candidate or cancels its timer.
+        const scansBeforeObserveEnd = fullProcScans;
+        await remainder.observeEnd(finiteOwner, {
+            roots: [{ owner: finiteOwner, pid: 7200, start: { startTimeMs: 2000 }, live: true, ownerCreatedAtMs: 0 }],
+            ownership: [],
+        });
+        // Cost contract: observeEnd + leftBehindPass share a single full-host census.
+        expect(fullProcScans - scansBeforeObserveEnd).toBe(1);
+
+        // Even if a caller directly feeds a pids-scoped partial view to leftBehindPass.firstPass,
+        // the defensive guard must refuse to wipe unrelated candidates.
+        const partialView = await runtime.readOwners({
+            freshness: 'fresh',
+            requesterAttribution: 'retained',
+            pids: [7200],
+            includeDescendants: true,
+        });
+        await leftBehind.firstPass(finiteOwner, partialView);
+
+        // Advance past the 60s confirmation timer — unrelatedOwner's survivor MUST be confirmed.
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(leftBehind.confirmed()).toMatchObject([{ pid: 7101, owner: unrelatedOwner }]);
+    } finally {
+        leftBehind.dispose();
+        vi.useRealTimers();
+    }
+});

@@ -2508,4 +2508,77 @@ describe('native requester PTY transport', () => {
       expect(manager.list()).toHaveLength(0);
     } finally { manager.dispose(); }
   });
+  it('marks operation runtime self-retired only on explicit stripped marker and falls back on SIGKILL/137 or unmarked exit', async () => {
+    const AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED = '\x1b]777;happier-agent-launch-operation-runtime-retired\x07';
+    const provider = new FakeByteHookProvider();
+    const manager = createTerminalPtySessionManager({
+      ptyProvider: provider,
+      platform: 'linux',
+      env: BASH_ENV,
+      config: defaultConfig(),
+      probeProcessGroup: () => 'absent',
+    });
+    try {
+      // (a) Clean in-process retirement emits marker (even fragmented + synchronous exit), stripped from output.
+      let selfRetiredCount = 0;
+      const cleanLaunch = {
+        ...nativeLaunch(),
+        onOperationRuntimeSelfRetired: () => { selfRetiredCount += 1; },
+      };
+      const cleanPending = manager.ensure({
+        terminalKey: 'self-retire-clean',
+        cwd: '/fixture',
+        sessionId: 'member-session',
+        custody,
+        holdUntilExit: true,
+        nativeExecutionIdentity: member,
+        authorizedNativeLaunch: cleanLaunch,
+        launchProcess: { file: '/bin/sh', args: [] },
+      });
+      await Promise.resolve();
+      const cleanPty = provider.spawned[0]!.pty;
+      cleanPty.ownedProcessGroupId = 4242;
+      cleanPty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_READY));
+      // Coalesced accepted + user bytes + fragmented retired marker + synchronous exit in same tick!
+      cleanPty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_ACCEPTED + 'hello' + AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED.slice(0, 12)));
+      cleanPty.emitByteHookData(Buffer.from(AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED.slice(12)));
+      cleanPty.emitExit({ exitCode: 0, signal: 0 });
+      const cleanOpened = await cleanPending;
+      if (!cleanOpened.ok) throw new Error(cleanOpened.errorCode);
+      expect(selfRetiredCount).toBe(1);
+      const cleanBytes = manager.readBytes({ terminalId: cleanOpened.terminalId, byteOffset: 0, maxBytes: 1000, maxChunks: 10 });
+      if (!cleanBytes.ok || cleanBytes.mode !== 'bytes') throw new Error('Expected bytes');
+      expect(Buffer.concat(cleanBytes.chunks.map(c => c.bytes)).toString('utf8')).toBe('hello');
+
+      // (b) sudo SIGKILL/OOM (exitCode=137, signal=0) or cleanup throw (exitCode=1, signal=null) without marker MUST NOT self-retire.
+      for (const [label, exit] of [
+        ['sigkill-137', { exitCode: 137, signal: 0 }],
+        ['cleanup-throw', { exitCode: 1, signal: null }],
+      ] as const) {
+        let unmarkedSelfRetired = 0;
+        const unmarkedLaunch = {
+          ...nativeLaunch(),
+          onOperationRuntimeSelfRetired: () => { unmarkedSelfRetired += 1; },
+        };
+        const pending = manager.ensure({
+          terminalKey: `self-retire-${label}`,
+          cwd: '/fixture',
+          sessionId: 'member-session',
+          custody,
+          holdUntilExit: true,
+          nativeExecutionIdentity: member,
+          authorizedNativeLaunch: unmarkedLaunch,
+          launchProcess: { file: '/bin/sh', args: [] },
+        });
+        await Promise.resolve();
+        const pty = provider.spawned.at(-1)!.pty;
+        pty.ownedProcessGroupId = 4243;
+        pty.emitByteHookData(Buffer.from(AGENT_LAUNCH_TERMINAL_READY + AGENT_LAUNCH_TERMINAL_ACCEPTED + 'partial'));
+        const opened = await pending;
+        if (!opened.ok) throw new Error(opened.errorCode);
+        pty.emitExit({ exitCode: exit.exitCode, ...(exit.signal !== null ? { signal: exit.signal } : {}) });
+        expect(unmarkedSelfRetired).toBe(0);
+      }
+    } finally { manager.dispose(); }
+  });
 });

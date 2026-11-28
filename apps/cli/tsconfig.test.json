@@ -3132,6 +3132,7 @@
     "src/plugins/runtime/context/daemonDatabase.backgroundIndexer.workload.test.ts",
     "src/plugins/runtime/context/daemonDatabase.test.ts",
     "src/plugins/runtime/context/daemonDatabaseLimitsPolicy.test.ts",
+    "src/plugins/runtime/context/daemonDatabaseWorker.idleTtl.test.ts",
     "src/plugins/runtime/context/daemonDatabaseWorkerProtocol.test.ts",
     "src/plugins/runtime/context/declaredPluginSecrets.test.ts",
     "src/plugins/runtime/context/eventPayloadSchema.test.ts",

@@ -6,7 +6,7 @@ import { isNode } from '../utils/runtime';
 import { resolveCliHappyHomeDir } from '../configuration/resolveCliHappyHomeDir';
 import { resolveCliHomeStoragePaths } from '../configuration/homeStoragePaths';
 
-function resolvePrivateQaCompileCache(): string | undefined {
+function resolvePrivateQaCompileCache(quiet: boolean): string | undefined {
   const directory = process.env.HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR?.trim();
   const uid = process.getuid?.();
   if (!directory || uid === undefined) return undefined;
@@ -19,7 +19,7 @@ function resolvePrivateQaCompileCache(): string | undefined {
     }
     return directory;
   } catch (error) {
-    reportUnavailable(`Stack QA directory ${directory}: ${String(error)}`);
+    if (!quiet) reportUnavailable(`Stack QA directory ${directory}: ${String(error)}`);
     return undefined;
   }
 }
@@ -44,17 +44,18 @@ function resolveIdentityCompileCache(): string {
 }
 
 /** Enable Node's cache before loading the CLI command graph, including daemon-hosted roles. */
-export function enableCliCompileCache(): void {
+export function enableCliCompileCache(options?: Readonly<{ quiet?: boolean }>): void {
   if (!isNode() || process.env.NODE_DISABLE_COMPILE_CACHE === '1') return;
+  const quiet = options?.quiet === true;
   try {
     const directory = process.env.NODE_COMPILE_CACHE?.trim()
-      || resolvePrivateQaCompileCache()
+      || resolvePrivateQaCompileCache(quiet)
       || resolveIdentityCompileCache();
     const result = enableCompileCache(directory);
-    if (result.status === constants.compileCacheStatus.FAILED) {
+    if (result.status === constants.compileCacheStatus.FAILED && !quiet) {
       reportUnavailable(`${result.directory ?? directory}: ${result.message ?? 'unknown failure'}`);
     }
   } catch (error) {
-    reportUnavailable(String(error));
+    if (!quiet) reportUnavailable(String(error));
   }
 }

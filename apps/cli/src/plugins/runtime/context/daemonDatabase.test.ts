@@ -655,15 +655,17 @@ describe('plugin daemon database owner', () => {
                     { value: 'retained' },
                 ]);
             });
-            expect(observedWorkers.live.size).toBe(0);
+            // Warm worker stays alive across back-to-back queries within the idle TTL.
+            expect(observedWorkers.live.size).toBe(1);
 
             await expect(database.query('SELECT value FROM entries')).resolves.toEqual([
                 { value: 'retained' },
             ]);
-            expect(observedWorkers.started - preparedStarts).toBe(2);
-            expect(observedWorkers.live.size).toBe(0);
+            expect(observedWorkers.started - preparedStarts).toBe(1);
+            expect(observedWorkers.live.size).toBe(1);
 
             await host.close();
+            expect(observedWorkers.live.size).toBe(0);
             await expect(database.query('SELECT value FROM entries')).rejects.toMatchObject({
                 code: 'daemon_database_closed',
             });
@@ -1673,11 +1675,12 @@ describe('plugin daemon database owner', () => {
             await expect(firstTransaction).resolves.toBeUndefined();
             await expect(secondTransaction).resolves.toBeUndefined();
             expect(observedWorkers.started - initialStarts).toBe(2);
-            expect(observedWorkers.live.size).toBe(0);
+            expect(observedWorkers.live.size).toBe(1);
             await expect(databases[3]!.query('SELECT value FROM records ORDER BY value')).resolves.toEqual([
                 { value: 'first' },
                 { value: 'second' },
             ]);
+            expect(observedWorkers.started - initialStarts).toBe(2);
         } finally {
             await owner.close();
             await rm(happyHomeDir, { recursive: true, force: true });

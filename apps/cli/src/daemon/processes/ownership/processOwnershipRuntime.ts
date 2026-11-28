@@ -5,7 +5,12 @@ import { logger } from '@/ui/logger';
 
 /** Physical custody needs retained lifecycle facts, never Account recovery. */
 type ProcessOwnershipReadOptions = Readonly<{ requesterAttribution?: 'retained' }>;
-type ProcessOwnershipReadRequest = Readonly<{ freshness: ProcessCensusFreshness; fields?: readonly ProcessCensusField[] }> & ProcessOwnershipReadOptions;
+type ProcessOwnershipReadRequest = Readonly<{
+    freshness: ProcessCensusFreshness;
+    fields?: readonly ProcessCensusField[];
+    pids?: readonly number[];
+    includeDescendants?: boolean;
+}> & ProcessOwnershipReadOptions;
 
 /** Consumer-owned demand calls the one census/ownership path; no successful table is retained. */
 export function createProcessOwnershipRuntime(input: Readonly<{
@@ -24,7 +29,12 @@ export function createProcessOwnershipRuntime(input: Readonly<{
         try { return await operation(); }
         finally { logger.debug('[process-ownership] Observation phase settled', { phase, capturedAtMs, elapsedMs: Date.now() - startedAtMs }); }
     }
-    const resolveSnapshot = async (snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>, listeners = input.listeners?.(), options: ProcessOwnershipReadOptions = {}) => {
+    const resolveSnapshot = async (
+        snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>,
+        listeners = input.listeners?.(),
+        options: ProcessOwnershipReadOptions = {},
+        scopedToPids = false,
+    ) => {
         let roots: readonly HappierProcessRoot[];
         try { roots = await observe('lifecycle_roots', () => input.listRoots(snapshot, options), snapshot.capturedAtMs); }
         catch { return { status: 'unavailable' as const, reason: 'read_failed' as const }; }
@@ -33,19 +43,26 @@ export function createProcessOwnershipRuntime(input: Readonly<{
             daemonScopeKey: input.daemonScopeKey, platform: input.platform, listeners }), snapshot.capturedAtMs);
         logger.debug('[process-ownership] Observation resolved', { capturedAtMs: snapshot.capturedAtMs,
             processCount: snapshot.rows.length, rootCount: roots.length, requesterAttribution: options.requesterAttribution ?? 'recover' });
-        return { status: 'ok' as const, snapshot, roots, rows };
+        return { status: 'ok' as const, snapshot, roots, rows, ...(scopedToPids ? { scopedToPids: true as const } : {}) };
     };
     const inFlight = new Map<string, Promise<Awaited<ReturnType<typeof readOwners>>>>();
     async function readOwners(request: ProcessOwnershipReadRequest) {
-        const snapshot = await observe('census_request', () => census({ freshness: request.freshness, scope: 'all', fields: request.fields }));
+        const scopedToPids = Boolean(request.pids?.length);
+        const snapshot = await observe('census_request', () => census({
+            freshness: request.freshness, scope: 'all', fields: request.fields,
+            ...(request.pids ? { pids: request.pids } : {}),
+            ...(request.includeDescendants ? { includeDescendants: true } : {}),
+        }));
         if (snapshot.status !== 'ok') return snapshot;
-        return resolveSnapshot(snapshot, undefined, request);
+        return resolveSnapshot(snapshot, undefined, request, scopedToPids);
     }
     return {
         resolveSnapshot,
         readOwners(request: ProcessOwnershipReadRequest) {
             if (request.freshness === 'fresh') return readOwners(request);
             const key = JSON.stringify([request.fields ? [...new Set(request.fields)].sort() : null,
+                request.pids ? [...new Set(request.pids)].sort((a, b) => a - b) : null,
+                request.includeDescendants === true,
                 request.requesterAttribution ?? 'recover']);
             const current = inFlight.get(key);
             if (current) return current;

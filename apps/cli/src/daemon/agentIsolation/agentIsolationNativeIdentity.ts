@@ -6,6 +6,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { createMachineSetupNativeBackend, type MachineSetupBackend } from '@happier-dev/cli-common/machineSetup';
 import { buildAgentIsolationMemberAccountStep, buildAgentIsolationMemberWorkspaceStep, deriveAgentIsolationMemberIdentity,
   type AgentIsolationDaemonObservation, type AgentIsolationMemberIdentity, type AgentIsolationMemberRequester } from './provisioning';
+import { assertCurrentAgentIsolationLaunchIdentity } from './observeCurrentAgentLaunchIdentity';
 
 export type AgentIsolationMemberNativeIdentity = AgentIsolationMemberIdentity & Readonly<{ agentUid: number; agentGid: number }>;
 export type AgentIsolationMemberNativeIdentityInput = Readonly<{
@@ -61,18 +62,7 @@ export async function observeCurrentAgentIsolationLaunchIdentity(current: Readon
 }>, expected?: Readonly<{ username: string; agentUid: number; agentGid: number; home: string }>, signal?: AbortSignal,
 ): Promise<Readonly<{ agentUid: number; agentGid: number; home: string }>> {
   try {
-    signal?.throwIfAborted();
-    if (process.platform !== 'linux' || !Number.isSafeInteger(current.uid) || current.uid <= 0
-      || !Number.isSafeInteger(current.gid) || current.gid <= 0 || process.getuid?.() !== current.uid) throw memberUnavailable();
-    if (current.username === 'happier-agent' && !expected) {
-      if (!isAbsolute(current.homedir) || current.homedir.includes('\0')) throw memberUnavailable();
-      return { agentUid: current.uid, agentGid: current.gid, home: current.homedir };
-    }
-    const digest = /^\/var\/lib\/happier\/members\/([a-f0-9]{64})$/u.exec(current.homedir)?.[1];
-    if (!expected || !digest || current.username !== `hpm-${digest.slice(0, 24)}`
-      || current.username !== expected.username || current.uid !== expected.agentUid
-      || current.gid !== expected.agentGid || current.homedir !== expected.home) throw memberUnavailable();
-    return { agentUid: current.uid, agentGid: current.gid, home: current.homedir };
+    return assertCurrentAgentIsolationLaunchIdentity(current, expected, signal);
   } catch (cause) {
     if (signal?.aborted) throw cause;
     throw memberUnavailable(cause);

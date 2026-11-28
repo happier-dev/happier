@@ -392,6 +392,62 @@ export function createNodePtyProvider(params?: Readonly<{
   let loggedSecondaryNativeFallback = false;
   let linuxScope: LinuxProcessLaunchScope | null = null;
   let preparation: Promise<void> | null = null;
+  type ResolvedNativePty = Readonly<{ id: string; module: typeof import('node-pty') }>;
+  let cachedPreferredResolved = false;
+  let cachedPreferred: ResolvedNativePty | null = null;
+  let cachedSecondaryResolved = false;
+  let cachedSecondary: ResolvedNativePty | null = null;
+  const resolveNativeModule = (
+    moduleId: string,
+    nativeLoadErrors: Array<{ id: string; message: string }>,
+  ): ResolvedNativePty | null => {
+    for (const candidateId of resolvePtyProviderModuleIds(moduleId, {
+      argv,
+      currentExecPath,
+    })) {
+      try {
+        return { id: moduleId, module: require(candidateId) as typeof import('node-pty') };
+      } catch (error) {
+        nativeLoadErrors.push({
+          id: candidateId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return null;
+  };
+  const resolvePreferredNativePty = (): ResolvedNativePty | null => {
+    if (cachedPreferredResolved) return cachedPreferred;
+    cachedPreferredResolved = true;
+    const nativeLoadErrors: Array<{ id: string; message: string }> = [];
+    cachedPreferred = useNativePty
+      ? resolveNativeModule('node-pty', nativeLoadErrors) ?? resolveNativeModule('@homebridge/node-pty-prebuilt-multiarch', nativeLoadErrors)
+      : null;
+    logger.debug('[terminal-pty] backend resolution', {
+      platform,
+      requireBase,
+      preferredBackend: cachedPreferred?.id ?? null,
+      fallbackBackend: fallbackProvider ? fallbackBackendName : null,
+      nativeLoadErrors,
+    });
+    return cachedPreferred;
+  };
+  const resolveSecondaryNativePty = (preferredId: string): ResolvedNativePty | null => {
+    if (preferredId !== 'node-pty') return null;
+    if (cachedSecondaryResolved) return cachedSecondary;
+    cachedSecondaryResolved = true;
+    const nativeLoadErrors: Array<{ id: string; message: string }> = [];
+    cachedSecondary = resolveNativeModule('@homebridge/node-pty-prebuilt-multiarch', nativeLoadErrors);
+    logger.debug('[terminal-pty] backend resolution', {
+      platform,
+      requireBase,
+      preferredBackend: preferredId,
+      secondaryBackend: cachedSecondary?.id ?? null,
+      fallbackBackend: fallbackProvider ? fallbackBackendName : null,
+      nativeLoadErrors,
+    });
+    return cachedSecondary;
+  };
   const prepare = (): Promise<void> => preparation ??= platform === 'linux'
     ? prepareCgroupProcessLaunchScope({ environment }).then(scope => { linuxScope = scope; })
     : Promise.resolve();
@@ -406,33 +462,7 @@ export function createNodePtyProvider(params?: Readonly<{
         } }) : null;
       const params = scoped ? { ...spawnParams, file: scoped.filePath, args: scoped.args,
         options: { ...spawnParams.options, env: scoped.env } } : spawnParams;
-      const nativeLoadErrors: Array<{ id: string; message: string }> = [];
-      const tryResolveModule = (moduleId: string): { id: string; module: typeof import('node-pty') } | null => {
-        for (const candidateId of resolvePtyProviderModuleIds(moduleId, {
-          argv,
-          currentExecPath,
-        })) {
-          try {
-            return { id: moduleId, module: require(candidateId) as typeof import('node-pty') };
-          } catch (error) {
-            nativeLoadErrors.push({
-              id: candidateId,
-              message: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-        return null;
-      };
-      const preferred = useNativePty
-        ? tryResolveModule('node-pty') ?? tryResolveModule('@homebridge/node-pty-prebuilt-multiarch')
-        : null;
-      logger.debug('[terminal-pty] backend resolution', {
-        platform,
-        requireBase,
-        preferredBackend: preferred?.id ?? null,
-        fallbackBackend: fallbackProvider ? fallbackBackendName : null,
-        nativeLoadErrors,
-      });
+      const preferred = resolvePreferredNativePty();
       let lastError: unknown = null;
       if (!preferred) {
         if (fallbackProvider) {
@@ -454,18 +484,7 @@ export function createNodePtyProvider(params?: Readonly<{
         ), platform);
       } catch (e) {
         lastError = new SpawnFailureError(e, { platform, ...(platform !== 'win32' ? { syscall: platform === 'darwin' ? 'posix_spawn' as const : 'forkpty' as const } : {}), limits: readSpawnFailureLimits?.() });
-        const fallback = preferred.id === 'node-pty'
-          ? tryResolveModule('@homebridge/node-pty-prebuilt-multiarch') : null;
-        if (preferred.id === 'node-pty') {
-          logger.debug('[terminal-pty] backend resolution', {
-            platform,
-            requireBase,
-            preferredBackend: preferred.id,
-            secondaryBackend: fallback?.id ?? null,
-            fallbackBackend: fallbackProvider ? fallbackBackendName : null,
-            nativeLoadErrors,
-          });
-        }
+        const fallback = resolveSecondaryNativePty(preferred.id);
         if (fallback) {
           if (!loggedSecondaryNativeFallback) {
             logger.debug('[terminal-pty] preferred PTY backend failed, trying secondary native backend', {

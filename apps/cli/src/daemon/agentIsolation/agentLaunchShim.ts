@@ -1,13 +1,12 @@
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, readFile, realpath, rm, rmdir, stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { access, lstat, mkdir, readdir, readFile, realpath, rm, rmdir, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { Readable, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { userInfo } from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { classifySpawnFailure } from '@/processes/spawnFailure/classifySpawnFailure';
-import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { isCanonicalConnectedServiceMaterializedRoot,
   ensurePrivateConnectedServiceMaterializedRoot } from '../connectedServices/materialize/privateMaterializedRoot';
 import { writeBytesAtomic } from '../../utils/fs/writeJsonAtomic';
@@ -15,8 +14,151 @@ import { AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH, parseAgentLaunchPayload, type A
   type AgentLaunchCwdResolution, type AgentLaunchCwdResolutionResult, type AgentLaunchOperationCleanup } from './agentLaunchFrame';
 import { createBestEffortCleanupDirectory } from '../connectedServices/materialization/materializer';
 import { grantExactUidPathAccess } from '@/utils/fs/unixPathAccess';
-import { prepareAgentLaunchIdentityCache, retireAgentLaunchOperationRuntime, resolveAgentLaunchNativeEnvironment } from './agentLaunchRuntime';
-import { AgentLaunchDiagnosticError, createAgentLaunchStderr, type AgentLaunchFailure, type AgentLaunchFailureStage } from './agentLaunchDiagnostics';
+import { prepareAgentLaunchIdentityCache, retireAgentLaunchOperationRuntime, resolveAgentLaunchNativeEnvironment } from './agentLaunchRuntimeFs';
+import { AgentLaunchDiagnosticError, type AgentLaunchFailure, type AgentLaunchFailureStage } from './agentLaunchDiagnostics';
+
+// Aligned with canonical DEFAULT_PROCESS_TREE_GRACE_MS in apps/cli/scripts/process_tree.cjs
+// without pulling daemon/packagedRuntime into the slim agent-launch bundle.
+const DEFAULT_PROCESS_TREE_GRACE_MS = 1_000;
+const DESCENDANT_POLL_INTERVAL_MS = 25;
+
+type LinuxPidTarget = Readonly<{ pid: number; startTicks: string | null }>;
+
+async function readLinuxPidStartTicks(pid: number): Promise<Readonly<{ live: boolean; startTicks: string | null }>> {
+  try {
+    const statText = await readFile(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = statText.lastIndexOf(')');
+    if (closeParen < 0) return { live: false, startTicks: null };
+    const fields = statText.slice(closeParen + 2).trim().split(/\s+/u);
+    const state = fields[0];
+    if (state === 'Z' || state === 'X') return { live: false, startTicks: null };
+    return { live: true, startTicks: fields[19] ?? null };
+  } catch {
+    return { live: false, startTicks: null };
+  }
+}
+
+async function collectLinuxDescendantTargets(rootPid: number): Promise<LinuxPidTarget[]> {
+  const seen = new Set<number>([rootPid]);
+  const order: number[] = [];
+  const queue: number[] = [rootPid];
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const pid = queue[cursor]!;
+    const tasks = await readdir(`/proc/${pid}/task`).catch(() => [] as string[]);
+    for (const tid of tasks) {
+      if (!/^\d+$/u.test(tid)) continue;
+      const children = await readFile(`/proc/${pid}/task/${tid}/children`, 'utf8').catch(() => '');
+      for (const token of children.trim().split(/\s+/u)) {
+        if (!/^\d+$/u.test(token)) continue;
+        const childPid = Number(token);
+        if (!Number.isSafeInteger(childPid) || childPid <= 0 || seen.has(childPid)) continue;
+        seen.add(childPid);
+        order.push(childPid);
+        queue.push(childPid);
+      }
+    }
+  }
+  const reversed = order.reverse();
+  const targets: LinuxPidTarget[] = [];
+  for (const descPid of reversed) {
+    const observed = await readLinuxPidStartTicks(descPid);
+    if (observed.live) targets.push({ pid: descPid, startTicks: observed.startTicks });
+  }
+  return targets;
+}
+
+async function isTrackedTargetStillLive(target: LinuxPidTarget): Promise<boolean> {
+  const current = await readLinuxPidStartTicks(target.pid);
+  if (!current.live) return false;
+  if (target.startTicks !== null && current.startTicks !== null && current.startTicks !== target.startTicks) {
+    return false;
+  }
+  return true;
+}
+
+function trySignalPid(pid: number, signal: NodeJS.Signals): void {
+  try { process.kill(pid, signal); } catch { /* Already exited or unreachable. */ }
+}
+
+/** Pure Linux child-tree stopper for the RunAs terminal path (zero daemon/configuration imports). */
+async function terminateNativeChildTree(child: ChildProcess): Promise<void> {
+  const pid = child.pid;
+  if (!pid || child.exitCode !== null || child.signalCode !== null) return;
+  const trackedDescendants = new Map<number, LinuxPidTarget>();
+  const initialDescendants = await collectLinuxDescendantTargets(pid);
+  for (const target of initialDescendants) {
+    trackedDescendants.set(target.pid, target);
+    trySignalPid(target.pid, 'SIGTERM');
+  }
+  trySignalPid(pid, 'SIGTERM');
+
+  const isChildExited = () => child.exitCode !== null || child.signalCode !== null;
+  const anyTrackedDescendantLive = async (): Promise<boolean> => {
+    for (const target of trackedDescendants.values()) {
+      if (await isTrackedTargetStillLive(target)) return true;
+    }
+    return false;
+  };
+
+  if (isChildExited() && !(await anyTrackedDescendantLive())) return;
+
+  const deadline = Date.now() + DEFAULT_PROCESS_TREE_GRACE_MS;
+  await new Promise<void>((resolveWait) => {
+    let settled = false;
+    let pollTimer: NodeJS.Timeout | undefined;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(graceTimer);
+      if (pollTimer) clearTimeout(pollTimer);
+      child.off('exit', onChildSettled);
+      child.off('close', onChildSettled);
+      resolveWait();
+    };
+    const checkRemaining = () => {
+      if (settled) return;
+      if (!isChildExited()) return;
+      if (trackedDescendants.size === 0) {
+        finish();
+        return;
+      }
+      void anyTrackedDescendantLive().then((alive) => {
+        if (settled) return;
+        if (!alive) {
+          finish();
+          return;
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          finish();
+          return;
+        }
+        pollTimer = setTimeout(checkRemaining, Math.min(DESCENDANT_POLL_INTERVAL_MS, remainingMs));
+        pollTimer.unref();
+      });
+    };
+    const onChildSettled = () => { checkRemaining(); };
+    const graceTimer = setTimeout(finish, DEFAULT_PROCESS_TREE_GRACE_MS);
+    graceTimer.unref();
+    child.once('exit', onChildSettled);
+    child.once('close', onChildSettled);
+    if (isChildExited()) checkRemaining();
+  });
+
+  if (!isChildExited()) {
+    for (const target of await collectLinuxDescendantTargets(pid)) {
+      if (!trackedDescendants.has(target.pid)) trackedDescendants.set(target.pid, target);
+    }
+  }
+  for (const target of trackedDescendants.values()) {
+    if (await isTrackedTargetStillLive(target)) {
+      trySignalPid(target.pid, 'SIGKILL');
+    }
+  }
+  if (!isChildExited()) {
+    trySignalPid(pid, 'SIGKILL');
+  }
+}
 
 async function prepareNativeSocketDirectory(payload: AgentLaunchPayload): Promise<() => Promise<void>> {
   const directory = payload.nativeSocketDirectory;
@@ -93,6 +235,16 @@ export async function publishAgentLaunchMaterials(input: AgentLaunchPayload, age
 /** The command has already verified the OS identity against the retained binding. */
 const nativeCwdFileSystem = { realpath, stat, access };
 
+function isLexicallyInsideRoot(root: string, candidate: string): boolean {
+  const rel = relative(resolve(root), resolve(candidate));
+  return rel === '' || (rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel));
+}
+
+function isMissingRootErrno(error: unknown): boolean {
+  const code = error && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
 export async function resolveAgentLaunchCwd(input: AgentLaunchCwdResolution, signal: AbortSignal,
   fileSystem: typeof nativeCwdFileSystem = nativeCwdFileSystem): Promise<AgentLaunchCwdResolutionResult> {
   let cwd: string;
@@ -103,11 +255,26 @@ export async function resolveAgentLaunchCwd(input: AgentLaunchCwdResolution, sig
   } catch {
     return { status: 'unavailable', reason: 'cwd_unavailable' };
   }
-  const workspaceRoots: string[] = [];
+  const workspaceRoots: Array<string | null> = [];
+  let resolvedRootCount = 0;
+  let firstMissingRootIndex: number | undefined;
   for (const [rootIndex, root] of input.workspaceRoots.entries()) {
     signal.throwIfAborted();
-    try { workspaceRoots.push(await fileSystem.realpath(root)); }
-    catch { return { status: 'unavailable', reason: 'root_unavailable', rootIndex }; }
+    try {
+      workspaceRoots.push(await fileSystem.realpath(root));
+      resolvedRootCount += 1;
+    } catch (error) {
+      const lexicalMatch = isLexicallyInsideRoot(root, input.cwd) || isLexicallyInsideRoot(root, cwd);
+      if (!lexicalMatch && isMissingRootErrno(error)) {
+        workspaceRoots.push(null);
+        firstMissingRootIndex ??= rootIndex;
+        continue;
+      }
+      return { status: 'unavailable', reason: 'root_unavailable', rootIndex };
+    }
+  }
+  if (input.workspaceRoots.length > 0 && resolvedRootCount === 0) {
+    return { status: 'unavailable', reason: 'root_unavailable', rootIndex: firstMissingRootIndex ?? 0 };
   }
   return { status: 'resolved', cwd, workspaceRoots };
 }
@@ -115,7 +282,7 @@ export async function resolveAgentLaunchCwd(input: AgentLaunchCwdResolution, sig
 export async function executeAgentLaunchPayload(input: AgentLaunchPayload | AgentLaunchOperationCleanup, io: Readonly<{
   agentHome: string; input: Readable; stdout: Writable; stderr: Writable; signal?: AbortSignal;
   /** Actual process terminal only; the fixed RunAs shim derives this from isTTY. */
-  terminal?: Readonly<{ accepted(): void }>;
+  terminal?: Readonly<{ accepted(): void; operationRuntimeRetired?(): void }>;
 }>): Promise<Readonly<{ code: number | null; signal: NodeJS.Signals | null }>> {
   if (io.signal?.aborted) throw new AgentLaunchDiagnosticError({ stage: 'caller_cancelled' });
   if ('action' in input) {
@@ -156,8 +323,6 @@ export async function executeAgentLaunchPayload(input: AgentLaunchPayload | Agen
       await applyAgentLaunchAccountSettings(payload, io.signal);
     }
     if (io.signal?.aborted) throw new AgentLaunchDiagnosticError({ stage: 'caller_cancelled' });
-    const { spawnSupervisedPluginProcess } = await import('../../plugins/runtime/exec/processSupervisor');
-    if (io.signal?.aborted) throw new AgentLaunchDiagnosticError({ stage: 'caller_cancelled' });
     const identity = userInfo();
     const environment = { ...resolveAgentLaunchNativeEnvironment(payload.runtimeHome), ...payload.environment,
       HOME: io.agentHome, USER: identity.username, LOGNAME: identity.username, SHELL: '/bin/sh',
@@ -180,7 +345,7 @@ export async function executeAgentLaunchPayload(input: AgentLaunchPayload | Agen
       let stop: Promise<void> | undefined;
       const interrupt = () => {
         if (child.pid && !stop) {
-          stop = terminateProcessTree(child);
+          stop = terminateNativeChildTree(child);
           // Preserve the failure for the awaited custody settlement below.
           void stop.catch(() => undefined);
         }
@@ -200,6 +365,11 @@ export async function executeAgentLaunchPayload(input: AgentLaunchPayload | Agen
         await stop;
       }
     }
+    const [{ spawnSupervisedPluginProcess }, { createAgentLaunchStderr }] = await Promise.all([
+      import('../../plugins/runtime/exec/processSupervisor'),
+      import('./agentLaunchStderr'),
+    ]);
+    if (io.signal?.aborted) throw new AgentLaunchDiagnosticError({ stage: 'caller_cancelled' });
     const mask = process.umask(0o002);
     const supervised = (() => {
       try {
@@ -275,8 +445,15 @@ export async function executeAgentLaunchPayload(input: AgentLaunchPayload | Agen
     throw error;
   } finally {
     const cleanupFailures: unknown[] = [];
+    let operationRuntimeRetired = false;
     await cleanupMaterial().catch((error: unknown) => { cleanupFailures.push(error); });
     await cleanupNativeSocketDirectory().catch((error: unknown) => { cleanupFailures.push(error); });
+    if (payload.retireOperationRuntime === true) {
+      await realpath(io.agentHome)
+        .then(home => retireAgentLaunchOperationRuntime(home, payload.runtimeHome))
+        .then(() => { operationRuntimeRetired = true; })
+        .catch((error: unknown) => { cleanupFailures.push(error); });
+    }
     if (cleanupFailures.length) {
       if (executionFailure instanceof AgentLaunchDiagnosticError) {
         // Secondary cleanup must not replace the initiating native diagnostic.
@@ -287,6 +464,9 @@ export async function executeAgentLaunchPayload(input: AgentLaunchPayload | Agen
       if (executionFailure !== undefined) throw new AggregateError([executionFailure, ...cleanupFailures], 'Agent launch and cleanup failed');
       if (cleanupFailures.length === 1) throw cleanupFailures[0];
       throw new AggregateError(cleanupFailures, 'Agent launch cleanup failed');
+    }
+    if (operationRuntimeRetired) {
+      io.terminal?.operationRuntimeRetired?.();
     }
   }
 }

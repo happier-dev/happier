@@ -1,15 +1,22 @@
 import {
+    createDaemonDatabaseWorkerWireCodec,
     decodeLineFrames as decodeDaemonDatabaseWorkerLineFrames,
-    decodeDatabaseValue as decodeDaemonDatabaseWorkerValue,
     encodeLine as encodeDaemonDatabaseWorkerLine,
-    encodeDatabaseRow as encodeDaemonDatabaseWorkerRow,
     encodeDatabaseValue as encodeDaemonDatabaseWorkerValue,
     type DaemonDatabaseWorkerResultLimits,
     type WorkerRequest as DaemonDatabaseWorkerRequest,
     type WorkerResponse as DaemonDatabaseWorkerResponse,
-} from './daemonDatabaseWorkerProtocol';
-import { openSqliteDatabaseSync, type SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
-import { PluginContextServiceError } from './errors';
+} from './daemonDatabaseWorkerWire';
+import { openSqliteDatabaseSyncLeaf, type SqliteDatabaseSync } from '@/daemon/persistence/openSqliteSyncLeaf';
+
+function workerServiceError(code: string, message: string): Error {
+    return Object.assign(new Error(message), { code });
+}
+
+const {
+    decodeDatabaseValue: decodeDaemonDatabaseWorkerValue,
+    encodeDatabaseRow: encodeDaemonDatabaseWorkerRow,
+} = createDaemonDatabaseWorkerWireCodec(workerServiceError);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -28,7 +35,7 @@ function isResultLimits(value: unknown): value is DaemonDatabaseWorkerResultLimi
 function encodedRowByteLength(row: unknown): number {
     const encoded = JSON.stringify(row);
     if (typeof encoded !== 'string') {
-        throw new PluginContextServiceError(
+        throw workerServiceError(
             'daemon_database_result_invalid',
             'SQLite query returned an invalid row',
         );
@@ -101,7 +108,7 @@ export async function runDaemonDatabaseWorkerChild(): Promise<void> {
             switch (request.kind) {
                 case 'open': {
                     if (database) throw new Error('daemon_database_worker_already_open');
-                    database = openSqliteDatabaseSync(request.filePath);
+                    database = openSqliteDatabaseSyncLeaf(request.filePath);
                     write({ id: request.id, ok: true, result: { kind: 'void' } });
                     return;
                 }
@@ -135,7 +142,7 @@ export async function runDaemonDatabaseWorkerChild(): Promise<void> {
                         ...request.values.map(decodeDaemonDatabaseWorkerValue),
                     )) {
                         if (rows.length >= request.resultLimits.maximumResultRows) {
-                            throw new PluginContextServiceError(
+                            throw workerServiceError(
                                 'daemon_database_result_too_large',
                                 'SQLite query returned too many rows',
                             );
@@ -147,7 +154,7 @@ export async function runDaemonDatabaseWorkerChild(): Promise<void> {
                             encodedBytes + separatorBytes + rowBytes
                             > request.resultLimits.maximumResultBytes
                         ) {
-                            throw new PluginContextServiceError(
+                            throw workerServiceError(
                                 'daemon_database_result_too_large',
                                 'SQLite query result exceeds the daemon database limit',
                             );

@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PassThrough, Readable } from 'node:stream';
@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { executeAgentLaunchPayload, publishAgentLaunchMaterials } from './agentLaunchShim';
+import { executeAgentLaunchPayload, publishAgentLaunchMaterials, resolveAgentLaunchCwd } from './agentLaunchShim';
 import { readAgentLaunchFrame, type AgentLaunchPayload } from './agentLaunchFrame';
 import { createUnixAgentIdentityLaunch } from './unixAgentIdentityAdapter';
 import { userInfo } from 'node:os';
@@ -403,5 +403,190 @@ describe('Agent launch runtime home', () => {
     })).rejects.toMatchObject({ code: 'agent_launch_material_invalid' });
     expect(await readFile(join(launch.runtimeHome, '.provider/auth'), 'utf8')).toBe('preexisting-provider-state');
     expect(await readdir(outside)).toEqual(['untouched']);
+  });
+
+  it.skipIf(process.platform !== 'linux')('retires an ephemeral operation runtimeHome in-process when retireOperationRuntime is set', async () => {
+    const agentHome = await home();
+    const runtimeHome = join(agentHome, 'runtime/operations', 'single-shot');
+    const output = new PassThrough();
+    const chunks: Buffer[] = [];
+    output.on('data', chunk => chunks.push(Buffer.from(chunk)));
+    const result = await executeAgentLaunchPayload({
+      v: 1,
+      executable: process.execPath,
+      args: ['-e', 'process.stdout.write("ok")'],
+      cwd: agentHome,
+      runtimeHome,
+      environment: {},
+      selectedMaterials: [],
+      retireOperationRuntime: true,
+    }, { agentHome, input: Readable.from([]), stdout: output, stderr: new PassThrough() });
+    expect(result).toEqual({ code: 0, signal: null });
+    expect(Buffer.concat(chunks).toString()).toBe('ok');
+    await expect(stat(runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.skipIf(process.platform !== 'linux')('resolveAgentLaunchCwd skips deleted unrelated historical roots while still failing closed on missing target, EACCES, or zero resolved roots', async () => {
+    const agentHome = await home();
+    const activeRoot = join(agentHome, 'active-workspace');
+    const activeCwd = join(activeRoot, 'pkg');
+    const deletedHistoricalRoot = join(agentHome, 'deleted-historical-workspace');
+    const unreadableRoot = join(agentHome, 'unreadable-workspace');
+    await mkdir(activeCwd, { recursive: true, mode: 0o755 });
+    await mkdir(unreadableRoot, { recursive: true, mode: 0o755 });
+    const nativeIdentity = { username: 'hpm-' + 'a'.repeat(24), agentUid: 2401, agentGid: 2401, home: agentHome };
+    const signal = new AbortController().signal;
+
+    // 1. Deleted unrelated historical root does not brick a valid launch.
+    const resolved = await resolveAgentLaunchCwd({
+      v: 1,
+      action: 'resolve_cwd',
+      nativeIdentity,
+      cwd: activeCwd,
+      workspaceRoots: [deletedHistoricalRoot, activeRoot],
+    }, signal);
+    expect(resolved).toEqual({
+      status: 'resolved',
+      cwd: await realpath(activeCwd),
+      workspaceRoots: [null, await realpath(activeRoot)],
+    });
+
+    // 2. Non-ENOENT/ENOTDIR error (EACCES) on any root still fails closed.
+    const eaccesResult = await resolveAgentLaunchCwd({
+      v: 1,
+      action: 'resolve_cwd',
+      nativeIdentity,
+      cwd: activeCwd,
+      workspaceRoots: [unreadableRoot, activeRoot],
+    }, signal, {
+      realpath: (async (p: Parameters<typeof realpath>[0]) => {
+        if (String(p) === unreadableRoot) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return realpath(p);
+      }) as typeof realpath,
+      stat,
+      access: async () => undefined,
+    });
+    expect(eaccesResult).toEqual({ status: 'unavailable', reason: 'root_unavailable', rootIndex: 0 });
+
+    // 3. When all roots are deleted (resolvedRootCount === 0), fails closed.
+    const allMissing = await resolveAgentLaunchCwd({
+      v: 1,
+      action: 'resolve_cwd',
+      nativeIdentity,
+      cwd: activeCwd,
+      workspaceRoots: [deletedHistoricalRoot],
+    }, signal);
+    expect(allMissing).toEqual({ status: 'unavailable', reason: 'root_unavailable', rootIndex: 0 });
+
+    // 4. Lexical target root missing (symlink escape or vanished parent) fails closed.
+    const lexicalMissing = await resolveAgentLaunchCwd({
+      v: 1,
+      action: 'resolve_cwd',
+      nativeIdentity,
+      cwd: join(deletedHistoricalRoot, 'child'),
+      workspaceRoots: [deletedHistoricalRoot, activeRoot],
+    }, signal, {
+      realpath: (async (p: Parameters<typeof realpath>[0]) => {
+        if (String(p) === join(deletedHistoricalRoot, 'child')) return realpath(activeCwd);
+        return realpath(p);
+      }) as typeof realpath,
+      stat,
+      access: async () => undefined,
+    });
+    expect(lexicalMissing).toEqual({ status: 'unavailable', reason: 'root_unavailable', rootIndex: 0 });
+  });
+
+  it.skipIf(process.platform !== 'linux')('kills surviving SIGTERM-ignoring descendants in terminal mode even when the direct child exits immediately on SIGTERM', async () => {
+    const agentHome = await home();
+    const pidFile = join(agentHome, 'grandchild.pid');
+    const runtimeHome = join(agentHome, 'runtime/operations', 'tree-kill');
+    const controller = new AbortController();
+    let accepted = false;
+    const childScript = `
+      const { spawn } = require('node:child_process');
+      const { writeFileSync } = require('node:fs');
+      const grand = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 10000);'], { stdio: 'ignore' });
+      writeFileSync(${JSON.stringify(pidFile)}, String(grand.pid));
+      process.on('SIGTERM', () => process.exit(0));
+      setInterval(() => {}, 10000);
+    `;
+    const runPromise = executeAgentLaunchPayload({
+      v: 1,
+      executable: process.execPath,
+      args: ['-e', childScript],
+      cwd: agentHome,
+      runtimeHome,
+      environment: {},
+      selectedMaterials: [],
+    }, {
+      agentHome,
+      input: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: controller.signal,
+      terminal: { accepted: () => { accepted = true; } },
+    });
+
+    let grandchildPid = 0;
+    await vi.waitFor(async () => {
+      const raw = await readFile(pidFile, 'utf8');
+      grandchildPid = Number(raw.trim());
+      expect(grandchildPid).toBeGreaterThan(0);
+    }, { timeout: 5_000 });
+    expect(accepted).toBe(true);
+
+    try {
+      controller.abort();
+      await runPromise;
+      // Surviving grandchild ignoring SIGTERM must have been SIGKILLed before termination settled.
+      await vi.waitFor(() => expect(() => process.kill(grandchildPid, 0)).toThrow(), { timeout: 2_000 });
+    } finally {
+      try { process.kill(grandchildPid, 'SIGKILL'); } catch { /* already dead */ }
+    }
+  }, 15_000);
+
+  it.skipIf(process.platform !== 'linux')('emits operationRuntimeRetired callback only after retireAgentLaunchOperationRuntime succeeds', async () => {
+    const agentHome = await home();
+    const runtimeHome = join(agentHome, 'runtime/operations', 'retired-callback');
+    const retired = vi.fn();
+    await executeAgentLaunchPayload({
+      v: 1,
+      executable: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+      cwd: agentHome,
+      runtimeHome,
+      environment: {},
+      selectedMaterials: [],
+      retireOperationRuntime: true,
+    }, {
+      agentHome,
+      input: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      terminal: { accepted: () => {}, operationRuntimeRetired: retired },
+    });
+    expect(retired).toHaveBeenCalledTimes(1);
+    await expect(stat(runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // When retireAgentLaunchOperationRuntime fails (non-operations runtimeHome), callback must NOT fire.
+    const badRuntimeHome = join(agentHome, 'runtime', 'not-an-operation');
+    const failedRetired = vi.fn();
+    await expect(executeAgentLaunchPayload({
+      v: 1,
+      executable: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+      cwd: agentHome,
+      runtimeHome: badRuntimeHome,
+      environment: {},
+      selectedMaterials: [],
+      retireOperationRuntime: true,
+    }, {
+      agentHome,
+      input: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      terminal: { accepted: () => {}, operationRuntimeRetired: failedRetired },
+    })).rejects.toThrow('agent_launch_material_invalid');
+    expect(failedRetired).not.toHaveBeenCalled();
   });
 });

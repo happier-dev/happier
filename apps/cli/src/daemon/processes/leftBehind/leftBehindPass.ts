@@ -37,9 +37,17 @@ export function createLeftBehindPass(input: Readonly<{
         timer.unref();
         timers.set(key, timer);
     };
-    const firstPass = async (owner?: ProcessOwnerRef) => {
+    const firstPass = async (
+        owner?: ProcessOwnerRef,
+        existingView?: Awaited<ReturnType<typeof input.processOwnershipRuntime.readOwners>>,
+    ) => {
         if (disposed) return;
-        const observation = await observeFresh();
+        // Never feed a pids-filtered partial census into the global tracker: absent
+        // unrelated PIDs would wipe tracked candidates and cancel their timers.
+        const reusableView = existingView && (existingView.status !== 'ok' || !existingView.scopedToPids)
+            ? existingView
+            : undefined;
+        const observation = reusableView ? observeView(reusableView) : await observeFresh();
         if (observation.status !== 'ok') return;
         const owners = observation.owners;
         const keys = owner ? [processOwnerKey(owner)] : [...owners.keys()];

@@ -353,6 +353,25 @@ describe('createNodePtyProvider', () => {
     );
   });
 
+  it('caches native PTY backend resolution across repeated spawns instead of re-probing missing modules', async () => {
+    const pty = createFakeProcess();
+    const homebridge = { spawn: vi.fn(() => pty) };
+
+    const { provider, requireCalls } = await loadProviderWithModules({
+      '@homebridge/node-pty-prebuilt-multiarch': homebridge,
+    }, { platform: 'linux', fallbackProvider: null });
+
+    provider.spawn({ file: '/bin/bash', args: [], options: {} });
+    const callsAfterFirstSpawn = requireCalls.length;
+    expect(callsAfterFirstSpawn).toBeGreaterThan(0);
+
+    provider.spawn({ file: '/bin/bash', args: [], options: {} });
+    provider.spawn({ file: '/bin/bash', args: [], options: {} });
+
+    expect(homebridge.spawn).toHaveBeenCalledTimes(3);
+    expect(requireCalls).toHaveLength(callsAfterFirstSpawn);
+  });
+
   it('forwards the native PTY pid so spawned processes can be registered', async () => {
     const pty = createFakeProcess(24680);
     const nodePty = { spawn: vi.fn(() => pty) };

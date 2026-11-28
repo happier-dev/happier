@@ -259,6 +259,93 @@ describe('WorkspaceSyncController', () => {
     } finally { await controller.shutdown(); await rm(fixture, { recursive: true, force: true }); }
   });
 
+  it('skips redundant ensureWithinQueue on warm flush of an unchanged healthy relationship, while still ensuring changed or paused relationships', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-warm-flush-skip-'));
+    const sourceRoot = join(fixture, 'source');
+    await mkdir(sourceRoot);
+    const ensureSpy = vi.fn(async () => status);
+    const flushSpy = vi.fn(async () => status);
+    const pauseSpy = vi.fn(async () => ({ ...status, state: 'paused' as const }));
+    const prepareTargetSpy = vi.fn(async () => undefined);
+    const recoverSpy = vi.fn(async () => ({ status: 'settled' as const }));
+    const controller = new WorkspaceSyncController({
+      adapter: completeAdapter({ ensure: ensureSpy, flush: flushSpy, pause: pauseSpy }),
+      lifecycle: lifecycle(),
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
+      localMachineId: 'm1',
+      localServerId: 'home',
+      resolveWorkspaceRef: id => ({ serverId: 'home', machineId: id === 'a' ? 'm1' : 'm2', rootPath: id === 'a' ? sourceRoot : '/b' }),
+      resolveRelationshipDefinition: () => definition,
+      prepareRelationshipTarget: prepareTargetSpy,
+      recoverConflictResolutionAtTarget: recoverSpy,
+    });
+    const expected = {
+      relationship: definition,
+      workspaceRefs: [
+        { id: 'a', serverId: 'home', machineId: 'm1', rootPath: sourceRoot, createdAtMs: 0 },
+        { id: 'b', serverId: 'home', machineId: 'm2', rootPath: '/b', createdAtMs: 0 },
+      ],
+    };
+    try {
+      await controller.ensure(definition);
+      expect(ensureSpy).toHaveBeenCalledTimes(1);
+      expect(prepareTargetSpy).toHaveBeenCalledTimes(1);
+      recoverSpy.mockClear();
+
+      // Warm flush on an unchanged healthy relationship skips ensureWithinQueue completely.
+      await expect(controller.flush('r1', undefined, expected)).resolves.toEqual(status);
+      expect(ensureSpy).toHaveBeenCalledTimes(1);
+      expect(prepareTargetSpy).toHaveBeenCalledTimes(1);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+      // Only one recovery pass (alpha + beta = 2 calls), never doubled.
+      expect(recoverSpy).toHaveBeenCalledTimes(2);
+
+      // Changed definition still goes through ensureWithinQueue and fails closed with conflict.
+      const changed = { ...definition, mode: 'mirror_exactly' as const };
+      await expect(controller.flush('r1', undefined, { ...expected, relationship: changed }))
+        .rejects.toMatchObject({ code: 'relationship_definition_conflict' });
+
+      // Paused relationship is not healthy-watching, so flush runs ensureWithinQueue again.
+      await controller.pause('r1');
+      recoverSpy.mockClear();
+      await expect(controller.flush('r1', undefined, expected)).resolves.toEqual(status);
+      expect(ensureSpy).toHaveBeenCalledTimes(2);
+      expect(prepareTargetSpy).toHaveBeenCalledTimes(2);
+      expect(flushSpy).toHaveBeenCalledTimes(2);
+      // Recovery runs once inside ensureWithinQueue (alpha + beta = 2 calls), not repeated after ensure.
+      expect(recoverSpy).toHaveBeenCalledTimes(2);
+
+      // Changed endpoint rootPath or machineId in expected.workspaceRefs must NOT skip ensureWithinQueue.
+      await expect(controller.flush('r1', undefined, {
+        ...expected,
+        workspaceRefs: [
+          expected.workspaceRefs[0]!,
+          { ...expected.workspaceRefs[1]!, rootPath: '/b-changed' },
+        ],
+      })).resolves.toEqual(status);
+      expect(ensureSpy).toHaveBeenCalledTimes(3);
+      expect(prepareTargetSpy).toHaveBeenCalledTimes(3);
+
+      // Restore original endpoint and verify transient definitions & status.errorCode also do NOT skip ensureWithinQueue.
+      await expect(controller.flush('r1', undefined, expected)).resolves.toEqual(status);
+      expect(ensureSpy).toHaveBeenCalledTimes(4);
+      await controller.ensure(definition, undefined, { transient: true, targetBootstrap: 'use_existing' });
+      expect(ensureSpy).toHaveBeenCalledTimes(5);
+      await expect(controller.flush('r1', undefined, expected)).resolves.toEqual(status);
+      expect(ensureSpy).toHaveBeenCalledTimes(6);
+
+      // Promote back to non-transient, then publish a watching status with errorCode set.
+      ensureSpy.mockResolvedValueOnce({ ...status, errorCode: 'partial_sync_warning' });
+      await controller.ensure(definition);
+      expect(ensureSpy).toHaveBeenCalledTimes(7);
+      await expect(controller.flush('r1', undefined, expected)).resolves.toEqual(status);
+      expect(ensureSpy).toHaveBeenCalledTimes(8);
+    } finally {
+      await controller.shutdown();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { warm: false, change: 'definition' }, { warm: false, change: 'endpoint' },
     { warm: true, change: 'definition' }, { warm: true, change: 'endpoint' },

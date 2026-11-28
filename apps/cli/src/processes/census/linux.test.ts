@@ -111,4 +111,95 @@ describe('Linux census freshness', () => {
         const gone = await reader(selected);
         expect(gone.status === 'ok' && gone.rows.some(row => row.pid === 100)).toBe(false);
     });
+
+    it('reads only the target PID subtree for targeted descendant census and bounds full-host /proc read concurrency', async () => {
+        const selfPid = 42;
+        const targetPid = 500;
+        const childPid = 501;
+        const unrelatedPids = Array.from({ length: 200 }, (_, index) => 1000 + index);
+        const allPids = [selfPid, targetPid, childPid, ...unrelatedPids];
+        const readPids = new Set<number>();
+        let inFlightStatReads = 0;
+        let maxInFlightStatReads = 0;
+        const reader = createLinuxCensusReader({
+            async readdir(path) {
+                if (path === '/proc') return allPids.map(String);
+                if (path === `/proc/${targetPid}/task`) return [String(targetPid)];
+                if (path === `/proc/${childPid}/task`) return [String(childPid)];
+                throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+            },
+            async readlink() { return '/work'; },
+            async readFile(path) {
+                const match = /^\/proc\/(\d+)\//u.exec(path);
+                const pid = match ? Number(match[1]) : 0;
+                if (pid > 0) readPids.add(pid);
+                if (path === `/proc/${targetPid}/task/${targetPid}/children`) return `${childPid}\n`;
+                if (path === `/proc/${childPid}/task/${childPid}/children`) return '';
+                if (path.endsWith('/stat')) {
+                    inFlightStatReads += 1;
+                    maxInFlightStatReads = Math.max(maxInFlightStatReads, inFlightStatReads);
+                    await new Promise(resolve => setImmediate(resolve));
+                    inFlightStatReads -= 1;
+                    return procStat(pid);
+                }
+                if (path.endsWith('/status')) return 'Uid:\t1000\n';
+                if (path.endsWith('/cgroup')) return '0::/user.slice\n';
+                if (path.endsWith('/cmdline')) return 'proc\0';
+                if (path.endsWith('/environ')) return '';
+                throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+            },
+        });
+        const targeted = await reader({
+            selfPid,
+            pids: [targetPid],
+            includeDescendants: true,
+            capturedAtMs: 1_000,
+            logicalCpus: 4,
+            fields: ['ownershipEnvironment', 'cgroup'],
+        });
+        expect(targeted.status).toBe('ok');
+        if (targeted.status !== 'ok') throw new Error('expected ok');
+        expect(targeted.rows.map(row => row.pid).sort((a, b) => a - b)).toEqual([selfPid, targetPid, childPid]);
+        // Cost contract: zero unrelated host PIDs touched.
+        expect([...readPids].filter(pid => pid >= 1000)).toEqual([]);
+
+        // Full-host scan bounds concurrent /proc reads instead of launching unbounded Promise.all.
+        maxInFlightStatReads = 0;
+        const full = await reader({
+            selfPid,
+            capturedAtMs: 2_000,
+            logicalCpus: 4,
+            fields: [],
+        });
+        expect(full.status).toBe('ok');
+        if (full.status !== 'ok') throw new Error('expected ok');
+        expect(full.rows).toHaveLength(allPids.length);
+        expect(maxInFlightStatReads).toBeGreaterThan(1);
+        expect(maxInFlightStatReads).toBeLessThanOrEqual(64);
+    });
+
+    it('still reads cgroup under own_principal scope when selfUid is unavailable', async () => {
+        const reader = createLinuxCensusReader({
+            async readdir() { return ['42', '100']; },
+            async readlink() { return '/work'; },
+            async readFile(path) {
+                if (path === '/proc/42/status') throw Object.assign(new Error('denied'), { code: 'EACCES' });
+                if (path === '/proc/100/status') return 'Uid:\t2000\n';
+                if (path === '/proc/42/stat') return procStat(42);
+                if (path === '/proc/100/stat') return procStat(100);
+                if (path.endsWith('/cgroup')) return '0::/user.slice\n';
+                throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+            },
+        });
+        const result = await reader({
+            selfPid: 42,
+            scope: 'own_principal',
+            capturedAtMs: 1_000,
+            logicalCpus: 4,
+            fields: ['cgroup'],
+        });
+        expect(result.status).toBe('ok');
+        if (result.status !== 'ok') throw new Error('expected ok');
+        expect(result.rows.find(row => row.pid === 100)?.cgroup).toBe('/user.slice');
+    });
 });
