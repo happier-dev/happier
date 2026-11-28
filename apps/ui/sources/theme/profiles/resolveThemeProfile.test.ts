@@ -99,6 +99,17 @@ describe('resolveThemeProfile', () => {
         const explicit = resolveThemeProfile({ mode: 'dark', profile: profile({ light: {}, dark: { 'text.primary': '#CDD6F4', 'surface.skeleton': 'rgba(255,255,255,0.03)' } }) });
         expect(explicit.colors.surface.skeleton).toBe('rgba(255,255,255,0.03)');
     });
+    it('derives the warm stone from the profile amber over its elevated surface', () => {
+        const unrelated = resolveThemeProfile({ mode: 'light', profile: profile({ light: { 'background.canvas': '#fafafa' }, dark: {} }) });
+        expect(unrelated.colors.surface.warm).toBe(lightTheme.colors.surface.warm);
+        expect(lightTheme.colors.surface.warm).not.toBe(lightTheme.colors.surface.elevated);
+        expect(darkTheme.colors.surface.warm).not.toBe(darkTheme.colors.surface.elevated);
+
+        // Dark: 6% of the amber over the elevated surface.
+        const tinted = resolveThemeProfile({ mode: 'dark', profile: profile({ light: {}, dark: {
+            'surface.elevated': '#000000', 'state.warning.foreground': '#FF0000' } }) });
+        expect(tinted.colors.surface.warm).toBe('rgb(15, 0, 0)');
+    });
     it('preserves canonical visual values when no profile is active', () => {
         expect(resolveThemeProfile({ mode: 'light', profile: null })).toBe(lightTheme);
         expect(resolveThemeProfile({ mode: 'dark', profile: null })).toBe(darkTheme);

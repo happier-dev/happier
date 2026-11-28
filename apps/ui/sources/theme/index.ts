@@ -17,6 +17,7 @@ import {
 } from '../shadowElevation';
 import { withRaisedEdgeColors } from './raisedEdge';
 import { deriveHoverInk, deriveSelectionFocusInk } from './selectionInk';
+import { deriveWarmSurface } from './warmSurface';
 import { DEFAULT_THEME_STYLE_SCALES } from './themeStyleScales';
 import { createVerticalGradient } from './verticalGradient';
 
@@ -149,6 +150,8 @@ const lightThemeBase = {
             // solid inset) so it reads a hair off the base surface; a runtime opacity
             // transform would be a silent no-op once web var-ifies the token.
             sectionTint: 'rgba(0,0,0,0.012)',
+            // The warm stone (`warmSurface.ts`): the attention tray and the worked example sit on it.
+            warm: deriveWarmSurface('#FF9500', HAPPIER_DEFAULT_SURFACE_COLORS.light.elevated, false),
         },
         // Borders are ink in three weights — border 8%, divider (`subtle`) 6%, selection 5.5% — so they sit
         // right on every surface, tint and theme profile (lab `ui-refine` R1). `strong` is a control's border.
@@ -542,6 +545,7 @@ const darkThemeBase = {
             hover: deriveHoverInk(HAPPIER_DEFAULT_SURFACE_COLORS.dark.foreground, true),
             pressedOverlay: 'rgba(255,255,255,0.036)',
             sectionTint: 'rgba(255,255,255,0.014)',
+            warm: deriveWarmSurface('#E0B65A', HAPPIER_DEFAULT_SURFACE_COLORS.dark.elevated, true),
         },
         border: {
             default: HAPPIER_DEFAULT_SURFACE_COLORS.dark.border,

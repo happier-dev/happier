@@ -57,20 +57,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         ...Typography.variant('meta', 'semiBold'),
     },
-    // The tray caps the composer: the top of the same shell (its radius and rim are the panel's), one warm step
-    // off the input below it and one hairline above the input (lab session-orchestration R6, the two-tone shell).
+    // The tray caps the composer: the top of the same shell (its radius and rim are the panel's), on the warm stone
+    // and one hairline above the input (lab session-orchestration R6, the two-tone shell).
     chrome: {
         borderBottomWidth: TRAY_DIVIDER_PX,
-        borderBottomColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.elevated,
+        borderBottomColor: theme.colors.border.subtle,
+        backgroundColor: theme.colors.surface.warm,
         overflow: 'hidden',
-    },
-    // The warm stone of the lab: the warning amber laid under the content at 4% (light) and 6% (dark) of full ink
-    // (lab session-orchestration R6 stone); the theme's warning tint is 6% and 15%, so it is dialled to that.
-    warmth: {
-        ...StyleSheet.absoluteFillObject,
-        backgroundColor: theme.colors.state.warning.background,
-        opacity: theme.dark ? 0.4 : 0.67,
     },
     pager: {
         flexDirection: 'row',
@@ -80,7 +73,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingRight: theme.space.s8,
         paddingVertical: theme.space.s4,
         borderTopWidth: TRAY_DIVIDER_PX,
-        borderTopColor: theme.colors.border.default,
+        borderTopColor: theme.colors.border.subtle,
     },
     pagerPosition: {
         flex: 1,
@@ -90,7 +83,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     divider: {
         height: TRAY_DIVIDER_PX,
-        backgroundColor: theme.colors.border.default,
+        backgroundColor: theme.colors.border.subtle,
         opacity: 1,
     },
     // Folded failures sit above the pending requests on screen but after them in reading and focus order.
@@ -105,7 +98,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s4,
         borderBottomWidth: TRAY_DIVIDER_PX,
-        borderBottomColor: theme.colors.border.default,
+        borderBottomColor: theme.colors.border.subtle,
     },
     earlierFailuresPressed: {
         opacity: 0.6,
@@ -303,7 +296,6 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
 
     return (
             <View testID="agentInput.permissionRequests.chrome" style={styles.chrome}>
-                <View pointerEvents="none" style={styles.warmth} />
                 <View style={foldedFailures.length > 0 ? styles.pendingFirst : null}>
                 <View style={{ position: 'relative' }}>
                     <ScrollView
@@ -334,7 +326,7 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
                     </ScrollView>
 
                     <ScrollEdgeFades
-                        color={theme.colors.surface.elevated}
+                        color={theme.colors.surface.warm}
                         edges={{
                             top: props.fadeVisibility?.top === true,
                             bottom: props.fadeVisibility?.bottom === true,

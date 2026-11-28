@@ -205,17 +205,19 @@ function PreviewSkill(props: Readonly<{ skill: BotTemplateSkillV1; onDownloadFil
 }
 
 const styles = StyleSheet.create((theme) => ({
-    // A quiet inset well on the section margin, the stone the lab's worked example sits on.
+    // The worked example sits on the warm stone, a card on the section margin with the card's own radius, so the
+    // bubble inside it nests concentrically (lab session-orchestration R6 `.mc7`).
     exampleWell: {
         gap: theme.space.s12,
-        padding: theme.space.s12,
-        borderRadius: theme.parts.userBubble.radius + theme.space.s4,
-        backgroundColor: theme.colors.surface.inset,
+        paddingVertical: theme.space.s12,
+        paddingHorizontal: theme.space.s16,
+        borderRadius: theme.parts.card.radius,
+        backgroundColor: theme.colors.surface.warm,
     },
     exampleReply: {
         flexDirection: 'row',
         alignItems: 'flex-start',
-        gap: theme.space.s8,
+        gap: theme.space.s10,
     },
     // The face sits on the first line of the reply, never centred on a long paragraph.
     exampleFace: {

@@ -4,6 +4,7 @@ import { HAPPIER_SKELETON_INK_ALPHA } from '@happier-dev/plugin-ui/environment';
 import { buildRaisedEdgeColorsWithPaint, deriveRaisedEdgeInk, resolveSurfaceFinishPaint, type RaisedSurfacePaints } from '../raisedEdge';
 import { createVerticalGradient } from '../verticalGradient';
 import { deriveHoverInk, deriveSelectionFocusInk } from '../selectionInk';
+import { deriveWarmSurface } from '../warmSurface';
 import { deriveThemePaint, fixedThemePaint, tokenThemePaint, type ThemePaint } from './themePaint';
 
 type ThemeControlGradient = Theme['colors']['button']['primary']['gradient'];
@@ -104,6 +105,8 @@ export function deriveThemeColorsWithPaint(theme: Theme, baseTheme: Theme,
     const selectedFocused = deriveThemePaint([text], ink => deriveSelectionFocusInk(ink, theme.dark).focused);
     const selectedUnfocused = deriveThemePaint([text], ink => deriveSelectionFocusInk(ink, theme.dark).unfocused);
     const hover = deriveThemePaint([text], ink => deriveHoverInk(ink, theme.dark));
+    const actionRequired = deriveStatusColor(theme.colors.state.warning.foreground,
+        baseTheme.colors.state.warning.foreground, theme.colors.status.actionRequired);
     const edge = buildRaisedEdgeColorsWithPaint(theme.colors, raisedEdgeInk.color, theme.dark, finishInk.color);
     // Existing profiles authored the shared foreground. Keep that choice exact unless they
     // explicitly set the new text role, even when its value equals the default.
@@ -143,6 +146,8 @@ export function deriveThemeColorsWithPaint(theme: Theme, baseTheme: Theme,
                 selectedUnfocused: selectedUnfocused.color,
                 // Hover follows the profile's own text ink too, always a lighter touch than its selection.
                 hover: hover.color,
+                // The warm stone follows the profile's own amber and elevated surface.
+                warm: deriveWarmSurface(actionRequired, theme.colors.surface.elevated, theme.dark),
             },
             effect: {
                 ...theme.colors.effect,
@@ -185,11 +190,7 @@ export function deriveThemeColorsWithPaint(theme: Theme, baseTheme: Theme,
                     baseTheme.colors.state.success.foreground,
                     theme.colors.status.connected,
                 ),
-                actionRequired: deriveStatusColor(
-                    theme.colors.state.warning.foreground,
-                    baseTheme.colors.state.warning.foreground,
-                    theme.colors.status.actionRequired,
-                ),
+                actionRequired,
                 connecting: deriveStatusColor(
                     theme.colors.state.info.foreground,
                     baseTheme.colors.state.info.foreground,
