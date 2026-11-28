@@ -38,7 +38,7 @@ accessibility, and Lane 09 evidence.
 | Indexed conversation content | incumbent daemon Memory worker, `memoryFtsIndex.ts`, `searchMemory.ts`, and existing normalized external transcript readers |
 | Conversation fan-out and merge | `sync/domains/search/searchConversations.ts`, through the Account adapter `sync/ops/searchConversations.ts`; `useConversationSearch` serves the palette, activated scan surface and History Conversations mode |
 | Machine Search settings and index clearing | `MemorySettingsV1.conversationSearch`, existing daemon-local settings persistence/RPC, and `memoryWorker.clearIndex`; Action specs remain the public dispatch owner |
-| Next | session-core pending age comparator/selector, `activity/source/buildPendingNavigationFromSource.ts`, `nextPendingRequest.ts` and `navigateToPendingRequest.ts`; mounted `NextPendingNavigationHost` |
+| Next | Inbox `inboxItemSelection.ts` ordering through `activity/source/nextPendingRequest.ts`; exact request landing via `navigateToPendingRequest.ts`; mounted `NextPendingNavigationHost` |
 | Plugin declarations and execution | `contributes.searchProviders` in the contribution catalog + the existing Action dispatcher (`executeAction | openSurface`) |
 | Feature admission | `packages/protocol/src/features/catalog.ts` via `useMemorySearchProvider`; see `feature-gating.md` |
 
@@ -50,6 +50,11 @@ The Account settings parser retires the 0.2 `commandPaletteEnabled` and
 `keyboardShortcutsV2Enabled` roots, accepting their stored values without using
 them as decisions. Search's other entry points remain available when its
 individual keyboard command is disabled.
+
+Generic session-name queries reuse Search's credential-current inventory across
+visible Homes and Machines, with Needs-you Sessions before recent Sessions.
+An empty query retains the selected Home's existing pins and recents; explicit
+Home, project, source and terminal scopes retain their existing boundaries.
 
 ## Workspace replacement (0.3 development)
 
@@ -953,16 +958,16 @@ uses the existing destination consumer and Find model, not a second seed path.
 
 ## Next and client Actions (0.3 development)
 
-Next uses summary-only candidate admission and distinct-other-session counts;
-it reads pending detail on invocation and selects by the session-core age
-comparator, with unknown creation times after known times. It routes to the
-exact Home/session address using that admitted detail, without a second
-pre-route snapshot. Existing prompt/permission landing owners focus the primary
-answer or show that it was answered elsewhere while navigating; the actual
-answer operation still owns authorization. Next does not resume a session or
-answer a request. Header, post-answer composer
-and phone count pills all invoke the same mounted navigation port. Failed
-delivery, unread items and broad Inbox/operational badges remain separate.
+Next consumes the existing Inbox Needs-you queue and its group ordering,
+excluding the exact current Home/Session address. The mounted host acquires the
+Inbox model on invocation; incomplete sources return typed unavailability rather
+than an empty queue. Answerable requests use one on-demand exact-Home detail
+read and the existing prompt/permission landing owners. Other items open their
+Inbox destinations, including the existing operation opener. The actual answer
+operation still owns authorization. Next does not resume a session or answer a
+request. Header, post-answer/post-Settle composer and phone pills invoke the same
+mounted navigation port. Summary counts use the same attention classification;
+unread Updates do not become Needs-you targets.
 Confirmation answerability uses the shared protocol predicate at summary,
 detail and landing boundaries. The CLI metadata tuple producer derives
 `sharedActionConfirmationSummaryV1` from the next `actionConfirmationsV1` map,
@@ -971,8 +976,8 @@ The server commits its independent `pendingSharedActionConfirmationCount` in
 the same Session metadata CAS. Personal attention composes it with the owner's
 Agent-state counts under the existing tracking, publication-ceiling and
 `approveRuntimePermissions` rules. The attention query includes that contribution,
-so an unopened shared-editor approval can become a Next candidate. Request age
-still comes from the canonical on-demand detail reader; no second timestamp or
+so an unopened shared-editor approval can become a Next candidate. Request detail
+still comes from the canonical on-demand reader; no second timestamp or
 pending-request store is introduced. Loaded-runtime evidence remains separate
 from source integration.
 

@@ -48,6 +48,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), segments: [] as string[], sessionId: '' }));
 // The cross-package daemon dispatcher can import Socket before the UI installs
@@ -669,7 +670,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(readMachineAdministrationTargetSelection(scope, input.key)).toEqual({ available: true, target: namedDefault });
     expect(readMachineAdministrationTargetObservation(scope, input.key)).toEqual(lastPick);
   });
-  it('delivers unbound empty Next and All-Machines search through a connected app without an availability hint', async () => {
+  it('delivers Next source unavailability and All-Machines search through a connected app without an availability hint', async () => {
     const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
     const { NextPendingNavigationHost } = await import('@/components/sessions/pendingNavigation/NextPendingNavigationHost');
     const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
@@ -680,7 +681,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     publishMachineActivityForTest([machine, offline]);
     storage.setState(state => ({ profile: { ...state.profile!, id: 'relay-account' },
       machines: { [machine.id]: machine, [offline.id]: offline }, machineListByServerId: {},
-      sessions: {}, sessionListRowsByServerId: {} }));
+      sessions: {}, sessionListRowsByServerId: {}, artifactsLoaded: true }));
+    seedAdmittedArtifactRows([], storage);
+    homes.answer(serverId, '/v2/account/session-follows', { body: { follows: [] } });
     const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
     if (!socket) throw new Error('Account reverse receiver absent');
     const registered = new Set<string>();
@@ -729,7 +732,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         .toEqual({ ok: true, result: { sessionId: null, loadedRowCount: 0, hasMore: null, rows: [] } });
       const voice = await caller.execute('ui.voice_global.get', {}, backgroundAgent);
       expect(voice).toMatchObject({ ok: true, result: { voice: { status: 'disconnected', attemptId: null } } });
-      expect(await caller.execute('session.pending.next', {}, context)).toEqual({ ok: true, result: { status: 'none' } });
+      // This connected fixture has no complete Discussion/plugin census: empty Sessions alone cannot certify none.
+      expect(await caller.execute('session.pending.next', {}, context))
+        .toEqual({ ok: true, result: { status: 'unavailable', reason: 'details_unavailable' } });
       const result = await caller.execute('search.conversations', {
         query: { v: 1, query: 'owned-phrase', scope: { type: 'global' }, mode: 'deep' }, mode: 'indexed',
       }, context);

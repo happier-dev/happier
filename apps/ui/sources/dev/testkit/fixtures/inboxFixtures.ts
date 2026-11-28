@@ -26,8 +26,9 @@ export function createInboxApprovalArtifactFixture(input: Readonly<{
 
 /** Complete attention inputs shared by Inbox presentation fixtures. */
 export function createInboxAttentionFixture(serverId: string | null = null): Pick<InboxModel, 'workflowAttention' | 'automationAttention' | 'automationAttentionItems'
-    | 'items' | 'sessionCandidates' | 'accountNotices' | 'openAccountNotices' | 'dismissAccountNotice' | 'setAccountNoticeReminder' | 'markItemOpened' | 'discussionAttention' | 'executionRunAttention' | 'artifactSource' | 'machineReachabilityEntries' | 'machineDeletionEntries' | 'noticeInvestigation'> {
+    | 'items' | 'sessionCandidates' | 'accountNotices' | 'openAccountNotices' | 'dismissAccountNotice' | 'setAccountNoticeReminder' | 'markItemOpened' | 'discussionAttention' | 'executionRunAttention' | 'artifactSource' | 'machineReachabilityEntries' | 'machineDeletionEntries' | 'noticeInvestigation' | 'isComplete'> {
     return {
+        isComplete: true,
         noticeInvestigation: createAccountNoticeInvestigation({ scope: null, isCurrent: () => true,
             execute: createFrontDoorActionExecute() }),
         artifactSource: { scope: null, phase: 'current', retry: () => undefined },

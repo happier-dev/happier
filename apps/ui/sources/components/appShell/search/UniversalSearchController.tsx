@@ -41,14 +41,13 @@ import {
 } from '@/components/ui/selectionList';
 import {
     useSessionJoinFacts,
-    useSessionListRowsByServerId,
     useSessionOrganizationProjection,
+    useSessionOrganizationProjections,
     useActiveMachineFacts,
     useMachineListByServerId,
 } from '@/sync/store/hooks';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { areServerAccountScopesEqual, createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { ensureSessionMetadataInventoryForServerAccountScope } from '@/sync/domains/session/fetchSessionMetadataInventoryForServerAccountScope';
 import { useWorkspaceRefs, storage } from '@/sync/domains/state/storage';
 
 import {
@@ -94,9 +93,9 @@ import { useMachinePresenceSummaries, useMachinePresenceSummary } from '@/sync/d
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isWorkspaceScopeReachable } from '@/sync/domains/workspaces/workspaceReachability';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
-import { isSessionContentUnsettled } from '@/sync/domains/session/encryptedContentAvailability';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { useSessionSearchInventory } from './useSessionSearchInventory';
+import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
+import { isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { resolveMachineDisplayNames, resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
@@ -182,7 +181,6 @@ const styles = StyleSheet.create(() => ({
 }));
 
 type PendingActivation = () => Promise<unknown>;
-const NO_SESSION_ADDRESSES: readonly SessionAddress[] = [];
 const MEMORY_SEARCH_CORPORA: readonly MemorySearchCorpusV1[] = ['documents', 'sessions', 'external_transcripts'];
 
 function useUniversalSearchDynamicCache(
@@ -277,6 +275,8 @@ export type UniversalSearchControllerProps = Readonly<{
     initialReplace?: boolean;
     activeSessionId?: string | null;
     initialScope?: UniversalSearchScopeSeed;
+    /** Generic palette discovery spans credential-bound Homes; explicit source searches retain their scope. */
+    sessionDiscoveryScope?: 'allHomes';
     /** Open in the Terminals scope of this session pane (Jump to a terminal, terminal lab B4). */
     terminalJump?: TerminalJumpTarget;
     presentation: 'modal' | 'route';
@@ -304,6 +304,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const deviceType = useDeviceType();
     const textInFilesShortcut = useKeyboardShortcutLabel('search.textInFiles');
     const [scope, setScope] = React.useState<UniversalSearchScopeSeed>(() => resolveInitialScope(props));
+    const [scopeChosen, setScopeChosen] = React.useState(false);
     const [scopePickerOpen, setScopePickerOpen] = React.useState(false);
     const startsInSymbols = props.initialSource === 'files' && props.initialQuery?.startsWith('@') === true;
     const [query, setQuery] = React.useState(() => startsInSymbols ? props.initialQuery!.slice(1) : props.initialQuery ?? '');
@@ -329,7 +330,6 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const [replacement, setReplacement] = React.useState('');
     const replaceToggledOpen = React.useRef(false);
     const [selectedOptionId, setSelectedOptionId] = React.useState<string | null>(null);
-    const [sessionInventoryStatus, setSessionInventoryStatus] = React.useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
     const [externalConversationSearch, setExternalConversationSearch] = React.useState<Pick<ExternalConversationSearchResultsProps, 'target' | 'query' | 'machineLabel' | 'accountLifetime'> | null>(null);
     // The Terminals scope (Jump): one session's terminals until the person drops the scope with ⌫
     // on an empty field or the chip's ×, then the ordinary search over everything.
@@ -342,7 +342,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const committedPluginActivationRef = React.useRef<PendingActivation | null>(null);
     const profilesGeneration = useServerProfilesGeneration();
     const profiles = React.useMemo(() => listServerProfiles(), [profilesGeneration]);
-    const credentialBindings = useServerCredentialAccountScopes(profiles.map(resolveServerProfileScopeId));
+    const profileServerIds = React.useMemo(() => profiles.map(resolveServerProfileScopeId), [profiles]);
+    const credentialBindings = useServerCredentialAccountScopes(profileServerIds);
     const selectedCredentialBinding = scope.serverId
         ? credentialBindings.get(scope.serverId) ?? null
         : null;
@@ -382,21 +383,23 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const canonicalScopeServerId = scope.serverId
         ? resolveServerProfileScopeIdForIdentifier(scope.serverId)
         : null;
-    const sessionListRowsByServerId = useSessionListRowsByServerId(canonicalScopeServerId ? [canonicalScopeServerId] : []);
+    const allHomeSessions = props.sessionDiscoveryScope === 'allHomes' && !scopeChosen && hasSessionDiscoveryQuery;
+    const sessionCredentialBindings = React.useMemo(() => allHomeSessions
+        ? [...credentialBindings.values()].filter(binding => binding.isCurrent())
+        : selectedCredentialIsCurrent && selectedCredentialBinding ? [selectedCredentialBinding] : [],
+    [allHomeSessions, credentialBindings, selectedCredentialBinding, selectedCredentialIsCurrent]);
+    const { rows: sessionListRowsByServerId, serverIds: sessionSearchServerIds, status: sessionInventoryStatus } = useSessionSearchInventory({
+        bindings: sessionCredentialBindings, discover: hasSessionDiscoveryQuery,
+        sourceScoped: source !== undefined, sessionId: scope.sessionId,
+    });
     const dirtyTargetMachineLists = useMachineListByServerId();
     const dirtyTargetMachineListStatus = storage(state => state.machineListStatusByServerId);
     const workspaceRefs = useWorkspaceRefs();
-    // Results name Sessions from encrypted content: the undecided ones are demanded like visible list rows.
-    const undecidedSessions = React.useMemo(() => Object.values(readSessionListRowsForServerId(sessionListRowsByServerId, canonicalScopeServerId) ?? {})
-        .filter(row => typeof row.archivedAt !== 'number' && isSessionContentUnsettled(row)
-            && (source === undefined || row.id === scope.sessionId))
-        .map((row): SessionAddress => ({ serverId: canonicalScopeServerId ?? '', sessionId: row.id })), [canonicalScopeServerId, scope.sessionId, sessionListRowsByServerId, source]);
-    useSessionContentDemand(canonicalScopeServerId ? undecidedSessions : NO_SESSION_ADDRESSES, { tag: 'search.hydrateSessionRows', hydrate: 'unsettled' });
     const sessionOrganizationProjection = useSessionOrganizationProjection(canonicalScopeServerId);
-    const sessionOrganizationListViewState = React.useMemo(() => buildSessionOrganizationListViewState({
-        serverId: canonicalScopeServerId ?? '',
-        projection: sessionOrganizationProjection,
-    }), [canonicalScopeServerId, sessionOrganizationProjection]);
+    const sessionOrganizationProjections = useSessionOrganizationProjections(sessionSearchServerIds);
+    const sessionOrganizationListViewStates = React.useMemo(() => new Map(sessionSearchServerIds.map(serverId => [serverId,
+        buildSessionOrganizationListViewState({ serverId, projection: sessionOrganizationProjections[serverId] ?? null }),
+    ])), [sessionOrganizationProjections, sessionSearchServerIds]);
     const appShellPluginProjection = useAppShellPluginUiProjection(value => ({
         serverId: value.serverId,
         pluginUiProjection: value.pluginUiProjection,
@@ -423,44 +426,6 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const currentUiContextReader = useOptionalCurrentUiContextReader();
     const pluginNavigationBinding = usePluginSurfaceDestinationNavigationBinding();
 
-    React.useEffect(() => {
-        if (
-            !hasSessionDiscoveryQuery
-            || !scope.serverId
-            || !scope.accountId
-            || !selectedCredentialIsCurrent
-            || !selectedCredentialBinding
-        ) {
-            setSessionInventoryStatus('idle');
-            return;
-        }
-        const exactAccountScope = createServerAccountScope(scope.serverId, scope.accountId);
-        if (!exactAccountScope) {
-            setSessionInventoryStatus('error');
-            return;
-        }
-        const controller = new AbortController();
-        let current = true;
-        setSessionInventoryStatus('loading');
-        void ensureSessionMetadataInventoryForServerAccountScope({
-            scope: exactAccountScope,
-            accountLifetime: selectedCredentialBinding,
-            signal: controller.signal,
-        }).then(() => {
-            if (current && !controller.signal.aborted && selectedCredentialBinding.isCurrent()) {
-                setSessionInventoryStatus('ready');
-            }
-        }).catch((error: unknown) => {
-            if (!current || controller.signal.aborted || !selectedCredentialBinding.isCurrent()) return;
-            if (error instanceof Error && error.name === 'AbortError') return;
-            setSessionInventoryStatus('error');
-        });
-        return () => {
-            current = false;
-            controller.abort();
-        };
-    }, [hasSessionDiscoveryQuery, scope.accountId, scope.serverId, selectedCredentialBinding, selectedCredentialIsCurrent]);
-
     const machines = useActiveMachineFacts();
     const pluginHomeMachines = React.useMemo(() => !scope.machineId && canonicalScopeServerId && hasRemoteSearchQuery
         ? resolveVisibleMachinesForActiveServerFromState(storage.getState(), { serverId: canonicalScopeServerId }) : [],
@@ -477,6 +442,11 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const machineNameById = React.useMemo(() => resolveMachineDisplayNames(machines), [machines]);
     // A row's line of facts never prints the "Loading…" placeholder as if it were the Machine's name.
     const settledMachineNameById = React.useMemo(() => resolveSettledMachineDisplayNames(machines, machineNameById), [machineNameById, machines]);
+    const sessionMachineNamesByServerId = React.useMemo(() => new Map(sessionSearchServerIds.map(serverId => {
+        const homeMachines = resolveVisibleMachinesForActiveServerFromState(storage.getState(), { serverId });
+        return [serverId, resolveSettledMachineDisplayNames(homeMachines, resolveMachineDisplayNames(homeMachines))];
+    })), [dirtyTargetMachineLists, dirtyTargetMachineListStatus, machines, sessionSearchServerIds]);
+    const sessionHomeNames = React.useMemo(() => new Map(profiles.map(profile => [resolveServerProfileScopeId(profile), profile.name])), [profiles]);
     const machineHomeById = React.useMemo(() => new Map(
         machines.flatMap((machine) => machine.metadata?.homeDir ? [[machine.id, machine.metadata.homeDir] as const] : []),
     ), [machines]);
@@ -491,55 +461,59 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             return workspace;
         };
     }, [rowWorkspaces, workspaceRefs]);
-    const rowSessionEntities = useRowDerivationCache<UniversalSearchSessionEntity>([canonicalScopeServerId, scope.accountId,
-        settledMachineNameById, sessionOrganizationListViewState.sessionTagsV1, readRowWorkspace]);
+    const rowSessionEntities = useRowDerivationCache<UniversalSearchSessionEntity>([sessionCredentialBindings,
+        sessionMachineNamesByServerId, sessionHomeNames, allHomeSessions, sessionOrganizationListViewStates, readRowWorkspace]);
     const sessionEntities = React.useMemo<readonly UniversalSearchSessionEntity[]>(() => {
-        if (!scope.serverId || !scope.accountId || !selectedCredentialIsCurrent) return [];
-        const canonicalServerId = canonicalScopeServerId!;
-        const rows = readSessionListRowsForServerId(sessionListRowsByServerId, canonicalServerId) ?? {};
-        return Object.values(rows).filter(session => isSessionVisible({ serverId: canonicalServerId, sessionId: session.id })).map((session) => {
-            const retained = rowSessionEntities.get(session);
-            if (retained) return retained;
-            const metadata = session.metadata;
-            // A no-folder session is a chat, not a project: its private folder is never a label or a scope.
-            const withoutFolder = readSessionDirectoryKind(metadata) === 'managed';
-            const path = !withoutFolder && typeof metadata?.path === 'string' ? metadata.path : '';
-            const machineId = typeof metadata?.machineId === 'string' ? metadata.machineId : '';
-            const workspace = path && machineId
-                ? readRowWorkspace(session, { serverId: canonicalServerId, machineId, rootPath: path })
-                : null;
-            // One quiet meta line: the project, then the machine it runs on ("happier · MacBook Pro").
-            const projectLabel = withoutFolder
-                ? t('session.folderless.chats')
-                : workspace?.label?.trim() || path.split(/[\\/]/).filter(Boolean).pop() || '';
-            const subtitle = [projectLabel, settledMachineNameById.get(machineId) ?? ''].filter(Boolean).join(' · ');
-            // The Session list's own mark owner decides which Agent leads the row.
-            const agentId = readSessionRowPresentationAgentId(session);
-            const entity: UniversalSearchSessionEntity = {
-                sessionId: session.id,
-                serverId: canonicalServerId,
-                accountId: scope.accountId!,
-                title: getSessionName(session, canonicalServerId),
-                ...(subtitle ? { subtitle } : {}),
-                searchText: buildCanonicalSessionListSearchText({
+        return sessionCredentialBindings.flatMap(binding => {
+            const canonicalServerId = binding.serverId;
+            const sessionTags = sessionOrganizationListViewStates.get(canonicalServerId)?.sessionTagsV1;
+            const rows = readSessionListRowsForServerId(sessionListRowsByServerId, canonicalServerId) ?? {};
+            return Object.values(rows).filter(session => isSessionVisible({ serverId: canonicalServerId, sessionId: session.id })).map((session) => {
+                const retained = rowSessionEntities.get(session);
+                if (retained) return retained;
+                const metadata = session.metadata;
+                // A no-folder session is a chat, not a project: its private folder is never a label or a scope.
+                const withoutFolder = readSessionDirectoryKind(metadata) === 'managed';
+                const path = !withoutFolder && typeof metadata?.path === 'string' ? metadata.path : '';
+                const machineId = typeof metadata?.machineId === 'string' ? metadata.machineId : '';
+                const workspace = path && machineId
+                    ? readRowWorkspace(session, { serverId: canonicalServerId, machineId, rootPath: path })
+                    : null;
+                // One quiet meta line: the project, then the machine it runs on ("happier · MacBook Pro").
+                const projectLabel = withoutFolder
+                    ? t('session.folderless.chats')
+                    : workspace?.label?.trim() || path.split(/[\\/]/).filter(Boolean).pop() || '';
+                const subtitle = [projectLabel, sessionMachineNamesByServerId.get(canonicalServerId)?.get(machineId) ?? '',
+                    ...(allHomeSessions ? [sessionHomeNames.get(canonicalServerId) ?? ''] : [])].filter(Boolean).join(' · ');
+                // The Session list's own mark owner decides which Agent leads the row.
+                const agentId = readSessionRowPresentationAgentId(session);
+                const entity: UniversalSearchSessionEntity = {
                     sessionId: session.id,
-                    renderable: session,
-                    tags: (sessionOrganizationListViewState.sessionTagsV1[sessionTagKey(canonicalServerId, session.id)] ?? [])
-                        .flatMap((tag) => tag.display.status === 'available' ? [tag.display.value] : []),
-                    workspaceDisplayLabel: workspace?.label ?? null,
-                }),
-                exactSearchText: buildCanonicalSessionListPrimarySearchText({
-                    sessionId: session.id,
-                    renderable: session,
-                    workspaceDisplayLabel: workspace?.label ?? null,
-                }),
-                ...(agentId ? { agentId } : {}),
-                updatedAt: session.updatedAt,
-            };
-            rowSessionEntities.set(session, entity);
-            return entity;
-        }).sort((a, b) => b.updatedAt - a.updatedAt);
-    }, [canonicalScopeServerId, isSessionVisible, rowSessionEntities, readRowWorkspace, settledMachineNameById, scope.accountId, scope.serverId, selectedCredentialIsCurrent, sessionListRowsByServerId, sessionOrganizationListViewState.sessionTagsV1]);
+                    serverId: canonicalServerId,
+                    accountId: binding.accountId,
+                    title: getSessionName(session, canonicalServerId),
+                    ...(subtitle ? { subtitle } : {}),
+                    searchText: buildCanonicalSessionListSearchText({
+                        sessionId: session.id,
+                        renderable: session,
+                        tags: (sessionTags?.[sessionTagKey(canonicalServerId, session.id)] ?? [])
+                            .flatMap((tag) => tag.display.status === 'available' ? [tag.display.value] : []),
+                        workspaceDisplayLabel: workspace?.label ?? null,
+                    }),
+                    exactSearchText: buildCanonicalSessionListPrimarySearchText({
+                        sessionId: session.id,
+                        renderable: session,
+                        workspaceDisplayLabel: workspace?.label ?? null,
+                    }),
+                    ...(agentId ? { agentId } : {}),
+                    updatedAt: session.updatedAt,
+                    needsYou: isWorkStatusNeedsYou(resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(session, Date.now()) })),
+                };
+                rowSessionEntities.set(session, entity);
+                return entity;
+            });
+        }).sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.updatedAt - a.updatedAt);
+    }, [allHomeSessions, isSessionVisible, rowSessionEntities, readRowWorkspace, sessionHomeNames, sessionMachineNamesByServerId, sessionCredentialBindings, sessionListRowsByServerId, sessionOrganizationListViewStates]);
     const sessionNameByTarget = React.useMemo(
         () => new Map(sessionEntities.map((session) => [
             buildUniversalSearchSessionTitleKey(session.accountId, session.serverId, session.sessionId),
@@ -1061,6 +1035,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             const choice = scopeChoices.find((candidate) => candidate.key === choiceKey);
             if (!choice) return;
             setSelectedOptionId(null);
+            setScopeChosen(true);
             setScope(choice.scope);
         },
         testID: 'universal-search:scope',
@@ -1108,6 +1083,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             ...(project.subtitle ? { subtitle: project.subtitle } : {}),
             onSelect: () => {
                 setSelectedOptionId(null);
+                setScopeChosen(true);
                 setScope(readScopeChoices(workspaceRefs.filter(workspace => workspace.id === project.workspaceRefId))
                     .find(choice => choice.scope.machineId === project.machineId && choice.scope.rootPath === project.rootPath)?.scope
                     ?? { accountId: project.accountId, serverId: project.serverId, machineId: project.machineId, rootPath: project.rootPath,
@@ -1132,6 +1108,10 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         reachable: workspaceScopeReachable, commitOpen: commitReplaceOpen, compact: deviceType === 'phone',
         ...(props.presentation === 'modal' ? { onLeaveForApproval: requestClose } : {}),
     }) : null, [props.presentation, requestClose, commitReplaceOpen, deviceType, fileContentFolderLabel, machineLabel, replaceMatcher, replaceModel, selectedCredentialBinding, workspaceScope, workspaceScopeReachable, workspaceSearchAvailable]);
+    const pinnedSessionSearchIds = React.useMemo(() => canonicalScopeServerId && scope.accountId && selectedCredentialIsCurrent
+        ? sessionOrganizationProjection?.pinnedSessionIds.map(sessionId =>
+            buildUniversalSearchSessionTitleKey(scope.accountId!, canonicalScopeServerId, sessionId))
+        : undefined, [canonicalScopeServerId, scope.accountId, selectedCredentialIsCurrent, sessionOrganizationProjection?.pinnedSessionIds]);
     const previousSearchSections = React.useRef<readonly SelectionListSectionDescriptor[]>([]);
     const searchSections = React.useMemo(() => source === 'files' && !query.trim() && emptyFileProjection?.virtualizedOptionSource
         ? emptyFileProjection : buildUniversalSearchSections({
@@ -1139,7 +1119,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         previousSections: previousSearchSections.current,
         commands: props.commands,
         sessions: sessionEntities,
-        pinnedSessionIds: sessionOrganizationProjection?.pinnedSessionIds,
+        pinnedSessionIds: pinnedSessionSearchIds,
         sessionInventoryStatus,
         projects,
         searchSettingsPages,
@@ -1171,7 +1151,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             },
         } : {}),
         onCommitResult: commitSearchResult,
-    }, 'virtualized'), [commitSearchResult, activeFilePath, activeSession, searchEverything, fileContentFolderLabel, beginExternalConversationSearch, canonicalScopeServerId, emptyFileProjection, commits, conversationMachineId, fileContent, fileContentFolders, fileContentScopeLabel, files, machineNameById, pluginAccount.lifetime, pluginSections, projects, props.commands, query, recentFileResults, scanAvailability.result, scope.accountId, scope.machineScope, searchSettingsPages, selectedCredentialIsCurrent, sessionEntities, sessionInventoryStatus, sessionOrganizationProjection?.pinnedSessionIds, settingsCatalog.searchRevision, showAllFileMatches, source, symbolsSource, transcript, workspaceResolverKey]);
+    }, 'virtualized'), [commitSearchResult, activeFilePath, activeSession, searchEverything, fileContentFolderLabel, beginExternalConversationSearch, canonicalScopeServerId, emptyFileProjection, commits, conversationMachineId, fileContent, fileContentFolders, fileContentScopeLabel, files, machineNameById, pluginAccount.lifetime, pluginSections, projects, props.commands, query, recentFileResults, scanAvailability.result, scope.accountId, scope.machineScope, searchSettingsPages, selectedCredentialIsCurrent, sessionEntities, sessionInventoryStatus, pinnedSessionSearchIds, settingsCatalog.searchRevision, showAllFileMatches, source, symbolsSource, transcript, workspaceResolverKey]);
     previousSearchSections.current = searchSections.sections;
     const sections = replaceSections ?? searchSections.sections;
     const rootStep = React.useMemo<SelectionListStep>(() => ({

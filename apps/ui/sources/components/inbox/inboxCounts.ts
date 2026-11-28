@@ -38,10 +38,11 @@ export function isInboxNeedsYouItem(item: Pick<InboxItem, 'view'>): boolean {
     return item.view === 'needs_you';
 }
 
-export function countInboxDiscussionItems(source: InboxDiscussionSource | null): number {
+export function countInboxDiscussionItems(source: InboxDiscussionSource | null, view?: InboxItem['view']): number {
     if (!source) return 0;
     let count = 0;
     for (const { discussion, message, type } of admittedInboxDiscussionOccurrences(source)) {
+        if (view && inboxItemView(type) !== view) continue;
         if (countsInboxItem({ view: inboxItemView(type), read: discussion.lastReadSeq !== null && message.seq <= discussion.lastReadSeq })) count += 1;
     }
     return count;
@@ -54,6 +55,8 @@ export type InboxCountSource = Readonly<{
     openUsageNotices: ArrayLike<unknown>;
     /** One entry per work item (repeated failures fold into one, `selectInbox`). */
     actionOperationEntries: ArrayLike<Readonly<{ reason?: string }>>;
+    executionRunNeedsYouCount?: number;
+    discussionNeedsYouCount?: number;
     machineDeletionEntries?: ArrayLike<unknown>;
     /** Pending machine sign-ins the person confirms; an open Inbox counts their rows instead. */
     machineSignInItems?: ArrayLike<unknown>;
@@ -100,7 +103,9 @@ export function countInboxNeedsYou(model: InboxCountSource): number {
     return countInboxItems({
         sessions: model.sessionPresentation.sessionsNeedingAttention.length,
         workflowRuns: model.workflowAttention.runIds.length,
-        automationRuns: model.automationAttention.runIds.length,
+        executionRuns: model.executionRunNeedsYouCount ?? 0,
+        automationRuns: 0,
+        discussions: model.discussionNeedsYouCount ?? 0,
         approvalsAndNotices: model.openApprovals.length + model.openUsageNotices.length,
         operations: model.actionOperationEntries.length,
         friendRequests: 0,
@@ -116,7 +121,7 @@ export function countInboxUpdates(model: InboxCountSource): number {
     return countInboxItems({
         sessions: model.sessionPresentation.readySessions.length,
         workflowRuns: 0,
-        automationRuns: 0,
+        automationRuns: model.automationAttention.runIds.length,
         approvalsAndNotices: 0,
         operations: 0,
         friendRequests: model.friendRequests.length,

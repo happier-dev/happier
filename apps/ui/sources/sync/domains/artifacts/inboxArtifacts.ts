@@ -3,7 +3,7 @@ import { ApprovalRequestStatusSchema, ApprovalRequestV2StatusSchema } from '@hap
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1,
     AccountNoticeArtifactHeaderV1Schema, UsageNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { normalizeAccountNoticeArtifactV1, projectOpenUsageNoticeHeaderV1, readAccountNoticeReminderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { inboxItemViewV1, normalizeAccountNoticeArtifactV1, projectOpenUsageNoticeHeaderV1, readAccountNoticeReminderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { OwnedNoticeArtifactAdmissionV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { readOpenApprovalInboxAdmission, readOpenApprovalInboxEntry, listOpenApprovalInboxArtifactHydrationRequests,
@@ -72,7 +72,9 @@ type NoticeItems = Readonly<{
     open: EntryTree<AccountNoticeArtifact>;
     usage: EntryTree<OpenUsageNoticeArtifact>;
     unread: number;
+    needsYou: number;
     reminders: InboxTree<ReminderKey, AccountNoticeArtifact>;
+    needsYouReminders: InboxTree<ReminderKey, AccountNoticeArtifact>;
     incomplete: number;
 }>;
 type OrderState = Readonly<{
@@ -83,7 +85,8 @@ type OrderState = Readonly<{
     indexedApprovals: number;
 }>;
 
-const EMPTY_NOTICES: NoticeItems = { all: null, open: null, usage: null, unread: 0, reminders: null, incomplete: 0 };
+const EMPTY_NOTICES: NoticeItems = { all: null, open: null, usage: null, unread: 0, needsYou: 0,
+    reminders: null, needsYouReminders: null, incomplete: 0 };
 const EMPTY_ORDER: OrderState = { entries: null, approvals: null, notices: null, incomplete: 0, indexedApprovals: 0 };
 const ORDER_STATE = Symbol('Inbox admitted order');
 // A weak admission key preserves equal-time position across body revisions without scanning ties.
@@ -126,16 +129,22 @@ function patchEntry(state: OrderState, entry: InboxArtifactEntry, key: EntryKey,
         const previous = getInboxTree(notices, owner, compareOwners) ?? EMPTY_NOTICES;
         const reminder = entry.notice ? readAccountNoticeReminderV1(entry.notice.header, Date.now()) : null;
         const unread = entry.notice !== null && isUnreadAccountNotice(entry.notice.header);
+        const needsYou = entry.notice !== null && unread && inboxItemViewV1(entry.notice.header.type) === 'needs_you';
         const reminderKey = reminder ? { entry: key, unread, remindAt: reminder.remindAt } : null;
         const reminders = reminderKey && entry.notice ? adding
             ? setInboxTree(previous.reminders, reminderKey, entry.notice, compareReminders)
             : deleteInboxTree(previous.reminders, reminderKey, compareReminders) : previous.reminders;
+        const needsYouReminders = reminderKey && entry.notice && needsYou ? adding
+            ? setInboxTree(previous.needsYouReminders, reminderKey, entry.notice, compareReminders)
+            : deleteInboxTree(previous.needsYouReminders, reminderKey, compareReminders) : previous.needsYouReminders;
         const next: NoticeItems = {
             all: entry.notice ? patch(previous.all, entry.notice) : previous.all,
             open: entry.notice && isOpenAccountNotice(entry.notice.header) ? patch(previous.open, entry.notice) : previous.open,
             usage: entry.usageNotice ? patch(previous.usage, entry.usageNotice) : previous.usage,
             unread: previous.unread + (unread ? (adding ? 1 : -1) : 0),
+            needsYou: previous.needsYou + (needsYou ? (adding ? 1 : -1) : 0),
             reminders,
+            needsYouReminders,
             incomplete: previous.incomplete + (ownerIncomplete ? (adding ? 1 : -1) : 0),
         };
         notices = !next.all && next.incomplete === 0 ? deleteInboxTree(notices, owner, compareOwners)
@@ -191,6 +200,7 @@ export type InboxArtifactItems = Readonly<{
     openAccountNotices: readonly AccountNoticeArtifact[];
     openUsageNotices: readonly OpenUsageNoticeArtifact[];
     count: number;
+    needsYouCount: number;
     /** The next persisted reminder deadline; the shared Activity boundary hook owns its wake. */
     nextBoundaryMs: number | null;
     /** The count is certified (header index for approvals, strict body admission for notices). */
@@ -209,11 +219,14 @@ export function projectInboxArtifactItems(order: readonly InboxArtifactEntry[], 
     const owner = accountId === undefined || accountId === null ? EMPTY_NOTICES
         : getInboxTree(state.notices, accountId, compareOwners) ?? EMPTY_NOTICES;
     const notices = accountId ? owner : EMPTY_NOTICES;
-    const reminder = readNoticeReminderBoundary(notices.reminders, Date.now());
+    const nowMs = Date.now();
+    const reminder = readNoticeReminderBoundary(notices.reminders, nowMs);
+    const needsYouReminder = readNoticeReminderBoundary(notices.needsYouReminders, nowMs);
     const next: InboxArtifactItems = { artifacts: inboxTreeArray(state.entries, artifactOf),
         openApprovals: inboxTreeArray(state.approvals), accountNotices: inboxTreeArray(notices.all),
         openAccountNotices: inboxTreeArray(notices.open), openUsageNotices: inboxTreeArray(notices.usage),
         count: inboxTreeSize(state.approvals) + notices.unread - reminder.scheduledUnread,
+        needsYouCount: inboxTreeSize(state.approvals) + notices.needsYou - needsYouReminder.scheduledUnread,
         nextBoundaryMs: reminder.nextBoundaryMs,
         complete: state.incomplete === 0 && owner.incomplete === 0, unreadApprovalBodies: state.indexedApprovals };
     return previous && (Object.keys(next) as (keyof InboxArtifactItems)[]).every(key => previous[key] === next[key]) ? previous : next;

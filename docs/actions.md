@@ -5573,15 +5573,18 @@ without semantic symbol identity. See
 for its shared search path and limits. These source contracts do not claim
 released availability or completed UI/live validation.
 
-### Next pending request (development)
+### Next item that needs you (development)
 
 `session.pending.next` takes an empty input and navigates through the mounted
-client's existing pending-request selection and exact-Home detail readers. UI,
+client's existing Inbox Needs-you ordering and exact-Home detail readers. UI,
 Agent and MCP invocations share that client placement; this is navigation, not
 Session resume or an unattended daemon read. Its closed result is
-`{ status: 'opened' | 'none' | 'unavailable' }`: `none` means the checked candidate
-Sessions have no answerable request, while missing client custody or unavailable
-details remain `unavailable`. The app-shell host derives Account bindings from
+`{ status: 'opened' | 'none' | 'unavailable' }`: `none` means the complete Inbox
+queue has no other target, while missing client custody or unavailable
+sources/details remain `unavailable`. Requests use the existing answer landing;
+other items use their Inbox destinations, excluding the exact current Session.
+Successful Settle and answered requests offer the same Next action above the
+composer. The app-shell host derives Account bindings from
 the existing credential owner and cancels uncommitted navigation on retirement.
 The keyboard reference is generated from the same command registry.
 

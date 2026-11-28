@@ -10,6 +10,7 @@ import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestrati
 import { resolveSessionOrganizationMutationScope } from './sessionOrganizationMutationOwner';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
+import { markSessionAttentionSettled } from '@/activity/source/pendingNavigationRuntime';
 
 const executeAttentionAction = createFrontDoorActionExecute();
 
@@ -56,6 +57,7 @@ export async function setSessionAttentionStanding(params: Readonly<{
             buildSessionOrganizationSessionKey(params.serverId, params.sessionId),
             response.standing,
         );
+        if (params.standing === false) markSessionAttentionSettled({ serverId: params.serverId, sessionId: params.sessionId });
         return response;
     } catch (error) {
         getStorage().getState().rollbackSessionOrganizationOptimistic(recordId);

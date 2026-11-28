@@ -389,6 +389,102 @@ function pluginSearchProjection(input: Readonly<{ pluginId: string; title: strin
 }
 
 describe('UniversalSearchController exact Home scope', () => {
+    it('preserves selected-Home display demand and admits extra Homes only while discovering matches', async () => {
+        const { getVisibleSessionListSurfaces, subscribeSessionSurfaceVisibility } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const { UniversalSearchController } = await import('./UniversalSearchController');
+        await renderScreen(<UniversalSearchController commands={[]} initialQuery=""
+            sessionDiscoveryScope="allHomes"
+            initialScope={{ accountId: 'account-a', serverId: HOME_A, sessionId: null, machineId: null, rootPath: null }}
+            presentation="modal" onRequestClose={vi.fn()} />);
+        const pendingInventory = createDeferred<void>();
+        fixture.inventoryHold = pendingInventory.promise;
+        const demandPublications: Array<{
+            display: ReturnType<typeof getVisibleSessionListSurfaces>;
+            sessions: ReturnType<typeof getVisibleSessionListSurfaces>;
+        }> = [];
+        const unsubscribe = subscribeSessionSurfaceVisibility(() => demandPublications.push({
+            display: getVisibleSessionListSurfaces(), sessions: getVisibleSessionListSurfaces('session'),
+        }));
+        try {
+            await act(async () => {
+                for (const serverId of [HOME_A, HOME_B]) storage.getState().applyServerScopedSessionListRows(serverId, [
+                    createSessionListRenderableSessionFixture({ id: 'unsettled', serverId,
+                        encryptionMode: 'e2ee', encryptedContentAvailability: null, metadata: null }),
+                ], { source: 'rowOnly', mode: 'append' });
+            });
+            await flushHookEffects();
+            expect(demandPublications).toContainEqual({ display: [
+                { serverId: HOME_A, sessionId: 'unsettled' },
+            ], sessions: [] });
+            expect(demandPublications.every(publication => publication.display.every(address => address.serverId === HOME_A))).toBe(true);
+            expect(network.httpRequests.filter(request => new URL(request.url).pathname === '/v2/sessions/read-batch'
+                && new URL(request.url).origin === homeUrl(HOME_B))).toEqual([]);
+            await act(async () => { selectionListProps()?.onChangeInputValue?.('Needle'); });
+            await flushHookEffects();
+            // Acquisition can settle during the act; observe its real demand publication rather than its duration.
+            expect(demandPublications.some(publication => publication.display.some(address =>
+                address.serverId === HOME_B && address.sessionId === 'unsettled'))).toBe(true);
+            expect(demandPublications.every(publication => publication.sessions.length === 0)).toBe(true);
+            await act(async () => { selectionListProps()?.onChangeInputValue?.(''); });
+            await flushHookEffects();
+            expect(getVisibleSessionListSurfaces().every(address => address.serverId === HOME_A)).toBe(true);
+        } finally { unsubscribe(); pendingInventory.resolve(); }
+    });
+
+    it('discovers palette Sessions across credential-bound Homes and Machines without refetching on refinement', async () => {
+        fixture.sessionListRows = [
+            { serverId: HOME_A, serverName: 'Home A', session: { id: 'same-id', updatedAt: 2,
+                metadata: { name: 'Needle local', machineId: 'machine-a', path: '/repo/a' } } },
+            { serverId: HOME_B, serverName: 'Home B', session: { id: 'same-id', updatedAt: 3,
+                metadata: { name: 'Needle remote', machineId: 'machine-b', path: '/repo/b' } } },
+        ];
+        const { UniversalSearchController } = await import('./UniversalSearchController');
+        await renderScreen(<UniversalSearchController commands={[]} initialQuery="Needle"
+            sessionDiscoveryScope="allHomes"
+            initialScope={{ accountId: 'account-a', serverId: HOME_A, sessionId: null, machineId: 'machine-a', rootPath: '/repo/a' }}
+            presentation="modal" onRequestClose={vi.fn()} />);
+        const sessionOptions = () => selectionListProps()?.rootStep.sections.flatMap(section =>
+            section.id === 'sessions' && section.kind === 'static' ? section.options : []) ?? [];
+        await vi.waitFor(() => expect(sessionOptions().map(option => option.label)).toEqual(['Needle remote', 'Needle local']));
+        expect(new Set(sessionOptions().map(option => option.id)).size).toBe(2);
+        expect(inventoryRequests().map(request => new URL(request.url).origin).sort()).toEqual([homeUrl(HOME_A), homeUrl(HOME_B)]);
+        await act(async () => { selectionListProps()?.onChangeInputValue?.('Needle remote'); });
+        await flushHookEffects();
+        expect(inventoryRequests()).toHaveLength(2);
+        const scopeFilter = selectionListProps()?.filters?.find(filter => filter.id === 'scope');
+        const homeB = scopeFilter?.options?.find(option => option.label === 'Home B');
+        expect(homeB).toBeDefined();
+        await act(async () => { scopeFilter?.onChange?.(homeB!.id); });
+        await vi.waitFor(() => expect(sessionOptions().map(option => option.label)).toEqual(['Needle remote']));
+        await act(async () => {
+            fixture.sessionListRows = fixture.sessionListRows.filter(row => row.serverId !== HOME_B);
+            await network.setAccount(homeUrl(HOME_B), 'replacement-account');
+            await TokenStorage.setCredentialsForServerUrl(homeUrl(HOME_B), { serverId: HOME_B }, { token: createAccountTokenForTests('replacement-account') });
+        });
+        await vi.waitFor(() => expect(sessionOptions().map(option => option.label)).not.toContain('Needle remote'));
+    });
+
+    it('ranks Needs-you Session matches before newer matches using the shared work-status owner', async () => {
+        fixture.sessionListRows = [
+            { serverId: HOME_A, serverName: 'Home A', session: { id: 'recent', updatedAt: 30, metadata: { name: 'Needle recent' } } },
+            { serverId: HOME_A, serverName: 'Home A', session: { id: 'needs-you', updatedAt: 1, metadata: { name: 'Older Needle decision' } } },
+        ];
+        const { UniversalSearchController } = await import('./UniversalSearchController');
+        await renderScreen(<UniversalSearchController commands={[]} initialQuery="Needle"
+            initialScope={{ accountId: 'account-a', serverId: HOME_A, sessionId: null, machineId: null, rootPath: null }}
+            presentation="modal" onRequestClose={vi.fn()} />);
+        await vi.waitFor(() => expect(storage.getState().sessionListRowsByServerId[HOME_A]?.['needs-you']).toBeDefined());
+        await act(async () => storage.getState().applyServerScopedSessionListRowPatches(HOME_A, [{
+            sessionId: 'needs-you', patch: row => ({ viewer: { ...row.viewer!, attention: {
+                needsAttention: true, primary: 'pending_blocked', reasons: ['pending_blocked'], presentation: 'full',
+            } } }),
+        }]));
+        const { filterSelectionListSections } = await import('@/components/ui/selectionList/filterSelectionListSections');
+        const filtered = filterSelectionListSections(selectionListProps()!.rootStep.sections, 'Needle');
+        expect(filtered.flatMap(section => section.id === 'sessions' && section.kind === 'static'
+            ? section.options.map(option => option.label) : [])).toEqual(['Older Needle decision', 'Needle recent']);
+    });
+
     it('clears command queries on nested navigation while preserving mount and same-step input', async () => {
         const { UniversalSearchController } = await import('./UniversalSearchController');
         const screen = await renderScreen(<UniversalSearchController

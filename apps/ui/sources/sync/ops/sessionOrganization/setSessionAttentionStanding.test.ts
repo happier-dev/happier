@@ -5,6 +5,10 @@ import { SetSessionAttentionStandingResponseSchema } from '@happier-dev/protocol
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
+import { act } from 'react-test-renderer';
+import { renderHook, standardCleanup } from '@/dev/testkit';
+import { clearPendingNavigationState, useSessionPendingAnswerToken } from '@/activity/source/pendingNavigationRuntime';
+import { setSessionAttentionStanding } from './setSessionAttentionStanding';
 
 // HTTP is the boundary: response parsing, optimistic writes and reconciliation stay real.
 const transport = vi.fn<RuntimeFetch>();
@@ -30,7 +34,36 @@ describe('setSessionAttentionStanding op', () => {
     });
 
     afterEach(() => {
+        standardCleanup();
+        clearPendingNavigationState();
         storage.setState(previousState, true);
+    });
+
+    it('offers Next only after an explicit settle succeeds, on that exact Home and Session', async () => {
+        const token = await renderHook(() => useSessionPendingAnswerToken({ serverId: SERVER_ID, sessionId: SESSION_ID }));
+        const otherHome = await renderHook(() => useSessionPendingAnswerToken({ serverId: 'another-home', sessionId: SESSION_ID }));
+        const write = createDeferred<Response>();
+        transport.mockReturnValueOnce(write.promise);
+        const settled = setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint,
+            serverId: SERVER_ID, sessionId: SESSION_ID, standing: false });
+        expect(token.getCurrent()).toBeNull();
+        await act(async () => {
+            write.resolve(response({ standing: { sessionId: SESSION_ID, standing: false, updatedAt: 2 } }));
+            await settled;
+        });
+        expect(token.getCurrent()).toEqual(expect.any(Number));
+        expect(otherHome.getCurrent()).toBeNull();
+        const offered = token.getCurrent();
+        transport.mockRejectedValueOnce(new Error('offline'));
+        await act(async () => {
+            await expect(setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint,
+                serverId: SERVER_ID, sessionId: SESSION_ID, standing: false })).rejects.toThrow('offline');
+        });
+        expect(token.getCurrent()).toBe(offered);
+        transport.mockResolvedValueOnce(response({ standing: { sessionId: SESSION_ID, standing: false, remindAt: 1000, updatedAt: 3 } }));
+        await act(async () => { await setSessionAttentionStanding({ credentials, serverUrl, requestAtEndpoint,
+            serverId: SERVER_ID, sessionId: SESSION_ID, remindAt: 1000 }); });
+        expect(token.getCurrent()).toBe(offered);
     });
 
     it('writes optimistically and then reconciles to the value the server stored', async () => {

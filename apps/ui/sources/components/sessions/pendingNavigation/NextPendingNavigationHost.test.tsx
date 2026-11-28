@@ -38,6 +38,7 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 beforeEach(() => {
     // The real keyboard owner leaves the process only at the browser event target.
     vi.stubGlobal('window', new EventTarget());
+    getStorage().setState({ artifactsLoaded: true });
 });
 afterEach(async () => {
     standardCleanup();
@@ -117,7 +118,9 @@ describe('mounted app-shell Next navigation', () => {
         const executor = createDefaultActionExecutor();
         const context = { serverId, surface: 'ui' as const, expectedAccountId: 'next-owner' };
         let result: Awaited<ReturnType<typeof executor.execute>> | undefined;
-        await act(async () => { result = await executor.execute('session.pending.next', {}, context); });
+        let execution!: ReturnType<typeof executor.execute>;
+        await act(async () => { execution = executor.execute('session.pending.next', {}, context); });
+        await act(async () => { result = await execution; });
         expect(result, `HTTP paths: ${homes.requests.map(request => request.path).join(', ')}`)
             .toEqual({ ok: true, result: { status: 'opened' } });
         if (!result?.ok) throw new Error('Expected a successful Next Action');
@@ -130,8 +133,11 @@ describe('mounted app-shell Next navigation', () => {
         });
         await waitForHomeGovernance(() => expect(navigation.routes).toHaveLength(2));
         homes.answer(serverId, 'POST /v2/sessions/read-batch', { status: 503, body: { error: 'unavailable' } });
-        await expect(executor.execute('session.pending.next', {}, context)).resolves.toEqual({ ok: true,
-            result: { status: 'unavailable', reason: 'details_unavailable' } });
+        await act(async () => { execution = executor.execute('session.pending.next', {}, context); });
+        await act(async () => {
+            await expect(execution).resolves.toEqual({ ok: true,
+                result: { status: 'unavailable', reason: 'details_unavailable' } });
+        });
         expect(navigation.routes).toHaveLength(2);
         await expect(invokeNextPendingRequest({ expectedServerId: 'another-home' })).resolves.toEqual({ status: 'unavailable', reason: 'scope_changed' });
         const cancel = new AbortController();
@@ -167,7 +173,9 @@ describe('mounted app-shell Next navigation', () => {
             sessions: {}, sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {},
         });
         await renderScreen(<KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost /></KeyboardShortcutProvider>);
-        await expect(invokeNextPendingRequest()).resolves.toEqual({ status: 'none' });
+        let next!: ReturnType<typeof invokeNextPendingRequest>;
+        await act(async () => { next = invokeNextPendingRequest(); });
+        await act(async () => { await expect(next).resolves.toEqual({ status: 'none' }); });
         expect(navigation.routes).toHaveLength(0);
     });
 
@@ -210,15 +218,17 @@ describe('mounted app-shell Next navigation', () => {
         }
         await renderScreen(<KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost /><KeyboardProbe /></KeyboardShortcutProvider>);
         // An Agent or MCP caller gets the typed `none`; the person's screen is not interrupted.
-        await expect(invokeNextPendingRequest()).resolves.toEqual({ status: 'none' });
+        let next!: ReturnType<typeof invokeNextPendingRequest>;
+        await act(async () => { next = invokeNextPendingRequest(); });
+        await act(async () => { await expect(next).resolves.toEqual({ status: 'none' }); });
         expect(readPresentationNotice()).toBeNull();
         await act(async () => {
             expect(invokeCommand('session.pending.next')).toBe(true);
-            await waitForHomeGovernance(() => expect(readPresentationNotice()).toEqual(expect.objectContaining({
+        });
+        await waitForHomeGovernance(() => expect(readPresentationNotice()).toEqual(expect.objectContaining({
                 severity: 'info',
                 message: t('pendingNavigation.nothingWaiting'),
-            })));
-        });
+        })));
         expect(navigation.routes).toHaveLength(0);
         retirePresentationNotice();
     });

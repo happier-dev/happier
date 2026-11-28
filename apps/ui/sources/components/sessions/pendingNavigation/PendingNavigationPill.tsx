@@ -4,9 +4,10 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useDetailsTabHeaderActionsCompact } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 
-import { usePendingNavigationOverview } from '@/activity/source/usePendingNavigationOverview';
+import { InboxSummaryBoundary, useSharedInboxSummary, useInboxSessionNeedsYou } from '@/hooks/inbox/useInboxSummary';
+import { InboxModelBoundary, useInboxModel } from '@/hooks/inbox/useInboxModel';
+import { selectInboxItemsForView } from '@/components/inbox/inboxItems';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import type { PendingNavigationCandidate } from '@/activity/source/buildPendingNavigationFromSource';
 import { invokeNextPendingRequest, usePendingNavigationLanding, useSessionPendingAnswerToken } from '@/activity/source/pendingNavigationRuntime';
 import { SessionNavigationPill } from '@/components/navigation/SessionNavigationPill';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
@@ -18,7 +19,6 @@ import { Typography } from '@/constants/Typography';
 import { splitKeybindingLabel, useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { ComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -36,30 +36,21 @@ const RISE_MOTION = resolveOverlayMotionPreset({ kind: 'popover', direction: 'to
 export type NextTarget = Readonly<{ title: string; reason: string | null; address?: SessionAddress }>;
 
 /**
- * What the composer pill can truthfully name before Next runs: with one session waiting it is that
- * session and what it waits on; with several, the oldest request is only known once Next hydrates them,
- * so the pill names the count instead of guessing.
- */
-function describeNextTarget(candidates: readonly PendingNavigationCandidate[]): NextTarget {
-    if (candidates.length !== 1) return { title: t('pendingNavigation.sessionsWaiting', { count: candidates.length }), reason: null };
-    const only = candidates[0]!;
-    return {
-        title: getSessionName(only.session, only.address.serverId),
-        reason: only.waitsFor === 'permission' ? t('pendingNavigation.waitsForPermission') : t('pendingNavigation.waitsForInput'),
-        address: only.address,
-    };
-}
-
-/**
  * Next (⌘⇧J) in its three places (Find lab `fnext`):
- * - `header`: "● 2 need you ⌘⇧J", an amber pill in the session header, only while another session waits;
+ * - `header`: "● 2 need you ⌘⇧J", an amber pill in the session header, while other Inbox work waits;
  * - `phone`: the amber count capsule in the session nav;
- * - `composer`: after you answer, the Next capsule rises above the composer, naming where Next goes.
+ * - `composer`: after you answer or Settle, the Next capsule rises above the composer, naming where Next goes.
  */
 export const PendingNavigationPill = React.memo(function PendingNavigationPill(props: PendingNavigationPillProps) {
+    return <InboxSummaryBoundary><PendingNavigationPillContent {...props} /></InboxSummaryBoundary>;
+});
+
+function PendingNavigationPillContent(props: PendingNavigationPillProps) {
     // Behind another tab the pill shows nothing the person can see: its pending projection parks until shown.
     const presented = useLayoutPresentationActive();
-    const { candidates, count } = usePendingNavigationOverview(props.address, props.presentation === 'composer', presented);
+    const summary = useSharedInboxSummary(presented);
+    const currentNeedsYou = useInboxSessionNeedsYou(props.address, presented);
+    const count = Math.max(0, (summary.needsYouCount ?? 0) - (currentNeedsYou ? 1 : 0));
     const serverId = props.address?.serverId;
     const sessionId = props.address?.sessionId;
     const answerToken = useSessionPendingAnswerToken(props.address);
@@ -73,16 +64,18 @@ export const PendingNavigationPill = React.memo(function PendingNavigationPill(p
         return invokeNextPendingRequest({ excluding: { serverId, sessionId } });
     }, [serverId, sessionId]);
 
-    const offered = props.presentation === 'composer' && count > 0 && (answerToken !== null || landing?.state === 'settled');
-    const target = React.useMemo(() => (offered ? describeNextTarget(candidates) : null), [offered, candidates]);
+    const offered = props.presentation === 'composer' && (answerToken !== null || landing?.state === 'settled');
+
 
     if (!serverId || !sessionId) return null;
     if (props.presentation === 'composer') {
         return (
-            <NextComposerPill
+            <PendingNavigationComposerOffer
                 // The pill belongs to one answer: a later answer (or a settled landing) offers Next again.
                 key={`${answerToken ?? 'none'}:${landing?.state === 'settled' ? landing.token : 'open'}`}
-                target={target}
+                address={props.address!}
+                offered={offered}
+                presented={presented}
                 shortcut={shortcut}
                 onGo={onPress}
                 composerText={props.composerText}
@@ -93,7 +86,38 @@ export const PendingNavigationPill = React.memo(function PendingNavigationPill(p
     if (count === 0 || (props.presentation === 'header' && phoneDevice)) return null;
     return <PendingAttentionPill count={count} phone={props.presentation === 'phone'} compact={compactHeader}
         shortcut={shortcut} onPress={onPress} />;
-});
+}
+
+function PendingNavigationComposerOffer(props: Readonly<{
+    address: SessionAddress; offered: boolean; presented: boolean; shortcut: string | undefined; onGo: () => unknown; composerText?: ComposerTextStore;
+}>) {
+    const [dismissed, setDismissed] = React.useState(false);
+    const [target, setTarget] = React.useState<NextTarget | null>(null);
+    const dismiss = React.useCallback(() => setDismissed(true), []);
+    const reading = props.offered && !dismissed && props.presented;
+    return <>
+        {reading ? <InboxModelBoundary hydratePendingRequests={false}><PendingNavigationComposerTarget address={props.address} publish={setTarget} /></InboxModelBoundary> : null}
+        <NextComposerPill target={reading ? target : null} shortcut={props.shortcut} onGo={props.onGo}
+            composerText={props.composerText} onDismiss={dismiss} />
+    </>;
+}
+
+function PendingNavigationComposerTarget({ address, publish }: Readonly<{ address: SessionAddress; publish: (target: NextTarget | null) => void }>) {
+    const model = useInboxModel();
+    const target = React.useMemo((): NextTarget | null => {
+        const items = selectInboxItemsForView(model.items, 'needs_you', address);
+        const count = items.length + model.actionOperationEntries.length;
+        if (count === 0) return null;
+        const first = items[0];
+        if (!first || count > 1) return { title: t('pendingNavigation.nextWithCount', { count }), reason: null };
+        return { title: first.title, reason: first.focus.kind === 'session'
+            ? first.type === 'approval' ? t('pendingNavigation.waitsForPermission')
+                : first.type === 'decision' ? t('pendingNavigation.waitsForInput') : null : null,
+            ...(first.focus.kind === 'session' ? { address: { serverId: first.focus.serverId, sessionId: first.focus.id } } : {}) };
+    }, [model.items, model.actionOperationEntries, address.serverId, address.sessionId]);
+    React.useEffect(() => { publish(target); }, [publish, target]);
+    return null;
+}
 
 const PHONE_CAPSULE_HIT_REACH = { left: 0, right: 0 } as const;
 
@@ -143,6 +167,7 @@ export function NextComposerPill(props: Readonly<{
     shortcut: string | undefined;
     onGo: () => unknown;
     composerText?: ComposerTextStore;
+    onDismiss?: () => void;
 }>) {
     const { theme } = useUnistyles();
     const isSessionVisible = useSessionRecordingVisibility();
@@ -156,9 +181,9 @@ export function NextComposerPill(props: Readonly<{
         if (!visible || !composerText) return undefined;
         const offeredWith = composerText.getPrompt();
         return composerText.subscribe(() => {
-            if (composerText.getPrompt() !== offeredWith) setDismissed(true);
+            if (composerText.getPrompt() !== offeredWith) { setDismissed(true); props.onDismiss?.(); }
         });
-    }, [composerText, visible]);
+    }, [composerText, visible, props.onDismiss]);
     const elementRef = React.useRef<React.ComponentRef<typeof View>>(null);
     const motion = useOverlayMotionAnimation({ visible, preset: RISE_MOTION, elementRef });
     const { present } = useOverlayPresence(visible, motion.exitMs);
@@ -173,6 +198,7 @@ export function NextComposerPill(props: Readonly<{
     const ink = theme.colors.state.attention.foreground;
     const go = () => {
         setDismissed(true);
+        props.onDismiss?.();
         return props.onGo();
     };
     // A leaving capsule is no longer an offer: it keeps its look for the exit but drops its handles.
@@ -221,7 +247,7 @@ export function NextComposerPill(props: Readonly<{
                         testID="pending-navigation-composer-dismiss"
                         accessibilityRole="button"
                         accessibilityLabel={t('pendingNavigation.dismiss')}
-                        onPress={() => setDismissed(true)}
+                        onPress={() => { setDismissed(true); props.onDismiss?.(); }}
                         style={({ hovered }) => [styles.dismiss, hovered ? { backgroundColor: theme.colors.surface.selected } : null]}
                     >
                         <Icon name="x" size={14} color={theme.colors.text.tertiary} />

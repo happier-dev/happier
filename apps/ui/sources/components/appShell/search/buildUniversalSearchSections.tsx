@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { rankHappierQueryMatches } from '@happier-dev/plugin-ui/presentation';
+import { rankOptionsByQuery } from '@/components/ui/selectionList/SelectionListRenderPlan';
 
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { FileIcon } from '@/components/ui/media/FileIcon';
@@ -46,6 +47,7 @@ import {
     UNIVERSAL_SEARCH_PAGE_SIZE,
     buildUniversalSearchOptionId,
     buildUniversalSearchScopeKey,
+    buildUniversalSearchSessionTitleKey,
     buildUniversalSearchWorkspaceScopeKey,
     type UniversalSearchResult,
 } from './universalSearchResult';
@@ -93,6 +95,7 @@ export type UniversalSearchSessionEntity = Readonly<{
     /** `readSessionRowPresentationAgentId`: the mark the Session list draws; absent when the Agent is unknown. */
     agentId?: string;
     updatedAt: number;
+    needsYou?: boolean;
 }>;
 
 export type UniversalSearchProjectEntity = Readonly<{
@@ -193,7 +196,7 @@ export type BuildUniversalSearchSectionsInput = Readonly<{
     previousSections?: readonly SelectionListSectionDescriptor[];
     commands: readonly Command[];
     sessions: readonly UniversalSearchSessionEntity[];
-    /** The Session list's pins, in their order (the organization projection); the empty query leads with them. */
+    /** Organization pins in order, qualified by buildUniversalSearchSessionTitleKey for exact Home/Account identity. */
     pinnedSessionIds?: readonly string[];
     sessionInventoryStatus?: 'idle' | 'loading' | 'ready' | 'error';
     projects: readonly UniversalSearchProjectEntity[];
@@ -942,11 +945,13 @@ export function buildUniversalSearchSections(
 
     // Empty query: pinned Sessions lead (lab palette "Pinned"), and Recent shows only the unpinned ones.
     const pinnedSessionIds = query.length === 0 ? input.pinnedSessionIds ?? [] : [];
-    const pinnedSessionIdSet = new Set(pinnedSessionIds);
-    const sessionsById = pinnedSessionIds.length > 0 ? new Map(input.sessions.map(session => [session.sessionId, session])) : null;
+    const sessionsById = pinnedSessionIds.length > 0 ? new Map(input.sessions.map(session => [
+        buildUniversalSearchSessionTitleKey(session.accountId, session.serverId, session.sessionId), session,
+    ])) : null;
     const pinnedSessions = sessionsById ? pinnedSessionIds.flatMap(sessionId => sessionsById.get(sessionId) ?? []) : [];
+    const pinnedSessionSet = new Set(pinnedSessions);
     const sessions = narrowLocalEntities(pinnedSessions.length > 0
-        ? input.sessions.filter(session => !pinnedSessionIdSet.has(session.sessionId)) : input.sessions, query, EMPTY_QUERY_RECENT_LIMIT);
+        ? input.sessions.filter(session => !pinnedSessionSet.has(session)) : input.sessions, query, EMPTY_QUERY_RECENT_LIMIT);
     const sessionInventoryHint = query.length > 0
         ? input.sessionInventoryStatus === 'loading'
             ? t('universalSearch.sessionInventoryLoading')
@@ -976,6 +981,7 @@ export function buildUniversalSearchSections(
     const pinnedSessionSection: SelectionListSectionDescriptor | null = pinnedSessions.length > 0
         ? { kind: 'static', id: `${UNIVERSAL_SEARCH_SOURCE_IDS.sessions}:pinned`, title: t('universalSearch.sections.pinned'), options: pinnedSessions.map(sessionOption) }
         : null;
+    const sessionOptions = sessions.map(sessionOption);
     const sessionSection: SelectionListSectionDescriptor | null = sessions.length > 0 || sessionInventoryHint
         ? {
             kind: 'static',
@@ -983,7 +989,12 @@ export function buildUniversalSearchSections(
             title: query.length === 0
                 ? t('commandPalette.commands.recentSessionsCategory')
                 : t('universalSearch.sections.sessions'),
-            options: sessions.map(sessionOption),
+            options: sessionOptions,
+            // The matcher admits names/tags; Search's Needs-you then recent order stays authoritative.
+            filterOptions: value => {
+                const matches = new Set(rankOptionsByQuery(sessionOptions, value).map(option => option.id));
+                return sessionOptions.filter(option => matches.has(option.id));
+            },
             ...(sessionInventoryHint ? { resultHint: sessionInventoryHint } : {}),
         }
         : null;

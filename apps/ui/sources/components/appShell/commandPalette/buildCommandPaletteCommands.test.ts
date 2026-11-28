@@ -66,8 +66,8 @@ it('lists mounted keyboard commands with their personal binding and invokes thei
     const commands = buildCommandPaletteCommands({
         sessionsById: {}, isDev: false, activeSessionId: 'session-a',
         features: { executionRunsEnabled: false, voiceEnabled: false },
-        shortcutLabels: { 'session.panel.files.open': 'Ctrl+Shift+F' },
-        keyboardCommands: { isAvailable: id => id === 'session.panel.files.open' || id === 'sessionList.source.toggle',
+        shortcutLabels: { 'session.panel.files.open': 'Ctrl+Shift+F', 'shortcutsHelp.open': '?' },
+        keyboardCommands: { isAvailable: id => id === 'session.panel.files.open' || id === 'sessionList.source.toggle' || id === 'shortcutsHelp.open',
             execute: id => { selected.push(id); return true; } },
         nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
         actions: { execute: async () => ({ ok: true }) }, alert: () => {},
@@ -76,7 +76,10 @@ it('lists mounted keyboard commands with their personal binding and invokes thei
     expect(files?.shortcut).toBe('Ctrl+Shift+F');
     await files!.action();
     await commands.find(command => command.id === 'sessionList.source.toggle')!.action();
-    expect(selected).toEqual(['session.panel.files.open', 'sessionList.source.toggle']);
+    const help = commands.find(command => command.id === 'shortcutsHelp.open');
+    expect(help?.shortcut).toBe('?');
+    await help!.action();
+    expect(selected).toEqual(['session.panel.files.open', 'sessionList.source.toggle', 'shortcutsHelp.open']);
     expect(commands.some(command => command.id === 'session.panel.git.open')).toBe(false);
 });
 

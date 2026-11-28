@@ -21,7 +21,7 @@ export type PendingNavigationLanding = Readonly<{
 
 let handler: ((options: PendingNavigationInvocation) => Promise<PendingNavigationResult>) | null = null;
 let landing: PendingNavigationLanding | null = null;
-let answered: Readonly<{ address: SessionAddress; requestId: string; token: number }> | null = null;
+let answered: Readonly<{ address: SessionAddress; requestId?: string; token: number }> | null = null;
 let nextToken = 1;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
@@ -71,6 +71,13 @@ export function markSessionPendingAnswer(address: SessionAddress, requestId: str
         landing = null;
     }
     answered = { address, requestId, token: nextToken++ };
+    emit();
+}
+
+/** A successful explicit Settle offers the same next-work affordance as answering a request. */
+export function markSessionAttentionSettled(address: SessionAddress): void {
+    if (landing && areSessionAddressesEqual(address, landing.address)) landing = null;
+    answered = { address, token: nextToken++ };
     emit();
 }
 

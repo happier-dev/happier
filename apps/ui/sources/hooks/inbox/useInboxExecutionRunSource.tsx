@@ -12,7 +12,8 @@ import { isAccountFollowConfigurationChangeRelevant } from '@/components/session
 import { subscribeSessionRunningExecutionRunRoster } from '@/hooks/session/useSessionRunningExecutionRuns';
 import { readRunningExecutionRunRosterSnapshot, refreshRunningExecutionRunRoster } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
-import { classifyInboxExecutionRun, readInboxExecutionRunOnceDeliveries, type InboxExecutionRun } from '@/components/inbox/inboxItems';
+import { classifyInboxExecutionRun, classifyInboxExecutionRunEntry, readInboxExecutionRunOnceDeliveries, type InboxExecutionRun } from '@/components/inbox/inboxItems';
+import { inboxItemView } from '@/components/inbox/inboxItemProjection';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import type { OtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
@@ -28,6 +29,7 @@ type Source = Readonly<{
     loading: boolean;
     failed: boolean;
     count: number;
+    needsYouCount: number;
     markOpened: (source: RunWorkNotificationSource) => Promise<void>;
     /** Read again only what failed: the Follow census, failed Run headers, the Workflow window, Session rosters. */
     retry: () => void;
@@ -35,9 +37,10 @@ type Source = Readonly<{
 const EMPTY_ENTRIES: readonly InboxExecutionRun[] = Object.freeze([]);
 const EMPTY_FOLLOWS: readonly RunFollow[] = Object.freeze([]);
 const EMPTY_SOURCE: Source = Object.freeze({ entries: EMPTY_ENTRIES, workflowFollows: EMPTY_FOLLOWS,
-    loading: false, failed: false, count: 0, markOpened: async () => {}, retry: () => {} });
+    loading: false, failed: false, count: 0, needsYouCount: 0, markOpened: async () => {}, retry: () => {} });
 const SourceContext = React.createContext<(Source & Readonly<{ acquireDetails: () => () => void }>) | null>(null);
 const CountContext = React.createContext(0);
+const NeedsYouCountContext = React.createContext(0);
 const sourceKey = (source: RunWorkNotificationSource) => followDeliveryMuteScopeKeyV1({ kind: 'source', source });
 const hasRunInterest = (follow: OtherAccountFollowV1) => follow.following && follow.persistent
     || Boolean(follow.once?.length || follow.onceDeliveries?.length);
@@ -228,7 +231,11 @@ function useCreateSource(detailsDemanded: boolean): Source {
                 && follow.onceDeliveries?.some(delivery => delivery.event.kind !== 'needs_you')) countable.add(sourceKey(follow.source));
         }
         const availableWorkflowFollows = workflowFollows.filter(follow => !workflowFailed(follow.source.runId));
-        return { entries, workflowFollows: availableWorkflowFollows, count: countable.size, markOpened, retry,
+        const needsYouCount = entries.filter(entry => {
+            const type = classifyInboxExecutionRunEntry(entry);
+            return type !== null && inboxItemView(type) === 'needs_you';
+        }).length;
+        return { entries, workflowFollows: availableWorkflowFollows, count: countable.size, needsYouCount, markOpened, retry,
             loading: census?.lifetime !== lifetime || census.loading || Boolean(follows && (projection?.follows !== follows || projection.loading)),
             failed: census?.lifetime === lifetime && (census.failed || Boolean(projection?.follows === follows && projection.failed)) };
     }, [enabled, lifetime, follows, projection, census, workflowFollows, workflowAttention.available, workflowAttention.runIds, occurrenceRunIds, markOpened, retry, headerReads, workflowFailed]);
@@ -242,7 +249,9 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         return () => setDetails(value => value - 1);
     }, []);
     const value = React.useMemo(() => ({ ...source, acquireDetails }), [source, acquireDetails]);
-    return <CountContext.Provider value={source.count}><SourceContext.Provider value={value}>{props.children}</SourceContext.Provider></CountContext.Provider>;
+    return <CountContext.Provider value={source.count}><NeedsYouCountContext.Provider value={source.needsYouCount}>
+        <SourceContext.Provider value={value}>{props.children}</SourceContext.Provider>
+    </NeedsYouCountContext.Provider></CountContext.Provider>;
 }
 
 export function InboxExecutionRunSourceBoundary(props: Readonly<{ children: React.ReactNode }>) {
@@ -255,3 +264,4 @@ export function useInboxExecutionRunSource(): Source {
     return source ?? EMPTY_SOURCE;
 }
 export function useInboxExecutionRunCount(): number { return React.useContext(CountContext); }
+export function useInboxExecutionRunNeedsYouCount(): number { return React.useContext(NeedsYouCountContext); }

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { createStore } from 'zustand/vanilla';
+import type { StoreApi } from 'zustand/vanilla';
 import { AccountNoticeInvestigationBoundary } from './AccountNoticeInvestigationProvider';
 
 import { useActivityOverviewSummary } from '@/activity/source/useActivityOverview';
@@ -9,14 +11,18 @@ import { useActiveServerAccountScopeLifetime, useFriendRequestCount } from '@/sy
 import { storage } from '@/sync/domains/state/storageStore';
 import { countInboxDiscussionItems, countInboxItems, countInboxNeedsYou } from '@/components/inbox/inboxCounts';
 import { useInboxDiscussionAttention } from './useInboxDiscussionSource';
-import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount } from './useInboxExecutionRunSource';
-import { InboxArtifactSourceBoundary, useInboxArtifactSource, useInboxArtifactOpenCount } from './useInboxArtifactSource';
+import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount } from './useInboxExecutionRunSource';
+import { InboxArtifactSourceBoundary, useInboxArtifactSource, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount } from './useInboxArtifactSource';
 
 import { useAutomationAttentionSource, useWorkflowAttentionSource, WorkflowAttentionSourceBoundary } from './useWorkflowAttentionSource';
 import { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
 import { useInboxMachineReachability } from './useInboxMachineReachability';
 import { useInboxMachineSignInItems } from './useInboxMachineSignInItems';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { forEachActivitySummaryCandidate, readActivitySummaryFacts, areActivitySummaryFactsEqual, type ActivitySummaryFacts } from '@/activity/source/buildActivityOverviewFromSource';
+import { createActivitySourceAddressTable } from '@/activity/source/activitySourceSessionAddresses';
+import { useSharedActivitySourceProjection, type ActivitySourceProjectionInput } from '@/activity/source/sharedActivitySourceProjection';
+import { sessionAddressKey, areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 export type InboxSummary = Readonly<{
     count: number | null;
@@ -36,6 +42,7 @@ export function useInboxSummary(): InboxSummary {
     const machineReachabilityEntries = useInboxMachineReachability(captureActiveServerAccountScopeLifetime());
     const machineSignInItems = useInboxMachineSignInItems(useActiveServerAccountScopeLifetime());
     const openApprovalCount = useInboxArtifactOpenCount();
+    const artifactNeedsYouCount = useInboxArtifactNeedsYouCount();
     const friendsEnabled = useFriendsEnabled();
     const friendsIdentityReadiness = useFriendsIdentityReadiness();
     const friendRequestCount = useFriendRequestCount();
@@ -44,9 +51,11 @@ export function useInboxSummary(): InboxSummary {
     // under its run, so a run is counted once here and its step rows are presentation.
     const workflowAttention = useWorkflowAttentionSource();
     const executionRuns = useInboxExecutionRunCount();
+    const executionRunNeedsYouCount = useInboxExecutionRunNeedsYouCount();
     const automationAttention = useAutomationAttentionSource();
     const discussionAttention = useInboxDiscussionAttention(serverId);
     const discussionCount = React.useMemo(() => countInboxDiscussionItems(discussionAttention.source), [discussionAttention.source]);
+    const discussionNeedsYouCount = React.useMemo(() => countInboxDiscussionItems(discussionAttention.source, 'needs_you'), [discussionAttention.source]);
     const visibleFriendRequestCount = friendsEnabled && friendsIdentityReadiness.isReady
         ? friendRequestCount
         : 0;
@@ -68,7 +77,9 @@ export function useInboxSummary(): InboxSummary {
     const needsYouCount = countInboxNeedsYou({
         sessionPresentation: { sessionsNeedingAttention: { length: activity.inboxNeedsYouCount }, readySessions: NO_ROWS },
         workflowAttention, automationAttention,
-        openApprovals: { length: openApprovalCount }, openUsageNotices: NO_ROWS,
+        executionRunNeedsYouCount,
+        discussionNeedsYouCount,
+        openApprovals: { length: artifactNeedsYouCount }, openUsageNotices: NO_ROWS,
         actionOperationEntries: { length: actionOperations.count },
         machineDeletionEntries, machineSignInItems, friendRequests: NO_ROWS,
     });
@@ -77,12 +88,49 @@ export function useInboxSummary(): InboxSummary {
         : UNKNOWN_SUMMARY, [count, needsYouCount, artifactSource.phase]);
 }
 
-const InboxSummaryContext = React.createContext<InboxSummary | null>(null);
+const InboxSummaryContext = React.createContext<StoreApi<InboxSummary> | null>(null);
+
+/** Standalone specimens and surfaces use the same summary producer as the app shell. */
+export function InboxSummaryBoundary(props: Readonly<{ children: React.ReactNode }>) {
+    return React.useContext(InboxSummaryContext) ? <>{props.children}</> : <InboxSummaryProvider>{props.children}</InboxSummaryProvider>;
+}
+
+/** The excluded Session's own canonical summary fact, without mounting Inbox row details. */
+export function useInboxSessionNeedsYou(address: SessionAddress | null, presented = true): boolean {
+    const serverId = address?.serverId;
+    const sessionId = address?.sessionId;
+    const createProjector = React.useMemo(() => () => {
+        const target = serverId && sessionId ? { serverId, sessionId } : null;
+        let nowMs = Date.now();
+        const table = createActivitySourceAddressTable<ActivitySummaryFacts>({ includeWarmSourceWhenNotReady: true,
+            classify: (source, addresses) => {
+                const facts = new Map<string, ActivitySummaryFacts>();
+                if (!target || addresses && !addresses.some(address => areSessionAddressesEqual(address, target))) return facts;
+                forEachActivitySummaryCandidate({ source, nowMs, includeWarmSourceWhenNotReady: true, addresses: [target] }, visited => {
+                    facts.set(sessionAddressKey(visited.entry.address), readActivitySummaryFacts(visited, nowMs));
+                });
+                return facts;
+            }, isSame: areActivitySummaryFactsEqual });
+        let published = { needsYou: false, nextAttentionBoundaryMs: null as number | null };
+        return { project: ({ source, nowMs: at, state }: ActivitySourceProjectionInput) => {
+            nowMs = at;
+            table.update(source, state);
+            const facts = target ? table.entries().get(sessionAddressKey(target)) : undefined;
+            const needsYou = facts?.inboxNeedsYou ?? false;
+            const nextAttentionBoundaryMs = facts?.nextAttentionBoundaryMs ?? null;
+            if (published.needsYou !== needsYou || published.nextAttentionBoundaryMs !== nextAttentionBoundaryMs) published = { needsYou, nextAttentionBoundaryMs };
+            return published;
+        }, observeUnchangedSource: (state: Parameters<typeof table.observeUnchangedSource>[0]) => table.observeUnchangedSource(state) };
+    }, [serverId, sessionId]);
+    return useSharedActivitySourceProjection(createProjector, (_previous, next) => next, { presented, changeDetection: 'identity' }).needsYou;
+}
 
 function InboxSummaryContextProvider(props: Readonly<{ children: React.ReactNode }>) {
     const summary = useInboxSummary();
+    const [store] = React.useState(() => createStore<InboxSummary>(() => summary));
+    React.useLayoutEffect(() => { store.setState(summary, true); }, [store, summary]);
     return (
-        <InboxSummaryContext.Provider value={summary}>
+        <InboxSummaryContext.Provider value={store}>
             {props.children}
         </InboxSummaryContext.Provider>
     );
@@ -97,8 +145,14 @@ export function InboxSummaryProvider(props: Readonly<{ children: React.ReactNode
     );
 }
 
-export function useSharedInboxSummary(): InboxSummary {
-    const summary = React.useContext(InboxSummaryContext);
-    if (!summary) throw new Error('useSharedInboxSummary must be rendered under InboxSummaryProvider');
+const subscribeNothing = () => () => {};
+
+export function useSharedInboxSummary(presented = true): InboxSummary {
+    const store = React.useContext(InboxSummaryContext);
+    if (!store) throw new Error('useSharedInboxSummary must be rendered under InboxSummaryProvider');
+    const held = React.useRef(store.getState());
+    const read = React.useCallback(() => presented ? store.getState() : held.current, [store, presented]);
+    const summary = React.useSyncExternalStore(presented ? store.subscribe : subscribeNothing, read, read);
+    if (presented) held.current = summary;
     return summary;
 }

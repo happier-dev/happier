@@ -21,6 +21,9 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { getFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
+import { InboxModelBoundary, useInboxModel, type InboxModel } from '@/hooks/inbox/useInboxModel';
+import { openActionOperation, actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
+import { isInboxNeedsYouItem } from '@/components/inbox/inboxCounts';
 
 const NOTICE_KEY = 'session.pending.next';
 
@@ -50,6 +53,24 @@ export function NextPendingNavigationHost() {
     frameRef.current = { readSource, bindings, router };
     const mountedRef = React.useRef(false);
     const inFlightRef = React.useRef(new Set<Readonly<{ controller: AbortController; homeId: string | null }>>());
+    const inboxReaders = React.useRef(new Set<(model: InboxModel | null) => void>());
+    const [inboxDemand, setInboxDemand] = React.useState(false);
+    const publishInbox = React.useCallback((model: InboxModel) => {
+        for (const read of [...inboxReaders.current]) read(model);
+    }, []);
+    const readInbox = React.useCallback((signal: AbortSignal) => new Promise<InboxModel | null>(resolve => {
+        const finish = (model: InboxModel | null) => {
+            signal.removeEventListener('abort', abort);
+            inboxReaders.current.delete(finish);
+            if (mountedRef.current && inboxReaders.current.size === 0) setInboxDemand(false);
+            resolve(model);
+        };
+        const abort = () => finish(null);
+        if (signal.aborted) { resolve(null); return; }
+        inboxReaders.current.add(finish);
+        signal.addEventListener('abort', abort, { once: true });
+        setInboxDemand(true);
+    }), []);
 
     const invoke = React.useCallback(async (options: PendingNavigationInvocation): Promise<PendingNavigationResult> => {
         const ownerScope = getActiveServerAccountScope();
@@ -58,7 +79,7 @@ export function NextPendingNavigationHost() {
             return { status: 'unavailable', reason: options.signal?.aborted ? 'cancelled' : 'scope_changed' };
         }
         const frame = frameRef.current;
-        const source = frame.readSource();
+        let source = frame.readSource();
         const lifetime = captureActiveServerAccountScopeCurrentness();
         const controller = new AbortController();
         const abort = () => { controller.abort(); };
@@ -74,16 +95,38 @@ export function NextPendingNavigationHost() {
         };
         try {
             if (!isCurrent()) return unavailable('scope_changed');
+            if (!source.isDataReady) return unavailable('not_ready');
+            const inbox = await readInbox(controller.signal);
+            if (!inbox || !isCurrent()) return unavailable(options.signal?.aborted ? 'cancelled' : 'scope_changed');
+            const readyFrame = frameRef.current;
+            source = readyFrame.readSource();
             const selected = await nextPendingRequest({
                 source,
+                inbox,
                 nowMs: Date.now(),
                 excluding: options.excluding === undefined ? getFocusedSessionAddress() : options.excluding,
                 signal: controller.signal,
             });
             if (!isCurrent()) return unavailable(options.signal?.aborted ? 'cancelled' : 'scope_changed');
-            if (selected.kind === 'none') return { status: 'none' };
+            if (selected.kind === 'none') {
+                if (!inbox.isComplete) return unavailable('details_unavailable');
+                return { status: 'none' };
+            }
             if (selected.kind === 'unavailable') return unavailable(selected.reason);
-            const binding = frame.bindings.get(selected.address.serverId);
+            if (selected.kind === 'item' || selected.kind === 'operation') {
+                if (selected.kind === 'item') frameRef.current.router.push(selected.item.pageRoute as Href);
+                else {
+                    openActionOperation(selected.entry.operation);
+                    for (const attempt of selected.entry.attempts ?? []) if (attempt !== selected.entry.operation) {
+                        actionOperationPresentationCoordinator.acknowledgePresented(attempt);
+                    }
+                }
+                clearPendingNavigationState();
+                if (selected.unavailableCount > 0) publishPresentationNotice({ key: NOTICE_KEY, severity: 'warning',
+                    message: t('pendingNavigation.skippedUnavailable', { count: selected.unavailableCount }) });
+                return { status: 'opened' };
+            }
+            const binding = readyFrame.bindings.get(selected.address.serverId);
             if (!binding?.isCurrent()) return unavailable('scope_changed');
             targetRetirement = binding.onRetire(abort);
             const result = await navigateToPendingRequest({
@@ -146,5 +189,14 @@ export function NextPendingNavigationHost() {
             publishPresentationNotice({ key: NOTICE_KEY, severity: 'info', message: t('pendingNavigation.nothingWaiting') });
         });
     } });
+    return inboxDemand ? <InboxModelBoundary hydratePendingRequests={false}><PendingNavigationInboxRead onReady={publishInbox} /></InboxModelBoundary> : null;
+}
+
+function PendingNavigationInboxRead({ onReady }: Readonly<{ onReady: (model: InboxModel) => void }>) {
+    const model = useInboxModel();
+    React.useEffect(() => {
+        // The Inbox keeps available rows visible while another source loads.
+        if (model.items.some(isInboxNeedsYouItem) || model.actionOperationEntries.length > 0 || !model.isLoading) onReady(model);
+    }, [model, onReady]);
     return null;
 }

@@ -14,6 +14,7 @@ export type InboxArtifactSource = Readonly<{ scope: ServerAccountScope | null; p
 const SourceContext = React.createContext<InboxArtifactSource | null>(null);
 const ItemsContext = React.createContext<InboxArtifactItems | null>(null);
 const OpenCountContext = React.createContext<number | null>(null);
+const NeedsYouCountContext = React.createContext<number | null>(null);
 /** Registers one presenting consumer of approval bodies; returns its release. */
 const BodyDemandContext = React.createContext<(() => () => void) | null>(null);
 /** Registers one consumer of Inbox rows (lists, grouping, notices); returns its release. */
@@ -75,9 +76,11 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const retry = React.useCallback(() => { inventory.retry(); bodies.retry(); }, [inventory.retry, bodies.retry]);
     const source = React.useMemo(() => ({ scope, phase, retry }), [scope, phase, retry]);
     return <SourceContext.Provider value={source}><OpenCountContext.Provider value={items.count}>
+        <NeedsYouCountContext.Provider value={items.needsYouCount}>
         <RowDemandContext.Provider value={demandRows}><BodyDemandContext.Provider value={demandBodies}>
             <ItemsContext.Provider value={items}>{props.children}</ItemsContext.Provider>
         </BodyDemandContext.Provider></RowDemandContext.Provider>
+        </NeedsYouCountContext.Provider>
     </OpenCountContext.Provider></SourceContext.Provider>;
 }
 
@@ -121,6 +124,13 @@ export function useOptionalInboxArtifactSource(): InboxArtifactSource | null {
 /** The shell badge reads only the count, so a page that moves no count renders nothing. */
 export function useInboxArtifactOpenCount(): number {
     const value = React.useContext(OpenCountContext);
+    if (value === null) throw new Error('Inbox Artifact source boundary is required');
+    return value;
+}
+
+/** Needs-you readers share the admitted projection without subscribing to ordinary Updates. */
+export function useInboxArtifactNeedsYouCount(): number {
+    const value = React.useContext(NeedsYouCountContext);
     if (value === null) throw new Error('Inbox Artifact source boundary is required');
     return value;
 }

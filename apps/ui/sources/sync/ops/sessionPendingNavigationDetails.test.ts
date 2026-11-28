@@ -18,6 +18,10 @@ import {
     sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
+import { buildActivityOverviewFromSource } from '@/activity/source/buildActivityOverviewFromSource';
+import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
+import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
+import { buildInboxItems } from '@/components/inbox/inboxItems';
 import { readPendingNavigationDetails } from './sessionPendingNavigationDetails';
 
 const boundary = vi.hoisted(() => ({
@@ -67,13 +71,17 @@ function credentials(account = 'account-b'): AuthCredentials {
     return { token: `e30.${btoa(JSON.stringify({ sub: account }))}.signature` };
 }
 function sessionBody(active = true, agentState: unknown = null) {
+    const requests = agentState && typeof agentState === 'object' && 'requests' in agentState
+        && agentState.requests && typeof agentState.requests === 'object' ? Object.values(agentState.requests) : [];
     return { session: { id: address.sessionId, createdAt: 1, updatedAt: 10, seq: 5,
         active, activeAt: 10, encryptionMode: 'plain', dataEncryptionKey: null,
+        pendingPermissionRequestCount: requests.length > 0 ? 0 : 2,
+        pendingUserActionRequestCount: requests.length, pendingRequestObservedAt: 500,
         metadataLayoutVersion: 0, metadataVersion: 1, metadata: JSON.stringify({ name: 'Unopened' }),
         agentStateVersion: 1, agentState: agentState === null ? null : JSON.stringify(agentState), share: null,
     } };
 }
-function toolRow(id: string, seq: number, tool = 'AskUserQuestion') {
+function toolRow(id: string, seq: number, tool = 'Read') {
     return { id: `row-${id}`, seq, localId: null, createdAt: seq * 100, updatedAt: seq * 100,
         content: { t: 'plain', v: { role: 'agent', content: { type: 'codex', data: {
             type: 'tool-call', callId: id, name: tool, input: { permissionId: id, status: 'pending', questions: [{ question: id }] },
@@ -102,9 +110,10 @@ function pendingSource(
     ids: readonly string[] = [address.sessionId, 'newer-session'],
     overrides: Parameters<typeof createSessionFixture>[0] = {},
 ): ActivityAttentionSource {
-    const summaries = ids.map(id => createSessionFixture({
-        id, serverId: address.serverId, active: true, pendingUserActionRequestCount: 1,
-        agentState: { requests: { 'summary-request': { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 1 } } },
+    const summaries = ids.map((id, index) => createSessionFixture({
+        id, serverId: address.serverId, active: true, updatedAt: ids.length - index,
+        pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
+        agentState: { requests: { 'summary-request': { tool: 'Read', kind: 'permission', arguments: {}, createdAt: 1 } } },
         ...overrides,
     }));
     return { isDataReady: true, activeServerId: 'home-a', sessionsById: {},
@@ -121,6 +130,21 @@ function installSecondSession() {
         if (url.includes('/sessions/newer-session/messages')) return Response.json({ messages: [toolRow('second-question', 3)], hasMore: false, nextBeforeSeq: null });
         return firstSessionNetwork(url, ...args);
     });
+}
+
+function pendingInbox(source: ActivityAttentionSource, nowMs: number) {
+    const overview = buildActivityOverviewFromSource({ source, nowMs });
+    const sessionPresentation = buildInboxSessionPresentation({ overview });
+    const workGroups = buildInboxWorkGroups({ sessionEntries: sessionPresentation.sessionsNeedingAttention,
+        workflowRuns: [], automationRuns: [], automationServerId: null, openApprovals: [], stalledSessions: [],
+        landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+    return { items: buildInboxItems({ workGroups, sessionPresentation, workflowServerId: null,
+        accountServerId: null, notices: [], sessionListRowsByServerId: source.sessionListRowsByServerId }), actionOperationEntries: [] };
+}
+
+async function selectNext(source: ActivityAttentionSource, nowMs = 1_000) {
+    const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
+    return nextPendingRequest({ source, inbox: pendingInbox(source, nowMs), nowMs });
 }
 
 describe('exact-Home pending navigation details', () => {
@@ -179,13 +203,12 @@ describe('exact-Home pending navigation details', () => {
             .toEqual({ kind: 'unavailable', reason: 'cancelled' });
     });
     it('opens the selected never-opened session without waiting for its transcript location', async () => {
-        const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
         const { navigateToPendingRequest } = await import('@/activity/source/navigateToPendingRequest');
         installNetwork({ agentState: { requests: {
             'new-question': { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 500 },
         } } });
         const source = pendingSource([address.sessionId]);
-        const selected = await nextPendingRequest({ source, nowMs: 1_000 });
+        const selected = await selectNext(source);
         expect(selected.kind).toBe('target');
         if (selected.kind !== 'target') return;
         expect(boundary.fetch.mock.calls.filter(([url]) => String(url).includes('/messages'))).toHaveLength(0);
@@ -204,6 +227,8 @@ describe('exact-Home pending navigation details', () => {
         expect(result).toMatchObject({ kind: 'available' });
         if (result.kind !== 'available') return;
         expect(result.session.serverId).toBe('home-b');
+        expect(result.messages).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'tool-call',
+            tool: expect.objectContaining({ permission: expect.objectContaining({ status: 'pending' }) }) })]));
         expect(result.requests.map(request => request.id).sort()).toEqual(['new-question', 'old-question']);
         expect(result.requests.find(request => request.id === 'old-question')?.createdAt).toBe(100);
         expect(storage.getState().sessions[address.sessionId]).toBeUndefined();
@@ -212,7 +237,7 @@ describe('exact-Home pending navigation details', () => {
         storage.getState().applySessions([createSessionFixture({ id: address.sessionId, serverId: 'home-a', active: true,
             agentState: { requests: { 'wrong-home': { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 1 } } } })]);
         installNetwork({ agentState: { requests: {}, completedRequests: {
-            'old-question': { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 100, completedAt: 200, status: 'approved' },
+            'old-question': { tool: 'Read', kind: 'permission', arguments: {}, createdAt: 100, completedAt: 200, status: 'approved' },
         } } });
         const result = await readPendingNavigationDetails(address);
         expect(result.kind).toBe('available');
@@ -273,7 +298,6 @@ describe('exact-Home pending navigation details', () => {
         expect(storage.getState().sessions[address.sessionId]).toBeUndefined();
     });
     it.each(['plain', 'e2ee'] as const)('selects a cold layout-1 %s request as soon as the missing identity is recovered before transcript exhaustion', async (mode) => {
-        const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
         const sharedMetadata = projectSessionSharedMetadataV1({ metadata: {
             summary: { text: 'Cold layout-1 session', updatedAt: 10 },
         } });
@@ -314,11 +338,11 @@ describe('exact-Home pending navigation details', () => {
                 relevance: { relevant: true, reasons: ['owned_by_me'] },
                 follow: { follows: false, notificationLevel: null },
                 notification: { level: 'important', source: 'owner' },
-                attention: { needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full' },
+                attention: { needsAttention: true, reasons: ['permission_required', 'user_action_required'], primary: 'permission_required', presentation: 'full' },
             } as const,
             responsibleAccountId: null, responsibleAccount: null,
             // Current Server output: counts and newest observation only, never request identity.
-            pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 2, pendingRequestObservedAt: 500,
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 1, pendingRequestObservedAt: 500,
         } };
         boundary.credentials.mockResolvedValue(mode === 'plain' ? credentials()
             : { token: credentials().token, secret: encodeBase64(secret, 'base64url') });
@@ -355,38 +379,36 @@ describe('exact-Home pending navigation details', () => {
             ownerMetadataView: { path: '/private/layout1-worktree', host: 'owner-host' },
             agentState: null,
             viewer: snapshot.session.viewer,
-            pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 2, pendingRequestObservedAt: 500,
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 1, pendingRequestObservedAt: 500,
         });
         expect(storage.getState().sessions[address.sessionId]).toBeUndefined();
         const { buildPendingNavigationFromSource } = await import('@/activity/source/buildPendingNavigationFromSource');
         expect(buildPendingNavigationFromSource({ source, nowMs: 1_000 }).map(candidate => candidate.address)).toEqual([address]);
-        expect(await nextPendingRequest({ source, nowMs: 1_000 })).toMatchObject({ kind: 'target',
-            address, requestId: 'old-question', requestKind: 'user_action', createdAt: 300, unavailableCount: 0 });
+        expect(await selectNext(source)).toMatchObject({ kind: 'target',
+            address, requestId: 'old-question', requestKind: 'permission', createdAt: 300, unavailableCount: 0 });
         expect(pages).toHaveLength(2);
         expect(pages[1]).toContain('beforeSeq=5');
         expect(storage.getState().sessions[address.sessionId]).toBeUndefined();
     });
-    it('selects a never-opened oldest request across candidate sessions through actual hydration', async () => {
-        const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
+    it('selects the first Inbox Session and its oldest request through actual hydration', async () => {
         installSecondSession();
-        const result = await nextPendingRequest({ source: pendingSource(), nowMs: 1_000 });
+        const result = await selectNext(pendingSource());
         expect(result).toMatchObject({ kind: 'target', unavailableCount: 0,
-            address, requestId: 'old-question', requestKind: 'user_action', createdAt: 100,
+            address, requestId: 'old-question', requestKind: 'permission', createdAt: 100,
         });
         expect(storage.getState().sessions[address.sessionId]).toBeUndefined();
     });
     it('keeps the admitted selection when the request is answered before routing', async () => {
-        const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
         const { navigateToPendingRequest } = await import('@/activity/source/navigateToPendingRequest');
         installSecondSession();
         const source = pendingSource();
-        const result = await nextPendingRequest({ source, nowMs: 1_000 });
+        const result = await selectNext(source);
         expect(result.kind).toBe('target');
         if (result.kind !== 'target') return;
         const snapshotsBeforeLanding = boundary.fetch.mock.calls.filter(([url]) => String(url).includes('/v2/sessions/')).length;
         const pagesBeforeLanding = boundary.fetch.mock.calls.filter(([url]) => String(url).includes('/messages')).length;
         installNetwork({ agentState: { requests: {}, completedRequests: {
-            'old-question': { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 100, completedAt: 200, status: 'approved' },
+            'old-question': { tool: 'Read', kind: 'permission', arguments: {}, createdAt: 100, completedAt: 200, status: 'approved' },
         } } });
         const routes: string[] = [];
         expect(await navigateToPendingRequest({ target: result, source, nowMs: 1_000,
@@ -406,26 +428,25 @@ describe('exact-Home pending navigation details', () => {
         }
     });
     it('does not hydrate candidate details when the captured Home has no Account binding', async () => {
-        const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
         const source = { ...pendingSource(), audienceScopes: new Map() };
-        expect(await nextPendingRequest({ source, nowMs: 1_000 })).toMatchObject({ kind: 'unavailable' });
+        expect(await selectNext(source)).toMatchObject({ kind: 'unavailable' });
         expect(boundary.credentials).not.toHaveBeenCalled();
         expect(boundary.fetch).not.toHaveBeenCalled();
     });
-    it('selects the real oldest request while reporting an unavailable candidate', async () => {
-        const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
+    it('skips an unavailable Inbox row before selecting the next Session oldest request', async () => {
         installSecondSession();
         const availableNetwork = boundary.fetch.getMockImplementation()!;
         boundary.fetch.mockImplementation(async (url: string, ...args: unknown[]) => {
-            if (url.includes('/v2/sessions/unavailable-session')) return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
+            if (url.includes('/v2/sessions/a-unavailable-session')) return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
             return availableNetwork(url, ...args);
         });
-        expect(await nextPendingRequest({ source: pendingSource([address.sessionId, 'newer-session', 'unavailable-session']), nowMs: 1_000 }))
+        const source = pendingSource(['a-unavailable-session', address.sessionId, 'newer-session']);
+        expect(pendingInbox(source, 1_000).items[0]?.focus.id).toBe('a-unavailable-session');
+        expect(await selectNext(source))
             .toMatchObject({ kind: 'target', unavailableCount: 1, address,
-                requestId: 'old-question', requestKind: 'user_action', createdAt: 100 });
+                requestId: 'old-question', requestKind: 'permission', createdAt: 100 });
     });
-    it('uses the pill candidate set and does not hydrate or report skipped status-only attention', async () => {
-        const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
+    it('uses Inbox order without hydrating later status-only attention', async () => {
         const source = pendingSource([address.sessionId]);
         const locked = createSessionFixture({ id: 'locked', serverId: address.serverId, active: true,
             encryptionMode: 'e2ee', encryptedContentAvailability: 'encrypted_access_pending', viewer: {
@@ -439,16 +460,15 @@ describe('exact-Home pending navigation details', () => {
             sessionListRowsByServerId: { 'home-b': { ...source.sessionListRowsByServerId['home-b'], locked: buildSessionListRenderableFromSession(locked) } },
             ordinarySessionListMembershipByServerId: { 'home-b': [address.sessionId, 'locked'] },
         };
-        expect(await nextPendingRequest({ source: withLocked, nowMs: 1_000 })).toMatchObject({ kind: 'target', unavailableCount: 0 });
+        expect(await selectNext(withLocked)).toMatchObject({ kind: 'target', unavailableCount: 0 });
         expect(boundary.fetch.mock.calls.some(([url]) => String(url).includes('/sessions/locked'))).toBe(false);
     });
     it('reports unavailable rather than none when every candidate detail is unavailable', async () => {
-        const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
         const readyNetwork = boundary.fetch.getMockImplementation()!;
         boundary.fetch.mockImplementation(async (url: string, ...args: unknown[]) => {
             if (url.includes('/v2/sessions/')) return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
             return readyNetwork(url, ...args);
         });
-        expect(await nextPendingRequest({ source: pendingSource(), nowMs: 1_000 })).toMatchObject({ kind: 'unavailable' });
+        expect(await selectNext(pendingSource())).toMatchObject({ kind: 'unavailable' });
     });
 });

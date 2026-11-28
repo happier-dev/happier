@@ -184,6 +184,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             'panes.region.next': () => undefined,
             'panes.region.previous': () => undefined,
             'session.new': () => undefined,
+            'shortcutsHelp.open': () => undefined,
             ...(workflowsEnabled ? { 'workflow.new': () => undefined, 'workflow.createWithAgent': () => undefined } : {}),
             'settings.open': () => undefined,
             'search.textInFiles': () => undefined,
@@ -576,6 +577,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                     ...(options?.replace ? { initialReplace: true } : {}),
                     ...(invocationScope.sessionId ? { activeSessionId: invocationScope.sessionId } : {}),
                     initialScope: invocationScope,
+                    ...(!options?.source ? { sessionDiscoveryScope: 'allHomes' as const } : {}),
                     ...(options?.terminals ? { terminalJump: options.terminals } : {}),
                 },
             });

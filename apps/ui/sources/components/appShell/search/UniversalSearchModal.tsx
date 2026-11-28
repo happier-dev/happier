@@ -18,6 +18,7 @@ export type UniversalSearchModalProps = CustomModalInjectedProps & Readonly<{
     initialReplace?: boolean;
     activeSessionId?: string | null;
     initialScope?: UniversalSearchScopeSeed;
+    sessionDiscoveryScope?: UniversalSearchControllerProps['sessionDiscoveryScope'];
     /** Open in the Terminals scope of this session pane (Jump to a terminal). */
     terminalJump?: TerminalJumpTarget;
 }>;
@@ -48,6 +49,7 @@ export function UniversalSearchModal(props: UniversalSearchModalProps): React.Re
             initialReplace={props.initialReplace}
             activeSessionId={props.activeSessionId}
             initialScope={props.initialScope}
+            sessionDiscoveryScope={props.sessionDiscoveryScope}
             terminalJump={props.terminalJump}
             presentation="modal"
             onSurfaceLayoutChange={widenLayout}

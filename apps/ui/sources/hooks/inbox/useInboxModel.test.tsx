@@ -1021,6 +1021,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await act(async () => { await indexLease.store.getEntry('inbox').refresh(); });
             expect(model!.items.some(item => item.focus.id.startsWith('external-session-'))).toBe(false);
             expect(model!.showCaughtUp).toBe(false); // A denied producer is not a successful empty page.
+            expect(model!.isComplete).toBe(false);
             indexUnavailable = false;
             await act(async () => { await indexLease.store.getEntry('inbox').refresh(); });
             await vi.waitFor(() => expect(model?.items.filter(item => item.source.kind === 'session')).toHaveLength(1_000));
@@ -1030,6 +1031,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await screen.update(render(true, { ...value, pluginUiProjection: { ...value.pluginUiProjection!,
             resourcesById: { [`${pluginId}/inbox`]: index } } }));
         expect(model!.showCaughtUp).toBe(false); // Missing declared detail is unavailable, not an empty producer.
+        expect(model!.isComplete).toBe(false);
         await act(async () => (await import('@/sync/domains/scope/activeServerAccountScope')).retireActiveServerAccountScopeLifetime());
         expect(model!.items.some(item => item.focus.id.startsWith('external-session-'))).toBe(false);
         await screen.unmount();
@@ -1508,6 +1510,16 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await expect.poll(() => hook.getCurrent().errorCode).toBe('discussion_read_denied');
         expect(hook.getCurrent().status).toBe('revoked');
         expect(hook.getCurrent().coverage).toBe('partial');
+        const { NextPendingNavigationHost } = await import('@/components/sessions/pendingNavigation/NextPendingNavigationHost');
+        const { invokeNextPendingRequest } = await import('@/activity/source/pendingNavigationRuntime');
+        await renderModel(<KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost /></KeyboardShortcutProvider>);
+        await vi.waitFor(() => expect(model!.discussionAttention.coverage).toBe('partial'));
+        expect(model!.isLoading).toBe(false);
+        expect(model!.items).toEqual([]);
+        expect(model!.isComplete).toBe(false);
+        let next!: ReturnType<typeof invokeNextPendingRequest>;
+        await act(async () => { next = invokeNextPendingRequest(); });
+        await act(async () => { await expect(next).resolves.toEqual({ status: 'unavailable', reason: 'details_unavailable' }); });
     });
 
     it.each([
@@ -1561,7 +1573,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         let badge: InboxSummary | null = null;
         function Badge() { badge = useSharedInboxSummary(); return null; }
         const chrome = await renderScreen(<InboxSummaryProvider><Badge /></InboxSummaryProvider>);
-        await vi.waitFor(() => expect(badge).toMatchObject({ count: 1, hasContent: true }));
+        await vi.waitFor(() => expect(badge).toMatchObject({ count: 1, needsYouCount: type === 'decision' ? 1 : 0, hasContent: true }));
         const stableBadge = badge;
         await act(async () => { storage.setState({ friends: {} }); });
         expect(badge).toBe(stableBadge);

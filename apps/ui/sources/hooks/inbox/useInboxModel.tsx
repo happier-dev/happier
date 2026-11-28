@@ -125,6 +125,8 @@ export type InboxModel = Readonly<{
     markAllReadUnavailableReason: string | null;
     markAllPending: boolean;
     isLoading: boolean;
+    /** Every mounted Inbox source has completed its current read successfully. */
+    isComplete: boolean;
     hasPrimaryAttention: boolean;
     hasContent: boolean;
     showCaughtUp: boolean;
@@ -326,13 +328,14 @@ function useCreateInboxModel(
         || actionOperationEntries.length > 0
         || machineReachabilityEntries.length > 0
         || machineDeletionEntries.length > 0;
-    const showCaughtUp = !isLoading && !hasPrimaryAttention
+    const isComplete = !isLoading
         && artifactSource.phase === 'current'
         && !executionRuns.failed
         && (!discussionAttention.available || discussionAttention.coverage === 'complete')
         && !pluginSessionInbox.failed
         && ![workflowAttention, automationAttention].some((attention) => attention.available
             && (attention.phase === 'failed' || attention.refreshFailed));
+    const showCaughtUp = isComplete && !hasPrimaryAttention;
     const { pendingReadKeys, readUnavailableReasonBySessionAddress, markAllReadUnavailableReason, markAllPending, markRead } =
         useInboxSessionReadMarking(markAllReadTargets, source);
     // A folded row is one work item: dismissing it dismisses every attempt it stands for.
@@ -470,6 +473,7 @@ function useCreateInboxModel(
         markAllPending,
         isLoading,
         hasPrimaryAttention,
+        isComplete,
         hasContent: hasPrimaryAttention,
         showCaughtUp,
         markRead,
@@ -493,6 +497,7 @@ function useCreateInboxModel(
         confirmMachineSignIn,
         friends.requests,
         hasPrimaryAttention,
+        isComplete,
         isLoading,
         markAllPending,
         markRead,
@@ -532,22 +537,22 @@ function useCreateInboxModel(
 }
 
 /** Mount at an open Inbox screen or popover boundary. */
-export function InboxModelProvider(props: Readonly<{ children: React.ReactNode }>) {
+export function InboxModelProvider(props: Readonly<{ children: React.ReactNode; hydratePendingRequests?: boolean }>) {
     return (
         <AccountNoticeInvestigationBoundary>
         <InboxArtifactSourceBoundary><WorkflowAttentionSourceBoundary>
-            <InboxExecutionRunSourceBoundary><InboxWorkProjectionBoundary><InboxModelReady>{props.children}</InboxModelReady></InboxWorkProjectionBoundary></InboxExecutionRunSourceBoundary>
+            <InboxExecutionRunSourceBoundary><InboxWorkProjectionBoundary><InboxModelReady hydratePendingRequests={props.hydratePendingRequests}>{props.children}</InboxModelReady></InboxWorkProjectionBoundary></InboxExecutionRunSourceBoundary>
         </WorkflowAttentionSourceBoundary></InboxArtifactSourceBoundary>
         </AccountNoticeInvestigationBoundary>
     );
 }
 
-function InboxModelReady(props: Readonly<{ children: React.ReactNode }>) {
+function InboxModelReady(props: Readonly<{ children: React.ReactNode; hydratePendingRequests?: boolean }>) {
     const projection = useInboxWorkProjection();
-    return projection ? <InboxModelContextProvider projection={projection}>{props.children}</InboxModelContextProvider> : null;
+    return projection ? <InboxModelContextProvider projection={projection} hydratePendingRequests={props.hydratePendingRequests}>{props.children}</InboxModelContextProvider> : null;
 }
 
-function InboxModelContextProvider(props: Readonly<{ children: React.ReactNode; projection: NonNullable<ReturnType<typeof useInboxWorkProjection>> }>) {
+function InboxModelContextProvider(props: Readonly<{ children: React.ReactNode; projection: NonNullable<ReturnType<typeof useInboxWorkProjection>>; hydratePendingRequests?: boolean }>) {
     const [eventProjections, setEventProjections] = React.useState<ReadonlyMap<string, AutomationEventProjection>>(() => new Map());
     const lifetime = useActiveServerAccountScopeLifetime();
     const { automationRuns, automationAttention } = props.projection;
@@ -571,7 +576,7 @@ function InboxModelContextProvider(props: Readonly<{ children: React.ReactNode; 
                 && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, automationAttention.serverId)
                 ? machineIds.map(machineId => <InboxAutomationEventProjection key={machineId} machineId={machineId}
                     lifetime={lifetime} publish={publishEventProjection} />) : null}
-            {model.sessionPresentation.pendingRequestHydrationTargets.map(address => (
+            {props.hydratePendingRequests !== false && model.sessionPresentation.pendingRequestHydrationTargets.map(address => (
                 <InboxPendingRequestHydration key={sessionAddressKey(address)} address={address} />
             ))}
             {props.children}
@@ -608,10 +613,10 @@ function InboxPendingRequestHydration({ address }: Readonly<{ address: SessionAd
  * The creator hook only mounts in the provider branch, so consumers beneath an
  * existing owner never subscribe twice.
  */
-export function InboxModelBoundary(props: Readonly<{ children: React.ReactNode }>) {
+export function InboxModelBoundary(props: Readonly<{ children: React.ReactNode; hydratePendingRequests?: boolean }>) {
     const existing = React.useContext(InboxModelContext);
     if (existing) return <>{props.children}</>;
-    return <InboxModelProvider>{props.children}</InboxModelProvider>;
+    return <InboxModelProvider hydratePendingRequests={props.hydratePendingRequests}>{props.children}</InboxModelProvider>;
 }
 
 export function useInboxModel(): InboxModel {

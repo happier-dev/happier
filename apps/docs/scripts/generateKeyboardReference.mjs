@@ -196,7 +196,11 @@ files and commits in one grouped list.
 
 ${formatBindings(commands.get('commandPalette.open'))}
 
-In unreleased 0.3 development source, Search includes enabled catalog Actions.
+${commands.has('shortcutsHelp.open') ? `Open shortcuts help with ${formatBindings(commands.get('shortcutsHelp.open'))} outside text fields
+when single-key shortcuts are enabled, or run **Open shortcuts help** from Search.
+Search rows show your current binding, including changes made in Keyboard shortcuts.
+
+` : ''}In unreleased 0.3 development source, Search includes enabled catalog Actions.
 Session Actions use the highlighted or selected rows while the session list has
 focus; otherwise they use the open Session. Contextual Actions appear first before
 you type. An Action runs with the available context or opens its input form when

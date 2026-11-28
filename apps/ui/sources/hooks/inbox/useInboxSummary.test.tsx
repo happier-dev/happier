@@ -294,6 +294,7 @@ describe('useInboxSummary workflow source', () => {
         await act(async () => publishHomeAccountChange(connection!.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
         await waitForHomeGovernance(() => expect(latest?.count).toBe(1));
         expect(exactReads()).toBe(beforeReceipt);
+        expect(latest?.needsYouCount).toBe(0);
         await act(async () => setOpen(true));
         await waitForHomeGovernance(() => expect(inbox!.items.find(item => item.source.id === run.id)).toMatchObject({ view: 'updates',
             source: { kind: 'workflow_run', onceDeliveries: [finished] } }));
@@ -516,7 +517,7 @@ describe('useInboxSummary workflow source', () => {
             foreign: createAccountNoticeArtifactFixture({ id: 'foreign', ownerAccountId: 'account-b' }),
         });
         await renderSummary();
-        expect(latest).toEqual({ count: 1, needsYouCount: 1, hasContent: true });
+        expect(latest).toEqual({ count: 1, needsYouCount: 0, hasContent: true });
         await act(async () => { seedArtifacts({}); });
         expect(latest).toEqual({ count: 0, needsYouCount: 0, hasContent: false });
     });
@@ -617,7 +618,7 @@ describe('useInboxSummary workflow source', () => {
             closed: createUsageNoticeArtifactFixture({ id: 'closed', header: { ...notice.header!, status: 'dismissed' } }),
         });
         await renderSummary();
-        expect(latest).toEqual({ count: 1, needsYouCount: 1, hasContent: true });
+        expect(latest).toEqual({ count: 1, needsYouCount: 0, hasContent: true });
         await act(async () => { storage.setState({ profileScope: {
             serverId: connection!.home.id, accountId: 'account-b',
         } }); });

@@ -5,11 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { clearPendingNavigationState, markSessionPendingAnswer, registerPendingNavigationRuntime } from '@/activity/source/pendingNavigationRuntime';
+import { clearPendingNavigationState, markSessionPendingAnswer, markSessionAttentionSettled, registerPendingNavigationRuntime } from '@/activity/source/pendingNavigationRuntime';
 import { PendingAttentionPill, PendingNavigationPill } from './PendingNavigationPill';
 import { t } from '@/text';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+import { InboxSummaryProvider, useSharedInboxSummary, type InboxSummary } from '@/hooks/inbox/useInboxSummary';
 
 // Native viewport APIs are the boundary; responsive classification stays real.
 const device = vi.hoisted(() => ({ width: 1440, height: 900 }));
@@ -30,17 +31,15 @@ function seedWaitingSessions() {
         requests: { question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: now } },
     } });
     const other = createSessionFixture({ ...current, serverId: 'home-b' });
-    const readOnly = createSessionFixture({ ...current, id: 'read-only', access: {
-        ...current.access!, capabilities: { ...current.access!.capabilities, submitAgentInput: false, approveRuntimePermissions: false },
-    } });
     storage.setState({
         isDataReady: true,
-        sessions: { same: current, 'read-only': readOnly },
+        artifactsLoaded: true,
+        sessions: { same: current },
         sessionListRowsByServerId: {
-            'home-a': { same: buildSessionListRenderableFromSession(current), 'read-only': buildSessionListRenderableFromSession(readOnly) },
+            'home-a': { same: buildSessionListRenderableFromSession(current) },
             'home-b': { same: buildSessionListRenderableFromSession(other) },
         },
-        ordinarySessionListMembershipByServerId: { 'home-a': ['same', 'read-only'], 'home-b': ['same'] },
+        ordinarySessionListMembershipByServerId: { 'home-a': ['same'], 'home-b': ['same'] },
         sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {},
     });
 }
@@ -57,6 +56,21 @@ describe('PendingNavigationPill', () => {
         clearPendingNavigationState();
         storage.setState(initialState, true);
         vi.useRealTimers();
+    });
+
+    it.each([true, false])('offers blocked Inbox work after Settle while artifact summary readiness is %s', async artifactsLoaded => {
+        const current = storage.getState().sessions.same!;
+        const blocked = createSessionFixture({ id: 'blocked', serverId: 'home-a', active: false, pendingBlockedCount: 1 });
+        storage.setState({ artifactsLoaded, sessions: { same: current, blocked },
+            sessionListRowsByServerId: { 'home-a': { same: buildSessionListRenderableFromSession(current), blocked: buildSessionListRenderableFromSession(blocked) } },
+            ordinarySessionListMembershipByServerId: { 'home-a': ['same', 'blocked'] } });
+        let summary: InboxSummary | null = null;
+        function Summary() { summary = useSharedInboxSummary(); return null; }
+        const screen = await renderScreen(<InboxSummaryProvider><Summary /><PendingNavigationPill address={address} presentation="header" />
+            <PendingNavigationPill address={address} presentation="composer" /></InboxSummaryProvider>);
+        expect(summary).toMatchObject({ needsYouCount: artifactsLoaded ? 2 : null });
+        await act(async () => { markSessionAttentionSettled(address); });
+        expect(screen.findByTestId('pending-navigation-composer')).not.toBeNull();
     });
 
     it('counts the same session in another Home and invokes Next with the exact current address', async () => {
@@ -152,11 +166,11 @@ describe('PendingNavigationPill', () => {
     it.each(['header', 'composer'] as const)('parks the hidden %s pill and reveals the current pending state', async presentation => {
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
         let commits = 0;
-        const frame = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+        const frame = (presented: boolean) => <InboxSummaryProvider><PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
             <React.Profiler id="pending-pill" onRender={() => { commits += 1; }}>
                 <PendingNavigationPill address={address} presentation={presentation} />
             </React.Profiler>
-        </PluginSurfaceFocusEligibilityProvider>;
+        </PluginSurfaceFocusEligibilityProvider></InboxSummaryProvider>;
         const screen = await renderScreen(frame(true));
         if (presentation === 'composer') await act(async () => { markSessionPendingAnswer(address, 'question'); });
         expect(screen.findByTestId(`pending-navigation-${presentation}`)).not.toBeNull();
@@ -203,7 +217,7 @@ describe('PendingNavigationPill', () => {
         expect(screen.findByTestId('pending-navigation-composer')).not.toBeNull();
     });
 
-    it.each(['offered', 'dismissed', 'removed'] as const)('masks the next private Session identity while preserving the waiting count and Next action (%s)', async phase => {
+    it.each(['offered', 'dismissed', 'removed'] as const)('masks the private identity during exit when the canonical Inbox hides its target (%s)', async phase => {
         const current = storage.getState().sessions.same!;
         const other = createSessionFixture({ ...current, serverId: 'home-b', metadata: { ...current.metadata!, name: 'Confidential next target' } });
         storage.setState({ settings: { ...storage.getState().settings, sessionListHiddenTagIdsWhileRecording: { 'home-b': ['private'] } },
@@ -227,8 +241,8 @@ describe('PendingNavigationPill', () => {
         await act(async () => setScreenSharingPrivacyActive(true));
         expect(screen.getTextContent()).not.toContain('Confidential next target');
         if (phase === 'offered') {
-            await screen.pressByTestIdAsync('pending-navigation-composer');
-            expect(navigate).toHaveBeenCalledWith({ excluding: address });
+            expect(screen.findByTestId('pending-navigation-composer')).toBeNull();
+            expect(navigate).not.toHaveBeenCalled();
         }
     });
 
@@ -286,10 +300,12 @@ describe('PendingNavigationPill', () => {
         expect(screen.findByTestId('pending-navigation-header')).toBeNull();
     });
 
-    it('keeps modern viewer attention until its Home updates it, and reacts to grant revocation', async () => {
+    it('keeps modern Needs you attention after answer permission is revoked, until its Home clears it', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(1_700_000_000_000);
-        const session = createSessionFixture({ id: 'modern', serverId: 'home-b', active: true, viewer: {
+        const session = createSessionFixture({ id: 'modern', serverId: 'home-b', active: true, activeAt: Date.now(), updatedAt: Date.now(),
+            pendingUserActionRequestCount: 1, pendingRequestObservedAt: Date.now(),
+            agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: Date.now() } } }, viewer: {
             latestFailureSeq: null,
             readState: { state: 'not_started' }, relevance: { relevant: true, reasons: ['owned_by_me'] },
             follow: { follows: false, notificationLevel: null }, notification: { level: 'important', source: 'owner' },
@@ -305,6 +321,8 @@ describe('PendingNavigationPill', () => {
             ...session.access!.capabilities, submitAgentInput: false, approveRuntimePermissions: false,
         } } };
         await act(async () => { storage.setState({ sessionListRowsByServerId: { 'home-b': { modern: buildSessionListRenderableFromSession(revoked) } } }); });
+        expect(screen.findByTestId('pending-navigation-phone')).not.toBeNull();
+        await act(async () => storage.setState({ sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {} }));
         expect(screen.findByTestId('pending-navigation-phone')).toBeNull();
     });
 });

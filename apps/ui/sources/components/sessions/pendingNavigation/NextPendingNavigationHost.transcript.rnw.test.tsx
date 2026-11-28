@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -56,6 +56,8 @@ let container: HTMLDivElement | undefined;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let answerRpc: Parameters<typeof installSessionActionRpcBoundary>[0] = () => { throw new Error('Unexpected Session RPC'); };
 const responses = installSessionActionRpcBoundary((request, context) => answerRpc(request, context));
+
+beforeEach(() => { storage.setState({ artifactsLoaded: true }); });
 
 afterEach(async () => {
     await React.act(async () => root?.unmount());
@@ -162,8 +164,14 @@ describe('Next focus through the mounted RN-web transcript', () => {
                 messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
             })];
         }));
+        let firstAnswered = false;
+        let sharedAvailable = false;
         function publish() {
-            const wires = Object.values(sessions).map(session => {
+            // Later work arrives after the first answer. Its approval group otherwise precedes
+            // the first question under the shared Inbox reading order.
+            const visibleSessions = Object.values(sessions).filter(session => session.id === 'shared' || session.id === 'inactive'
+                ? sharedAvailable : firstAnswered || session.id !== 'second');
+            const wires = visibleSessions.map(session => {
                 const shared = session.id === 'shared';
                 const waiting = shared ? 1 : Object.keys(session.agentState?.requests ?? {}).length;
                 const permission = shared || (session.id === 'second' && nextKind === 'permission');
@@ -184,18 +192,20 @@ describe('Next focus through the mounted RN-web transcript', () => {
             });
             for (const wire of wires) homes.answer(serverId, `/v2/sessions/${wire.id}`, { body: { session: wire } });
             homes.answer(serverId, '/v2/sessions/active', { body: { sessions: wires, hasNext: false, nextCursor: null } });
-            storage.setState({ isDataReady: true, profileScope: { serverId, accountId }, sessions: { ...sessions },
+            storage.setState({ isDataReady: true, profileScope: { serverId, accountId },
+                sessions: Object.fromEntries(visibleSessions.map(session => [session.id, session])),
                 sessionMessages: transcript,
                 settings: { ...initialState.settings, transcriptGroupingMode: 'turns', transcriptGroupToolCalls: true },
-                sessionListRowsByServerId: { [serverId]: Object.fromEntries(Object.values(sessions)
+                sessionListRowsByServerId: { [serverId]: Object.fromEntries(visibleSessions
                     .map(session => [session.id, buildSessionListRenderableFromSession(session)])) },
-                ordinarySessionListMembershipByServerId: { [serverId]: Object.keys(sessions) },
+                ordinarySessionListMembershipByServerId: { [serverId]: visibleSessions.map(session => session.id) },
             });
         }
         publish();
         answerRpc = request => {
             if (!request.method.endsWith('session.user_action.answer')) throw new Error(`Unexpected Session RPC: ${request.method}`);
             sessions.first = { ...sessions.first!, agentState: AgentStateSchema.parse({ requests: {} }) };
+            firstAnswered = true;
             publish();
             return { ok: true };
         };
@@ -234,8 +244,8 @@ describe('Next focus through the mounted RN-web transcript', () => {
         const chord = new KeyboardEvent('keydown', { key: 'J', code: 'KeyJ', altKey: true, shiftKey: true, bubbles: true, cancelable: true });
         await React.act(async () => {
             window.dispatchEvent(chord);
-            await vi.waitFor(() => expect(routes.at(-1)).toBe(`/session/first?serverId=${encodeURIComponent(serverId)}`));
         });
+        await vi.waitFor(() => expect(routes.at(-1)).toBe(`/session/first?serverId=${encodeURIComponent(serverId)}`));
         expect(chord.defaultPrevented).toBe(true);
         currentId = 'first';
         await React.act(async () => root!.render(tree()));
@@ -298,7 +308,10 @@ describe('Next focus through the mounted RN-web transcript', () => {
             });
         }
         expect(responses).toHaveLength(1);
-        await React.act(async () => expect(await invokeNextPendingRequest({ excluding: { serverId, sessionId: 'second' } })).toEqual({ status: 'opened' }));
+        await React.act(async () => { sharedAvailable = true; publish(); });
+        let next!: ReturnType<typeof invokeNextPendingRequest>;
+        await React.act(async () => { next = invokeNextPendingRequest({ excluding: { serverId, sessionId: 'second' } }); });
+        await React.act(async () => expect(await next).toEqual({ status: 'opened' }));
         expect(routes.at(-1)).toBe(`/session/shared?serverId=${encodeURIComponent(serverId)}`);
     });
 });

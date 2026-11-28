@@ -26,7 +26,7 @@ import {
     buildUniversalSearchSections,
     type BuildUniversalSearchSectionsInput,
 } from './buildUniversalSearchSections';
-import { buildUniversalSearchOptionId, buildUniversalSearchScopeKey } from './universalSearchResult';
+import { buildUniversalSearchOptionId, buildUniversalSearchScopeKey, buildUniversalSearchSessionTitleKey } from './universalSearchResult';
 import type { UniversalSearchResult } from './universalSearchResult';
 import { describeConversationSearchCoverage } from './conversationSearchCoverage';
 import { synthesizeSelectionListRenderPlan } from '@/components/ui/selectionList/SelectionListRenderPlan';
@@ -710,15 +710,20 @@ describe('buildUniversalSearchSections', () => {
     });
 
     it('leads the empty query with pinned Sessions in pin order and keeps them out of Recent (lab palette Pinned)', () => {
-        const sessions = Array.from({ length: 12 }, (_, index) => sessionEntity(`s${11 - index}`, 11 - index));
-        const empty = buildUniversalSearchSections(input({ query: '', sessions, pinnedSessionIds: ['s2', 'gone', 's10'] }));
+        const { accountId, serverId } = sessionEntity('s2', 2);
+        const sessions = [sessionEntity('s2', 20, 'home-b'),
+            ...Array.from({ length: 12 }, (_, index) => sessionEntity(`s${11 - index}`, 11 - index))];
+        const pinKeys = ['s2', 'gone', 's10'].map(id => buildUniversalSearchSessionTitleKey(accountId, serverId, id));
+        const empty = buildUniversalSearchSections(input({ query: '', sessions, pinnedSessionIds: pinKeys }));
         expect(empty.map(section => section.id).slice(0, 2)).toEqual(['sessions:pinned', 'sessions']);
         expect(staticOptionIds(empty, 'sessions:pinned').map(id => id.split(':').at(-1))).toEqual(['s2', 's10']);
-        expect(staticOptionIds(empty, 'sessions').map(id => id.split(':').at(-1))).toEqual(['s11', 's9', 's8', 's7', 's6']);
+        expect(staticOptionIds(empty, 'sessions').map(id => id.split(':').at(-1))).toEqual(['s2', 's11', 's9', 's8', 's7']);
+        expect(staticOptionIds(empty, 'sessions:pinned')[0]).toContain('home-a');
+        expect(staticOptionIds(empty, 'sessions')[0]).toContain('home-b');
 
-        const typed = buildUniversalSearchSections(input({ query: 'Session', sessions, pinnedSessionIds: ['s2'] }));
+        const typed = buildUniversalSearchSections(input({ query: 'Session', sessions, pinnedSessionIds: pinKeys }));
         expect(typed.some(section => section.id === 'sessions:pinned')).toBe(false);
-        expect(staticOptionIds(typed, 'sessions')).toHaveLength(12);
+        expect(staticOptionIds(typed, 'sessions')).toHaveLength(13);
     });
 
     it('marks a Session result with its Agent and tints the typed query in command names (palette lab rows)', () => {

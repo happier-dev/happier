@@ -17,6 +17,11 @@ function source(overrides: Partial<InboxCountSource> = {}): InboxCountSource {
 }
 
 describe('Inbox counts', () => {
+    it('includes the canonical Execution Run Needs you count before detailed rows mount', () => {
+        const model = { ...source(), executionRunNeedsYouCount: 1 };
+        expect(countInboxNeedsYou(model)).toBe(1);
+        expect(countInboxNeedsYou({ ...model, executionRunNeedsYouCount: 0 })).toBe(0);
+    });
     it('does not count unavailable Runs absent from an open Inbox projection', () => {
         expect(countInboxNeedsYou(source({ items: [], workflowAttention: { runIds: ['offline-run'] } }))).toBe(0);
     });
@@ -31,9 +36,10 @@ describe('Inbox counts', () => {
         expect(countInboxNeedsYou(model)).toBe(1);
         expect(countInbox(model)).toBe(1);
     });
-    it('counts ordinary Automation attention even with no Workflow or Session rows', () => {
+    it('keeps ordinary Automation attention in Updates before detailed rows mount', () => {
         const model = source({ automationAttention: { runIds: ['pre-session-failure'] } });
-        expect(countInboxNeedsYou(model)).toBe(1);
+        expect(countInboxNeedsYou(model)).toBe(0);
+        expect(countInboxUpdates(model)).toBe(1);
         expect(countInbox(model)).toBe(1);
     });
     it('counts what the rail badge counts: a waiting run before its row has loaded, never a parked row', () => {

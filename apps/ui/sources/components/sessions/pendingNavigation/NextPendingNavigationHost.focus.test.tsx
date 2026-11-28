@@ -47,7 +47,10 @@ function AccountBoundary({ children }: React.PropsWithChildren) {
     return <InjectedAuthProvider credentials={connection?.credentials ?? null}>{children}</InjectedAuthProvider>;
 }
 
-beforeEach(() => { vi.stubGlobal('window', new EventTarget()); });
+beforeEach(() => {
+    vi.stubGlobal('window', new EventTarget());
+    storage.setState({ artifactsLoaded: true });
+});
 afterEach(async () => {
     standardCleanup();
     vi.unstubAllGlobals();
@@ -117,7 +120,9 @@ describe('Next focus across workspace navigation updates', () => {
         await React.act(async () => publish());
         const snapshotReads = () => homes.requests.filter(request => new URL(request.path, serverUrl).pathname === `/v2/sessions/${session.id}`).length;
         const readsBeforeNext = snapshotReads();
-        await React.act(async () => expect(await invokeNextPendingRequest({ excluding: null })).toEqual({ status: 'opened' }));
+        let next!: ReturnType<typeof invokeNextPendingRequest>;
+        await React.act(async () => { next = invokeNextPendingRequest({ excluding: null }); });
+        await React.act(async () => expect(await next).toEqual({ status: 'opened' }));
         expect(routes).toEqual([`/session/${session.id}?serverId=${encodeURIComponent(serverId)}`]);
         expect(snapshotReads() - readsBeforeNext).toBe(1);
         expect(landing).toMatchObject({ requestId: 'question', state: 'pending' });
@@ -241,9 +246,10 @@ describe('Next focus across workspace navigation updates', () => {
                 return { focus: () => { focusedControl = String(id); focusCount++; } };
             } });
             await waitForHomeGovernance(() => expect(bindingReady).toBe(true));
-            await React.act(async () => {
-                expect(await invokeNextPendingRequest({ excluding: null })).toEqual({ status: 'opened' });
-            });
+            let next!: ReturnType<typeof invokeNextPendingRequest>;
+            // The first landing exercises the question; Next subsequently follows Inbox order.
+            await React.act(async () => { next = invokeNextPendingRequest({ excluding: { serverId, sessionId: 'second' } }); });
+            await React.act(async () => expect(await next).toEqual({ status: 'opened' }));
             expect(routes.at(-1)).toBe(`/session/first?serverId=${encodeURIComponent(serverId)}`);
             // Route commit precedes the mounted answer. Rebinding must not consume its landing.
             await screen.update(tree());
@@ -264,8 +270,9 @@ describe('Next focus across workspace navigation updates', () => {
             // A subsequent workspace render must retain the post-answer offer too.
             await screen.update(tree());
             expect(screen.findHostByTestId('pending-navigation-composer')).not.toBeNull();
-            await screen.pressByTestIdAsync('pending-navigation-composer');
-            expect(routes.at(-1)).toBe(`/session/second?serverId=${encodeURIComponent(serverId)}`);
+            // The press mounts the row reader; let React commit that demand before awaiting navigation.
+            React.act(() => { screen.pressByTestId('pending-navigation-composer'); });
+            await waitForHomeGovernance(() => expect(routes.at(-1)).toBe(`/session/second?serverId=${encodeURIComponent(serverId)}`));
             currentId = 'second';
             focusedControl = 'app-rail:search';
             await screen.update(tree());

@@ -627,6 +627,20 @@ describe('createKeyboardShortcutDispatcher', () => {
 
         expect(dispatcher(keyEvent({ key: '?', code: 'Slash', shiftKey: true }))).toBe(false);
         expect(openHelp).not.toHaveBeenCalled();
+        const enabled = createKeyboardShortcutDispatcher({
+            platform: 'macos', surface: 'web', singleKeyShortcutsEnabled: true,
+            disabledCommandIds: [], overrides: {}, handlers: { 'shortcutsHelp.open': openHelp },
+            getContext: () => context,
+        });
+        expect(enabled(keyEvent({ key: '?', code: 'Slash', shiftKey: true }))).toBe(true);
+        expect(openHelp).toHaveBeenCalledOnce();
+        const editable = createKeyboardShortcutDispatcher({
+            platform: 'macos', surface: 'web', singleKeyShortcutsEnabled: true,
+            disabledCommandIds: [], overrides: {}, handlers: { 'shortcutsHelp.open': openHelp },
+            getContext: () => ({ ...context, isEditableTarget: true }),
+        });
+        expect(editable(keyEvent({ key: '?', code: 'Slash', shiftKey: true }))).toBe(false);
+        expect(openHelp).toHaveBeenCalledOnce();
     });
 
     it('only displays labels for commands that can dispatch through active handlers', () => {

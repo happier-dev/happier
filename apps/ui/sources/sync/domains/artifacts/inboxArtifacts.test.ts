@@ -43,6 +43,34 @@ function approvalArtifact(id: string, updatedAt: number): Extract<DecryptedArtif
 }
 
 describe('admitted Inbox Artifact projection', () => {
+    it('separates Needs-you notices from unread Updates and follows reminder and notice changes', () => {
+        const now = 10_000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+            const update = createAccountNoticeArtifactFixture({ id: 'update', header: { type: 'update' } });
+            store.getState().applyArtifacts([update]);
+            expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a'))
+                .toMatchObject({ count: 1, needsYouCount: 0 });
+            const decision = createAccountNoticeArtifactFixture({ id: 'decision', header: { type: 'decision', readAt: now - 1 } });
+            store.getState().applyArtifacts([
+                decision,
+                createAccountNoticeArtifactFixture({ id: 'scheduled', header: { type: 'blocked', remindAt: now + 100 } }),
+                createAccountNoticeArtifactFixture({ id: 'foreign', ownerAccountId: 'account-b', header: { type: 'approval' } }),
+            ]);
+            const before = projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a');
+            expect(before).toMatchObject({ count: 2, needsYouCount: 1 });
+            clock.mockReturnValue(now + 100);
+            expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a', before))
+                .toMatchObject({ count: 3, needsYouCount: 2 });
+            store.getState().applyArtifacts([createAccountNoticeArtifactFixture({ id: decision.id,
+                headerVersion: decision.headerVersion + 1, bodyVersion: decision.bodyVersion + 1,
+                header: { type: 'update' } })]);
+            expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a'))
+                .toMatchObject({ count: 3, needsYouCount: 1 });
+        } finally { clock.mockRestore(); }
+    });
+
     it('excludes scheduled recipient reminders from the badge until their next boundary without rewriting notices', () => {
         const now = 10_000;
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);

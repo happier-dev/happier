@@ -49,6 +49,10 @@ local groups are instant while remote ones fill in as they arrive:
   bodies are searched only by the message source below. If a Session has no
   explicit title and Happier has already made its first user message the visible
   Session title, that bounded title remains searchable like any other title.
+  In unreleased 0.3 development source, a session-name search from the general
+  palette spans the visible Homes and Machines. Sessions that need you come
+  first, then the most recently updated sessions. Choosing a Home explicitly
+  keeps the search within that scope; each session result identifies its Home.
 - **Projects** — projects and workspaces from your account's synced
   projections.
 - **Messages** — matches inside session transcripts, from the transcript
@@ -194,26 +198,27 @@ at the mapped message when available. **Show in External sessions** keeps the
 same machine and source in the browser. Opening a search hit does not take
 over the Agent conversation.
 
-## Go to the next session waiting on you
+## Go to the next item waiting on you
 
-Next takes you to the oldest pending question, permission or user action you
-can answer in another session. On desktop, use
+In unreleased 0.3 development source, Next follows the Inbox's **Needs you**
+queue: approvals, decisions, blocked work and alerts, followed by action
+operations. It skips the session you are in. On desktop, use
 <kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd>
 (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd> on Windows/Linux).
 In a web browser, use <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd>
 (<kbd>⌥</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd> on macOS).
 
-The header's **N need you** pill counts other answerable sessions, not
-individual requests. On phone, use the amber count capsule in session
-navigation. After you answer, a **Next** pill above the composer offers the
-next session. Next lands on the request and focuses its answer control;
-you still choose the answer yourself.
+The header's **N need you** pill counts remaining items. On phone, use the
+amber count capsule in session navigation. After you answer or **Settle** a
+session, a **Next** pill above the composer offers the next item. Next opens
+its existing destination; answerable session requests retain their transcript
+landing and answer control. You still choose the answer yourself.
 
-Next uses request creation time, with unknown times after known times.
+Within each group, Next preserves the Inbox's reading order.
 Unavailable details are reported rather than counted as no pending work.
 If someone answers while you are opening the request, the settled state lets
-you continue to the next one. Unread messages and failed delivery belong to
-the Inbox, rather than this pending-request order.
+you continue to the next one. Unread-only updates remain in the Inbox's
+**Updates** view.
 
 In this development channel, Next also discovers Action approvals in sessions
 hosted by a shared editor before you open them. They appear only for viewers
@@ -237,7 +242,7 @@ can rebuild it. [Local memory search](/organize/local-memory-search) explains
 clearing and fetching the context around an indexed hit.
 
 With an app connected to the addressed machine, `ui.find` controls Find in a
-mounted surface and `session.pending.next` opens the next answerable request.
+mounted surface and `session.pending.next` opens the next **Needs you** item.
 Find returns status and counts where available, never the searched text.
 Without a connected app, Find returns **unavailable** with reason `noClient`,
 and Next returns **unavailable**. A connected app with no findable surface

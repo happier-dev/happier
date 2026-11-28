@@ -17,13 +17,47 @@ const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { storage, useInboxArtifactBodyHydration } = await import('@/sync/domains/state/storage');
-const { InboxArtifactSourceBoundary, useInboxArtifactBodyDemand, useInboxArtifactItems, useInboxArtifactOpenCount, useInboxArtifactSource } = await import('./useInboxArtifactSource');
+const { InboxArtifactSourceBoundary, useInboxArtifactBodyDemand, useInboxArtifactItems, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount, useInboxArtifactSource } = await import('./useInboxArtifactSource');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { useDeploymentEnvironment } = await import('@/components/projects/deployments/useDeploymentReads');
 const { useDeploymentNoticeHeaders } = await import('./useDeploymentNoticeHeaders');
 const { useDiscussionListRows } = await import('@/sync/ops/discussions/useDiscussionListRows');
 
 afterEach(async () => { standardCleanup(); await account.reset(); });
+
+it('finds Needs-you beyond a retained first page of unread Updates in the cold count census', async () => {
+    const home = await account.restore({ machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const updates = Array.from({ length: 500 }, (_, index) => createAccountNoticeArtifactFixture({
+        id: `leading-update-${index}`, ownerAccountId: scope.accountId, sourceServerId: scope.serverId,
+        updatedAt: 1_000 + index, header: { type: 'update' },
+    }));
+    const waiting = createAccountNoticeArtifactFixture({ id: 'older-decision', ownerAccountId: scope.accountId,
+        sourceServerId: scope.serverId, updatedAt: 1, header: { type: 'decision' } });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
+    for (const row of [...updates, waiting]) boundary.replaceStoredRow(createPlainArtifactHttpFixture(row, scope.accountId));
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        const url = new URL(request.url);
+        const response = await boundary.handle(`${url.pathname}${url.search}`, { method: 'GET' });
+        if (!response) throw new Error('Expected Artifact inventory boundary');
+        return { body: await response.json() };
+    } });
+    account.home.answer(home.serverId, 'POST /v1/artifacts/read', { select: async input => {
+        const response = await boundary.handle('/v1/artifacts/read', { method: 'POST', body: JSON.stringify(input) });
+        if (!response) throw new Error('Expected Artifact read boundary');
+        return { body: await response.json() };
+    } });
+    await act(async () => {
+        storage.setState({ isDataReady: true, profileScope: scope, artifactsLoaded: false, artifactInboxLoaded: false,
+            artifactInventoryKindsLoaded: [] });
+        storage.getState().applyArtifacts(updates);
+    });
+    let needsYou = -1;
+    function Count() { needsYou = useInboxArtifactNeedsYouCount(); return null; }
+    const screen = await renderScreen(<InboxArtifactSourceBoundary><Count /></InboxArtifactSourceBoundary>);
+    try { await vi.waitFor(() => expect(needsYou).toBe(1)); }
+    finally { await screen.unmount(); }
+});
 
 it('wakes the mounted badge once when a recipient reminder becomes due and cancels its idle clock', async () => {
     const home = await account.restore({ machines: [] });

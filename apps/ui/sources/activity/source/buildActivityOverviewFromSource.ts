@@ -551,11 +551,11 @@ export function readActivitySummaryFacts({ entry, candidate, messages }: Activit
         if (expiresAtMs <= nowMs) continue;
         if (nextAttentionBoundaryMs === null || expiresAtMs < nextAttentionBoundaryMs) nextAttentionBoundaryMs = expiresAtMs;
     }
-    const inboxSection = classifyInboxSessionCandidate(candidate).section;
+    const { section: inboxSection, type: inboxType } = classifyInboxSessionCandidate(candidate);
     return {
         attention: candidate.hasAttention,
         inbox: inboxSection !== null,
-        inboxNeedsYou: inboxSection === 'needs_attention',
+        inboxNeedsYou: inboxSection === 'needs_attention' && inboxType !== null && resolveInboxItemAttentionV1(inboxType).interrupt,
         working: candidate.reasons.isThinking,
         needsYou: isActivityCandidateAwaitingPerson(candidate),
         nextAttentionBoundaryMs,

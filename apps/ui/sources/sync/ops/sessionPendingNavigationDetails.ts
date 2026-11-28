@@ -121,6 +121,7 @@ export async function readPendingNavigationDetails(
             );
             const snapshot = await readSessionSnapshotForAuthority({
                 authority: { ...authority, request }, sessionId: target.sessionId, isCurrent,
+                includeMetadataTupleMutationSnapshot: false,
             });
             if (!isCurrent()) return { kind: 'unavailable', reason: unavailableReason() };
             const session = snapshot.session;

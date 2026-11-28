@@ -45,6 +45,14 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
     };
 }
 
+it('keeps manual standing Updates out of the summary of the Inbox Needs you rows', () => {
+    const session = createSessionFixture({ id: 'manual', serverId: 'server-a', needsAttention: true,
+        viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['manual'], primary: 'manual', presentation: 'full' } }) });
+    const summary = buildActivityOverviewSummaryFromSource({ source: createSource({ sessions: [session] }), nowMs: Date.now() });
+    expect(summary.inboxContentCount).toBe(1);
+    expect(summary.inboxNeedsYouCount).toBe(0);
+});
+
 it.each(['voice_conversation', 'voice_carrier', 'voice_conversation_retired', 'other-hidden-service'])(
     'keeps exact hidden Voice custody from a cold compact row (%s)', key => {
         const session = createSessionFixture({ id: 'cold-custody', serverId: 'server-a', active: true,
