@@ -327,6 +327,7 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             context: ctx,
             requestId: hasOwn(data, 'requestId') ? readNullableString(data.requestId) : null,
             ...(typeof data.turnId === 'string' ? { turnId: data.turnId } : {}),
+            ...(typeof data.requestCreatedAt === 'number' ? { requestCreatedAt: data.requestCreatedAt } : {}),
             answers: Array.isArray(data.answers) ? data.answers.map((entry) => {
               const answer = readRecord(entry);
               return {

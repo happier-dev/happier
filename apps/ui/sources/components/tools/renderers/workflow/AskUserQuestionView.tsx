@@ -1043,6 +1043,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
 
             await actions.answerUserAction({ id: toolCallId, answers,
                 ...(request.turnId ? { turnId: request.turnId } : {}),
+                ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
                 ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}) });
             markTranscriptPromptAnswered(source, toolCallId);
             // The requester has accepted this answer, so the interaction is
@@ -1133,7 +1134,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 return () => send({ requestId: toolCallId, approved: false });
             }
             if (!sessionId || !actions || !request || !currentFacts.current.pendingRequests.userActionRequests.some(current => matchesQuestionFormRequest(current, request))) return null;
-            return () => actions.answerUserAction({ id: toolCallId, decision: 'reject', ...(request.turnId ? { turnId: request.turnId } : {}) });
+            return () => actions.answerUserAction({ id: toolCallId, decision: 'reject',
+                ...(request.turnId ? { turnId: request.turnId } : {}),
+                ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }) });
         })();
         if (!respond) return;
         updateForm(current => ({ ...current, busy: true }));

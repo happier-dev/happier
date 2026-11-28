@@ -18,6 +18,17 @@ it('accepts the turn stamped by Activity question answers', () => {
   expect(getActionSpec('session.user_action.answer').inputSchema.safeParse(input).success).toBe(true);
 });
 
+it('accepts the displayed occurrence for an answer or dismissal', () => {
+  const schema = getActionSpec('session.user_action.answer').inputSchema;
+  const occurrence = { sessionId: 'session-a', requestId: 'question-a', turnId: 'turn-a', requestCreatedAt: 200 };
+  const answer = { ...occurrence, answers: [{ question: 'Continue?', values: ['Yes'] }] };
+  const dismissal = { ...occurrence, decision: 'reject' };
+  expect(schema.parse(answer)).toEqual(answer);
+  expect(schema.parse(dismissal)).toEqual(dismissal);
+  expect(schema.safeParse({ ...occurrence, disposition: 'pass_up' }).success).toBe(false);
+  expect(schema.safeParse({ ...answer, requestCreatedAt: '200' }).success).toBe(false);
+});
+
 it('accepts the existing permission fields through the public answer schema', () => {
   const input = { sessionId: 'session-a', requestId: 'permission-a', decision: 'approve', allowedTools: ['Read'] };
   expect(getActionSpec('session.user_action.answer').inputSchema.parse(input)).toEqual(input);

@@ -444,6 +444,8 @@ export function createCliPermissionActionDeps(
       sessionId,
       context,
       requestId,
+      turnId,
+      requestCreatedAt,
       disposition,
       answers,
       decision,
@@ -522,16 +524,17 @@ export function createCliPermissionActionDeps(
               ...(allowedTools === undefined ? {} : { allowedTools }),
               ...(execPolicyAmendment === undefined ? {} : { execPolicyAmendment }),
             })
-          : buildSessionPermissionRespondRpcParamsV1({
+          : { ...buildSessionPermissionRespondRpcParamsV1({
               id: reqId,
               decision: legacyDecision,
+              ...(turnId ? { turnId } : {}),
               ...(Object.keys(normalizedAnswers).length > 0 ? { answers: normalizedAnswers } : {}),
               ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}),
               ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
               ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
               ...(Array.isArray(allowedTools) ? { allowedTools } : {}),
               ...(typeof execPolicyAmendment !== 'undefined' ? { execPolicyAmendment } : {}),
-            });
+            }), ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }) };
         const resumed = await resumeInactiveSessionTransport({ transport,
           localId: context?.actionRequestId ?? `session.user_action.answer:${randomUUID()}`,
           effectActionId: 'session.user_action.answer', context, waitForReady: true,

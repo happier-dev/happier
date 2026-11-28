@@ -5,7 +5,7 @@ import type { ReducerState } from '@happier-dev/session-core/reducer';
 import type { AgentState, Metadata } from '@happier-dev/session-core/state';
 import type { SessionPendingRequestLists } from '@happier-dev/session-core/pending';
 import type { SessionAwarenessProjectionV1} from '@happier-dev/protocol/sessions/awareness/projectionV1';
-import type { SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { SessionPermissionRespondRpcParamsV1, SessionUserActionResponseRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
@@ -27,10 +27,10 @@ export type SessionTranscriptSubmitOptions = Pick<NonNullable<Parameters<typeof 
 export type SessionRequestReadOutcome = 'pending' | 'settled';
 export type SessionTranscriptActions = Readonly<{
     respondToPermission(params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>): Promise<void>;
-    answerUserAction(params:
-        | (Pick<SessionPermissionRespondRpcParamsV1, 'id' | 'turnId' | 'answerDetails'> & Required<Pick<SessionPermissionRespondRpcParamsV1, 'answers'>> & { decision?: never })
-        | (Pick<SessionPermissionRespondRpcParamsV1, 'id' | 'turnId'> & { decision: 'reject'; answers?: never })
-    ): Promise<void>;
+    answerUserAction(params: Pick<SessionUserActionResponseRpcParamsV1, 'id' | 'turnId' | 'requestCreatedAt'> & (
+        | (Pick<SessionUserActionResponseRpcParamsV1, 'answerDetails'> & Required<Pick<SessionUserActionResponseRpcParamsV1, 'answers'>> & { decision?: never })
+        | { decision: 'reject'; answers?: never }
+    )): Promise<void>;
     abort(): Promise<void>;
     /**
      * Reads the exact Session on its own Home and says whether the request is still waiting for an answer

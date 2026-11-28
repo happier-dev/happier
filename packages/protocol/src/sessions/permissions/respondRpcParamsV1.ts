@@ -28,11 +28,17 @@ export const SessionUserActionPassUpRpcParamsV1Schema = lazyZodSchema(() => z.st
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 export type SessionUserActionPassUpRpcParamsV1 = z.infer<typeof SessionUserActionPassUpRpcParamsV1Schema>;
+
+/** The displayed creation time selects a question occurrence within the request and turn. */
+export const SessionQuestionRequestCreatedAtSchema = z.number();
 export const SessionUserActionAnswerRpcParamsV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...common, approved: z.boolean(), nativeChoice: z.optional(z.never()), requestCreatedAt: SessionQuestionRequestCreatedAtSchema }),
   SessionPermissionRespondRpcParamsV1Schema,
   SessionUserActionPassUpRpcParamsV1Schema,
 ]));
 export type SessionUserActionAnswerRpcParamsV1 = z.infer<typeof SessionUserActionAnswerRpcParamsV1Schema>;
+export type SessionUserActionResponseRpcParamsV1 = Exclude<SessionUserActionAnswerRpcParamsV1, SessionUserActionPassUpRpcParamsV1>
+  & Readonly<{ requestCreatedAt?: number }>;
 
 /** One Action-to-RPC compatibility seam, consumed by both first-party hosts. */
 export function buildSessionPermissionRespondRpcParamsV1(input: Readonly<

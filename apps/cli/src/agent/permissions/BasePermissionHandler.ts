@@ -39,7 +39,7 @@ import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionRemoteRespondInputV1Schema, SessionUserActionRemoteAnswerInputV1Schema, SessionPermissionRequestIdV1Schema, SESSION_PERMISSION_REMOTE_QUESTION_CHOICE_UTF8_BYTES, SESSION_PERMISSION_REMOTE_QUESTION_TEXT_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_DETAIL_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_TITLE_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_TOOL_LABEL_UTF8_BYTES } from '@happier-dev/protocol/sessions/permissions/v1';
 import { SessionPermissionRemoteGrantRecordV1Schema, SessionPermissionRemoteSettlementRecordV1Schema, SESSION_REMOTE_PERMISSION_ACTIVE_GRANTS_MAX, SESSION_REMOTE_PERMISSION_MEDIATION_ROWS_MAX } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionPassUpRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -116,6 +116,8 @@ export interface PermissionResponse {
     id: string;
     /** Exact host-projected turn custody; absent only for released legacy requests. */
     turnId?: string;
+    /** Creation time of the displayed question occurrence. */
+    requestCreatedAt?: number;
     approved?: boolean;
     nativeChoice?: NativePermissionChoiceAnswerV1;
     mode?: SessionPermissionRespondRpcParamsV1['mode'];
@@ -2007,10 +2009,10 @@ export abstract class BasePermissionHandler {
         this.session.rpcHandlerManager.registerHandler<unknown, PermissionRespondRpcResult>(
             'session.user_action.answer',
             (input, rpcContext) => {
-                const passUp = SessionUserActionPassUpRpcParamsV1Schema.safeParse(input);
-                if (passUp.success) return handleManagerQuestionResponse(passUp.data.id, rpcContext, null);
-                const response = parsePermissionResponse(input);
-                return response ? handleUserActionAnswer(response, rpcContext) : invalidResponse(input);
+                const response = SessionUserActionAnswerRpcParamsV1Schema.safeParse(input);
+                if (!response.success) return invalidResponse(input);
+                if ('disposition' in response.data) return handleManagerQuestionResponse(response.data.id, rpcContext, null);
+                return handleUserActionAnswer(response.data, rpcContext);
             },
         );
         // Moving 0.2 predecessor codec: retain its lossless carrier and void
@@ -3818,6 +3820,9 @@ export abstract class BasePermissionHandler {
             return { status: 'not_found' };
         }
         const expectedQuestionOccurrence = isAgentStructuredQuestionRequest(context) ? context : undefined;
+        if (response.requestCreatedAt !== undefined && response.requestCreatedAt !== expectedQuestionOccurrence?.createdAt) {
+            return { status: 'not_found' };
+        }
         const isCurrent = responseTurnId !== undefined || response.nativeChoice !== undefined
             ? () => {
                 if (options?.isCurrent && !options.isCurrent()) return false;

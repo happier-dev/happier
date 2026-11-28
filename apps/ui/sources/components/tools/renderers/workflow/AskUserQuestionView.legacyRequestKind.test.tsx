@@ -281,7 +281,7 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
         await pressTestInstanceAsync(submit, 'tools.askUserQuestion.submit');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: { 'Pick one': ['A'] } });
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: { 'Pick one': ['A'] } });
         expect(screen.findHostByTestId('pending-navigation-settled')).toBeNull();
     });
 });

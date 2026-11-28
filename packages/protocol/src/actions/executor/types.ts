@@ -3003,6 +3003,7 @@ export type ActionExecutorDeps = Readonly<{
     context?: ActionExecutorContext;
     requestId?: string | null;
     turnId?: string;
+    requestCreatedAt?: number;
     disposition?: 'pass_up';
     answers: readonly Readonly<{ question: string; values: readonly string[]; freeText?: string; note?: string }>[];
     decision?: 'approve' | 'reject' | 'request_changes';

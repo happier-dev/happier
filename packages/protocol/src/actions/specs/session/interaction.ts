@@ -5,7 +5,7 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
 import { SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema } from '../../../sessions/permissions/respondRpcParamsV1.js';
+import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionRequestCreatedAtSchema } from '../../../sessions/permissions/respondRpcParamsV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchRoutingSchema, SessionConnectedServiceAuthSwitchSuccessSchema } from '../../../connect/sessionConnectedServiceAuthSwitch.js';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionRequestSchema, SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
@@ -56,6 +56,7 @@ export function validateSessionUserActionAnswer(
   value: Readonly<{
     decision?: 'approve' | 'reject' | 'request_changes';
     disposition?: 'pass_up';
+    requestCreatedAt?: number;
     updatedPermissions?: unknown;
     reason?: string;
     answers?: readonly Readonly<{
@@ -69,7 +70,7 @@ export function validateSessionUserActionAnswer(
   ctx: z.core.$RefinementCtx,
 ): void {
   if (value.disposition === 'pass_up') {
-    if (value.decision !== undefined || value.answers !== undefined || value.updatedPermissions !== undefined
+    if (value.decision !== undefined || value.answers !== undefined || value.updatedPermissions !== undefined || value.requestCreatedAt !== undefined
       || ['allowedTools', 'execPolicyAmendment', 'mode', 'approved'].some(key => Object.prototype.hasOwnProperty.call(value, key))) {
       ctx.addIssue({ code: 'custom', message: 'pass_up cannot include an answer or permission decision' });
     }
@@ -131,6 +132,7 @@ export const SessionUserActionAnswerInputSchema = lazyZodSchema(() => z.strictOb
   updatedPermissions: z.optional(StrictJsonValueSchema),
   // Activity question taps stamp their notification turn, as for permission answers.
   turnId: SessionPermissionRespondInputSchema.shape.turnId,
+  requestCreatedAt: z.optional(SessionQuestionRequestCreatedAtSchema),
 }).check(z.superRefine(validateSessionUserActionAnswer)));
 
 export const SessionUserActionAnswerPluginInputSchema = lazyZodSchema(() => z.strictObject({
@@ -539,6 +541,8 @@ function createSessionInteractionActionSpecs() {
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
         { path: 'requestId', title: 'Request id', widget: 'text' },
+        { path: 'requestCreatedAt', title: 'Question creation time (ms)', widget: 'number',
+          description: 'Use the displayed pending question’s creation time to answer or dismiss that occurrence.' },
         {
           path: 'decision',
           title: 'Decision',

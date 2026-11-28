@@ -4707,7 +4707,7 @@ type VoiceActionExecutorBinding = Readonly<{
         throw error;
       }
     },
-    sessionUserActionAnswer: async ({ sessionId, requestId, turnId, answers, disposition, decision, reason, updatedPermissions, serverId, signal }) => {
+    sessionUserActionAnswer: async ({ sessionId, requestId, turnId, requestCreatedAt, answers, disposition, decision, reason, updatedPermissions, serverId, signal }) => {
       const reqId = String(requestId ?? '').trim();
       if (!reqId) {
         return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', sessionId };
@@ -4726,6 +4726,7 @@ type VoiceActionExecutorBinding = Readonly<{
           id: reqId,
           approved,
           ...(turnId ? { turnId } : {}),
+          ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }),
           ...(Object.keys(normalizedAnswers).length > 0 ? { answers: normalizedAnswers } : {}),
           ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}),
           ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),

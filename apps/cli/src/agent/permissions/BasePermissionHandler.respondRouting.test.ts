@@ -471,6 +471,38 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     await handler.reset({ scope: 'foreground' });
   });
 
+  it('refuses a stale answer when the provider republishes the same question id in the same turn', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Question occurrence]' });
+    const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+    const input = { questions: [{ id: 'branch', question: 'Which branch?', options: [{ id: 'main', label: 'Main' }, { id: 'release', label: 'Release' }] }] };
+    const requestId = 'reused-within-turn';
+    const turnId = 'turn-a';
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
+    try {
+      const first = handler.handleToolCall(requestId, 'AskUserQuestion', input, { turnId });
+      await vi.waitFor(() => expect(session.agentState.requests[requestId]).toMatchObject({ turnId, createdAt: 100 }));
+      const firstCreatedAt = session.agentState.requests[requestId].createdAt;
+      await expect(rpc({ id: requestId, turnId, approved: true, answers: { branch: ['main'] } })).resolves.toBeUndefined();
+      await expect(first).resolves.toMatchObject({ decision: 'approved', answers: { branch: ['main'] } });
+
+      clock.mockReturnValue(200);
+      const replacement = handler.handleToolCall(requestId, 'AskUserQuestion', input, { turnId });
+      void replacement.catch(() => undefined);
+      await vi.waitFor(() => expect(session.agentState.requests[requestId]).toMatchObject({ turnId, createdAt: 200 }));
+      const replacementCreatedAt = session.agentState.requests[requestId].createdAt;
+      expect(await rpc({ id: requestId, turnId, requestCreatedAt: firstCreatedAt, approved: true, answers: { branch: ['main'] } }))
+        .toEqual({ ok: false, errorCode: 'permission_request_not_found', requestId });
+      expect(session.agentState.requests[requestId]).toMatchObject({ turnId, createdAt: replacementCreatedAt });
+      expect(await rpc({ id: requestId, turnId, requestCreatedAt: replacementCreatedAt, approved: true, answers: { branch: ['release'] } }))
+        .toBeUndefined();
+      await expect(replacement).resolves.toMatchObject({ decision: 'approved', answers: { branch: ['release'] } });
+    } finally {
+      clock.mockRestore();
+      await handler.reset({ scope: 'foreground' });
+    }
+  });
+
   it('does not let a delayed answer from turn A settle a reused request id in turn B', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });

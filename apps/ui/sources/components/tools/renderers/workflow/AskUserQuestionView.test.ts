@@ -37,7 +37,10 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const sessionDeny = vi.fn();
 const sendMessage = vi.fn();
 const sessionAllowWithAnswers = vi.fn();
-let questionRpcFailure: Readonly<{ name: 'PluginError'; code: string; message: string; retryable: boolean }> | null = null;
+type QuestionRpcFailure = Readonly<{ name: 'PluginError'; code: string; message: string; retryable: boolean }>
+    | Readonly<{ ok: false; errorCode: string; requestId: string }>;
+let questionRpcFailure: QuestionRpcFailure | null = null;
+const questionRpcRequests: unknown[] = [];
 const readRequestOutcome = vi.fn<(requestId: string) => Promise<'pending' | 'settled'>>();
 const pluginSettingsRecords = new Map<string, { revision: number; values: Record<string, unknown> }>();
 const daemonSettingRequests: unknown[] = [];
@@ -180,6 +183,7 @@ installDisconnectedServerSocketBoundary((socket) => {
         }
         const method = raw.method.slice(raw.method.indexOf(':') + 1);
         if (method === RPC_METHODS.SESSION_USER_ACTION_ANSWER && questionRpcFailure) {
+            questionRpcRequests.push(raw.params);
             return { ok: true, result: questionRpcFailure };
         }
         if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
@@ -311,7 +315,7 @@ describe('AskUserQuestionView', () => {
 
         await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.dismiss' }), 'dismiss question');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledExactlyOnceWith({ id: 'toolu_1', decision: 'reject' });
+        expect(sessionAllowWithAnswers).toHaveBeenCalledExactlyOnceWith({ id: 'toolu_1', requestCreatedAt: 1, decision: 'reject' });
         expect(sendMessage).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain('tools.askUserQuestion.dismissed');
         expect(screen.getTextContent()).toContain('Pick one');
@@ -487,6 +491,7 @@ describe('AskUserQuestionView', () => {
         sendMessage.mockReset();
         sessionAllowWithAnswers.mockReset();
         questionRpcFailure = null;
+        questionRpcRequests.length = 0;
         readRequestOutcome.mockReset();
         daemonSessionAttachSupported = true;
         supportsAnswersInPermission = true;
@@ -502,7 +507,7 @@ describe('AskUserQuestionView', () => {
         await chooseOptionAndSubmit(screen, 'A');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: { 'Pick one': ['A'] } });
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: { 'Pick one': ['A'] } });
         expect(sessionDeny).toHaveBeenCalledTimes(0);
         expect(sendMessage).toHaveBeenCalledTimes(0);
     });
@@ -529,7 +534,7 @@ describe('AskUserQuestionView', () => {
         await chooseOptionAndSubmit(screen, 'Trust and proceed');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledExactlyOnceWith({
-            id: 'toolu_1', answers: { claudeUnifiedTerminalTrustFolder: ['trust_once'] },
+            id: 'toolu_1', requestCreatedAt: 1, answers: { claudeUnifiedTerminalTrustFolder: ['trust_once'] },
         });
         expect(sendMessage).not.toHaveBeenCalled();
     });
@@ -544,7 +549,7 @@ describe('AskUserQuestionView', () => {
         });
         const screen = await renderView(makeTool(), { serverId: 'server-b', session });
         await chooseOptionAndSubmit(screen, 'A');
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: { 'Pick one': ['A'] } });
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: { 'Pick one': ['A'] } });
     });
 
     describe('when the result of an answer is lost (RPC_OUTCOME_UNKNOWN)', () => {
@@ -617,6 +622,20 @@ describe('AskUserQuestionView', () => {
             .toEqual({ checked: true, disabled: true });
         await pressPressableByLabel(screen, 'tools.askUserQuestion.submit');
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends the displayed occurrence through the Session Action and keeps a draft after a stale-request refusal', async () => {
+        activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'same-turn' };
+        questionRpcFailure = { ok: false, errorCode: 'permission_request_not_found', requestId: 'toolu_1' };
+        const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+        sessionAllowWithAnswers.mockImplementationOnce(createAppSessionTranscriptActions('s1', account.serverId).answerUserAction);
+        const screen = await renderView(makeFreeformTool());
+        await fillFreeformAndSubmit(screen, 'Keep this draft');
+
+        expect(questionRpcRequests).toEqual([expect.objectContaining({ id: 'toolu_1', turnId: 'same-turn',
+            requestCreatedAt: 1, approved: true, answers: { 'Which file should I inspect?': ['Keep this draft'] } })]);
+        expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('Keep this draft');
+        expect(screen.findAllHostsByTestId('ask-user-question.answer-unconfirmed')).toHaveLength(0);
     });
 
     describe('when Check again finds the question already settled', () => {
@@ -730,7 +749,7 @@ describe('AskUserQuestionView', () => {
         expect(submit!.props.disabled).toBe(false);
         await pressTestInstanceAsync(submit, 'tools.askUserQuestion.submit');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             components: ['api, gateway', 'ui'],
         } });
     });
@@ -751,7 +770,7 @@ describe('AskUserQuestionView', () => {
         expect(screen.findByProps({ testID: 'ask-user-question.submit' }).props.accessibilityState.disabled).toBe(true);
         await pressPressableByLabel(screen, 'CLI');
         await pressPressableByLabel(screen, 'tools.askUserQuestion.submit');
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: { components: ['api', 'ui'] },
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: { components: ['api', 'ui'] },
             answerDetails: { components: { freeText: 'Custom, other' } } });
     });
 
@@ -783,7 +802,7 @@ describe('AskUserQuestionView', () => {
         });
         await pressPressableByLabel(screen, 'tools.askUserQuestion.submit');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             notes: ['  first, second  '],
         } });
     });
@@ -812,7 +831,7 @@ describe('AskUserQuestionView', () => {
         expect(input.props.value).toBe('Existing notes');
         await pressPressableByLabel(screen, 'tools.askUserQuestion.submit');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             notes: ['Existing notes'],
         } });
     });
@@ -835,7 +854,7 @@ describe('AskUserQuestionView', () => {
 
         await fillFreeformAndSubmit(screen, 'Custom goal, with commas');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             goal: [],
         }, answerDetails: { goal: { freeText: 'Custom goal, with commas' } } });
     });
@@ -871,7 +890,7 @@ describe('AskUserQuestionView', () => {
         const submit = findPressableByLabel(screen, 'tools.askUserQuestion.submit');
         await pressTestInstanceAsync(submit, 'tools.askUserQuestion.submit');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             duplicates: ['ok'],
         }, answerDetails: { duplicates: { note: 'Log the duplicate with its event id' } } });
     });
@@ -899,7 +918,7 @@ describe('AskUserQuestionView', () => {
         await pressPressableByLabel(screen, 'UI');
         await fillFreeformAndSubmit(screen, 'Custom, other');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             components: ['api, gateway', 'ui'],
         }, answerDetails: { components: { freeText: 'Custom, other' } } });
     });
@@ -1062,7 +1081,7 @@ describe('AskUserQuestionView', () => {
         expect(screen.findByProps({ testID: 'ask-user-question.open-attached-terminal' })).toBeTruthy();
         await chooseOptionAndSubmit(screen, 'Trust and remember');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             'How should Claude continue?': ['trust_always'],
         } });
         expect([...pluginSettingsRecords.values()]).toEqual([{ revision: 1, values: {} }, { revision: 1, values: {} }]);
@@ -1118,7 +1137,7 @@ describe('AskUserQuestionView', () => {
 
         await chooseOptionAndSubmit(screen, 'Trust and remember');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             'How should Claude continue?': ['trust_always'],
         } });
         // Claude declares both remembered choices in its single `scope: 'account'`
@@ -1215,7 +1234,7 @@ describe('AskUserQuestionView', () => {
 
         await chooseOptionAndSubmit(screen, 'Always include selected files');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             'Remember this scope?': ['always_include'],
         } });
         expect(daemonSettingRequests).toEqual([]);
@@ -1335,7 +1354,7 @@ describe('AskUserQuestionView', () => {
         await act(async () => {
             submit!.props.onPress();
         });
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             'Remember this scope?': ['always_include'],
         } });
 
@@ -1406,7 +1425,7 @@ describe('AskUserQuestionView', () => {
 
         await chooseOptionAndSubmit(screen, 'Always resume from summary');
 
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: {
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: {
             'How should Claude resume this session?': ['always_resume_from_summary'],
         } });
         expect(pluginSettingsRecords.get('happier.agent.claude')).toEqual({ revision: 2, values: {
@@ -1617,7 +1636,7 @@ describe('AskUserQuestionView', () => {
         await chooseOptionAndSubmit(screen, 'A');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_reconnect', answers: { 'Pick one': ['A'] } });
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_reconnect', requestCreatedAt: 1, answers: { 'Pick one': ['A'] } });
         expect(sessionDeny).toHaveBeenCalledTimes(0);
         expect(sendMessage).toHaveBeenCalledTimes(0);
         expectNoAlert(screen);
@@ -1660,7 +1679,7 @@ describe('AskUserQuestionView', () => {
         await chooseOptionAndSubmit(screen, 'A');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: { 'Pick one': ['A'] } });
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: { 'Pick one': ['A'] } });
         expect(sessionDeny).toHaveBeenCalledTimes(0);
         expect(sendMessage).toHaveBeenCalledTimes(0);
     });
@@ -1715,7 +1734,7 @@ describe('AskUserQuestionView', () => {
             interaction: { canSendMessages: true, canApprovePermissions: false },
         });
         await chooseOptionAndSubmit(screen, 'A');
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: { 'Pick one': ['A'] } });
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: { 'Pick one': ['A'] } });
         expect(sessionDeny).not.toHaveBeenCalled();
     });
 
@@ -1792,7 +1811,7 @@ describe('AskUserQuestionView', () => {
         await fillFreeformAndSubmit(screen, 'README.md');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: { 'Which file should I inspect?': ['README.md'] } });
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: { 'Which file should I inspect?': ['README.md'] } });
         expect(sessionDeny).toHaveBeenCalledTimes(0);
         expect(sendMessage).toHaveBeenCalledTimes(0);
     });
@@ -1853,7 +1872,7 @@ describe('AskUserQuestionView', () => {
         expect(editable()).toHaveLength(1);
         expect(editable()[0]?.props.value).toBe('held in composer');
         await screen.pressByTestIdAsync('question-group-send');
-        expect(sessionAllowWithAnswers).toHaveBeenCalledExactlyOnceWith({ id: 'toolu_1', turnId: 'tray-turn',
+        expect(sessionAllowWithAnswers).toHaveBeenCalledExactlyOnceWith({ id: 'toolu_1', requestCreatedAt: 1, turnId: 'tray-turn',
             answers: { 'Which file should I inspect?': ['held in composer'] } });
     });
 
@@ -1978,8 +1997,8 @@ describe('AskUserQuestionView', () => {
         });
         await screen.pressByTestIdAsync('question-group-send');
         expect(sessionAllowWithAnswers.mock.calls.map(([response]) => response)).toEqual([
-            { id: 'toolu_1', turnId: 'turn-1', answers: { 'Which file should I inspect?': ['first draft'] } },
-            { id: 'toolu_2', turnId: 'turn-2', answers: { 'Which file should I inspect?': ['second draft'] } },
+            { id: 'toolu_1', turnId: 'turn-1', requestCreatedAt: 1, answers: { 'Which file should I inspect?': ['first draft'] } },
+            { id: 'toolu_2', turnId: 'turn-2', requestCreatedAt: 1, answers: { 'Which file should I inspect?': ['second draft'] } },
         ]);
         expect(screen.getTextContent()).toContain('sessionWork.questions.sent');
         expect(screen.getTextContent()).toContain('Second answer refused');
@@ -2007,7 +2026,7 @@ describe('AskUserQuestionView', () => {
         await pressTestInstanceAsync(submitAfter, 'tools.askUserQuestion.submit');
 
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
-        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', answers: { 'What are you trying to achieve?': ['Custom goal, with commas'] } });
+        expect(sessionAllowWithAnswers).toHaveBeenCalledWith({ id: 'toolu_1', requestCreatedAt: 1, answers: { 'What are you trying to achieve?': ['Custom goal, with commas'] } });
         expect(sessionDeny).toHaveBeenCalledTimes(0);
         expect(sendMessage).toHaveBeenCalledTimes(0);
     });

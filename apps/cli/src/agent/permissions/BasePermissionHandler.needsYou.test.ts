@@ -96,6 +96,25 @@ describe('needs-you at the registered question owner', () => {
             .toMatchObject({ ok: true });
         expect(session.state.requests?.action).toMatchObject({ questionV1: { reason: 'The API versions disagree' } });
     });
+    it('replays an explicit Ask Action identity before and after settlement in the same turn', async () => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        const ask = { ...form, mode: 'continue', assumption: 'Revision 3' };
+        const requestId = origin.sessionActionOrigin!.requestId;
+        await expect(session.call(ask, origin)).resolves.toMatchObject({ ok: true, requestId });
+        const original = session.state.requests?.[requestId];
+        expect(original).toMatchObject({ turnId: 'turn' });
+        const secondAsk = { ...ask, questions: [{ id: 'tag', type: 'text', prompt: 'Which tag?' }] };
+        await expect(session.call(secondAsk, origin)).resolves.toMatchObject({ ok: true, requestId });
+        expect(session.state.requests?.[requestId]).toEqual(original);
+
+        await expect(session.call({ requestId, withdraw: 'Already resolved' }, origin)).resolves.toMatchObject({ ok: true });
+        const completed = session.state.completedRequests?.[requestId];
+        expect(completed).toMatchObject({ status: 'canceled', createdAt: original?.createdAt });
+        await expect(session.call(secondAsk, origin)).resolves.toMatchObject({ ok: true, requestId });
+        expect(session.state.requests?.[requestId]).toBeUndefined();
+        expect(session.state.completedRequests?.[requestId]).toEqual(completed);
+    });
     it.each(['native', 'action'] as const)('does not publish a %s question after Stop during initial handler facts', async (path) => {
         let releaseFacts!: (snapshot: QuestionSessionSnapshot | null) => void;
         let factsEntered!: () => void;

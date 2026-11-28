@@ -23712,6 +23712,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sessionId` (text): Session id
 - `requestId` (text): Request id
+- `requestCreatedAt` (number): Question creation time (ms) — Use the displayed pending question’s creation time to answer or dismiss that occurrence.
 - `decision` (select): Decision — Use approve or reject for general user actions, or request_changes when you need the coding assistant to revise something first.
 - `reason` (textarea): Reason — Required when requesting changes. Optional extra context for a rejection.
 - `answers` (json): Answers — Structured answers for question-style user-action requests such as AskUserQuestion.
