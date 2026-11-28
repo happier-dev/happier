@@ -307,11 +307,7 @@ function defaultDependencies(prepareDirectory: () => ReturnType<ExecService['pre
   };
 }
 
-/**
- * The one spawn request of a Codex shared app-server listening on `socketPath`. A Session's open
- * and a parked Agent both build their launch here (INV-ONE-SPEC), so a parked server spawned on the
- * hand-off's endpoint is the launch the adopting Session would perform.
- */
+/** Builds the spawn request for the shared app-server used by Codex Session open. */
 export function buildCodexSharedAppServerSpawnRequest(input: Readonly<{
   executable: ManagedExecutableRef;
   processEnv: CodexAppServerEnv;
