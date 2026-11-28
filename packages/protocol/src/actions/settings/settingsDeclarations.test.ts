@@ -538,3 +538,35 @@ it('lets an agent change the four Home look choices without a prompt, in the wor
     expect(readBuiltInSettingDeclarationV1('appearance.atmospherePlanetPlacement')).toBeNull();
     expect(readBuiltInSettingDeclarationV1('appearance.atmospherePlanetStyle')).toBeNull();
 });
+
+it('edits all shortcut alternatives through Settings while preserving qualified rules', () => {
+  const declaration = readBuiltInSettingDeclarationV1('keyboard.commandPalette.open');
+  if (!declaration) throw new Error('Missing shortcut setting');
+  const settings = accountSettingsParse({ keyboardShortcutDisabledCommandIdsV1: ['commandPalette.open'], keyboardShortcutOverridesV1: {
+    'composer.focus': [{ binding: 'Mod+L', webHost: 'desktop' }],
+  } });
+  const bindings = [{ binding: 'Mod+K', platforms: ['macos'], webHost: 'desktop', allowInEditable: true },
+    { binding: 'Alt+K', blockedSurfaces: ['native'], conflictScope: 'global', nativeConsumable: false }];
+  const parsed = parseBuiltInAccountSettingValueV1(declaration, { enabled: true, bindings });
+  expect(parsed).toEqual({ success: true, value: { enabled: true, bindings } });
+  if (!parsed.success) throw new Error('Alternative bindings refused');
+  const delta = buildBuiltInAccountSettingMutationV1(declaration, settings, parsed.value);
+  const updated = accountSettingsParse({ ...settings, ...delta });
+  expect(updated.keyboardShortcutDisabledCommandIdsV1).toEqual([]);
+  expect(updated.keyboardShortcutOverridesV1).toEqual({ ...settings.keyboardShortcutOverridesV1, 'commandPalette.open': bindings });
+  expect(parseBuiltInAccountSettingValueV1(declaration, { enabled: true,
+    bindings: Array.from({ length: 32 }, () => ({ binding: 'Mod+K' })) }).success).toBe(true);
+  for (const value of [
+    { enabled: true, bindings: [] },
+    { enabled: true, bindings: [{ binding: 'Ctrl+K Ctrl+C' }] },
+    { enabled: true, bindings: [{ binding: 'Mod+K', webHost: 'unknown' }] },
+    { enabled: true, bindings: [{ binding: 'Mod+K', unexpected: true }] },
+    { enabled: true, binding: 'Mod+P', bindings },
+    { enabled: true, bindings: Array.from({ length: 33 }, () => ({ binding: 'Mod+K' })) },
+  ]) {
+    expect(parseBuiltInAccountSettingValueV1(declaration, value)).toEqual({ success: false });
+    expect(buildBuiltInAccountSettingMutationV1(declaration, updated, value)).toBeNull();
+  }
+  const disabled = buildBuiltInAccountSettingMutationV1(declaration, updated, { enabled: false });
+  expect(disabled).toEqual({ keyboardShortcutDisabledCommandIdsV1: ['commandPalette.open'] });
+});

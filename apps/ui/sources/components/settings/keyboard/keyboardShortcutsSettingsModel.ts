@@ -1,15 +1,17 @@
-import { getKeyboardCommand, resolveKeyboardCommands } from '@/keyboard/commands';
+import { resolveKeyboardCommands } from '@/keyboard/commands';
 import { browserShortcutConflicts, formatKeybindingLabel, keybindingRulesAreSemanticallyEqual, parseKeybindingRule } from '@/keyboard/bindings';
-import { isKeybindingRuleAvailable } from '@/keyboard/runtime';
+import { getEffectiveKeyboardBindings, isKeybindingRuleAvailable, resolveKeyboardWebHost } from '@/keyboard/runtime';
 import type {
     KeyboardCommandId,
     KeyboardCommand,
     KeyboardCommandSettingsTitleKey,
     KeyboardPlatform,
     KeyboardSurface,
+    KeyboardWebHost,
     KeybindingRule,
 } from '@/keyboard/types';
 import type { Settings } from '@/sync/domains/settings/settings';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 export type KeyboardShortcutSettingsConflict = Readonly<{
     id: string;
@@ -17,8 +19,28 @@ export type KeyboardShortcutSettingsConflict = Readonly<{
     commandIds: readonly KeyboardCommandId[];
 }>;
 
+export type KeyboardShortcutBindingSource = 'default' | 'custom' | 'plugin';
+
+export type KeyboardShortcutSettingsBinding = Readonly<{
+    rule: KeybindingRule;
+    label: string;
+    source: KeyboardShortcutBindingSource;
+    available: boolean;
+    context: Readonly<{
+        /** Diagnostic collision scope, not an executable focus predicate. */
+        scope: string | null;
+        allowInEditable: boolean;
+        platforms: readonly KeyboardPlatform[] | null;
+        blockedSurfaces: readonly KeyboardSurface[] | null;
+        webHost: KeyboardWebHost | null;
+        singleKeyScope: 'focused' | null;
+    }>;
+}>;
+
 export type KeyboardShortcutSettingsCommandRow = Readonly<{
     commandId: KeyboardCommandId;
+    bindings: readonly KeyboardShortcutSettingsBinding[];
+    source: KeyboardShortcutBindingSource;
     titleKey: KeyboardCommandSettingsTitleKey;
     title?: string;
     bindingValue: string | null;
@@ -101,36 +123,20 @@ function commandIdSort(left: KeyboardCommandId, right: KeyboardCommandId): numbe
     return left.localeCompare(right);
 }
 
-function getEffectiveBindings(
-    commandId: KeyboardCommandId,
-    overrides: Readonly<Record<string, readonly KeybindingRule[]>>,
-): readonly KeybindingRule[] {
-    const override = overrides[commandId];
-    const command = getKeyboardCommand(commandId);
-    if (override && override.length > 0) {
-        const defaultAllowInEditable = command?.defaultBindings?.find((rule) => rule.allowInEditable != null)?.allowInEditable
-            ?? command?.defaultBinding?.allowInEditable;
-        return override.map((rule) => (
-            rule.allowInEditable == null && defaultAllowInEditable != null
-                ? { ...rule, allowInEditable: defaultAllowInEditable }
-                : rule
-        ));
-    }
-    if (command?.defaultBindings && command.defaultBindings.length > 0) return command.defaultBindings;
-    return command?.defaultBinding ? [command.defaultBinding] : [];
-}
-
 function getActiveEffectiveBindings(params: Readonly<{
     commandId: KeyboardCommandId;
     overrides: Readonly<Record<string, readonly KeybindingRule[]>>;
     platform: KeyboardPlatform;
     surface: KeyboardSurface;
+    webHost?: KeyboardWebHost;
     singleKeyShortcutsEnabled: boolean;
 }>): readonly KeybindingRule[] {
-    return getEffectiveBindings(params.commandId, params.overrides)
+    return getEffectiveKeyboardBindings(params.commandId, params.overrides)
         .filter((binding) => isKeybindingRuleAvailable(binding, {
+            commandId: params.commandId,
             platform: params.platform,
             surface: params.surface,
+            webHost: params.webHost,
             singleKeyShortcutsEnabled: params.singleKeyShortcutsEnabled,
         }));
 }
@@ -139,12 +145,13 @@ function getActiveEffectiveBindings(params: Readonly<{
 function buildBrowserReservedConflicts(params: Readonly<{
     commands: readonly KeyboardCommand[];
     surface: KeyboardSurface;
+    webHost?: KeyboardWebHost;
     platform: KeyboardPlatform;
     disabledIds: ReadonlySet<string>;
     overrides: Readonly<Record<string, readonly KeybindingRule[]>>;
     singleKeyShortcutsEnabled: boolean;
 }>): readonly KeyboardShortcutSettingsConflict[] {
-    if (params.surface !== 'web') return [];
+    if (params.surface !== 'web' || (params.webHost ?? resolveKeyboardWebHost()) !== 'browser') return [];
 
     return params.commands.flatMap((command) => {
         if (params.disabledIds.has(command.id)) return [];
@@ -153,6 +160,7 @@ function buildBrowserReservedConflicts(params: Readonly<{
             overrides: params.overrides,
             platform: params.platform,
             surface: params.surface,
+            webHost: params.webHost,
             singleKeyShortcutsEnabled: params.singleKeyShortcutsEnabled,
         });
         const hasConflict = activeBindings.some((binding) => browserShortcutConflicts.some((entry) => (
@@ -169,6 +177,7 @@ function buildDuplicateBindingConflicts(params: Readonly<{
     commands: readonly KeyboardCommand[];
     platform: KeyboardPlatform;
     surface: KeyboardSurface;
+    webHost?: KeyboardWebHost;
     disabledIds: ReadonlySet<string>;
     overrides: Readonly<Record<string, readonly KeybindingRule[]>>;
     singleKeyShortcutsEnabled: boolean;
@@ -182,6 +191,7 @@ function buildDuplicateBindingConflicts(params: Readonly<{
             overrides: params.overrides,
             platform: params.platform,
             surface: params.surface,
+            webHost: params.webHost,
             singleKeyShortcutsEnabled: params.singleKeyShortcutsEnabled,
         })) {
             const conflictScope = binding.conflictScope ?? 'global';
@@ -207,19 +217,31 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
     settings: ShortcutSettingsSubset;
     platform: KeyboardPlatform;
     surface: KeyboardSurface;
+    webHost?: KeyboardWebHost;
 }>): KeyboardShortcutSettingsModel {
     const disabledIds = new Set(params.settings.keyboardShortcutDisabledCommandIdsV1);
     const overrides = params.settings.keyboardShortcutOverridesV1;
     const commands = params.commands ?? resolveKeyboardCommands(overrides);
     const singleKeyShortcutsEnabled = params.settings.keyboardSingleKeyShortcutsEnabled === true;
     const commandRows = commands.map((command): KeyboardShortcutSettingsCommandRow => {
-        const effectiveBinding = getActiveEffectiveBindings({
-            commandId: command.id,
-            overrides,
-            platform: params.platform,
-            surface: params.surface,
-            singleKeyShortcutsEnabled,
-        })[0] ?? getEffectiveBindings(command.id, overrides)[0] ?? null;
+        const hasOverride = Boolean(overrides[command.id]?.length);
+        const source: KeyboardShortcutBindingSource = hasOverride ? 'custom'
+            : command.id.startsWith('action:') && parseQualifiedPluginActionId(command.id.slice('action:'.length)) ? 'plugin' : 'default';
+        const bindings = getEffectiveKeyboardBindings(command.id, overrides).map((rule): KeyboardShortcutSettingsBinding => ({
+            rule,
+            label: formatKeybindingLabel(rule, params.platform),
+            source,
+            available: isKeybindingRuleAvailable(rule, { ...params, commandId: command.id, singleKeyShortcutsEnabled }),
+            context: {
+                scope: rule.conflictScope ?? null,
+                allowInEditable: rule.allowInEditable === true,
+                platforms: rule.platforms ?? null,
+                blockedSurfaces: rule.blockedSurfaces ?? null,
+                webHost: rule.webHost ?? null,
+                singleKeyScope: command.singleKeyScope ?? null,
+            },
+        }));
+        const effectiveBinding = bindings.find(binding => binding.available)?.rule ?? bindings[0]?.rule ?? null;
         const defaultLabel = effectiveBinding
             ? formatKeybindingLabel(effectiveBinding, params.platform)
             : null;
@@ -228,17 +250,20 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
             overrides: {},
             platform: params.platform,
             surface: params.surface,
+            webHost: params.webHost,
             singleKeyShortcutsEnabled,
-        })[0] ?? getEffectiveBindings(command.id, {})[0] ?? null;
+        })[0] ?? getEffectiveKeyboardBindings(command.id, {})[0] ?? null;
         return {
             commandId: command.id,
+            bindings,
+            source,
             titleKey: command.settingsTitleKey,
             ...(command.settingsTitle ? { title: command.settingsTitle } : {}),
             bindingValue: effectiveBinding?.binding ?? null,
             defaultLabel,
             registryDefaultLabel: registryBinding ? formatKeybindingLabel(registryBinding, params.platform) : null,
             disabled: disabledIds.has(command.id),
-            hasOverride: Boolean(overrides[command.id]?.length),
+            hasOverride,
         };
     });
 
@@ -252,6 +277,7 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
             ...buildBrowserReservedConflicts({
                 commands,
                 surface: params.surface,
+                webHost: params.webHost,
                 platform: params.platform,
                 disabledIds,
                 overrides,
@@ -261,6 +287,7 @@ export function buildKeyboardShortcutSettingsModel(params: Readonly<{
                 commands,
                 platform: params.platform,
                 surface: params.surface,
+                webHost: params.webHost,
                 disabledIds,
                 overrides,
                 singleKeyShortcutsEnabled,

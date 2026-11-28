@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/fr';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -1806,6 +1807,7 @@ export const fr: TranslationStructure = {
         },
     },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['fr'],
         groupReview: 'Révision',
         title: 'Raccourcis clavier',
         entrySubtitle: 'Modifie les touches qui lancent les commandes de l\'app, ou désactive-les.',

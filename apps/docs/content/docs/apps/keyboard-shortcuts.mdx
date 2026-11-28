@@ -389,8 +389,17 @@ tray. See [Attachments and image previews](/apps/attachments).
 
 ## Changing them
 
-**Settings → Keyboard shortcuts** lists every command with its current binding
-and lets you set your own. Conflicts are detected as you assign them, and your
+**Settings → Keyboard shortcuts** lists every command with its current bindings.
+In 0.3 development builds, use **Search by key** to press a shortcut and find its
+assignments. Expand a command to add or remove alternative keys and see its
+source and context. Each shortcut is a single stroke; sequences are not supported.
+
+On web and desktop, **Inspect a key** checks the next delivered key in its actual
+focus context without running its command. It explains candidates and why they
+were excluded; Escape cancels. Inspection is person-invoked and records no typing.
+A key intercepted by the browser or operating system cannot be inspected.
+
+The page lets you set your own shortcuts. Conflicts are detected as you assign them, and your
 choices sync with your account, so a binding changed on one connected device
 can follow you to the others.
 

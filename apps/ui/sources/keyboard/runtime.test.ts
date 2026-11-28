@@ -4,6 +4,8 @@ import { JSDOM } from 'jsdom';
 import {
     buildKeyboardShortcutLabels,
     createKeyboardShortcutDispatcher,
+    getEffectiveKeyboardBindings,
+    inspectKeyboardEvent,
     isKeybindingRuleAvailable,
     isKeyboardTargetHidden,
     normalizeKeyboardEvent,
@@ -33,6 +35,80 @@ function keyEvent(event: Partial<NormalizedKeyboardEvent>): NormalizedKeyboardEv
 }
 
 describe('createKeyboardShortcutDispatcher', () => {
+    it('inspects dispatch phases in delivery order before registry precedence', () => {
+        const embedded = vi.fn();
+        const ordinary = vi.fn();
+        const shared = {
+            platform: 'macos' as const, surface: 'web' as const, webHost: 'desktop' as const,
+            singleKeyShortcutsEnabled: false, disabledCommandIds: [],
+            overrides: { 'commandPalette.open': [{ binding: 'Mod+Shift+9' }], 'screenCapture.copy': [{ binding: 'Mod+Shift+9' }], 'settings.open': [{ binding: 'Mod+Shift+9' }] },
+            getContext: () => context,
+        };
+        const phases = [{ ...shared, handlers: { 'screenCapture.copy': embedded, 'settings.open': undefined } }, { ...shared, handlers: { 'commandPalette.open': ordinary } }];
+        const result = inspectKeyboardEvent(keyEvent({ key: '9', code: 'Digit9', metaKey: true, shiftKey: true }), phases);
+        expect(result.winner?.commandId).toBe('screenCapture.copy');
+        expect(result.candidates.filter(candidate => candidate.commandId === 'commandPalette.open')).toMatchObject([{ reason: 'precedence' }]);
+        expect(result.candidates.filter(candidate => candidate.commandId === 'settings.open')).toMatchObject([{ reason: 'no-handler' }]);
+        expect(embedded).not.toHaveBeenCalled();
+        expect(ordinary).not.toHaveBeenCalled();
+    });
+    it('inspects matching candidates without invoking handlers and preserves dispatch precedence and pass', () => {
+        const run = vi.fn(() => 'pass' as const);
+        const later = vi.fn();
+        const options = {
+            platform: 'macos' as const, surface: 'web' as const, webHost: 'browser' as const,
+            singleKeyShortcutsEnabled: false, disabledCommandIds: [],
+            overrides: { 'commandPalette.open': [{ binding: 'Mod+Shift+9' }], 'settings.open': [{ binding: 'Mod+Shift+9' }] },
+            handlers: { 'commandPalette.open': run, 'settings.open': later }, getContext: () => context,
+        };
+        const event = keyEvent({ key: '9', code: 'Digit9', metaKey: true, shiftKey: true });
+        const result = inspectKeyboardEvent(event, options);
+        expect(result.winner?.commandId).toBe('commandPalette.open');
+        expect(result.candidates.find(candidate => candidate.commandId === 'settings.open')?.reason).toBe('precedence');
+        expect(run).not.toHaveBeenCalled();
+        expect(createKeyboardShortcutDispatcher(options)(event)).toBe(false);
+        expect(run).toHaveBeenCalledOnce();
+        expect(later).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['disabled', { disabledCommandIds: ['settings.open'] }],
+        ['no-handler', { handlers: {} }],
+        ['editable', { getContext: () => ({ ...context, isEditableTarget: true }) }],
+        ['host', { overrides: { 'settings.open': [{ binding: 'Alt+9', webHost: 'desktop' as const }] } }],
+        ['platform', { overrides: { 'settings.open': [{ binding: 'Alt+9', platforms: ['windows' as const] }] } }],
+        ['single-key', { overrides: { 'settings.open': [{ binding: '9' }] } }],
+    ] as const)('explains a %s candidate using the dispatcher restrictions', (reason, changed) => {
+        const run = vi.fn();
+        const options = {
+            platform: 'macos' as const, surface: 'web' as const, webHost: 'browser' as const,
+            singleKeyShortcutsEnabled: false, disabledCommandIds: [],
+            overrides: { 'settings.open': [{ binding: 'Alt+9', allowInEditable: false }] },
+            handlers: { 'settings.open': run }, getContext: () => context, ...changed,
+        };
+        const event = keyEvent({ key: '9', code: 'Digit9', altKey: reason !== 'single-key' });
+        expect(inspectKeyboardEvent(event, options).candidates.find(candidate => candidate.commandId === 'settings.open')?.reason).toBe(reason);
+        expect(createKeyboardShortcutDispatcher(options)(event)).toBe(false);
+        expect(run).not.toHaveBeenCalled();
+    });
+
+    it('projects command-level typing and native metadata into configured alternatives', () => {
+        expect(getEffectiveKeyboardBindings('action:review.start', { 'action:review.start': [{ binding: 'Mod+Shift+9' }, { binding: 'Alt+9' }] }))
+            .toEqual([{ binding: 'Mod+Shift+9', allowInEditable: true, nativeConsumable: true }, { binding: 'Alt+9', nativeConsumable: true }]);
+    });
+    it('explains focused command exclusions and retains composition and repeat causes', () => {
+        const options = {
+            platform: 'macos' as const, surface: 'web' as const,
+            singleKeyShortcutsEnabled: false, disabledCommandIds: [], overrides: {},
+            handlers: { 'media.annotate': () => {} }, getContext: () => ({ ...context, isEditableTarget: true }),
+        };
+        const event = keyEvent({ key: 'e', code: 'KeyE' });
+        expect(inspectKeyboardEvent(event, options).candidates.find(candidate => candidate.commandId === 'media.annotate')?.reason).toBe('focus');
+        const focused = { ...options, getContext: () => context };
+        expect(inspectKeyboardEvent(event, focused).winner?.commandId).toBe('media.annotate');
+        expect(inspectKeyboardEvent({ ...event, isComposing: true }, focused).candidates.find(candidate => candidate.commandId === 'media.annotate')?.reason).toBe('composing');
+        expect(inspectKeyboardEvent({ ...event, repeat: true }, focused).candidates.find(candidate => candidate.commandId === 'media.annotate')?.reason).toBe('repeat');
+    });
     it.each(['session.action:ui.session.rename', 'action:review.start', 'action:acme.tools/actions/run'] as const)(
         'runs a saved Mod binding for %s while typing, while preserving editable exclusions', commandId => {
             const run = vi.fn();

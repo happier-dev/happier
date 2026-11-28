@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/ca';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -1813,6 +1814,7 @@ export const ca: TranslationStructure = {
         },
     },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['ca'],
         groupReview: 'Revisió',
         title: 'Dreceres de teclat',
         entrySubtitle: 'Canvia les tecles que executen les ordres de l\'app, o desactiva-les.',

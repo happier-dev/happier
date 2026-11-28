@@ -30,6 +30,25 @@ const isolatedOverrideSettings = {
 };
 
 describe('keyboardShortcutsSettingsModel', () => {
+    it('projects every effective alternative with its source and actual context metadata', () => {
+        const model = buildKeyboardShortcutSettingsModel({
+            settings: { ...baseSettings, keyboardShortcutOverridesV1: { 'action:review.start': [{ binding: 'Mod+9' }, { binding: 'Alt+9', webHost: 'desktop' }] } },
+            platform: 'macos', surface: 'web', webHost: 'browser',
+        });
+        expect(model.commandRows.find(row => row.commandId === 'action:review.start')).toMatchObject({ source: 'custom', bindings: [
+            { rule: { binding: 'Mod+9', allowInEditable: true, nativeConsumable: true }, label: 'Cmd+9', available: true, context: { allowInEditable: true } },
+            { rule: { binding: 'Alt+9', webHost: 'desktop' }, label: 'Option+9', available: false, context: { webHost: 'desktop', allowInEditable: false } },
+        ] });
+    });
+
+    it('keeps browser-reserved warnings out of desktop webviews and honors focused single keys', () => {
+        const model = buildKeyboardShortcutSettingsModel({
+            settings: { ...baseSettings, keyboardShortcutOverridesV1: { 'settings.open': [{ binding: 'Mod+N' }] } },
+            platform: 'macos', surface: 'web', webHost: 'desktop',
+        });
+        expect(model.conflicts.filter(conflict => conflict.kind === 'browser-reserved')).toEqual([]);
+        expect(model.commandRows.find(row => row.commandId === 'media.annotate')?.bindings[0]?.available).toBe(true);
+    });
     it('keeps the Session action title when a shortcut has custom keys', () => {
         const commandId = `session.action:${SESSION_ACTION_MARK_UNREAD_ID}`;
         const model = buildKeyboardShortcutSettingsModel({

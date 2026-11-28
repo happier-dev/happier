@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/de';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -1587,6 +1588,7 @@ export const de: TranslationStructure = {
         },
     },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['de'],
         groupReview: 'Überprüfung',
         title: 'Tastenkürzel',
         entrySubtitle: 'Ändere die Tasten für App-Befehle oder schalte sie aus.',

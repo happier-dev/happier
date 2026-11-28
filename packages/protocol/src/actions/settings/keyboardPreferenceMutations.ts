@@ -75,6 +75,8 @@ export function parseKeybindingRule(bindingOrRule: string | KeybindingRule): Par
         else if (lower === 'shift') parsed.shift = true;
         else if (lower === 'alt' || lower === 'option') parsed.alt = true;
         else {
+            // Only one stroke is supported. Never reinterpret a sequence as its last key.
+            if (parsed.key || /\s/.test(part) || (part.includes(',') && part !== ',')) return { ...rule };
             const normalizedKey = part.length === 1 ? part.toUpperCase() : part;
             parsed.key = part.length === 1 ? part.toLowerCase() : part;
             parsed.code = codeForToken(normalizedKey);
@@ -89,6 +91,7 @@ function clonePersistedKeybindingRule(binding: KeybindingRule): AccountSettings[
         binding: binding.binding,
         ...(binding.platforms ? { platforms: [...binding.platforms] } : {}),
         ...(binding.blockedSurfaces ? { blockedSurfaces: [...binding.blockedSurfaces] } : {}),
+        ...(binding.webHost != null ? { webHost: binding.webHost } : {}),
         ...(binding.allowInEditable != null ? { allowInEditable: binding.allowInEditable } : {}),
         ...(binding.nativeConsumable != null ? { nativeConsumable: binding.nativeConsumable } : {}),
         ...(binding.conflictScope != null ? { conflictScope: binding.conflictScope } : {}),
@@ -135,19 +138,19 @@ export function buildKeyboardShortcutSetDelta(params: Readonly<{
     disabledCommandIds: readonly string[];
     overrides: Readonly<Record<string, readonly KeybindingRule[]>>;
     commandId: string;
-    binding: string;
-}>): KeyboardShortcutSetDelta | null {
-    const binding = params.binding.trim();
-    if (binding.length === 0) return null;
-    const parsed = parseKeybindingRule(binding);
-    if (!parsed.key && !parsed.code) return null;
+} & ({ binding: string; bindings?: never } | { binding?: never; bindings: readonly KeybindingRule[] })>): KeyboardShortcutSetDelta | null {
+    const bindings = (params.bindings !== undefined ? params.bindings : [{ binding: params.binding }]).map((rule) => ({ ...rule, binding: rule.binding.trim() }));
+    if (bindings.length === 0 || bindings.some((rule) => {
+        const parsed = parseKeybindingRule(rule);
+        return !parsed.key && !parsed.code;
+    })) return null;
 
     const keyboardShortcutOverridesV1 = Object.fromEntries([
         ...Object.entries(params.overrides).map(([commandId, bindings]) => [
             commandId,
             bindings.map(clonePersistedKeybindingRule),
         ] as const),
-        [params.commandId, [{ binding }]],
+        [params.commandId, bindings.map(clonePersistedKeybindingRule)],
     ]) satisfies AccountSettings['keyboardShortcutOverridesV1'];
 
 

@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations } from './petShareTranslations';
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
 import { simulatorViewerTranslations } from './simulatorViewerTranslations';
@@ -1453,6 +1454,7 @@ const enPluginSurfaces = {
 };
 
 const enSettingsKeyboard = {
+  ...keyboardEngineTranslations['en'],
   groupReview: 'Review',
   title: 'Keyboard shortcuts',
   entrySubtitle: 'Change the keys that run app commands, or turn them off.',

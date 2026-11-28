@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseKeybindingRule } from './keyboardPreferenceMutations';
+import { accountSettingsParse } from '../../account/settings/accountSettings';
+import { buildKeyboardShortcutResetDelta, buildKeyboardShortcutSetDelta, parseKeybindingRule, type KeybindingRule } from './keyboardPreferenceMutations';
 
 describe('physical punctuation bindings', () => {
     it('keeps the physical slash identity when Option changes the typed character', () => {
@@ -8,5 +9,35 @@ describe('physical punctuation bindings', () => {
     it('represents a shifted plus without confusing the chord separator with the key', () => {
         expect(parseKeybindingRule('Shift+=')).toMatchObject({ code: 'Equal', shift: true });
         expect(parseKeybindingRule('NumpadAdd')).toMatchObject({ code: 'NumpadAdd' });
+    });
+});
+
+describe('single-stroke preference admission', () => {
+    it.each(['Ctrl+K Ctrl+C', 'Ctrl+K, Ctrl+C', 'Ctrl+K,Ctrl+C', 'Ctrl+K+C'])('rejects unsupported sequences: %s', (binding) => {
+        const parsed = parseKeybindingRule(binding);
+        expect(parsed.key).toBeUndefined();
+        expect(parsed.code).toBeUndefined();
+        expect(buildKeyboardShortcutSetDelta({ commandId: 'composer.focus', binding, disabledCommandIds: [], overrides: {} })).toBeNull();
+    });
+
+    it('accepts whitespace around separators and the comma key', () => {
+        expect(parseKeybindingRule(' Ctrl + Shift + K ')).toMatchObject({ key: 'k', code: 'KeyK', ctrl: true, shift: true });
+        expect(parseKeybindingRule('Mod+,')).toMatchObject({ key: ',', mod: true });
+    });
+});
+
+describe('host-qualified preference preservation', () => {
+    it('retains another command’s full rules through set, reset and persisted reads', () => {
+        const rules: KeybindingRule[] = [{ binding: 'Mod+P', webHost: 'desktop', platforms: ['macos', 'linux'],
+            blockedSurfaces: ['native'], allowInEditable: false, nativeConsumable: true, conflictScope: 'global' },
+        { binding: 'Alt+P', webHost: 'browser' }];
+        const settings = accountSettingsParse({ keyboardShortcutOverridesV1: { 'commandPalette.open': rules } });
+        expect(settings.keyboardShortcutOverridesV1['commandPalette.open']).toEqual(rules);
+        const delta = buildKeyboardShortcutSetDelta({ commandId: 'composer.focus', binding: 'Mod+L', disabledCommandIds: [], overrides: settings.keyboardShortcutOverridesV1 });
+        expect(delta?.keyboardShortcutOverridesV1['commandPalette.open']).toEqual(rules);
+        const updated = accountSettingsParse({ ...settings, ...delta });
+        const reset = buildKeyboardShortcutResetDelta({ commandId: 'composer.focus', disabledCommandIds: [], overrides: updated.keyboardShortcutOverridesV1 });
+        expect(reset.keyboardShortcutOverridesV1).toEqual({ 'commandPalette.open': rules });
+        expect(accountSettingsParse({ ...updated, ...reset }).keyboardShortcutOverridesV1).toEqual({ 'commandPalette.open': rules });
     });
 });

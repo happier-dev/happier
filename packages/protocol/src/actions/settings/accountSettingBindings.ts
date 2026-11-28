@@ -1,4 +1,4 @@
-import { ACCOUNT_SETTING_DEFINITIONS, resolveNewSessionWizardSectionPresentation, type AccountSettings, type NewSessionWizardSelectionSectionId } from '../../account/settings/accountSettings.js';
+import { ACCOUNT_SETTING_DEFINITIONS, KeyboardShortcutRuleSchema, KeyboardShortcutRulesSchema, resolveNewSessionWizardSectionPresentation, type AccountSettings, type NewSessionWizardSelectionSectionId } from '../../account/settings/accountSettings.js';
 import { GlassTintIntensitySchema } from '../../account/settings/glassTint.js';
 import type { SettingDomainValueV1 } from './settingsOwnerActions.js';
 import { normalizeActionsSettingsV1, setActionApprovalOverride, type ActionSurfaceKey } from '../actionSettings.js';
@@ -422,23 +422,32 @@ export const terminalHostStorage: PortableAccountSettingBindingV1 = { ...owner, 
     parse: value => value === 'none' || value === 'tmux' || value === 'zellij' || value === 'herdr' ? { success: true, value } : { success: false },
     mutate: (_settings, value) => value === 'none' || value === 'tmux' || value === 'zellij' || value === 'herdr' ? { sessionTerminalHost: value, sessionUseTmux: value === 'tmux' } : null,
 };
-const commandValueSchema = z.strictObject({ enabled: z.boolean(), binding: z.optional(z.nullable(z.string().check(z.trim()))) });
+const commandValueSchema = z.strictObject({ enabled: z.boolean(), binding: z.optional(z.nullable(z.string().check(z.trim()))),
+    bindings: z.optional(z.pipe(z.array(z.lazy(() => z.strictObject(KeyboardShortcutRuleSchema.shape))), KeyboardShortcutRulesSchema)) });
 export function commandStorage(commandId: string): PortableAccountSettingBindingV1 { return { ...owner,
     read: settings => ({ enabled: !settings.keyboardShortcutDisabledCommandIdsV1.includes(commandId), binding: settings.keyboardShortcutOverridesV1[commandId]?.[0]?.binding ?? null }),
     parse: (value): ReturnType<PortableAccountSettingBindingV1['parse']> => {
         const parsed = commandValueSchema.safeParse(value);
-        if (!parsed.success || parsed.data.binding != null && !buildKeyboardShortcutSetDelta({ commandId, binding: parsed.data.binding, disabledCommandIds: [], overrides: {} })) return { success: false };
+        if (!parsed.success || parsed.data.binding !== undefined && parsed.data.bindings !== undefined) return { success: false };
+        if (parsed.data.bindings !== undefined) {
+            const delta = buildKeyboardShortcutSetDelta({ commandId, bindings: parsed.data.bindings, disabledCommandIds: [], overrides: {} });
+            if (!delta || !ACCOUNT_SETTING_DEFINITIONS.keyboardShortcutOverridesV1.parseMutationValue(delta.keyboardShortcutOverridesV1).success) return { success: false };
+            return { success: true, value: { enabled: parsed.data.enabled, bindings: parsed.data.bindings } };
+        }
+        if (parsed.data.binding != null && !buildKeyboardShortcutSetDelta({ commandId, binding: parsed.data.binding, disabledCommandIds: [], overrides: {} })) return { success: false };
         if (parsed.data.binding != null && !ACCOUNT_SETTING_DEFINITIONS.keyboardShortcutOverridesV1.parseMutationValue({ [commandId]: [{ binding: parsed.data.binding }] }).success) return { success: false };
         return { success: true, value: parsed.data.binding === undefined
             ? { enabled: parsed.data.enabled } : { enabled: parsed.data.enabled, binding: parsed.data.binding } };
     },
     mutate: (settings, value) => {
         const parsed = commandValueSchema.safeParse(value);
-        if (!parsed.success) return null;
+        if (!parsed.success || parsed.data.binding !== undefined && parsed.data.bindings !== undefined) return null;
         // An enabled-only intent preserves every platform-qualified override rule.
-        if (parsed.data.binding === undefined) return buildKeyboardShortcutToggleDelta(settings.keyboardShortcutDisabledCommandIdsV1, commandId, !parsed.data.enabled);
+        if (parsed.data.binding === undefined && parsed.data.bindings === undefined) return buildKeyboardShortcutToggleDelta(settings.keyboardShortcutDisabledCommandIdsV1, commandId, !parsed.data.enabled);
         const current = { commandId, disabledCommandIds: settings.keyboardShortcutDisabledCommandIdsV1, overrides: settings.keyboardShortcutOverridesV1 };
-        const bindingDelta = parsed.data.binding === null ? buildKeyboardShortcutResetDelta(current) : buildKeyboardShortcutSetDelta({ ...current, binding: parsed.data.binding });
+        const bindingDelta = parsed.data.bindings !== undefined ? buildKeyboardShortcutSetDelta({ ...current, bindings: parsed.data.bindings })
+            : parsed.data.binding === null ? buildKeyboardShortcutResetDelta(current)
+            : parsed.data.binding !== undefined ? buildKeyboardShortcutSetDelta({ ...current, binding: parsed.data.binding }) : null;
         if (bindingDelta && !ACCOUNT_SETTING_DEFINITIONS.keyboardShortcutOverridesV1.parseMutationValue(bindingDelta.keyboardShortcutOverridesV1).success) return null;
         return bindingDelta ? { ...bindingDelta, ...buildKeyboardShortcutToggleDelta(bindingDelta.keyboardShortcutDisabledCommandIdsV1, commandId, !parsed.data.enabled) } : null;
     },

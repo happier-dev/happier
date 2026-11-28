@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/ja';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -1960,6 +1961,7 @@ export const ja: TranslationStructure = {
         },
     },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['ja'],
         groupReview: 'レビュー',
         title: 'キーボードショートカット',
         entrySubtitle: 'アプリのコマンドを実行するキーを変更したり、オフにしたりします。',

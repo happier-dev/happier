@@ -14,6 +14,7 @@ import {
     type KeybindingCaptureEvent,
 } from '@/keyboard/bindings';
 import type { KeyboardPlatform } from '@/keyboard/types';
+import { KeyboardShortcutContextBridge, useKeyboardShortcutRecording, type KeyboardShortcutContextSnapshot } from '@/keyboard/KeyboardShortcutProvider';
 import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
@@ -24,6 +25,7 @@ export type KeyboardShortcutCapturePromptModalProps = CustomModalInjectedProps &
     placeholder?: string;
     defaultValue?: string;
     platform: KeyboardPlatform;
+    keyboardContext?: KeyboardShortcutContextSnapshot;
     onResolve: (value: string | null) => void;
 }>;
 
@@ -43,6 +45,12 @@ function stopCapturedShortcutEvent(event: KeybindingCaptureEvent) {
 }
 
 export function KeyboardShortcutCapturePromptModal(props: KeyboardShortcutCapturePromptModalProps) {
+    const content = <KeyboardShortcutCapturePromptContent {...props} />;
+    return props.keyboardContext ? <KeyboardShortcutContextBridge snapshot={props.keyboardContext}>{content}</KeyboardShortcutContextBridge> : content;
+}
+
+function KeyboardShortcutCapturePromptContent(props: KeyboardShortcutCapturePromptModalProps) {
+    useKeyboardShortcutRecording();
     const { theme } = useUnistyles();
     const [value, setValue] = React.useState(props.defaultValue ?? '');
     const didResolveRef = React.useRef(false);

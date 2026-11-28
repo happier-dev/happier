@@ -204,6 +204,44 @@ describe('KeyboardShortcutsSettingsView', () => {
         }));
     });
 
+    it('searches every alternative by recording a key and clears the filter without changing preferences', async () => {
+        storage.setState({ settings: { ...settingsFixture, keyboardShortcutOverridesV1: {
+            ...settingsFixture.keyboardShortcutOverridesV1,
+            'composer.focus': [{ binding: 'Mod+J' }, { binding: 'Alt+F' }],
+        } } });
+        const { KeyboardShortcutsSettingsView } = await import('./KeyboardShortcutsSettingsView');
+        const screen = await renderSettingsView(<KeyboardShortcutsSettingsView />);
+        const unchangedSettings = storage.getState().settings;
+        await screen.pressByTestIdAsync('settings-keyboard-search-by-key');
+        await act(async () => { capturedShortcutModalProps?.onResolve('Alt+F'); });
+
+        expect(screen.findByTestId('settings-keyboard-shortcut-row-composer.focus')).toBeTruthy();
+        expect(screen.findByTestId('settings-keyboard-shortcut-row-commandPalette.open')).toBeFalsy();
+        expect(storage.getState().settings).toBe(unchangedSettings);
+        await screen.pressByTestIdAsync('settings-keyboard-search-clear');
+        expect(screen.findByTestId('settings-keyboard-shortcut-row-commandPalette.open')).toBeTruthy();
+    });
+
+    it('adds and removes an alternative through Settings while preserving existing rule context', async () => {
+        const originalRule = { binding: 'Mod+K', webHost: 'desktop' as const, allowInEditable: true };
+        storage.setState({ settings: { ...settingsFixture, keyboardShortcutOverridesV1: {
+            ...settingsFixture.keyboardShortcutOverridesV1,
+            'commandPalette.open': [originalRule],
+        } } });
+        const { KeyboardShortcutsSettingsView } = await import('./KeyboardShortcutsSettingsView');
+        const screen = await renderSettingsView(<KeyboardShortcutsSettingsView />);
+        await screen.pressByTestIdAsync('settings-keyboard-shortcut-row-commandPalette.open');
+        await screen.pressByTestIdAsync('settings-keyboard-shortcut-add-commandPalette.open');
+        await act(async () => { capturedShortcutModalProps?.onResolve('Mod+Shift+K'); });
+        await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutOverridesV1['commandPalette.open'])
+            .toEqual([originalRule, { binding: 'Mod+Shift+K' }]));
+        expect(screen.findByTestId('settings-keyboard-shortcut-binding-commandPalette.open-1')).toBeTruthy();
+        expect(screen.findByTestId('settings-keyboard-shortcut-source-commandPalette.open')).toBeTruthy();
+        await screen.pressByTestIdAsync('settings-keyboard-shortcut-remove-commandPalette.open-0');
+        await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutOverridesV1['commandPalette.open'])
+            .toEqual([{ binding: 'Mod+Shift+K' }]));
+    });
+
     it('shows an alert and leaves settings untouched when a custom shortcut is invalid', async () => {
         const { KeyboardShortcutsSettingsView } = await import('./KeyboardShortcutsSettingsView');
         const screen = await renderSettingsView(<KeyboardShortcutsSettingsView />);

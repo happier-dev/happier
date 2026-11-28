@@ -8,7 +8,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { Modal } from '@/modal';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { KeyboardShortcutProvider, KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot, useKeyboardShortcutHandlers, useFindSurfaceRegistration, useFindSurfaceRegistrationHost, useEmbeddedFindKeyboard, useEmbeddedEditorKeyboard, useNativeKeyboardInput, useKeyboardCommand } from './KeyboardShortcutProvider';
+import { KeyboardShortcutProvider, KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot, useKeyboardShortcutHandlers, useFindSurfaceRegistration, useFindSurfaceRegistrationHost, useEmbeddedFindKeyboard, useEmbeddedEditorKeyboard, useNativeKeyboardInput, useKeyboardCommand, useKeyboardKeyInspection, useKeyboardShortcutRecording } from './KeyboardShortcutProvider';
 import { useKeyboardShortcutLabel } from './shortcutLabels';
 import { useInboxItemNavigation } from '@/hooks/inbox/useInboxItemNavigation';
 import type { InboxItem } from '@/components/inbox/inboxItems';
@@ -89,6 +89,67 @@ vi.mock('expo-modules-core', async (importOriginal) => ({
 }));
 
 describe('KeyboardShortcutProvider', () => {
+    it('gives a mounted recorder ownership of capture-phase editor keys and resumes on close', async () => {
+        vi.stubGlobal('navigator', { platform: 'Win32' });
+        const open = vi.fn();
+        function Recorder() { useKeyboardShortcutRecording(); return null; }
+        const content = (recording: boolean) => <KeyboardShortcutProvider handlers={{ 'files.editor.save': open }}>
+            {recording ? <Recorder /> : null}
+        </KeyboardShortcutProvider>;
+        const screen = await renderScreen(content(true));
+        const event = { key: 's', code: 'KeyS', altKey: true };
+        await act(async () => { window.dispatchEvent(createKeyboardEvent(event)); });
+        expect(open).not.toHaveBeenCalled();
+        await screen.update(content(false));
+        await act(async () => { window.dispatchEvent(createKeyboardEvent(event)); });
+        expect(open).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+    });
+    it('inspects one delivered composer shortcut without invoking it, then resumes dispatch', async () => {
+        vi.stubGlobal('navigator', { platform: 'Win32' });
+        const dom = new JSDOM('<textarea data-testid="session-composer-input"></textarea>');
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        let inspect: (() => void) | undefined;
+        function Probe() { inspect = useKeyboardKeyInspection(); return null; }
+        const open = vi.fn();
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{ 'commandPalette.open': open }}><Probe /></KeyboardShortcutProvider>);
+        await act(async () => { inspect?.(); });
+        const composer = dom.window.document.querySelector('textarea')!;
+        const event = () => new dom.window.KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true });
+        await act(async () => { composer.dispatchEvent(event()); });
+        expect(open).not.toHaveBeenCalled();
+        expect(Modal.alertAsync).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('commandPalette.open'));
+        await act(async () => { composer.dispatchEvent(event()); });
+        expect(open).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+    });
+    it('inspects the embedded capture winner before ordinary commands sharing its key', async () => {
+        vi.stubGlobal('navigator', { platform: 'Win32' });
+        const dom = new JSDOM('<textarea data-testid="session-composer-input"></textarea>');
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        storage.setState({ settings: { ...initialSettings, keyboardShortcutOverridesV1: {
+            'commandPalette.open': [{ binding: 'Mod+K' }], 'files.editor.save': [{ binding: 'Mod+K' }],
+        } } });
+        let inspect: (() => void) | undefined;
+        function Probe() { inspect = useKeyboardKeyInspection(); return null; }
+        const open = vi.fn();
+        const save = vi.fn();
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{ 'commandPalette.open': open, 'files.editor.save': save }}><Probe /></KeyboardShortcutProvider>);
+        const composer = dom.window.document.querySelector('textarea')!;
+        const key = () => new dom.window.KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true });
+        await act(async () => { composer.dispatchEvent(key()); });
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(open).not.toHaveBeenCalled();
+        save.mockClear();
+        await act(async () => { inspect?.(); });
+        await act(async () => { composer.dispatchEvent(key()); });
+        expect(save).not.toHaveBeenCalled();
+        expect(open).not.toHaveBeenCalled();
+        expect(vi.mocked(Modal.alertAsync).mock.calls.at(-1)?.[1]).toMatch(/^[^\n]*: files\.editor\.save\n/);
+        await screen.unmount();
+    });
     it('admits native mode keys only for composer focus while preserving explicit palette execution', async () => {
         testState.platformOS = 'ios';
         const modes: string[] = [];
@@ -725,6 +786,7 @@ describe('KeyboardShortcutProvider', () => {
         const filesVideo = vi.fn();
         const stageNext = vi.fn();
         const stagePlay = vi.fn();
+        let stageLabel: string | undefined;
         // A Files tab video registers its keys like any surface; the open stage owns its own.
         function FilesVideo() {
             useKeyboardShortcutHandlers({ 'media.playPause': filesVideo });
@@ -732,6 +794,7 @@ describe('KeyboardShortcutProvider', () => {
         }
         function Stage({ open }: { open: boolean }) {
             useKeyboardShortcutHandlers(open ? { 'media.next': stageNext, 'media.playPause': stagePlay } : {}, undefined, { ownsKeys: true });
+            stageLabel = useKeyboardShortcutLabel('media.playPause');
             return <Child />;
         }
         const button = { tagName: 'BUTTON', isContentEditable: false, closest: () => null } as unknown as EventTarget;
@@ -739,10 +802,12 @@ describe('KeyboardShortcutProvider', () => {
         const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><FilesVideo /><Stage open={false} /></KeyboardShortcutProvider>);
         await act(async () => { press(' ', 'Space'); });
         expect(filesVideo).not.toHaveBeenCalled();
+        expect(stageLabel).toBeUndefined();
         await screen.update(<KeyboardShortcutProvider handlers={{}}><FilesVideo /><Stage open /></KeyboardShortcutProvider>);
         await act(async () => { press('ArrowRight', 'ArrowRight'); press(' ', 'Space'); });
         expect(stageNext).toHaveBeenCalledOnce();
         expect(stagePlay).toHaveBeenCalledOnce();
+        expect(stageLabel).toBe('Space');
         expect(filesVideo).not.toHaveBeenCalled();
     });
 

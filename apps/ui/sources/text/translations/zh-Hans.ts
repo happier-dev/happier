@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/zh-Hans';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -1791,6 +1792,7 @@ export const zhHans: TranslationStructure = {
         },
     },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['zh-Hans'],
         groupReview: '审查',
         title: '键盘快捷键',
         entrySubtitle: '更改运行应用命令的按键，或将其关闭。',

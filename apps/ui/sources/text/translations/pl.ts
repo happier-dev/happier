@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/pl';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -1806,6 +1807,7 @@ export const pl: TranslationStructure = {
         },
     },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['pl'],
         groupReview: 'Przegląd',
         title: 'Skróty klawiaturowe',
         entrySubtitle: 'Zmień klawisze uruchamiające polecenia aplikacji lub je wyłącz.',

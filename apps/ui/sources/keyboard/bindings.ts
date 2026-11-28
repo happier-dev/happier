@@ -101,22 +101,36 @@ function platformMatches(
         || (options.surface === 'web' && rule.platforms.includes('web'));
 }
 
+export type KeybindingMatchFailure = 'key' | 'modifiers' | 'platform' | 'composing' | 'repeat' | 'editable';
+
+/** Chord identity is evaluated first so diagnostics can include unavailable matching rules. */
+export function getKeybindingMatchFailure(
+    rule: ParsedKeybindingRule,
+    event: NormalizedKeyboardEvent,
+    options: Readonly<{ platform: KeyboardPlatform; surface?: KeyboardSurface; context: KeyboardContext }>,
+): KeybindingMatchFailure | null {
+    if (!modifierMatches(rule, event, options.platform)) return 'modifiers';
+    if (rule.code) {
+        const matches = event.code === rule.code || (semanticKeyFallbacks.has(rule.code)
+            && event.code.length === 0
+            && event.key.toLowerCase() === String(rule.key ?? rule.code).toLowerCase());
+        if (!matches) return 'key';
+    } else if (event.key.toLowerCase() !== String(rule.key ?? '').toLowerCase()) {
+        return 'key';
+    }
+    if (!platformMatches(rule, options)) return 'platform';
+    if (options.context.isComposing || event.isComposing) return 'composing';
+    if (event.repeat) return 'repeat';
+    if (options.context.isEditableTarget && rule.allowInEditable !== true) return 'editable';
+    return null;
+}
+
 export function matchKeybindingRule(
     rule: ParsedKeybindingRule,
     event: NormalizedKeyboardEvent,
     options: Readonly<{ platform: KeyboardPlatform; surface?: KeyboardSurface; context: KeyboardContext }>,
 ): boolean {
-    if (!platformMatches(rule, options)) return false;
-    if (options.context.isComposing || event.isComposing || event.repeat) return false;
-    if (options.context.isEditableTarget && rule.allowInEditable !== true) return false;
-    if (!modifierMatches(rule, event, options.platform)) return false;
-    if (rule.code) {
-        if (event.code === rule.code) return true;
-        return semanticKeyFallbacks.has(rule.code)
-            && event.code.length === 0
-            && event.key.toLowerCase() === String(rule.key ?? rule.code).toLowerCase();
-    }
-    return event.key.toLowerCase() === String(rule.key ?? '').toLowerCase();
+    return getKeybindingMatchFailure(rule, event, options) === null;
 }
 
 function displayKey(rule: ParsedKeybindingRule): string {

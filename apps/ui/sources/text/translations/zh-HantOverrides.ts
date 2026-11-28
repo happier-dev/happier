@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/zh-Hant';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -1810,6 +1811,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
   },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['zh-Hant'],
         groupReview: '審查',
       title: '鍵盤快速鍵',
       entrySubtitle: '變更執行應用程式命令的按鍵，或將其關閉。',

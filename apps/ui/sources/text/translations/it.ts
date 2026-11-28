@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/it';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -1792,6 +1793,7 @@ export const it: TranslationStructure = {
         },
     },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['it'],
         groupReview: 'Revisione',
         title: 'Scorciatoie da tastiera',
         entrySubtitle: 'Cambia i tasti che eseguono i comandi dell\'app o disattivali.',

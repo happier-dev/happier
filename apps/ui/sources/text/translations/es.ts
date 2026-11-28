@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/es';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -1979,6 +1980,7 @@ export const es: TranslationStructure = {
         },
     },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['es'],
         groupReview: 'Revisión',
         title: 'Atajos de teclado',
         entrySubtitle: 'Cambia las teclas que ejecutan los comandos de la app o desactívalas.',

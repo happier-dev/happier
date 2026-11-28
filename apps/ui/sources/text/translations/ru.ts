@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/ru';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -1807,6 +1808,7 @@ export const ru: TranslationStructure = {
         },
     },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['ru'],
         groupReview: 'Проверка',
         title: 'Сочетания клавиш',
         entrySubtitle: 'Меняйте клавиши для команд приложения или отключайте их.',

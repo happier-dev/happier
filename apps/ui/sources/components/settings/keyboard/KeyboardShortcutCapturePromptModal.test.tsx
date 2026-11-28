@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { JSDOM } from 'jsdom';
 
 import { renderScreen } from '@/dev/testkit';
 
@@ -21,7 +22,43 @@ vi.mock('@/modal/components/card/ModalCardFrame', () => ({
         React.createElement('ModalCardFrame', null, children, footer),
 }));
 
+// Load the real runtime during collection rather than inside the behavior deadline.
+await import('@/keyboard/KeyboardShortcutProvider');
+await import('./KeyboardShortcutCapturePromptModal');
+
 describe('KeyboardShortcutCapturePromptModal', () => {
+    it('suppresses command dispatch while recording, then resumes when the capture dialog unmounts', async () => {
+        const { KeyboardShortcutProvider, useKeyboardShortcutContextSnapshot } = await import('@/keyboard/KeyboardShortcutProvider');
+        type Snapshot = ReturnType<typeof useKeyboardShortcutContextSnapshot>;
+        const { KeyboardShortcutCapturePromptModal } = await import('./KeyboardShortcutCapturePromptModal');
+        const dom = new JSDOM('<main></main>');
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        vi.stubGlobal('navigator', { platform: 'MacIntel' });
+        const run = vi.fn(() => true);
+        let keyboardContext: Snapshot | undefined;
+        function Caller() { keyboardContext = useKeyboardShortcutContextSnapshot(); return null; }
+        const element = (recording: boolean) => <>
+            <KeyboardShortcutProvider handlers={{ 'commandPalette.open': run }}><Caller /></KeyboardShortcutProvider>
+            {recording ? <KeyboardShortcutCapturePromptModal title="Search by key" platform="macos" keyboardContext={keyboardContext} onResolve={vi.fn()} onClose={vi.fn()} /> : null}
+        </>;
+        const screen = await renderScreen(element(false));
+        const press = () => dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, bubbles: true }));
+        try {
+            act(() => { press(); });
+            expect(run).toHaveBeenCalledTimes(1);
+            await screen.update(element(true));
+            act(() => { press(); });
+            expect(run).toHaveBeenCalledTimes(1);
+            await screen.update(element(false));
+            act(() => { press(); });
+            expect(run).toHaveBeenCalledTimes(2);
+        } finally {
+            await screen.unmount();
+            vi.unstubAllGlobals();
+            dom.window.close();
+        }
+    });
     it('cancels Escape without binding it', async () => {
         const { KeyboardShortcutCapturePromptModal } = await import('./KeyboardShortcutCapturePromptModal');
         const onResolve = vi.fn();

@@ -1,3 +1,4 @@
+import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { petShareTranslations as feature_petShareTranslations_locale } from './features/pt';
 const { petShareTranslations } = feature_petShareTranslations_locale;
 import { deploymentRecommendationTranslations } from './deploymentRecommendationTranslations';
@@ -2014,6 +2015,7 @@ export const pt: TranslationStructure = {
         },
     },
     settingsKeyboard: {
+  ...keyboardEngineTranslations['pt'],
         groupReview: 'Revisão',
         title: 'Atalhos de teclado',
         entrySubtitle: 'Altere as teclas que executam os comandos do app ou desative-as.',

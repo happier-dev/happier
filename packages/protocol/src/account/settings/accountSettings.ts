@@ -1662,14 +1662,16 @@ const ACCOUNT_SIMPLE_COLLECTION_CATALOG_DEFINITIONS = {
         serializeCurrent: arrayCount,
     }),
 } as const;
-const KeyboardShortcutRuleSchema = lazyDefinition(() => z.object({
+export const KeyboardShortcutRuleSchema = lazyDefinition(() => z.object({
     binding: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     platforms: z.optional(z.array(z.enum(['macos', 'ios', 'windows', 'linux', 'android', 'web'])).check(z.maxLength(6))),
     blockedSurfaces: z.optional(z.array(z.enum(['native', 'web'])).check(z.maxLength(2))),
+    webHost: z.optional(z.enum(['browser', 'desktop'])),
     allowInEditable: z.optional(z.boolean()),
     nativeConsumable: z.optional(z.boolean()),
     conflictScope: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
 }));
+export const KeyboardShortcutRulesSchema = lazyDefinition(() => z.array(KeyboardShortcutRuleSchema).check(z.minLength(1), z.maxLength(32)));
 const KeyboardShortcutCommandIdSchema = lazyDefinition(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 const KeyboardShortcutOverridesSchema = lazyDefinition(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value): unknown => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -1693,7 +1695,7 @@ const KeyboardShortcutOverridesSchema = lazyDefinition(() => (<I extends z.core.
         });
     }
     return normalized;
-}), z.record(KeyboardShortcutCommandIdSchema, z.array(KeyboardShortcutRuleSchema).check(z.minLength(1), z.maxLength(32)))));
+}), z.record(KeyboardShortcutCommandIdSchema, KeyboardShortcutRulesSchema)));
 const KeyboardShortcutDisabledCommandIdsSchema = lazyDefinition(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value): unknown => {
     if (!Array.isArray(value))
         return [];
