@@ -14,6 +14,7 @@ import type {
 } from '@happier-dev/protocol/teams';
 import { TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 
+import { observeCurrentConnectedServiceMaterializationPhase as observePhase } from '@/daemon/connectedServices/materialize/materializationPhase';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import {
   readLeasedAgentProviderRequirements,
@@ -268,18 +269,19 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
   }
   input.signal.throwIfAborted();
   const discovery = createProviderBrokerEndpointDiscovery();
-  const tunnel = await discovery.openTunnel(() => input.openTunnel({
-    brokerOpen: opened,
-    ...(consumer.kind === 'session' ? { openedForThisDial: true } : {}),
-    // An established tunnel renews by presenting the prior signed authority it
-    // already holds. How the Home first selected this exact target is not a
-    // runtime renewal policy, so every established open refreshes the same way.
-    refreshBrokerOpen: (signal = input.signal) => discovery.refreshBrokerOpen(() => input.openBroker({
-      ...brokerOpenRequest,
-      refreshAuthority: opened.authority,
-    }, signal), signal),
-    signal: input.signal,
-  }), input.signal).catch((error: unknown) => {
+  const tunnel = await observePhase('broker_carrier_open', () =>
+    discovery.openTunnel(() => input.openTunnel({
+      brokerOpen: opened,
+      ...(consumer.kind === 'session' ? { openedForThisDial: true } : {}),
+      // An established tunnel renews by presenting the prior signed authority it
+      // already holds. How the Home first selected this exact target is not a
+      // runtime renewal policy, so every established open refreshes the same way.
+      refreshBrokerOpen: (signal = input.signal) => discovery.refreshBrokerOpen(() => input.openBroker({
+        ...brokerOpenRequest,
+        refreshAuthority: opened.authority,
+      }, signal), signal),
+      signal: input.signal,
+    }), input.signal)).catch((error: unknown) => {
     input.signal.throwIfAborted();
     if (error instanceof IrohNativeOperationError) {
       throw new SessionTeamCredentialLaunchUnavailableError('broker_unavailable', 'binding', {
@@ -299,7 +301,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
   let exposure: Awaited<ReturnType<ExposeManagedProviderConsumerEndpoint>> | undefined;
   try {
     input.signal.throwIfAborted();
-    const controllerEndpointUrl = await discovery.readEndpointUrl({
+    const controllerEndpointUrl = await observePhase('broker_endpoint_resolve', () => discovery.readEndpointUrl({
       localOrigin: `http://127.0.0.1:${tunnel.localPort}`,
       headers: { [MACHINE_HTTP_LOCAL_CAPABILITY_HEADER]: tunnel.localCapability,
         [PROVIDER_BROKER_MODEL_ID_HEADER]: selection.modelId,
@@ -307,57 +309,63 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
           encodeURIComponent(JSON.stringify(readProviderReasoningEffortOption(descriptor)?.options?.map(option => option.value) ?? [])) } : {}),
       },
       signal: input.signal,
-    });
-    exposure = await input.exposeEndpoint?.({ endpointUrl: controllerEndpointUrl, signal: input.signal }).catch(error => {
-      input.signal.throwIfAborted();
-      throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'binding', error);
-    });
+    }));
+    const exposeEndpoint = input.exposeEndpoint;
+    if (exposeEndpoint) {
+      exposure = await observePhase('broker_consumer_endpoint_expose', () =>
+        exposeEndpoint({ endpointUrl: controllerEndpointUrl, signal: input.signal })).catch(error => {
+        input.signal.throwIfAborted();
+        throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'binding', error);
+      });
+    }
     input.signal.throwIfAborted();
     const endpointUrl = exposure
       ? `${exposure.endpointUrl}${new URL(controllerEndpointUrl).pathname}`
       : controllerEndpointUrl;
 
-    const bindingKey = `team_resource:${selection.resourceId}:revision:${selection.expectedResourceRevision}:route:brokered`;
-    const prepared = prepareLeasedAgentProviderBinding({
-      lease: input.lease,
-      agentId: input.agentId,
-      input: { v: 1, agentTargetKey: selection.agentTargetKey, bindingKey },
-    });
-    // The Agent receives only its scoped loopback endpoint and the tunnel's
-    // local capability through the carrier's credential header. The Home-signed cross-Account authority
-    // was admitted by the trusted transport owner during the machine/1
-    // handshake and never enters Agent configuration, environment or requests.
-    const credentialTransport = teamCredentialBrokerLocalCredentialTransport(selection.application.protocol,
-      readLeasedAgentProviderRequirements(input)!);
-    const materialization = await materializeLeasedAgentProviderBinding({
-      lease: input.lease,
-      agentId: input.agentId,
-      binding: {
-        v: 1,
-        agentTargetKey: selection.agentTargetKey,
-        selection: { bindingKey, model: descriptor },
-        contributionKey: null,
-        endpoint: {
-          endpointTemplateId: selection.application.endpointTemplateId,
-          normalizedUrl: endpointUrl,
-          protocol: selection.application.protocol,
-          publicHeaders: {},
+    composed = await observePhase('broker_agent_materialize', async () => {
+      const bindingKey = `team_resource:${selection.resourceId}:revision:${selection.expectedResourceRevision}:route:brokered`;
+      const prepared = prepareLeasedAgentProviderBinding({
+        lease: input.lease,
+        agentId: input.agentId,
+        input: { v: 1, agentTargetKey: selection.agentTargetKey, bindingKey },
+      });
+      // The Agent receives only its scoped loopback endpoint and the tunnel's
+      // local capability through the carrier's credential header. The Home-signed cross-Account authority
+      // was admitted by the trusted transport owner during the machine/1
+      // handshake and never enters Agent configuration, environment or requests.
+      const credentialTransport = teamCredentialBrokerLocalCredentialTransport(selection.application.protocol,
+        readLeasedAgentProviderRequirements(input)!);
+      const materialization = await materializeLeasedAgentProviderBinding({
+        lease: input.lease,
+        agentId: input.agentId,
+        binding: {
+          v: 1,
+          agentTargetKey: selection.agentTargetKey,
+          selection: { bindingKey, model: descriptor },
+          contributionKey: null,
+          endpoint: {
+            endpointTemplateId: selection.application.endpointTemplateId,
+            normalizedUrl: endpointUrl,
+            protocol: selection.application.protocol,
+            publicHeaders: {},
+          },
+          runtimeCredentialTransport: credentialTransport,
+          compatibilityFingerprint: selection.sourceRevision,
         },
-        runtimeCredentialTransport: credentialTransport,
-        compatibilityFingerprint: selection.sourceRevision,
-      },
-      prepared,
-      credential: {
-        kind: 'apiKey',
-        transport: credentialTransport,
-        value: tunnel.localCapability,
-      },
-    });
-    composed = await composeProviderBindingMaterialization({
-      materialization,
-      materializationBaseDir: join(input.materializationBaseDir, 'team-broker'),
-      nativeHome: readLeasedAgentProviderNativeHome({ lease: input.lease, agentId: input.agentId }),
-      sessionId: materializationScopeId,
+        prepared,
+        credential: {
+          kind: 'apiKey',
+          transport: credentialTransport,
+          value: tunnel.localCapability,
+        },
+      });
+      return await composeProviderBindingMaterialization({
+        materialization,
+        materializationBaseDir: join(input.materializationBaseDir, 'team-broker'),
+        nativeHome: readLeasedAgentProviderNativeHome({ lease: input.lease, agentId: input.agentId }),
+        sessionId: materializationScopeId,
+      });
     });
     const retainedCleanup = composed.takeCleanupOwnership();
     let closed = false;

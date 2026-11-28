@@ -28,6 +28,8 @@ import {
   SessionTeamCredentialLaunchUnavailableError,
 } from '@/session/services/sessionTeamCredentialLaunch';
 import { logger } from '@/ui/logger';
+import { logger as materializationLogger } from '@/utils/logger';
+import { observeConnectedServiceMaterializationPhase } from '@/daemon/connectedServices/materialize/materializationPhase';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, writeProviderBrokerApplicationFailure } from './providerBrokerApplicationServer';
 
@@ -152,6 +154,8 @@ describe('Session Team credential Provider binding', () => {
   });
 
   it('materializes the broker path at the placed Agent endpoint and releases that exposure with the binding', async () => {
+    const diagnostic = vi.spyOn(materializationLogger, 'infoFile').mockImplementation(() => {});
+    onTestFinished(() => diagnostic.mockRestore());
     let materializedUrl: string | undefined;
     let controllerUrl: string | undefined;
     let exposureClosed = false;
@@ -159,26 +163,38 @@ describe('Session Team credential Provider binding', () => {
       controllerUrl = endpointUrl;
       return { endpointUrl: 'http://127.0.0.1:43210', cleanup: async () => { exposureClosed = true; } };
     };
-    const opened = await openExactSessionTeamCredentialProviderBinding({
-      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
-      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
-        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
-      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize(input) {
-        materializedUrl = input.binding.endpoint.normalizedUrl;
-        return materializeBrokerAuthoritySpawnEnv(input);
-      } }),
-      materializationBaseDir: '/tmp/happier-team-target', signal: new AbortController().signal,
-      ...{ exposeEndpoint },
-      openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
-        brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
-      openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'relay',
-        retire: async () => undefined, close: async () => undefined }),
-    });
+    const opened = await observeConnectedServiceMaterializationPhase(
+      { agentId: 'codex', materializationKey: 'session-1' },
+      'credential_binding_resolution',
+      () => openExactSessionTeamCredentialProviderBinding({
+        sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+        selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+          sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+        lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize(input) {
+          materializedUrl = input.binding.endpoint.normalizedUrl;
+          return materializeBrokerAuthoritySpawnEnv(input);
+        } }),
+        materializationBaseDir: '/tmp/happier-team-target', signal: new AbortController().signal,
+        exposeEndpoint,
+        openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
+          brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
+        openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'relay',
+          retire: async () => undefined, close: async () => undefined }),
+      }),
+    );
     try {
       expect(controllerUrl).toBe('http://127.0.0.1:43123/v1');
       expect(materializedUrl).toBe('http://127.0.0.1:43210/v1');
       expect(opened.providerBinding.upstream.normalizedUrl).toBe(materializedUrl);
       expect(opened.environmentOverlay).toContainEqual({ name: 'BROKER_AUTHORITY', value: 'c'.repeat(64), source: 'provider' });
+      const records = diagnostic.mock.calls.map(([, fields]) => fields as Record<string, unknown>);
+      const root = records.find(record => record.phase === 'credential_binding_resolution' && record.status === 'started');
+      const spans = records.filter(record => record.parentPhaseId === root?.phaseId);
+      const phases = ['broker_carrier_open', 'broker_endpoint_resolve', 'broker_consumer_endpoint_expose', 'broker_agent_materialize'];
+      expect(spans.map(record => [record.phase, record.status])).toEqual(phases.flatMap(phase => [
+        [phase, 'started'], [phase, 'completed'],
+      ]));
+      expect(JSON.stringify(records)).not.toMatch(/127\.0\.0\.1|c{64}|A{86}/);
     } finally { await opened.cleanup(); }
     expect(exposureClosed).toBe(true);
   });
