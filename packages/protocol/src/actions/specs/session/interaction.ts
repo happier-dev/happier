@@ -142,6 +142,7 @@ export const SessionUserActionAnswerPluginInputSchema = lazyZodSchema(() => z.st
   disposition: z.optional(z.literal('pass_up')),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   answers: z.optional(z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1))),
+  requestCreatedAt: SessionUserActionAnswerInputSchema.shape.requestCreatedAt,
 }).check(z.superRefine(validateSessionUserActionAnswer)));
 
 export const SessionInteractionResponseSuccessSchema = lazyZodSchema(() => z.strictObject({

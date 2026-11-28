@@ -3686,7 +3686,7 @@ describe('createActionExecutor (session control)', () => {
     expect(question.mock.calls[0]?.[0]).toMatchObject({ turnId: 'turn-1', updatedPermissions: [] });
   });
 
-  it('passes Session answers and pass-up to the question owner and preserves its authority refusal', async () => {
+  it('passes exact plugin question occurrences, Session answers and pass-up to the question owner', async () => {
     const requests: Parameters<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>[0][] = [];
     // The Session RPC adapter is the boundary; manager policy is deliberately
     // absent here because the receiving question owner alone decides it.
@@ -3705,19 +3705,31 @@ describe('createActionExecutor (session control)', () => {
     }
     const pluginCaller = { kind: 'plugin', pluginId: 'example', initiatingCaller: caller } as const;
     const origin = { v: 1 as const, caller, sourceTurnId: 'turn-1', requestId: 'answer-plugin', callerPermissionMode: null };
-    expect(await executor.execute('session.user_action.answer', { sessionId: 'worker', requestId: 'q1', disposition: 'pass_up' }, {
+    const pluginContext = {
       surface: 'plugin', authority: 'account_automation', actionCaller: pluginCaller, sessionListAccess: 'current_session',
       defaultSessionId: 'manager', readSessionActionRpcOrigin: () => origin,
-    })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    } as const;
+    const workerQuestion = { sessionId: 'worker', requestId: 'q1' };
+    const answer = { ...workerQuestion, answers: [{ question: 'Continue?', values: ['Yes'] }] };
+    const passUp = { ...workerQuestion, disposition: 'pass_up' };
+    for (const response of [{ ...answer, requestCreatedAt: 200 }, answer, passUp]) {
+      const result = await executor.execute('session.user_action.answer', response, pluginContext);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    }
+    expect(await executor.execute('session.user_action.answer', { ...passUp, requestCreatedAt: 200 }, pluginContext))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     expect(await executor.execute('session.user_action.answer', { sessionId: 'worker', requestId: 'q1', disposition: 'pass_up' }, {
       surface: 'agent', authority: 'account_automation', actionCaller: caller, sessionListAccess: 'current_session',
       defaultSessionId: 'worker', actionRequestId: 'answer-internal', bypassApprovals: true,
       sessionInputSource: { sourceSessionId: 'manager', sourceTurnId: 'turn-1', via: 'action' },
     })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(6);
     expect(requests[0]?.context?.actionCaller).toEqual(caller);
     expect(requests[1]).toMatchObject({ sessionId: 'worker', requestId: 'q1', disposition: 'pass_up' });
-    expect(requests[2]?.context?.actionCaller).toEqual(pluginCaller);
+    expect(requests[2]).toMatchObject({ ...answer, requestCreatedAt: 200, context: { actionCaller: pluginCaller } });
+    expect(requests[3]).toMatchObject(answer);
+    expect(requests[3]).not.toHaveProperty('requestCreatedAt');
+    expect(requests[4]).toMatchObject(passUp);
   });
 
   it('does not delegate answers from descriptive, missing or bypassed Session proof', async () => {

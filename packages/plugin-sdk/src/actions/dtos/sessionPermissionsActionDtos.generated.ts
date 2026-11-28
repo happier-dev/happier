@@ -91,6 +91,7 @@ export type SessionPermissionsActionInputById = {
             note?: string | undefined;
             answer?: string | undefined;
         }[];
+        requestCreatedAt?: number | undefined;
     };
     readonly "session.control.switch": {
         to: 'local' | 'remote';
