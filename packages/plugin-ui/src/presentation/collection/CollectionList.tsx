@@ -9,7 +9,7 @@ import { HAPPIER_MENU_ROW_METRICS } from '../interaction/Menu.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
 import { HappierDisclosureChevron } from './DisclosureChevron.js';
-import { resolveHappierCollectionTitleAccessoryFits } from './collectionTitleRoom.js';
+import { CollectionTitleNaturalWidthContext, resolveHappierCollectionTitleAccessoryFits } from './collectionTitleRoom.js';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '../../environment/interactiveTarget.js';
 import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import type { HappierPageTextStep } from '../layout/pageText.js';
@@ -593,7 +593,8 @@ const headerStyle: ViewStyle = {
 const headerActionStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center' };
 // The search toggle and the header action are one trailing cluster, so the magnifier never floats mid-row.
 const headerTrailingStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: M.headerActionGap, flexShrink: 0 };
-const headingStyle: ViewStyle = { flexDirection: 'row', alignItems: 'baseline', gap: 8, flexShrink: 1 };
+const HEADING_GAP = 8;
+const headingStyle: ViewStyle = { flexDirection: 'row', alignItems: 'baseline', gap: HEADING_GAP, flexShrink: 1 };
 // With a control beside it the heading takes the row's free width, so its measured width is the title's room.
 const headingWithAccessoryStyle: ViewStyle = { flexGrow: 1, flexBasis: 0, minWidth: 0 };
 const titleAccessoryStyle: ViewStyle = { marginLeft: 8 };
@@ -721,12 +722,31 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   // The title keeps its floor; the control beside it yields to the band below when the row cannot hold both.
   const [accessoryFits, setAccessoryFits] = useState(true);
   const accessoryWidthRef = useRef<number | null>(null);
-  const onHeadingLayout = useCallback((event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
-    const titleWidth = event.nativeEvent.layout.width;
+  // A title control (a Space name) reports its one-line width, and the count beside it adds its own: below that the
+  // name would wrap, and a word wider than its room breaks inside itself, so the control yields first.
+  const headingWidthRef = useRef<number | null>(null);
+  const titleNaturalWidthRef = useRef(0);
+  const countWidthRef = useRef(0);
+  const decideAccessory = useCallback(() => {
+    const countNeeds = countWidthRef.current > 0 ? countWidthRef.current + HEADING_GAP : 0;
     setAccessoryFits((shown) => resolveHappierCollectionTitleAccessoryFits({
-      shown, titleWidth, accessoryWidth: accessoryWidthRef.current, titleFloor: M.titleFloor, gap: TITLE_ACCESSORY_GAP,
+      shown, titleWidth: headingWidthRef.current, accessoryWidth: accessoryWidthRef.current, titleFloor: M.titleFloor,
+      ...(titleNaturalWidthRef.current > 0 ? { titleNaturalWidth: titleNaturalWidthRef.current + countNeeds } : {}),
+      gap: TITLE_ACCESSORY_GAP,
     }));
   }, []);
+  const onHeadingLayout = useCallback((event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
+    headingWidthRef.current = event.nativeEvent.layout.width;
+    decideAccessory();
+  }, [decideAccessory]);
+  const onTitleNaturalWidth = useCallback((widthPx: number) => {
+    titleNaturalWidthRef.current = widthPx;
+    decideAccessory();
+  }, [decideAccessory]);
+  const onCountLayout = useCallback((event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
+    countWidthRef.current = event.nativeEvent.layout.width;
+    decideAccessory();
+  }, [decideAccessory]);
   const onAccessoryLayout = useCallback((event: Readonly<{ nativeEvent: Readonly<{ layout: Readonly<{ width: number }> }> }>) => {
     accessoryWidthRef.current = event.nativeEvent.layout.width;
   }, []);
@@ -751,11 +771,13 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
         <View style={props.subtitle ? [headerStyle, headerWithSubtitleStyle] : bandOnGrid ? [headerStyle, headerWithBandStyle] : headerStyle}>
           <View style={hasAccessory ? [headingStyle, headingWithAccessoryStyle] : headingStyle}
             {...(hasAccessory ? { onLayout: onHeadingLayout } : {})}>
-            {props.titleControl != null ? props.titleControl
+            {props.titleControl != null ? (hasAccessory
+              ? <CollectionTitleNaturalWidthContext.Provider value={onTitleNaturalWidth}>{props.titleControl}</CollectionTitleNaturalWidthContext.Provider>
+              : props.titleControl)
               : props.title !== undefined ? <Text role="title" accessibilityRole="header">{props.title}</Text> : null}
-            {props.count !== undefined && props.count !== null ? (
-              <Text role="count">{props.count}</Text>
-            ) : null}
+            {props.count !== undefined && props.count !== null ? (hasAccessory
+              ? <View onLayout={onCountLayout}><Text role="count">{props.count}</Text></View>
+              : <Text role="count">{props.count}</Text>) : null}
           </View>
           {accessoryInRow ? <View style={titleAccessoryStyle} onLayout={onAccessoryLayout}>{props.titleAccessory}</View> : null}
           {(searchCollapses && SearchToggle && search) || props.headerAction != null ? (

@@ -3,13 +3,13 @@ import { Pressable, View } from 'react-native';
 
 import { HAPPIER_COLLECTION_LIST_METRICS } from './CollectionList.js';
 import { useHappierHitArea } from '../interaction/hitArea.js';
+import { CollectionTitleNaturalWidthContext } from './collectionTitleRoom.js';
 import type { HappierLayoutChangeEvent, HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
 
 /** Optical inset of the press fill; the title itself stays on the collection's text edge. */
 const OPTICAL_INSET_PX = 6;
 
-/** A title row uses the whole title's natural width to yield adjacent controls before truncating it. */
-export const CollectionTitleNaturalWidthContext = React.createContext<((widthPx: number) => void) | null>(null);
+export { CollectionTitleNaturalWidthContext } from './collectionTitleRoom.js';
 
 /** Geometry shared by title buttons, titled filters and the decorative neighbouring Space title. */
 export function resolveHappierCollectionTitleStyles<Label extends HappierPortableStyle, PhoneLabel extends HappierPortableStyle>(ink: Readonly<{

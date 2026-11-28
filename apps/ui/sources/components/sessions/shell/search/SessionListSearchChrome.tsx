@@ -123,7 +123,7 @@ const SessionListColumnChrome = React.memo(function SessionListColumnChrome(
         const titleWidth = titleSlotWidthRef.current;
         setLayoutSegmentFits((shown) => resolveHappierCollectionTitleAccessoryFits({
             shown, titleWidth, accessoryWidth: layoutSegmentWidthRef.current,
-            titleFloor: Math.max(SESSION_LIST_COLUMN_METRICS.titleFloorPx, titleNaturalWidthRef.current),
+            titleFloor: SESSION_LIST_COLUMN_METRICS.titleFloorPx, titleNaturalWidth: titleNaturalWidthRef.current,
             gap: SESSION_LIST_COLUMN_METRICS.iconButtonGapPx,
         }));
     }, []);
