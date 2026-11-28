@@ -1162,6 +1162,7 @@ describe('KeyboardShortcutProvider', () => {
             'Escape|shift=true|ctrl=false|meta=false|alt=false',
             'Enter|shift=false|ctrl=false|meta=true|alt=false',
             'k|shift=false|ctrl=false|meta=true|alt=false',
+            'p|shift=true|ctrl=false|meta=true|alt=false',
         ];
         expect(nativeKeyboardState.enabled).toBe(true);
         expect(nativeKeyboardState.listeners.size).toBe(1);

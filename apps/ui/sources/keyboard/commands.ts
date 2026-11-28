@@ -93,7 +93,11 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         settingsTitleKey: 'settingsKeyboard.commands.codeProblemPrevious',
         defaultBinding: { binding: 'Shift+F8', allowInEditable: true, nativeConsumable: true },
     },
-    { id: 'code.showProblems', settingsTitleKey: 'actionPresentation.titles.code_diagnostics_list' },
+    {
+        id: 'code.showProblems',
+        settingsTitleKey: 'actionPresentation.titles.code_diagnostics_list',
+        defaultBinding: { binding: 'Mod+Shift+M', allowInEditable: true, nativeConsumable: true },
+    },
     { id: 'code.checkProjectProblems', settingsTitleKey: 'files.pane.intelligence.checkWholeProject' },
     { id: 'code.restart', settingsTitleKey: 'actionPresentation.titles.code_restart' },
     {
@@ -355,6 +359,7 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         // Cmd/Ctrl+K everywhere: browsers let a page take it (only their search-field focus yields). Alt+K stays on the web.
         defaultBindings: [
             { binding: 'Mod+K', nativeConsumable: true, allowInEditable: true },
+            { binding: 'Mod+Shift+P', nativeConsumable: true, allowInEditable: true },
             { binding: 'Alt+K', platforms: ['web'], allowInEditable: false },
         ],
     },
@@ -429,6 +434,7 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'find.next', settingsTitleKey: 'settingsKeyboard.commands.findNext',
         defaultBindings: [
             { binding: 'Mod+G', allowInEditable: true, nativeConsumable: true },
+            { binding: 'F3', allowInEditable: true, nativeConsumable: true },
             { binding: 'Enter', allowInEditable: true, nativeConsumable: true, conflictScope: 'findInput' },
         ],
     },
@@ -436,6 +442,7 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'find.previous', settingsTitleKey: 'settingsKeyboard.commands.findPrevious',
         defaultBindings: [
             { binding: 'Mod+Shift+G', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Shift+F3', allowInEditable: true, nativeConsumable: true },
             { binding: 'Shift+Enter', allowInEditable: true, nativeConsumable: true, conflictScope: 'findInput' },
         ],
     },

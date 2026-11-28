@@ -448,19 +448,23 @@ describe('createKeyboardShortcutDispatcher', () => {
     });
 
     it.each([
-        ['macos', { metaKey: true }],
-        ['windows', { ctrlKey: true }],
-        ['linux', { ctrlKey: true }],
-    ] as const)('opens the one Search palette from Cmd/Ctrl+K in a browser on %s, beside Alt+K', (platform, modifier) => {
+        ['macos', { metaKey: true }, 'browser'],
+        ['windows', { ctrlKey: true }, 'browser'],
+        ['linux', { ctrlKey: true }, 'browser'],
+        ['macos', { metaKey: true }, 'desktop'],
+        ['windows', { ctrlKey: true }, 'desktop'],
+        ['linux', { ctrlKey: true }, 'desktop'],
+    ] as const)('opens the one Search palette from Cmd/Ctrl+K and Cmd/Ctrl+Shift+P on %s/%o/%s, beside Alt+K', (platform, modifier, webHost) => {
         const open = vi.fn();
         const dispatcher = createKeyboardShortcutDispatcher({
-            platform, surface: 'web', webHost: 'browser', singleKeyShortcutsEnabled: true,
+            platform, surface: 'web', webHost, singleKeyShortcutsEnabled: true,
             disabledCommandIds: [], overrides: {}, handlers: { 'commandPalette.open': open },
             getContext: () => context,
         });
         expect(dispatcher(keyEvent({ key: 'k', code: 'KeyK', ...modifier }))).toBe(true);
+        expect(dispatcher(keyEvent({ key: 'p', code: 'KeyP', shiftKey: true, ...modifier }))).toBe(true);
         expect(dispatcher(keyEvent({ key: 'k', code: 'KeyK', altKey: true }))).toBe(true);
-        expect(open).toHaveBeenCalledTimes(2);
+        expect(open).toHaveBeenCalledTimes(3);
     });
 
     it.each([
@@ -477,6 +481,7 @@ describe('createKeyboardShortcutDispatcher', () => {
         };
         const dispatcher = createKeyboardShortcutDispatcher({ ...options, overrides: {} });
         expect(dispatcher(keyEvent({ key: 'k', code: 'KeyK', ...modifier }))).toBe(true);
+        expect(dispatcher(keyEvent({ key: 'p', code: 'KeyP', shiftKey: true, ...modifier }))).toBe(true);
         expect(dispatcher(keyEvent({ key: 'k', code: 'KeyK', altKey: true }))).toBe(false);
         const overridden = createKeyboardShortcutDispatcher({
             ...options, overrides: { 'commandPalette.open': [{ binding: 'Mod+J' }] },
@@ -781,10 +786,11 @@ describe('createKeyboardShortcutDispatcher', () => {
         expect(signatures).toEqual([
             'Enter|shift=false|ctrl=false|meta=true|alt=false',
             'k|shift=false|ctrl=false|meta=true|alt=false',
+            'p|shift=true|ctrl=false|meta=true|alt=false',
         ]);
     });
 
-    it('derives the native Mod+K signature for the canonical Search command', () => {
+    it('derives native Mod+K and Mod+Shift+P signatures for the canonical Search command', () => {
         const signatures = resolveNativeHardwareKeyboardConsumableEventSignatures({
             platform: 'ios',
             surface: 'native',
@@ -800,6 +806,7 @@ describe('createKeyboardShortcutDispatcher', () => {
 
         expect(signatures).toEqual([
             'k|shift=false|ctrl=false|meta=true|alt=false',
+            'p|shift=true|ctrl=false|meta=true|alt=false',
         ]);
     });
 

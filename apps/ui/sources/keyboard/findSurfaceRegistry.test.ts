@@ -37,6 +37,7 @@ describe('mounted Find keyboard resolution', () => {
         const { surface, state } = surfaceFixture('terminal:leaf');
         const release = find.register(surface);
         expect(dispatch(event('g', { ctrlKey: true }))).toBe(false);
+        expect(dispatch(event('F3', { code: 'F3' }))).toBe(false);
         expect(dispatch(event('f', { ctrlKey: true }))).toBe(true);
         expect(state.open).toBe(true);
         expect(dispatch(event('f', { ctrlKey: true }))).toBe(false);
@@ -49,10 +50,16 @@ describe('mounted Find keyboard resolution', () => {
         state.inputFocused = false;
         expect(dispatch(event('Enter'))).toBe(false);
         expect(dispatch(event('g', { ctrlKey: true }))).toBe(true);
+        expect(state.current).toBe(1);
+        expect(dispatch(event('F3', { code: 'F3' }))).toBe(true);
+        expect(state.current).toBe(2);
+        expect(dispatch(event('F3', { code: 'F3', shiftKey: true }))).toBe(true);
+        expect(state.current).toBe(1);
         state.inputFocused = true;
         expect(find.closeFromKeyboard(event('Escape', { isComposing: true }))).toBe('pass');
         expect(find.closeFromKeyboard(event('Escape'))).toBe('handled');
         expect(dispatch(event('g', { ctrlKey: true }))).toBe(false);
+        expect(dispatch(event('F3', { code: 'F3' }))).toBe(false);
         release();
         expect(dispatch(event('f', { ctrlKey: true }))).toBe(false);
     });
@@ -135,7 +142,10 @@ describe('mounted Find keyboard resolution', () => {
         const options = { platform: 'ios' as const, surface: 'native' as const, singleKeyShortcutsEnabled: false,
             disabledCommandIds: [], overrides: {}, handlers: { 'find.next': () => 'handled' as const },
             getContext: () => ({ isEditableTarget: true, isComposing: false }) };
-        expect(resolveNativeHardwareKeyboardConsumableEventSignatures(options)).toEqual(['g|shift=false|ctrl=false|meta=true|alt=false']);
+        expect(resolveNativeHardwareKeyboardConsumableEventSignatures(options)).toEqual([
+            'g|shift=false|ctrl=false|meta=true|alt=false',
+            'F3|shift=false|ctrl=false|meta=false|alt=false',
+        ]);
         expect(resolveNativeHardwareKeyboardConsumableEventSignatures({ ...options, getContext: () => ({ isEditableTarget: true, isComposing: false, findInputFocused: true }) }))
             .toContain('Enter|shift=false|ctrl=false|meta=false|alt=false');
         expect(resolveNativeHardwareKeyboardConsumableEventSignatures({ ...options, disabledCommandIds: ['find.next'] })).toEqual([]);

@@ -13,7 +13,7 @@ describe('code intelligence commands', () => {
         }
     });
 
-    it('routes the unbound info, Problems and restart commands only after a user assigns shortcuts', () => {
+    it('routes info, Problems and restart commands through user-assigned shortcuts', () => {
         const calls: string[] = [];
         const handlers = {
             'code.showInfo': () => { calls.push('info'); },
@@ -46,6 +46,7 @@ describe('code intelligence commands', () => {
             handlers: {
                 'code.goToDefinition': () => { calls.push('definition'); }, 'code.findReferences': () => { calls.push('references'); },
                 'code.problem.next': () => { calls.push('next'); }, 'code.problem.previous': () => { calls.push('previous'); },
+                'code.showProblems': () => { calls.push('problems'); },
             },
             getContext: () => ({ isEditableTarget: true, isComposing: false }),
         });
@@ -54,7 +55,8 @@ describe('code intelligence commands', () => {
         expect(dispatch({ ...event, shiftKey: true })).toBe(true);
         expect(dispatch({ ...event, key: 'F8', code: 'F8' })).toBe(true);
         expect(dispatch({ ...event, key: 'F8', code: 'F8', shiftKey: true })).toBe(true);
-        expect(calls).toEqual(['definition', 'references', 'next', 'previous']);
+        expect(dispatch({ ...event, key: 'm', code: 'KeyM', metaKey: true, shiftKey: true })).toBe(true);
+        expect(calls).toEqual(['definition', 'references', 'next', 'previous', 'problems']);
         expect(dispatch({ ...event, isComposing: true })).toBe(false);
     });
 });
