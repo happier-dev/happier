@@ -17,7 +17,6 @@
   ],
   "files": [
     "src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge.connectedServicesResume.test.ts",
-    "src/agent/runtime/bridges/executionRun/messages/sessionStateEmission.test.ts",
     "src/api/machine/rpcHandlers.voiceInferenceStreaming.test.ts",
     "src/daemon/browser/actions/sandbox.actions.test.ts",
     "src/daemon/computer/driver/nativeInputRecovery.test.ts",
