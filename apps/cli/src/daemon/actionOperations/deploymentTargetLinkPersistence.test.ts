@@ -107,7 +107,7 @@ describe('deployment target link operation retention', () => {
         } };
       const hostRequest = { actionId, input, execute: request.execute, context: {
         actionCaller: { kind: 'host' as const }, serverId: 'home', runtimeAccountId: scope.accountId,
-        actionRequestId: 'first-transport-envelope' } };
+        actionRequestId: 'first-transport-envelope' } } satisfies Parameters<typeof runtime.runActionOperation>[0];
       expect(await runtime.runActionOperation(hostRequest)).toEqual({ ok: true, result });
       expect(await runtime.runActionOperation({ ...hostRequest, context: { ...hostRequest.context,
         actionRequestId: 'second-transport-envelope' } })).toEqual({ ok: true, result });

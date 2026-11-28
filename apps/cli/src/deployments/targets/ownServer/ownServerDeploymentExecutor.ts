@@ -88,6 +88,11 @@ function projectRestorePreparationForHost<T extends Awaited<ReturnType<typeof pr
         ...projectSafetyBackup() };
 }
 
+type ProjectedRestorePreparation = ReturnType<typeof projectRestorePreparationForHost>;
+type NonMysqlRestorePreparation = Omit<ProjectedRestorePreparation, 'destination'> & {
+    destination: Exclude<ProjectedRestorePreparation['destination'], { adapter: 'mysql-v1' }>;
+};
+
 /** Publishes private phase observations through the admitted receipt's existing CAS writer. */
 export async function publishOwnServerDeploymentReceiptContentForHost(
     receipt: OwnServerDeploymentReceipt,
@@ -765,7 +770,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             configuration: safety.configuration, ...(hasOwnServerBackupDataOperands(safety) ? { data: safety.data, restoreTargets: isOwnServerBackupRunOperands(safety) ? safety.destinations : [safety.destination] } : {}) } } : {}) }, safety ? await createBackupInput(safety) : undefined);
                     if (prepared.source.kind !== 'upload' || prepared.repository) refuse('outcome_unknown');
                     await reviewSnapshot(prepared.destination);
-                    return { kind: 'prepared', prepared: { ...projectRestorePreparationForHost(prepared), source: prepared.source } };
+                    // Native preparation retains the selected destination adapter.
+                    return { kind: 'prepared', prepared: { ...projectRestorePreparationForHost(prepared) as NonMysqlRestorePreparation,
+                        source: prepared.source, sourceFormat: prepared.sourceFormat } };
                 } finally { if (safety && hasOwnServerBackupDataOperands(safety)) await safety.dispose(); }
             }
             if (!repositorySource) refuse('unsupported_action');
@@ -867,8 +874,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 data: [{ engine: 'postgres' as const, service: destination.service, logicalBackup: { adapter: 'postgres-v1' as const } }] } }) },
                         safetyOperands ? await createBackupInput(safetyOperands) : undefined);
                     await reviewSnapshot(prepared.destination);
-                    return { kind: 'prepared', prepared: { ...projectRestorePreparationForHost(prepared), source: capture.source,
-                        sourceFormat: capture.sourceFormat, repository: capture.repository },
+                    return { kind: 'prepared', prepared: { ...projectRestorePreparationForHost(prepared) as NonMysqlRestorePreparation, source: capture.source,
+                        // The MySQL capture is handled above. Manifest-only resolution uses postgresCustom.
+                        sourceFormat: capture.sourceFormat as Exclude<typeof capture.sourceFormat, 'mysqlSql'>,
+                        repository: capture.repository },
                         configuration: capture.configuration };
                 }
                 if (!retained || !('configuration' in retained) || !('repository' in retained.prepared)) refuse('stale_input');

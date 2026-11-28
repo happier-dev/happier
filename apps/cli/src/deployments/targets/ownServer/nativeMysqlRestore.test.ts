@@ -2,10 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { verifyNativeMysqlRestore } from './nativeMysqlRestore';
 
-const metadata = {
-    family: 'mysql' as const,
+const metadata: Parameters<typeof verifyNativeMysqlRestore>[0]['metadata'] = {
     version: '8.4.10',
-    imageConfigDigest: `sha256:${'a'.repeat(64)}`,
     objects: { tables: ['child', 'parent'], views: ['child_view'], triggers: [], procedures: [], functions: [], events: [] },
 };
 

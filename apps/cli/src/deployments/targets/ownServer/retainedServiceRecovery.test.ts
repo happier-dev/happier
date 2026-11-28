@@ -356,7 +356,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
                 resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const) };
             const deps = createDaemonDeploymentActionDeps({ ...host, runtime: createOwnServerDeploymentRuntimeForHost(host) });
             const operations = createHostActionOperationRuntime({ machineId: target.machineId, resolveAccountId: async () => 'owner' });
-            return await operations.observeExecution({ actionId: 'deployments.restart', input: request, rpcContext: context,
+            return await operations.observeExecution({ actionId: 'deployments.restart', input: request,
                 execute: async operation => ({ ok: true, result: await deps.deploymentAction('deployments.restart', request, {
                     ...context, operationAcceptance: operation.operationAcceptance, operationOwnerUpdate: operation.operationOwnerUpdate,
                 }) }) });
