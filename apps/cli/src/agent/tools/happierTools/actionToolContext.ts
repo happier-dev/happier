@@ -17,6 +17,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
+import { readKnownServerProfileHomeIdentityIdSync } from '@/server/serverProfiles';
 
 export type { SessionBoundActionToolContext } from '@happier-dev/protocol/actions/actionToolContext';
 
@@ -28,11 +29,13 @@ export type { SessionBoundActionToolContext } from '@happier-dev/protocol/action
 export function resolveSessionDefaultWorkspaceAddress(params: Readonly<{
   serverId?: string | null;
   serverIdentityId?: string | null;
+  profileHomeIdentityId?: string | null;
   metadata?: unknown;
   machineId?: string | null;
   rootPath?: string | null;
   workspaceRef?: WorkspaceRefV1 | null;
   workspaceRefs?: readonly WorkspaceRefV1[] | null;
+  workspaceRefsScopeKey?: string | null;
 }>): WorkspaceAddressV1 | null {
   if (params.workspaceRef && !isManagedWorkspaceRefV2(params.workspaceRef)) {
     return workspaceAddressFromRefV1(params.workspaceRef);
@@ -56,8 +59,16 @@ export function resolveSessionDefaultWorkspaceAddress(params: Readonly<{
       ...(machineId ? { machineId } : {}),
       ...(rootPath ? { path: rootPath } : {}),
     };
+    const rawServerId = typeof params.serverId === 'string' ? params.serverId.trim() : '';
+    const explicitCanonicalHome = [params.serverIdentityId, params.profileHomeIdentityId]
+      .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+      ?.trim() ?? null;
+    const savedProfileHomeId = !explicitCanonicalHome && rawServerId && !rawServerId.startsWith('srv_')
+      ? readKnownServerProfileHomeIdentityIdSync(rawServerId)
+      : null;
+    const knownCanonicalHomeId = explicitCanonicalHome ?? savedProfileHomeId;
     const homeCandidates = new Set(
-      [params.serverIdentityId, params.serverId]
+      [knownCanonicalHomeId, params.serverId]
         .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
         .map((value) => value.trim()),
     );
@@ -65,6 +76,44 @@ export function resolveSessionDefaultWorkspaceAddress(params: Readonly<{
       const resolved = resolveSessionProjectKeyV1(mergedMetadata, homeId, params.workspaceRefs);
       if (resolved.kind === 'resolved' && resolved.ref && !isManagedWorkspaceRefV2(resolved.ref)) {
         return workspaceAddressFromRefV1(resolved.ref);
+      }
+    }
+    // Before serverIdentityId hydrates from server features and before the saved profile records
+    // a canonical Home identity, the session binding may carry a local profile id while
+    // projectAccountRows stores canonical Home identity ids ("srv_..."). Resolve strictly when
+    // no canonical Home identity is known yet, the snapshot scope does not belong to another
+    // profile, and matching those canonical Homes yields one unambiguous checkout.
+    if (!knownCanonicalHomeId && rawServerId && !rawServerId.startsWith('srv_')) {
+      const scopeServerId = typeof params.workspaceRefsScopeKey === 'string' && params.workspaceRefsScopeKey.includes(':')
+        ? params.workspaceRefsScopeKey.slice(0, params.workspaceRefsScopeKey.indexOf(':')).trim()
+        : '';
+      const scopeMismatchesProfile = scopeServerId.length > 0
+        && !scopeServerId.startsWith('srv_')
+        && scopeServerId !== rawServerId;
+      if (!scopeMismatchesProfile) {
+        const canonicalHomes = new Set(
+          params.workspaceRefs
+            .map((ref) => ref.serverId)
+            .filter((id) => (
+              typeof id === 'string'
+              && id.startsWith('srv_')
+              && !homeCandidates.has(id)
+              && (!scopeServerId.startsWith('srv_') || id === scopeServerId)
+            )),
+        );
+        let uniqueMatch: WorkspaceAddressV1 | null = null;
+        let matchCount = 0;
+        for (const homeId of canonicalHomes) {
+          const resolved = resolveSessionProjectKeyV1(mergedMetadata, homeId, params.workspaceRefs);
+          if (resolved.kind === 'resolved' && resolved.ref && !isManagedWorkspaceRefV2(resolved.ref)) {
+            uniqueMatch = workspaceAddressFromRefV1(resolved.ref);
+            matchCount += 1;
+            if (matchCount > 1) break;
+          }
+        }
+        if (matchCount === 1 && uniqueMatch) {
+          return uniqueMatch;
+        }
       }
     }
   }

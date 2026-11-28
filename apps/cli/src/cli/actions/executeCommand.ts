@@ -2,13 +2,18 @@ import { randomUUID } from 'node:crypto';
 
 import chalk from 'chalk';
 
-import type { ActionExecuteResult } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
+import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
+import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ProjectSetupConsentRequiredV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import {
   isWorkspacePathWithinRootV1,
   normalizeWorkspaceRootPathV1,
+  resolveWorkspaceSubpathV1,
   workspaceAddressFromRefV1,
 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { z } from 'zod/mini';
@@ -47,7 +52,10 @@ import type { createCliActionExecutorFromCredentials } from '@/session/actions/c
 import type { CompiledActionCliCommand } from './compiledCommands';
 import { renderActionCliCommandHelp } from './commandHelp';
 import { createCliActionApprovalPresenter } from './approvalPrompt';
+import { finiteActionExitCode } from './finiteOutcome';
 import { isWorkflowActionCliCommand, readActionCliExecutionTarget } from './executionTarget';
+import { presentTerminalStreamOutput } from './outputPresentation';
+import { withSharedMachineRpcTransport } from '@/session/transport/rpc/machineRpc';
 import {
   actionCliEnvelopeKind,
   loadActionCliPresentation,
@@ -430,6 +438,10 @@ export async function runCompiledActionCliCommand(params: Readonly<{
 
   let result: ActionExecuteResult;
   let bridgeSessionId = params.agentBridgeSessionId;
+  type FollowUpExecuteFn = (actionId: ActionId, actionInput: unknown, signal?: AbortSignal) => Promise<ActionExecuteResult>;
+  let followUpExecute: FollowUpExecuteFn | null = null;
+  let followUpUseSharedTransport = false;
+  let resolvedOperationServerId: string | undefined;
   if (params.agentBridgeSessionId !== undefined || deps.hasSessionMcpContextFn()) {
     if (hasFlagBeforeTerminator(actionCliCommandInputArgv(command, params.argv), new Set(commandTransportValueFlags(command)))) {
       await reportFailure({ json, kind, failure: { errorCode: 'invalid_arguments',
@@ -448,6 +460,8 @@ export async function runCompiledActionCliCommand(params: Readonly<{
     const requestSignal = requestSignalForCommand(command, callerSignal);
     const execute = (actionId: Parameters<typeof prepareSavedSecretsCliInput>[0]['actionId'], actionInput: unknown) =>
       deps.executeSessionMcpActionFn(actionId, actionInput, { ...(requestSignal ? { signal: requestSignal } : {}) });
+    followUpExecute = (actionId, actionInput, signal) =>
+      deps.executeSessionMcpActionFn(actionId, actionInput, { ...(signal ? { signal } : {}) });
     try {
       if (prepareInput) {
         input = await prepareSavedSecretsCliInput({ actionId: command.actionId, input, signal: requestSignal,
@@ -544,7 +558,12 @@ export async function runCompiledActionCliCommand(params: Readonly<{
     };
     const executorOptions = {
       credentials,
-      onApprovalRequested: createCliActionApprovalPresenter({ actionId: command.actionId, json, envelopeKind: kind }),
+      onApprovalRequested: createCliActionApprovalPresenter({
+        actionId: command.actionId,
+        json,
+        envelopeKind: kind,
+        getInput: () => input,
+      }),
       ...(serverIdentityId ? { serverIdentityId } : {}),
       readCredentials: fixedServer
         ? () => deps.readCredentialsForServerIdFn(fixedServer.serverId)
@@ -583,12 +602,37 @@ export async function runCompiledActionCliCommand(params: Readonly<{
         });
         return;
       }
-      const boundInput = bindContextualActionToolInput({
+      let boundInput = bindContextualActionToolInput({
         actionId: command.actionId,
         input,
         contextualDefaults: command.spec.contextualDefaults,
         context: { defaultSessionWorkspace: resolvedWorkspace.workspace },
       });
+      if (
+        command.actionId === 'projects.compute.exec'
+        && boundInput && typeof boundInput === 'object' && !Array.isArray(boundInput)
+      ) {
+        const record = boundInput as Readonly<Record<string, unknown>>;
+        if (typeof record.cwd === 'string') {
+          const resolvedCwd = resolveWorkspaceSubpathV1(resolvedWorkspace.workspace.rootPath, record.cwd);
+          if (!resolvedCwd.ok) {
+            await reportFailure({
+              json,
+              kind,
+              failure: {
+                errorCode: resolvedCwd.reason === 'outside_root' ? 'outside_root' : 'invalid_arguments',
+                errorMessage: 'Working directory must stay within the workspace root.',
+              },
+              extraFields: null,
+              humanSuffix: null,
+              unexpected: false,
+              help: null,
+            });
+            return;
+          }
+          boundInput = { ...record, cwd: resolvedCwd.path };
+        }
+      }
       const validated = command.spec.inputSchema.safeParse(boundInput);
       if (!validated.success) {
         await reportFailure({
@@ -608,6 +652,16 @@ export async function runCompiledActionCliCommand(params: Readonly<{
     const executor = await deps.createExecutorFn(fixedServer
       ? { ...executorOptions, ...fixedServer }
       : executorOptions);
+    resolvedOperationServerId = serverIdentityId ?? fixedServer?.serverId ?? configuration.activeServerId;
+    followUpUseSharedTransport = true;
+    followUpExecute = (actionId, actionInput, signal) => executor.execute(actionId, actionInput, {
+      surface: bridgeSessionId ? 'agent' : 'cli',
+      actionRequestId: randomUUID(),
+      defaultSessionId: bridgeSessionId ?? (typeof input.sessionId === 'string' ? input.sessionId : null),
+      ...(signal ? { signal } : {}),
+      ...(fixedServer ? { serverId: fixedServer.serverId } : {}),
+      ...(serverIdentityId ? { serverIdentityId } : {}),
+    });
     // Friendly Session commands accept ids, tags and unambiguous prefixes. Do
     // that resolution once at the CLI transport boundary so execution and the
     // typed presenter both receive the immutable Session id. The Action binder
@@ -697,10 +751,15 @@ export async function runCompiledActionCliCommand(params: Readonly<{
   }
   }
 
+  const isProjectComputeTerminalWait = !json
+    && callerInput.wait !== false
+    && (command.actionId === 'projects.compute.exec' || command.actionId === 'projects.script.run');
+
   const payload = result.ok ? unwrapCliActionSuccessPayload(result.result) : undefined;
   if (result.ok) {
     if (await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: payload, automationNotices: result.automationNotices,
-      executionPlacement: resolveActionExecutionPlacementForInput(command.spec, input, undefined, bridgeSessionId ? 'agent' : 'cli') })) return;
+      executionPlacement: resolveActionExecutionPlacementForInput(command.spec, input, undefined, bridgeSessionId ? 'agent' : 'cli'),
+      ...(isProjectComputeTerminalWait ? { exitCode: finiteActionExitCode('approval_waiting') } : {}) })) return;
     // The Action succeeded; its outcome union may still report a pending or
     // refused operation. Classify that canonical payload before generic nested
     // failure normalization discards the domain-specific receipt.
@@ -732,6 +791,192 @@ export async function runCompiledActionCliCommand(params: Readonly<{
       help: null,
     });
     return;
+  }
+
+  if (isProjectComputeTerminalWait && followUpExecute) {
+    const pendingSetup = ProjectSetupConsentRequiredV1Schema.safeParse(payload);
+    if (pendingSetup.success) {
+      console.error(`Setup approval required (${pendingSetup.data.code}). Approve setup in Happier to continue.`);
+      process.exitCode = finiteActionExitCode('approval_waiting');
+      return;
+    }
+    const launched = ProjectCommandActionOutputV1Schema.safeParse(payload);
+    if (launched.success) {
+      const initialOp = launched.data.operation;
+      const inputWorkspaceServerId = input.workspace && typeof input.workspace === 'object'
+        && 'serverId' in input.workspace && typeof input.workspace.serverId === 'string'
+        ? input.workspace.serverId
+        : undefined;
+      const operationServerId = (initialOp.domainRef?.kind === 'projectCommand' ? initialOp.domainRef.serverId : undefined)
+        ?? inputWorkspaceServerId
+        ?? resolvedOperationServerId
+        ?? configuration.activeServerId;
+
+      const waitInterrupt = new AbortController();
+      const onWaitInterrupt = () => waitInterrupt.abort();
+      process.on('SIGINT', onWaitInterrupt);
+      const waitSignal = params.signal ? AbortSignal.any([params.signal, waitInterrupt.signal]) : waitInterrupt.signal;
+
+      const drainAndPropagate = async (): Promise<void> => {
+        let settledOp: ActionOperationSnapshotV1 = initialOp;
+        if (settledOp.state === 'accepted' || settledOp.state === 'running') {
+          const getRes = await followUpExecute!('action.operations.get', {
+            serverId: operationServerId,
+            machineId: settledOp.scope.machineId,
+            operationId: settledOp.operationId,
+            waitForTerminal: true,
+            includeSetupReview: true,
+          }, waitSignal);
+          if (!getRes.ok) {
+            await reportFailure({
+              json: false,
+              kind,
+              failure: { errorCode: getRes.errorCode, errorMessage: getRes.error },
+              extraFields: null,
+              humanSuffix: null,
+              unexpected: false,
+              help: null,
+            });
+            return;
+          }
+          const rawGet = unwrapCliActionSuccessPayload(getRes.result);
+          const parsedGet = ActionOperationGetV1ResponseSchema.safeParse(rawGet);
+          if (!parsedGet.success || parsedGet.data.kind !== 'found') {
+            console.error(chalk.red('Error:'), `Could not observe operation ${settledOp.operationId}.`);
+            process.exitCode = 1;
+            return;
+          }
+          settledOp = parsedGet.data.operation;
+        }
+
+        let observedStreamExitCode: number | null = null;
+        let wroteOutput = false;
+        if (settledOp.domainRef?.kind === 'projectCommand' && settledOp.domainRef.terminalId) {
+          // Bounded page loop guards against stalled cursors while draining large command output.
+          const MAX_OUTPUT_DRAIN_PAGES = 1024;
+          let byteOffset = 0;
+          let outputTruncated = false;
+          for (let pageIndex = 0; pageIndex < MAX_OUTPUT_DRAIN_PAGES; pageIndex += 1) {
+            const readRes = await followUpExecute!('projects.execution.output.read', {
+              serverId: operationServerId,
+              machineId: settledOp.scope.machineId,
+              operationId: settledOp.operationId,
+              byteOffset,
+            }, waitSignal);
+            if (!readRes.ok) {
+              console.error(`Warning: could not read command output (${readRes.errorCode}).`);
+              break;
+            }
+            const rawPage = unwrapCliActionSuccessPayload(readRes.result);
+            const parsedPage = TerminalStreamReadOkResponseSchema.safeParse(
+              rawPage && typeof rawPage === 'object' && !Array.isArray(rawPage)
+                ? { ok: true, ...rawPage }
+                : rawPage,
+            );
+            if (!parsedPage.success) {
+              console.error('Warning: received malformed command output page.');
+              break;
+            }
+            const page = parsedPage.data;
+            for (const frame of page.frames) {
+              if (frame.t === 'bytes' && frame.byteLength > 0) wroteOutput = true;
+              if (frame.t === 'exit' && typeof frame.exitCode === 'number') {
+                observedStreamExitCode = frame.exitCode;
+              }
+            }
+            await presentTerminalStreamOutput(page);
+            if (page.done && page.nextByteOffset >= page.availableByteOffset) break;
+            if (page.nextByteOffset <= byteOffset) break;
+            byteOffset = page.nextByteOffset;
+            if (pageIndex === MAX_OUTPUT_DRAIN_PAGES - 1) {
+              outputTruncated = true;
+            }
+          }
+          if (outputTruncated) {
+            console.error(`[output truncated after ${byteOffset} bytes]`);
+          }
+        }
+
+        const domainExitCode = settledOp.domainRef?.kind === 'projectCommand'
+          ? settledOp.domainRef.exitCode
+          : undefined;
+        const failureDetailExitCode = settledOp.error?.details
+          && typeof settledOp.error.details === 'object'
+          && 'kind' in settledOp.error.details
+          && settledOp.error.details.kind === 'finiteCommand'
+          && typeof settledOp.error.details.exitCode === 'number'
+          ? settledOp.error.details.exitCode
+          : undefined;
+        const numericExitCode = typeof domainExitCode === 'number'
+          ? domainExitCode
+          : typeof failureDetailExitCode === 'number'
+            ? failureDetailExitCode
+            : observedStreamExitCode;
+
+        if (settledOp.setupReview) {
+          console.error(`Setup approval required (${settledOp.setupReview.code}). Approve setup in Happier to continue.`);
+          process.exitCode = finiteActionExitCode('approval_waiting');
+          return;
+        }
+        if (
+          settledOp.observation?.kind === 'outcome_uncertain'
+          || settledOp.observation?.kind === 'stop_unconfirmed'
+        ) {
+          if (!wroteOutput) {
+            console.error(
+              chalk.red('Error:'),
+              settledOp.error?.error ?? `Operation ${settledOp.operationId} outcome is uncertain (${settledOp.observation.kind}: ${settledOp.observation.code}).`,
+            );
+          }
+          process.exitCode = finiteActionExitCode('outcome_uncertain');
+          return;
+        }
+        if (settledOp.state === 'succeeded') {
+          process.exitCode = typeof numericExitCode === 'number' ? numericExitCode : 0;
+          return;
+        }
+        if (settledOp.state === 'failed') {
+          if (typeof numericExitCode === 'number' && numericExitCode !== 0) {
+            process.exitCode = numericExitCode;
+            return;
+          }
+          if (!wroteOutput) {
+            console.error(chalk.red('Error:'), settledOp.error?.error ?? settledOp.error?.errorCode ?? 'Command failed.');
+          }
+          process.exitCode = 1;
+          return;
+        }
+        if (settledOp.state === 'cancelled') {
+          if (!wroteOutput) console.error('Operation was cancelled.');
+          process.exitCode = 1;
+          return;
+        }
+        console.error(`Operation ${settledOp.operationId} did not settle (state: ${settledOp.state}).`);
+        process.exitCode = 1;
+      };
+
+      try {
+        if (followUpUseSharedTransport) {
+          await withSharedMachineRpcTransport(drainAndPropagate);
+        } else {
+          await drainAndPropagate();
+        }
+      } catch (error) {
+        const mapped = normalizeCliActionThrownError(error);
+        await reportFailure({
+          json: false,
+          kind,
+          failure: mapped.failure,
+          extraFields: null,
+          humanSuffix: null,
+          unexpected: mapped.unexpected,
+          help: null,
+        });
+      } finally {
+        process.removeListener('SIGINT', onWaitInterrupt);
+      }
+      return;
+    }
   }
 
   if (params.consumeSuccess) {

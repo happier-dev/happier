@@ -3,9 +3,16 @@ import type { WorkspaceAddressV1 } from './workspaceRefV1.js';
 /** Canonical CLI command prefix for running a declared Project script. */
 export const PROJECT_SCRIPT_RUN_CLI_COMMAND = 'happier project script run';
 /** Canonical CLI usage line for running a declared Project script. */
-export const PROJECT_SCRIPT_RUN_CLI_USAGE = `${PROJECT_SCRIPT_RUN_CLI_COMMAND} <name> [--on <machineId>]`;
+export const PROJECT_SCRIPT_RUN_CLI_USAGE = `${PROJECT_SCRIPT_RUN_CLI_COMMAND} <name> [--on <machineId> | --pool <poolId>]`;
 /** Canonical CLI usage line for running an ad-hoc compute command. */
-export const PROJECT_COMPUTE_EXEC_CLI_USAGE = 'happier project compute exec [--on <machineId>] [--cwd <dir>] -- <executable> [args...]';
+export const PROJECT_COMPUTE_EXEC_CLI_USAGE = 'happier project compute exec [--on <machineId> | --pool <poolId>] [--cwd <dir>] -- <executable> [args...]';
+/** Direct MCP/agent action IDs exposed only when project compute offloading or portable scripts are configured. */
+export const PROJECT_COMPUTE_GUIDANCE_DIRECT_ACTION_IDS_V1 = Object.freeze([
+  'projects.script.run',
+  'projects.compute.exec',
+  'action.operations.get',
+  'projects.execution.output.read',
+] as const);
 /** Hard upper bound on the coding-session prompt block emitted by this formatter. */
 export const MAX_PROJECT_COMPUTE_AGENT_GUIDANCE_PROMPT_CHARS = 1200;
 

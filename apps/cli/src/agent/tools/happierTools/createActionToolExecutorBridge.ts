@@ -14,6 +14,7 @@ import { normalizeExecutionRunToolResult } from './executionRunToolResult';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { bindContextualActionToolInput, normalizeActionExecuteInput } from './actionToolContext';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -300,6 +301,23 @@ function readActionOptionsPayload(payload: unknown): DynamicActionOptionsResult 
   };
 }
 
+function validateContextualActionInput(actionId: string, actionInput: unknown): ActionToolBridgeResult | null {
+  if (actionId !== 'projects.compute.exec' || !isInputRecord(actionInput)) return null;
+  const cwd = actionInput.cwd;
+  const workspace = isInputRecord(actionInput.workspace) ? actionInput.workspace : null;
+  const rootPath = workspace && typeof workspace.rootPath === 'string' ? workspace.rootPath.trim() : '';
+  if (typeof cwd !== 'string' || !rootPath) return null;
+  const resolved = resolveWorkspaceSubpathV1(rootPath, cwd);
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      errorCode: resolved.reason === 'outside_root' ? 'outside_root' : 'invalid_action_input',
+      error: 'Working directory must stay within the workspace root.',
+    };
+  }
+  return null;
+}
+
 export function createActionToolExecutorBridge(params: Readonly<{
   executor: ActionExecutorLike;
   isActionEnabled?: (id: ActionId) => boolean;
@@ -317,11 +335,14 @@ export function createActionToolExecutorBridge(params: Readonly<{
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
   requiredDirectActionIds?: readonly ActionId[];
+  getRequiredDirectActionIds?: ((sessionWorkspace?: WorkspaceAddressV1 | null) => readonly ActionId[] | undefined) | null;
   /** Map from the same admitted inventory used by tool registration. */
   actionToolNameToId?: ReadonlyMap<string, string>;
+  getActionToolNameToId?: (() => ReadonlyMap<string, string> | undefined) | null;
   defaultSessionMachineId?: string | null;
   defaultSessionRootPath?: string | null;
   defaultSessionWorkspace?: WorkspaceAddressV1 | null;
+  getDefaultSessionWorkspace?: (() => WorkspaceAddressV1 | null) | null;
   /** Exact host-owned Session corpus available to non-Agent tool surfaces. */
   resolveSessionListAccess?: (defaultSessionId: string) => 'current_session' | 'led_subtree' | undefined;
 }>): Readonly<{
@@ -337,20 +358,63 @@ export function createActionToolExecutorBridge(params: Readonly<{
   const isActionEnabled = params.isActionEnabled ?? (() => true);
   const surface = params.surface ?? 'agent';
   const readActionsSettings = () => params.getActionsSettings?.() ?? params.actionsSettings ?? null;
-  const actionToolNameToId = params.actionToolNameToId ?? createActionToolNameToIdMap({
-    surface,
-    isActionEnabled,
-    actionsSettings: readActionsSettings(),
-    registry: params.registry,
-    pluginToolCatalog: params.pluginToolCatalog,
-    requiredDirectActionIds: params.requiredDirectActionIds,
-  });
-  const resolveAvailability = (actionId: string, toolName?: string) => resolveActionToolCatalogAvailability({
+  const readDefaultSessionWorkspace = () => params.getDefaultSessionWorkspace
+    ? params.getDefaultSessionWorkspace()
+    : params.defaultSessionWorkspace;
+  const readRequiredDirectActionIds = (sessionWorkspace?: WorkspaceAddressV1 | null) => params.getRequiredDirectActionIds
+    ? params.getRequiredDirectActionIds(sessionWorkspace)
+    : params.requiredDirectActionIds;
+  let cachedToolNameToId: Readonly<{
+    requiredDirectActionIdsKey: string;
+    actionsSettingsRef: ActionsSettingsV1 | null;
+    actionsSettingsDigest: string;
+    map: ReadonlyMap<string, string>;
+  }> | null = null;
+  const resolveActionToolNameToId = (
+    currentActionsSettings: ActionsSettingsV1 | null,
+    sessionWorkspace?: WorkspaceAddressV1 | null,
+  ): ReadonlyMap<string, string> => {
+    const provided = params.getActionToolNameToId?.() ?? params.actionToolNameToId;
+    if (provided) return provided;
+    const requiredDirectActionIds = readRequiredDirectActionIds(sessionWorkspace);
+    const requiredDirectActionIdsKey = requiredDirectActionIds ? requiredDirectActionIds.join('\0') : '';
+    if (
+      cachedToolNameToId
+      && cachedToolNameToId.requiredDirectActionIdsKey === requiredDirectActionIdsKey
+      && cachedToolNameToId.actionsSettingsRef === currentActionsSettings
+    ) {
+      return cachedToolNameToId.map;
+    }
+    const actionsSettingsDigest = currentActionsSettings === null ? 'null' : JSON.stringify(currentActionsSettings);
+    if (
+      cachedToolNameToId
+      && cachedToolNameToId.requiredDirectActionIdsKey === requiredDirectActionIdsKey
+      && cachedToolNameToId.actionsSettingsDigest === actionsSettingsDigest
+    ) {
+      return cachedToolNameToId.map;
+    }
+    const map = createActionToolNameToIdMap({
+      surface,
+      isActionEnabled,
+      actionsSettings: currentActionsSettings,
+      registry: params.registry,
+      pluginToolCatalog: params.pluginToolCatalog,
+      requiredDirectActionIds,
+    });
+    cachedToolNameToId = {
+      requiredDirectActionIdsKey,
+      actionsSettingsRef: currentActionsSettings,
+      actionsSettingsDigest,
+      map,
+    };
+    return map;
+  };
+  const resolveAvailability = (actionId: string, toolName?: string, currentActionsSettings?: ActionsSettingsV1 | null) => resolveActionToolCatalogAvailability({
     actionId,
     toolName,
     surface,
     isActionEnabled,
-    actionsSettings: readActionsSettings(),
+    actionsSettings: currentActionsSettings === undefined ? readActionsSettings() : currentActionsSettings,
     registry: params.registry,
     pluginToolCatalog: params.pluginToolCatalog,
   });
@@ -359,9 +423,11 @@ export function createActionToolExecutorBridge(params: Readonly<{
     executeActionByToolName: async (toolName, toolArgs, defaultSessionId, options) => {
       // Voice's tool host lives in its carrier Session. The answering App
       // owns the working coding target and resolves omission there.
+      const defaultSessionWorkspace = readDefaultSessionWorkspace();
+      const currentActionsSettings = readActionsSettings();
       const toolContext = { ...(surface === 'voice' ? {} : { defaultSessionId }),
         defaultSessionMachineId: params.defaultSessionMachineId, defaultSessionRootPath: params.defaultSessionRootPath,
-        defaultSessionWorkspace: params.defaultSessionWorkspace };
+        defaultSessionWorkspace };
       if (toolName === 'action_execute') {
         const argsRecord = isInputRecord(toolArgs) ? toolArgs : null;
         const actionId = argsRecord ? readTrimmedStringField(argsRecord, 'actionId') : '';
@@ -382,7 +448,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
           sessionAgentSpawnPolicyV1: params.sessionAgentSpawnPolicyV1,
           getSessionAgentSpawnPolicyV1: params.getSessionAgentSpawnPolicyV1 ?? null,
           resolveRuntimeRunId: params.resolveRuntimeRunId,
-          actionsSettings: readActionsSettings(),
+          actionsSettings: currentActionsSettings,
           sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined,
           expectedContributorOccurrenceId: resolveExpectedContributorOccurrenceId({ actionId, pluginToolCatalog: params.pluginToolCatalog }),
         });
@@ -398,7 +464,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
         }
         const availability = definition
           ? resolveDiscoveredPluginActionAvailability({ actionId, surfaces: definition.surfaces, surface, actionsSettings: executorContext.actionsSettings })
-          : resolveAvailability(actionId);
+          : resolveAvailability(actionId, undefined, executorContext.actionsSettings);
         if (!availability.available) {
           return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
         }
@@ -412,6 +478,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
           registry: params.registry,
           pluginToolCatalog: params.pluginToolCatalog,
         });
+        const contextualFailure = validateContextualActionInput(actionId, actionInput);
+        if (contextualFailure) return contextualFailure;
         return normalizeActionToolResult(actionId, await params.executor.execute(
           actionId as ActionId,
           actionInput,
@@ -420,11 +488,11 @@ export function createActionToolExecutorBridge(params: Readonly<{
         ), actionInput);
       }
 
-      const actionId = actionToolNameToId.get(toolName);
+      const actionId = resolveActionToolNameToId(currentActionsSettings, defaultSessionWorkspace).get(toolName);
       if (!actionId) {
         return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
       }
-      const availability = resolveAvailability(actionId, toolName);
+      const availability = resolveAvailability(actionId, toolName, currentActionsSettings);
       if (!availability.available) {
         return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
       }
@@ -436,6 +504,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
         registry: params.registry,
         pluginToolCatalog: params.pluginToolCatalog,
       });
+      const contextualFailure = validateContextualActionInput(actionId, actionInput);
+      if (contextualFailure) return contextualFailure;
       return normalizeActionToolResult(actionId, await params.executor.execute(
         actionId as ActionId,
         actionInput,
@@ -453,7 +523,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
           sessionAgentSpawnPolicyV1: params.sessionAgentSpawnPolicyV1,
           getSessionAgentSpawnPolicyV1: params.getSessionAgentSpawnPolicyV1 ?? null,
           resolveRuntimeRunId: params.resolveRuntimeRunId,
-          actionsSettings: readActionsSettings(),
+          actionsSettings: currentActionsSettings,
           sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined,
           expectedContributorOccurrenceId:
             resolveExpectedContributorOccurrenceId({

@@ -5,7 +5,7 @@ import { isLocalishServerUrl } from '@/server/serverUrlClassification';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { chmod, copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -317,6 +317,41 @@ export async function isServerProfileHomeIdentityAmbiguous(homeServerIdentityId:
 export async function resolveServerProfileHomeIdentityId(profileId: string): Promise<string | null> {
   const servers = (await readSettings().catch(() => undefined))?.servers ?? {};
   return resolveSavedServerProfileHomeIdentityId(servers, profileId);
+}
+
+let cachedSyncSettingsServers: Readonly<{
+  file: string;
+  mtimeMs: number;
+  size: number;
+  servers: NonNullable<Settings['servers']>;
+}> | null = null;
+
+/** Synchronous read of a saved profile's exact Home identity from settings.json, cached by file mtime/size. */
+export function readKnownServerProfileHomeIdentityIdSync(profileId: string): string | null {
+  const trimmed = profileId.trim();
+  if (!trimmed) return null;
+  const settingsFile = configuration.settingsFile;
+  if (!settingsFile) return null;
+  try {
+    const stat = statSync(settingsFile);
+    if (!stat.isFile()) return null;
+    if (
+      cachedSyncSettingsServers
+      && cachedSyncSettingsServers.file === settingsFile
+      && cachedSyncSettingsServers.mtimeMs === stat.mtimeMs
+      && cachedSyncSettingsServers.size === stat.size
+    ) {
+      return resolveSavedServerProfileHomeIdentityId(cachedSyncSettingsServers.servers, trimmed);
+    }
+    const raw = JSON.parse(readFileSync(settingsFile, 'utf8')) as { servers?: unknown };
+    const servers = raw?.servers && typeof raw.servers === 'object' && !Array.isArray(raw.servers)
+      ? raw.servers as NonNullable<Settings['servers']>
+      : {};
+    cachedSyncSettingsServers = { file: settingsFile, mtimeMs: stat.mtimeMs, size: stat.size, servers };
+    return resolveSavedServerProfileHomeIdentityId(servers, trimmed);
+  } catch {
+    return null;
+  }
 }
 
 function resolveSavedServerProfileHomeIdentityId(servers: NonNullable<Settings['servers']>, profileId: string): string | null {

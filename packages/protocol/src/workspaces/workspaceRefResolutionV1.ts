@@ -174,6 +174,114 @@ export function isWorkspacePathWithinRootV1(directory: string, root: string, pla
     || normalizedDirectory.startsWith(normalizedRoot.endsWith('/') ? normalizedRoot : `${normalizedRoot}/`);
 }
 
+export type WorkspaceSubpathResolutionV1 =
+  | Readonly<{ ok: true; path: string }>
+  | Readonly<{ ok: false; reason: 'outside_root' | 'invalid_path' }>;
+
+function normalizeAbsolutePathSegmentsV1(rawPath: string, sep: '/' | '\\'): string | null {
+  const slash = rawPath.trim().replace(/\\/g, '/');
+  let prefix: string;
+  let rest: string;
+  if (/^\/\/\?\//u.test(slash)) {
+    if (/^\/\/\?\/unc(?:\/|$)/iu.test(slash)) {
+      const extUnc = /^\/\/\?\/unc\/([^/]+)\/([^/]+)(?:\/(.*))?$/iu.exec(slash);
+      if (!extUnc) return null;
+      prefix = `${sep}${sep}?${sep}UNC${sep}${extUnc[1]}${sep}${extUnc[2]}`;
+      rest = extUnc[3] ?? '';
+    } else {
+      const extDrive = /^\/\/\?\/([a-zA-Z]:)\/(.*)$/u.exec(slash);
+      if (!extDrive) return null;
+      prefix = `${sep}${sep}?${sep}${extDrive[1]!.toLowerCase()}${sep}`;
+      rest = extDrive[2] ?? '';
+    }
+  } else {
+    const drive = /^([a-zA-Z]:)\/(.*)$/u.exec(slash);
+    if (drive) {
+      prefix = `${drive[1]}${sep}`;
+      rest = drive[2] ?? '';
+    } else if (slash.startsWith('//')) {
+      const parts = slash.slice(2).split('/').filter(Boolean);
+      if (parts.length < 2) return null;
+      prefix = `${sep}${sep}${parts[0]}${sep}${parts[1]}`;
+      rest = parts.slice(2).join('/');
+    } else if (slash.startsWith('/')) {
+      prefix = '/';
+      rest = slash.slice(1);
+    } else {
+      return null;
+    }
+  }
+  const stack: string[] = [];
+  for (const segment of rest.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (stack.length === 0) return null;
+      stack.pop();
+    } else {
+      stack.push(segment);
+    }
+  }
+  if (stack.length === 0) return prefix;
+  return prefix.endsWith(sep) ? `${prefix}${stack.join(sep)}` : `${prefix}${sep}${stack.join(sep)}`;
+}
+
+/**
+ * Resolves a relative or absolute working directory against a canonical
+ * workspace root while strictly enforcing containment within `rootPath`.
+ */
+export function resolveWorkspaceSubpathV1(
+  rootPath: string,
+  candidatePath: string,
+): WorkspaceSubpathResolutionV1 {
+  const trimmedRoot = typeof rootPath === 'string' ? rootPath.trim() : '';
+  const trimmedCandidate = typeof candidatePath === 'string' ? candidatePath.trim() : '';
+  if (!trimmedRoot || !trimmedCandidate || trimmedRoot.includes('\0') || trimmedCandidate.includes('\0')) {
+    return { ok: false, reason: 'invalid_path' };
+  }
+  if (!isAbsoluteWorkspaceRootPathV1(trimmedRoot)) {
+    return { ok: false, reason: 'invalid_path' };
+  }
+  if (/^[a-zA-Z]:(?![\\/])/u.test(trimmedCandidate)) {
+    return { ok: false, reason: 'invalid_path' };
+  }
+  const isWindowsRoot = /^(?:[\\/]{2}\?[\\/])?[a-zA-Z]:[\\/]/u.test(trimmedRoot) || trimmedRoot.startsWith('\\\\') || trimmedRoot.startsWith('//');
+  const sep: '/' | '\\' = isWindowsRoot && (trimmedRoot.includes('\\') || trimmedCandidate.startsWith('\\\\')) ? '\\' : '/';
+
+  if (isAbsoluteWorkspaceRootPathV1(trimmedCandidate)) {
+    const normalizedAbs = normalizeAbsolutePathSegmentsV1(trimmedCandidate, sep);
+    if (!normalizedAbs || !isWorkspacePathWithinRootV1(normalizedAbs, trimmedRoot)) {
+      return { ok: false, reason: 'outside_root' };
+    }
+    return { ok: true, path: normalizedAbs };
+  }
+
+  const relativeStack: string[] = [];
+  for (const segment of trimmedCandidate.split(/[\\/]+/u)) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (relativeStack.length === 0) {
+        return { ok: false, reason: 'outside_root' };
+      }
+      relativeStack.pop();
+    } else {
+      relativeStack.push(segment);
+    }
+  }
+
+  const baseRoot = trimmedRoot === '/' || trimmedRoot === '\\' || /^(?:[\\/]{2}\?[\\/])?[a-zA-Z]:[\\/]$/u.test(trimmedRoot)
+    ? trimmedRoot
+    : trimmedRoot.replace(/[\\/]+$/u, '');
+  const resolved = relativeStack.length === 0
+    ? baseRoot
+    : baseRoot.endsWith('/') || baseRoot.endsWith('\\')
+      ? `${baseRoot}${relativeStack.join(sep)}`
+      : `${baseRoot}${sep}${relativeStack.join(sep)}`;
+  if (!isWorkspacePathWithinRootV1(resolved, trimmedRoot)) {
+    return { ok: false, reason: 'outside_root' };
+  }
+  return { ok: true, path: resolved };
+}
+
 /** One exact checkout decision. An unqualified id preserves all Homes as candidates. */
 export function resolveWorkspaceRefV1<T extends WorkspaceRefV1>(
   refs: readonly T[], target: (WorkspaceAddressV1 | Extract<ProjectKeyV1, { machineId: string }>) & { kind?: never },

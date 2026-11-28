@@ -222,4 +222,51 @@ describe('CLI Action approval presenter', () => {
     ).resolves.toEqual({ ok: true, result: { done: true } });
     expect(decide).toHaveBeenCalledWith('approve');
   });
+
+  it('renders the canonical approval summary (command, target, cwd, env keys without values) above Approve this Action? for projects.compute.exec', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(input as NodeJS.ReadStream);
+    vi.spyOn(process, 'stdout', 'get').mockReturnValue(output as NodeJS.WriteStream);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let written = '';
+    const controller = new AbortController();
+    const decide = vi.fn(async () => ({ ok: true as const, result: {} }));
+    const present = createCliActionApprovalPresenter({
+      actionId: 'projects.compute.exec',
+      json: false,
+      envelopeKind: 'project_compute_exec',
+      getInput: () => ({
+        workspace: { serverId: 'home-1', workspaceId: 'ws-1', machineId: 'primary-1', rootPath: '/repo' },
+        executable: 'pnpm',
+        argv: ['test', '--run'],
+        cwd: '/repo/apps/cli',
+        env: { CI: 'secret-value-must-not-appear', NODE_ENV: 'test' },
+        choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker-nl1' } },
+      }),
+    });
+    try {
+      const prompted = new Promise<void>(resolve => output.on('data', (chunk: Buffer) => {
+        written += chunk.toString();
+        if (written.includes('[y/N]')) resolve();
+      }));
+      const pending = present('approval_compute', controller.signal, decide);
+      await prompted;
+      const displayed = stripVTControlCharacters(written);
+      expect(displayed).toContain('pnpm test --run');
+      expect(displayed).toContain('worker-nl1');
+      expect(displayed).toContain('/repo/apps/cli');
+      expect(displayed).toContain('"CI"');
+      expect(displayed).toContain('"NODE_ENV"');
+      expect(displayed).not.toContain('secret-value-must-not-appear');
+      expect(displayed).toContain('Approve this Action?');
+      input.write('y\r');
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      expect(decide).toHaveBeenCalledWith('approve');
+    } finally {
+      controller.abort();
+      input.destroy();
+      output.destroy();
+    }
+  });
 });

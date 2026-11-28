@@ -4,6 +4,7 @@ import {
   formatProjectComputeAgentGuidanceV1,
   MAX_PROJECT_COMPUTE_AGENT_GUIDANCE_PROMPT_CHARS,
   PROJECT_COMPUTE_EXEC_CLI_USAGE,
+  PROJECT_COMPUTE_GUIDANCE_DIRECT_ACTION_IDS_V1,
   PROJECT_SCRIPT_RUN_CLI_COMMAND,
   PROJECT_SCRIPT_RUN_CLI_USAGE,
   sanitizeProjectGuidanceFieldV1,
@@ -33,9 +34,15 @@ describe('formatProjectComputeAgentGuidanceV1', () => {
     })).toBeNull();
   });
 
-  it('uses consistent --on <machineId> wording in canonical CLI usage constants', () => {
-    expect(PROJECT_SCRIPT_RUN_CLI_USAGE).toBe('happier project script run <name> [--on <machineId>]');
-    expect(PROJECT_COMPUTE_EXEC_CLI_USAGE).toBe('happier project compute exec [--on <machineId>] [--cwd <dir>] -- <executable> [args...]');
+  it('uses consistent --on / --pool wording in canonical CLI usage constants and exports compute direct action ids', () => {
+    expect(PROJECT_SCRIPT_RUN_CLI_USAGE).toBe('happier project script run <name> [--on <machineId> | --pool <poolId>]');
+    expect(PROJECT_COMPUTE_EXEC_CLI_USAGE).toBe('happier project compute exec [--on <machineId> | --pool <poolId>] [--cwd <dir>] -- <executable> [args...]');
+    expect(PROJECT_COMPUTE_GUIDANCE_DIRECT_ACTION_IDS_V1).toEqual([
+      'projects.script.run',
+      'projects.compute.exec',
+      'action.operations.get',
+      'projects.execution.output.read',
+    ]);
   });
 
   it('formats portable scripts, workspace coordinates, worker destination, and ad-hoc guidance when configured', () => {

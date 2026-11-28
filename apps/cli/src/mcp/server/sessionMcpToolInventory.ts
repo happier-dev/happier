@@ -11,6 +11,7 @@ import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCata
 import { createSessionActionSettingsView, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createMcpActionEnablementWithServerFeatureAvailability } from './createMcpActionEnablement';
+import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from './projectComputeToolExposure';
 import { prepareHappierMcpToolInventory } from './registerHappierMcpBuiltInTools';
 import { readCliFeatureBuildPolicyInputs } from '@/features/featureBuildPolicy';
 import { readCliLocalFeaturePolicySnapshot } from '@/features/featureLocalPolicy';
@@ -131,14 +132,25 @@ export function createSessionMcpToolInventory(params: Readonly<{
         const serverFeatures = params.client.getServerFeaturesSnapshot?.();
         const serverBinding = params.client.getServerBinding?.();
         const serverIdentityId = readServerIdentityIdFromFeaturesSnapshot(serverFeatures) ?? null;
+        const projectAccountRows = getActiveProjectAccountRowsSnapshot();
         const sessionWorkspace = resolveSessionDefaultWorkspaceAddress({
             serverId: serverBinding?.serverId ?? null,
             serverIdentityId,
             metadata,
             machineId: location?.machineId ?? null,
             rootPath: location?.path ?? null,
-            workspaceRefs: getActiveProjectAccountRowsSnapshot()?.workspaceRefs,
+            workspaceRefs: projectAccountRows?.workspaceRefs,
+            workspaceRefsScopeKey: projectAccountRows?.scopeKey ?? null,
         });
+        const requiredDirectActionIds = mergeRequiredDirectActionIds(
+            params.requiredDirectActionIds,
+            resolveProjectComputeDirectActionIds({
+                surface,
+                sessionRootPath: location?.path ?? null,
+                sessionWorkspace,
+                projectAccountRows,
+            }),
+        );
         return {
             actionsSettings: sessionActionSettings.getActionsSettings(),
             serverFeatures,
@@ -148,6 +160,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
             sessionMachineId: location?.machineId ?? null,
             sessionRootPath: location?.path ?? null,
             sessionWorkspace,
+            requiredDirectActionIds,
             buildPolicy: readCliFeatureBuildPolicyInputs(env),
             localPolicy: readCliLocalFeaturePolicySnapshot(env),
             pluginToolCatalog,
@@ -181,7 +194,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
                     surface, isActionEnabled, actionsSettings: inputs.actionsSettings,
                     sessionToolsBootstrap: inputs.sessionToolsBootstrap,
                     happierToolsEnabled: inputs.happierToolsEnabled,
-                    pluginToolCatalog, requiredDirectActionIds: params.requiredDirectActionIds,
+                    pluginToolCatalog, requiredDirectActionIds: inputs.requiredDirectActionIds,
                 }),
             });
             previous = snapshot;

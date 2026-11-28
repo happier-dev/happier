@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import type { ActionExecutionPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { printJsonEnvelope, type CliOperationRequestIdentity } from '@/cli/output/jsonEnvelope';
+import { printJsonEnvelope, type CliOperationRequestIdentity, type SessionControlExitCode } from '@/cli/output/jsonEnvelope';
 
 export type ApprovalRequestCreatedResult = Readonly<{
   kind: 'approval_request_created';
@@ -26,6 +26,7 @@ export async function tryHandleApprovalRequestCreated(params: Readonly<{
   executionPlacement?: ActionExecutionPlacement;
   automationNotices?: ActionExecuteResult['automationNotices'];
   operationRequestIdentity?: CliOperationRequestIdentity;
+  exitCode?: SessionControlExitCode;
 }>): Promise<boolean> {
   if (!isApprovalRequestCreatedResult(params.result)) {
     return false;
@@ -46,5 +47,8 @@ export async function tryHandleApprovalRequestCreated(params: Readonly<{
   }
 
   console.log(chalk.green('✓'), `approval requested: ${params.result.artifactId}`);
+  if (params.exitCode !== undefined) {
+    process.exitCode = params.exitCode;
+  }
   return true;
 }

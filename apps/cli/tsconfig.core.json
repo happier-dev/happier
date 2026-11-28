@@ -1548,6 +1548,7 @@
     "src/mcp/runtime/supervisedStdioTransport.ts",
     "src/mcp/server/cacheMcpToolList.ts",
     "src/mcp/server/createMcpActionEnablement.ts",
+    "src/mcp/server/projectComputeToolExposure.ts",
     "src/mcp/server/registerHappierMcpBuiltInTools.ts",
     "src/mcp/server/sessionMcpToolInventory.ts",
     "src/mcp/server/toolSchemas.ts",

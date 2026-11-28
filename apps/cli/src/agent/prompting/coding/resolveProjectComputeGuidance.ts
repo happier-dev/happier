@@ -9,6 +9,7 @@ import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
+import { recordObservedWorkspaceWorkerPreferencesEnabled } from '@/mcp/server/projectComputeToolExposure';
 
 function formatDestinationLabel(destination: WorkerDestinationV1 | undefined): string | undefined {
   if (!destination) return undefined;
@@ -99,6 +100,12 @@ export async function resolveSessionProjectComputeGuidance(params: Readonly<{
     : [];
 
   const readyPreference = preferenceResult?.status === 'ready' ? preferenceResult.preference : null;
+  if (workspaceId && readyPreference) {
+    recordObservedWorkspaceWorkerPreferencesEnabled(
+      { serverId: workspaceServerId, workspaceId },
+      readyPreference.enabled,
+    );
+  }
   const workerPreferences = readyPreference
     ? {
         enabled: readyPreference.enabled,

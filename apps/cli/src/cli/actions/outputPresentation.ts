@@ -29,7 +29,7 @@ async function writeOutputBytes(bytes: Uint8Array): Promise<void> {
   });
 }
 
-async function presentOutput(output: Extract<TerminalStreamReadResponse, { ok: true }>): Promise<void> {
+export async function presentTerminalStreamOutput(output: Extract<TerminalStreamReadResponse, { ok: true }>): Promise<void> {
   for (const frame of output.frames) {
     if (frame.t === 'gap') {
       console.error(
@@ -50,7 +50,7 @@ export const PROJECT_EXECUTION_OUTPUT_READ_PRESENTATION: ActionCliPresentation =
     }
     // The CLI's canonical success unwrapping removes the outer `ok` field.
     const output = TerminalStreamReadOkResponseSchema.parse({ ok: true, ...payload });
-    await presentOutput(output);
+    await presentTerminalStreamOutput(output);
     return true;
   },
 };
@@ -59,7 +59,7 @@ export const PROJECT_EXECUTION_OUTPUT_COPY_PRESENTATION: ActionCliPresentation =
   presentSuccess: async (payload, context) => {
     if (context.json) return false;
     const result = ProjectExecutionOutputCopyResultV1Schema.parse(payload);
-    await presentOutput(result.output);
+    await presentTerminalStreamOutput(result.output);
     return true;
   },
 };

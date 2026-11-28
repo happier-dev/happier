@@ -2805,6 +2805,7 @@
     "src/mcp/createHappierMcpServer.goalParity.test.ts",
     "src/mcp/createHappierMcpServer.machinePlacement.test.ts",
     "src/mcp/createHappierMcpServer.pluginTools.test.ts",
+    "src/mcp/createHappierMcpServer.projectComputeErgonomics.test.ts",
     "src/mcp/createHappierMcpServer.projectWorkers.test.ts",
     "src/mcp/createHappierMcpServer.watch.test.ts",
     "src/mcp/createPluginHostedMcpServerHandle.test.ts",

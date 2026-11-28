@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '../runtime/sessionMcpToolsBridge';
 import type { RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CallToolResultSchema, type CallToolResult, type ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
@@ -11,6 +12,7 @@ import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions
 import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions';
 import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
+import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
 import { projectActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { z } from 'zod/mini';
@@ -33,8 +35,11 @@ type McpToolRegistrationMetadata = Pick<RegisteredTool, 'title' | 'description' 
     outputSchema?: z.ZodMiniType;
 }>;
 
+type RegisteredToolHandle = Pick<RegisteredTool, 'remove'> & Partial<Pick<RegisteredTool, 'update' | 'inputSchema' | 'outputSchema'>>;
+
 export type ToolRegistrar<TExtra = unknown> = Readonly<{
-    registerTool: (name: string, meta: McpToolRegistrationMetadata, handler: (args: unknown, extra?: TExtra) => Promise<CallToolResult>) => void;
+    registerTool: (name: string, meta: McpToolRegistrationMetadata, handler: (args: unknown, extra?: TExtra) => Promise<CallToolResult>) => void | RegisteredToolHandle;
+    sendToolListChanged?: () => void;
 }>;
 
 export type HappierMcpToolInventory = HappierToolInventory & Readonly<{
@@ -145,6 +150,23 @@ function stringifyMcpToolTextPayload(value: unknown): string {
     return typeof text === 'string' ? text : 'null';
 }
 
+function augmentProjectExecutionOutputReadResult(requestedActionId: unknown, result: unknown): unknown {
+    if (requestedActionId !== 'projects.execution.output.read') return result;
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+    const record = result as Record<string, unknown>;
+    const parsed = TerminalStreamReadOkResponseSchema.safeParse(
+        Object.prototype.hasOwnProperty.call(record, 'ok') ? record : { ok: true, ...record },
+    );
+    if (!parsed.success) return result;
+    const chunks = parsed.data.frames
+        .filter((frame): frame is Extract<typeof frame, { t: 'bytes' }> => frame.t === 'bytes')
+        .map((frame) => decodeTerminalStreamBytesFrame(frame));
+    return {
+        ...record,
+        text: Buffer.concat(chunks).toString('utf8'),
+    };
+}
+
 export function formatHappierMcpToolFailure(result: Extract<HappierBuiltInToolDispatchResult, { ok: false }>,
     voice?: Readonly<{ actionId?: unknown }>): CallToolResult {
     const { ok: _ok, ...failure } = projectActionFailureForAgentV1(projectActionExecuteFailure(result), voice);
@@ -229,6 +251,15 @@ export function prepareHappierMcpToolInventory(params: Readonly<{
     };
 }
 
+function isMcpToolMetaEqual(left: McpToolRegistrationMetadata, right: McpToolRegistrationMetadata): boolean {
+    return left.inputSchema === right.inputSchema
+        && left.outputSchema === right.outputSchema
+        && left.title === right.title
+        && left.description === right.description
+        && isDeepStrictEqual(left.annotations, right.annotations)
+        && isDeepStrictEqual(left._meta, right._meta);
+}
+
 export function registerHappierMcpBuiltInTools(
     server: ToolRegistrar,
     params: Readonly<{
@@ -236,6 +267,7 @@ export function registerHappierMcpBuiltInTools(
         workingDirectory?: string | null;
         sessionMachineId?: string | null;
         sessionWorkspace?: WorkspaceAddressV1 | null;
+        getSessionWorkspace?: (() => WorkspaceAddressV1 | null) | null;
         mcpToolCallIdMetaKey?: string;
         surface: BuiltInHappierToolsSurface;
         happierToolsEnabled?: boolean;
@@ -244,35 +276,57 @@ export function registerHappierMcpBuiltInTools(
         getActionsSettings?: (() => ActionsSettingsV1 | null) | null;
         pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
         requiredDirectActionIds?: readonly ActionId[];
+        getRequiredDirectActionIds?: ((sessionWorkspace?: WorkspaceAddressV1 | null) => readonly ActionId[] | undefined) | null;
         toolInventory?: HappierMcpToolInventory;
         deps: DispatchDeps;
         resolveSessionId?: (toolArgs: unknown) => string | undefined;
     }>,
-): Readonly<{ toolNames: string[] }> {
+): Readonly<{
+    toolNames: string[];
+    actionToolNameToId: ReadonlyMap<string, string>;
+    syncDynamicTools: (options?: Readonly<{ suppressListChanged?: boolean }>) => Readonly<{
+        changed: boolean;
+        toolNames: string[];
+        actionToolNameToId: ReadonlyMap<string, string>;
+    }>;
+}> {
     // This registrar intentionally exposes first-party built-in Happier tools.
     // Plugin-contributed direct tools use the ActionSpec/tool projection path.
     const isActionEnabled = params.deps.isActionEnabled ?? (() => true);
     const readActionsSettings = () => params.getActionsSettings?.() ?? params.actionsSettings ?? null;
-    const actionsSettings = readActionsSettings();
-    const inventory = params.happierToolsEnabled !== false && params.toolInventory ? params.toolInventory : prepareHappierMcpToolInventory({
+    const readSessionWorkspace = () => params.getSessionWorkspace
+        ? params.getSessionWorkspace()
+        : params.sessionWorkspace;
+    const readRequiredDirectActionIds = (sessionWorkspace?: WorkspaceAddressV1 | null) => params.getRequiredDirectActionIds
+        ? params.getRequiredDirectActionIds(sessionWorkspace)
+        : params.requiredDirectActionIds;
+    const buildInventory = (
+        sessionWorkspace: WorkspaceAddressV1 | null | undefined,
+        requiredDirectActionIds: readonly ActionId[] | undefined,
+    ) => (params.happierToolsEnabled !== false && params.toolInventory ? params.toolInventory : prepareHappierMcpToolInventory({
         sessionId: params.sessionId,
         sessionMachineId: params.sessionMachineId,
         sessionRootPath: params.workingDirectory,
-        sessionWorkspace: params.sessionWorkspace,
+        sessionWorkspace,
         inventory: createHappierToolInventory({
             surface: params.surface,
             happierToolsEnabled: params.happierToolsEnabled,
             sessionToolsBootstrap: params.sessionToolsBootstrap,
             isActionEnabled,
-            actionsSettings,
+            actionsSettings: readActionsSettings(),
             pluginToolCatalog: params.pluginToolCatalog,
-            requiredDirectActionIds: params.requiredDirectActionIds,
+            requiredDirectActionIds,
         }),
-    });
-    const { tools: enabledTools } = inventory;
+    }));
 
-    for (const { tool, actionId, meta } of inventory.registrations) {
-        server.registerTool(
+    type RegisteredEntry = {
+        handle: RegisteredToolHandle | null;
+        meta: McpToolRegistrationMetadata;
+    };
+    const registeredTools = new Map<string, RegisteredEntry>();
+    const registerSingleTool = (registration: HappierMcpToolInventory['registrations'][number]): void => {
+        const { tool, actionId, meta } = registration;
+        const handle = server.registerTool(
             tool.name,
             meta,
             async (args: unknown, extra?: unknown): Promise<CallToolResult> => {
@@ -300,18 +354,19 @@ export function registerHappierMcpBuiltInTools(
                     }
                     const actionRequestId = parsedActionRequestId?.success ? parsedActionRequestId.data : randomUUID();
                     const currentActionsSettings = readActionsSettings();
+                    const currentSessionWorkspace = readSessionWorkspace();
                     const result = await dispatchBuiltInHappierTool({
                         toolName: tool.name,
                         args,
                         sessionId,
                         sessionMachineId: params.sessionMachineId,
                         sessionRootPath: params.workingDirectory,
-                        sessionWorkspace: params.sessionWorkspace,
+                        sessionWorkspace: currentSessionWorkspace,
                         surface: params.surface,
                         actionsSettings: currentActionsSettings,
                         getActionsSettings: readActionsSettings,
                         pluginToolCatalog: params.pluginToolCatalog,
-                        requiredDirectActionIds: params.requiredDirectActionIds,
+                        requiredDirectActionIds: readRequiredDirectActionIds(currentSessionWorkspace),
                         ...(approvalOrigin ? { approvalOrigin } : {}),
                         actionRequestId,
                         ...((extra as McpRequestHandlerExtra | undefined)?.signal
@@ -355,8 +410,9 @@ export function registerHappierMcpBuiltInTools(
                         }
                         const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
                             ? describeWorkflowApprovalReadText(result.result) : null;
+                        const presentedResult = augmentProjectExecutionOutputReadResult(requestedActionId, result.result);
                         return {
-                            content: [{ type: 'text' as const, text: reviewText ?? stringifyMcpToolTextPayload(result.result) },
+                            content: [{ type: 'text' as const, text: reviewText ?? stringifyMcpToolTextPayload(presentedResult) },
                                 ...(result.automationNotices?.length ? [{ type: 'text' as const,
                                     text: stringifyMcpToolTextPayload({ automationNotices: result.automationNotices }) }] : []),
                                 ...images],
@@ -383,7 +439,100 @@ export function registerHappierMcpBuiltInTools(
                 }
             },
         );
-    }
+        registeredTools.set(tool.name, { handle: handle ?? null, meta });
+    };
 
-    return { toolNames: enabledTools.map((tool) => tool.name) };
+    const initialSessionWorkspace = params.sessionWorkspace !== undefined
+        ? params.sessionWorkspace
+        : readSessionWorkspace();
+    const initialRequiredDirectActionIds = params.requiredDirectActionIds !== undefined
+        ? params.requiredDirectActionIds
+        : readRequiredDirectActionIds(initialSessionWorkspace);
+    let lastSessionWorkspace = initialSessionWorkspace ? structuredClone(initialSessionWorkspace) : initialSessionWorkspace;
+    let lastRequiredDirectActionIds = initialRequiredDirectActionIds ? [...initialRequiredDirectActionIds] : initialRequiredDirectActionIds;
+    const initialInventory = buildInventory(initialSessionWorkspace, initialRequiredDirectActionIds);
+    for (const registration of initialInventory.registrations) {
+        registerSingleTool(registration);
+    }
+    let currentToolNames = initialInventory.tools.map((tool) => tool.name);
+    let currentActionToolNameToId = initialInventory.actionToolNameToId;
+
+    const syncDynamicTools = (options?: Readonly<{ suppressListChanged?: boolean }>) => {
+        if (params.happierToolsEnabled === false || params.toolInventory) {
+            return { changed: false, toolNames: currentToolNames, actionToolNameToId: currentActionToolNameToId };
+        }
+        const nextSessionWorkspace = readSessionWorkspace();
+        const nextRequiredDirectActionIds = readRequiredDirectActionIds(nextSessionWorkspace);
+        if (
+            isDeepStrictEqual(lastSessionWorkspace, nextSessionWorkspace)
+            && isDeepStrictEqual(lastRequiredDirectActionIds, nextRequiredDirectActionIds)
+        ) {
+            return { changed: false, toolNames: currentToolNames, actionToolNameToId: currentActionToolNameToId };
+        }
+        const nextInventory = buildInventory(nextSessionWorkspace, nextRequiredDirectActionIds);
+        const nextByName = new Map(nextInventory.registrations.map((entry) => [entry.tool.name, entry] as const));
+
+        const mutableServer = server as { sendToolListChanged?: () => void };
+        const originalSendToolListChanged = typeof mutableServer.sendToolListChanged === 'function'
+            ? mutableServer.sendToolListChanged
+            : null;
+        let mutated = false;
+        try {
+            if (originalSendToolListChanged) {
+                mutableServer.sendToolListChanged = () => {};
+            }
+            // 1. Remove tools no longer present in the next inventory.
+            for (const [name, existing] of [...registeredTools.entries()]) {
+                if (!nextByName.has(name)) {
+                    existing.handle?.remove?.();
+                    registeredTools.delete(name);
+                    mutated = true;
+                }
+            }
+            // 2. Register newly added tools and update only tools whose descriptor changed.
+            for (const [name, nextEntry] of nextByName.entries()) {
+                const existing = registeredTools.get(name);
+                if (!existing) {
+                    registerSingleTool(nextEntry);
+                    mutated = true;
+                    continue;
+                }
+                if (isMcpToolMetaEqual(existing.meta, nextEntry.meta)) {
+                    continue;
+                }
+                if (existing.handle && typeof existing.handle.update === 'function') {
+                    if ('inputSchema' in existing.handle) {
+                        existing.handle.inputSchema = nextEntry.meta.inputSchema;
+                        existing.handle.outputSchema = nextEntry.meta.outputSchema;
+                    }
+                    existing.handle.update({
+                        title: nextEntry.meta.title,
+                        description: nextEntry.meta.description,
+                        annotations: nextEntry.meta.annotations,
+                        _meta: nextEntry.meta._meta,
+                    });
+                    existing.meta = nextEntry.meta;
+                } else {
+                    existing.handle?.remove?.();
+                    registeredTools.delete(name);
+                    registerSingleTool(nextEntry);
+                }
+                mutated = true;
+            }
+        } finally {
+            if (originalSendToolListChanged) {
+                mutableServer.sendToolListChanged = originalSendToolListChanged;
+            }
+        }
+        lastSessionWorkspace = nextSessionWorkspace ? structuredClone(nextSessionWorkspace) : nextSessionWorkspace;
+        lastRequiredDirectActionIds = nextRequiredDirectActionIds ? [...nextRequiredDirectActionIds] : nextRequiredDirectActionIds;
+        currentToolNames = nextInventory.tools.map((tool) => tool.name);
+        currentActionToolNameToId = nextInventory.actionToolNameToId;
+        if (mutated && options?.suppressListChanged !== true && originalSendToolListChanged) {
+            originalSendToolListChanged.call(server);
+        }
+        return { changed: mutated, toolNames: currentToolNames, actionToolNameToId: currentActionToolNameToId };
+    };
+
+    return { toolNames: currentToolNames, actionToolNameToId: currentActionToolNameToId, syncDynamicTools };
 }

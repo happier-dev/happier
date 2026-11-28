@@ -15,7 +15,10 @@ import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverl
 import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
 import { ProjectSetupConsentFailureDetailsV1Schema, ProjectSetupConsentScopeV1Schema, type ProjectSetupConsentFailureDetailsV1 } from './projectSetupConsentFailure.js';
 import { canRetainProjectSetupReviewV1, ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from './operations/v1.js';
-import { normalizeWorkspaceRootPathV1 } from '../workspaces/workspaceRefResolutionV1.js';
+import {
+  normalizeWorkspaceRootPathV1,
+  resolveWorkspaceSubpathV1,
+} from '../workspaces/workspaceRefResolutionV1.js';
 import { ProjectComputeExecEnvV1Schema } from '../workspaces/projectComputeEnvV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -166,21 +169,39 @@ export const PROJECT_ACTION_INPUT_SCHEMAS_V1 = {
     memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
   })),
 } as const;
+function checkPlacementMutualExclusivity(
+  input: Readonly<{ on?: string; pool?: string; choice?: unknown }>,
+  ctx: z.core.$RefinementCtx,
+): void {
+  const flags = [
+    input.on !== undefined ? '--on' : null,
+    input.pool !== undefined ? '--pool' : null,
+    input.choice !== undefined ? '--choice-json' : null,
+  ].filter((flag): flag is string => flag !== null);
+  if (flags.length > 1) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['choice'],
+      message: `Provide at most one of ${flags.join(', ')}, not multiple.`,
+    });
+  }
+}
+
 const ProjectScriptRunCliInputV1Schema = lazyZodSchema(() => z.strictObject({
   workspace: z.optional(workspace),
   name: z.optional(nonempty),
   selection: z.optional(projectScriptSelectionSchema),
   on: z.optional(nonempty),
+  pool: z.optional(nonempty),
   choice: z.optional(ProjectExecutionChoiceV1Schema),
+  wait: z.optional(z.boolean()),
   expectedEffectDigest: z.optional(nonempty),
   memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
 }).check(
   z.refine(input => input.name === undefined || input.selection === undefined, {
     path: ['selection'], message: 'Provide either a script <name> or --selection-json, not both.',
   }),
-  z.refine(input => input.on === undefined || input.choice === undefined, {
-    path: ['choice'], message: 'Provide either --on or --choice-json, not both.',
-  }),
+  z.superRefine(checkPlacementMutualExclusivity),
 ));
 const ProjectComputeExecCliInputV1Schema = lazyZodSchema(() => z.strictObject({
   workspace: z.optional(workspace),
@@ -188,15 +209,15 @@ const ProjectComputeExecCliInputV1Schema = lazyZodSchema(() => z.strictObject({
   argv: z.optional(z.array(z.string())),
   cwd: z.optional(nonempty),
   on: z.optional(nonempty),
+  pool: z.optional(nonempty),
   choice: z.optional(ProjectExecutionChoiceV1Schema),
+  wait: z.optional(z.boolean()),
   env: z.optional(projectComputeExecEnvSchema),
   environmentBindings: z.optional(SecretReferenceOverlayV1Schema),
   execution: z.optional(z.enum(['primary', 'portable'])),
   memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
 }).check(
-  z.refine(input => input.on === undefined || input.choice === undefined, {
-    path: ['choice'], message: 'Provide either --on or --choice-json, not both.',
-  }),
+  z.superRefine(checkPlacementMutualExclusivity),
 ));
 function bindProjectScriptRunCliInput(raw: unknown): Record<string, unknown> {
   const input = readRecord(raw);
@@ -206,6 +227,7 @@ function bindProjectScriptRunCliInput(raw: unknown): Record<string, unknown> {
   else if (typeof input.name === 'string') result.selection = { kind: 'named', name: input.name };
   if (input.choice !== undefined) result.choice = input.choice;
   else if (typeof input.on === 'string') result.choice = { kind: 'workers', destination: { kind: 'machine', machineId: input.on } };
+  else if (typeof input.pool === 'string') result.choice = { kind: 'workers', destination: { kind: 'pool', poolId: input.pool, selection: 'automatic' } };
   if (input.expectedEffectDigest !== undefined) result.expectedEffectDigest = input.expectedEffectDigest;
   if (input.memoryDemand !== undefined) result.memoryDemand = input.memoryDemand;
   return result;
@@ -213,19 +235,37 @@ function bindProjectScriptRunCliInput(raw: unknown): Record<string, unknown> {
 function bindProjectComputeExecCliInput(raw: unknown): Record<string, unknown> {
   const input = readRecord(raw);
   const result: Record<string, unknown> = {};
+  const workspaceRootPath = input.workspace && typeof input.workspace === 'object' && !Array.isArray(input.workspace)
+    && typeof (input.workspace as { rootPath?: unknown }).rootPath === 'string'
+    && (input.workspace as { rootPath: string }).rootPath.trim().length > 0
+    ? (input.workspace as { rootPath: string }).rootPath
+    : null;
   if (input.workspace !== undefined) result.workspace = input.workspace;
   if (input.executable !== undefined) result.executable = input.executable;
   if (input.argv !== undefined) result.argv = input.argv;
   else result.argv = actionCliDerivedDefault([]);
-  if (input.cwd !== undefined) result.cwd = input.cwd;
-  else if (input.workspace && typeof input.workspace === 'object' && !Array.isArray(input.workspace)) {
-    const rootPath = (input.workspace as { rootPath?: unknown }).rootPath;
-    if (typeof rootPath === 'string' && rootPath.trim().length > 0) {
-      result.cwd = actionCliDerivedDefault(rootPath);
+  if (typeof input.cwd === 'string') {
+    if (workspaceRootPath) {
+      const resolved = resolveWorkspaceSubpathV1(workspaceRootPath, input.cwd);
+      if (!resolved.ok) {
+        throw new z.core.$ZodError([{
+          code: 'custom',
+          path: ['cwd'],
+          message: 'Working directory must stay within the workspace root.',
+        }]);
+      }
+      result.cwd = resolved.path;
+    } else {
+      result.cwd = input.cwd;
     }
+  } else if (input.cwd !== undefined) {
+    result.cwd = input.cwd;
+  } else if (workspaceRootPath) {
+    result.cwd = actionCliDerivedDefault(workspaceRootPath);
   }
   if (input.choice !== undefined) result.choice = input.choice;
   else if (typeof input.on === 'string') result.choice = { kind: 'workers', destination: { kind: 'machine', machineId: input.on } };
+  else if (typeof input.pool === 'string') result.choice = { kind: 'workers', destination: { kind: 'pool', poolId: input.pool, selection: 'automatic' } };
   if (input.env !== undefined) result.env = input.env;
   if (input.environmentBindings !== undefined) result.environmentBindings = input.environmentBindings;
   if (input.execution !== undefined) result.execution = input.execution;
@@ -347,10 +387,24 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
         const script = PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].safeParse(input);
         if (script.success) {
           const { workspace, selection, choice } = script.data;
-          if (selection.kind === 'named' && choice?.kind === 'workers' && choice.destination.kind === 'machine') {
-            return `Run ${JSON.stringify(selection.name)} once on Worker ${JSON.stringify(choice.destination.machineId)}.\n`
+          const scriptLabel = selection.kind === 'named'
+            ? JSON.stringify(selection.name)
+            : selection.source.kind === 'native'
+              ? `${selection.source.tool} ${JSON.stringify(selection.source.target)} (${selection.source.file})`
+              : `${selection.source.adapter.pluginId}:${selection.source.adapter.localId} ${JSON.stringify(selection.source.target)} (${selection.source.file})`;
+          if (choice?.kind === 'workers' && choice.destination.kind === 'machine') {
+            return `Run ${scriptLabel} once on Worker ${JSON.stringify(choice.destination.machineId)}.\n`
               + `Checkout ${JSON.stringify(workspace.rootPath)} on ${JSON.stringify(workspace.machineId)} (Home ${JSON.stringify(workspace.serverId)}).`;
           }
+          if (choice?.kind === 'workers' && choice.destination.kind === 'pool') {
+            return `Run ${scriptLabel} on Worker pool ${JSON.stringify(choice.destination.poolId)}.\n`
+              + `Checkout ${JSON.stringify(workspace.rootPath)} on ${JSON.stringify(workspace.machineId)} (Home ${JSON.stringify(workspace.serverId)}).`;
+          }
+          if (choice?.kind === 'primary') {
+            return `Run ${scriptLabel} on Primary ${JSON.stringify(workspace.machineId)}.\n`
+              + `Checkout ${JSON.stringify(workspace.rootPath)} (Home ${JSON.stringify(workspace.serverId)}).`;
+          }
+          return `Run ${scriptLabel} in checkout ${JSON.stringify(workspace.rootPath)} on ${JSON.stringify(workspace.machineId)} (Home ${JSON.stringify(workspace.serverId)}).`;
         }
       }
       if (id === 'projects.compute.exec') {
@@ -418,6 +472,8 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
             fields: [
               { path: 'name', title: 'Script name', widget: 'text' },
               { path: 'on', title: 'Worker machine id', widget: 'text' },
+              { path: 'pool', title: 'Worker pool id', widget: 'text' },
+              { path: 'wait', title: 'Wait for completion and print output', widget: 'boolean' },
               { path: 'workspace', title: 'Qualified checkout', widget: 'json' },
               { path: 'selection', title: 'Selected script', widget: 'json' },
               { path: 'choice', title: 'Execution placement', widget: 'json' },
@@ -439,7 +495,9 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
               { path: 'executable', title: 'Executable', widget: 'text' },
               { path: 'argv', title: 'Arguments', widget: 'json' },
               { path: 'on', title: 'Worker machine id', widget: 'text' },
+              { path: 'pool', title: 'Worker pool id', widget: 'text' },
               { path: 'cwd', title: 'Working directory', widget: 'text' },
+              { path: 'wait', title: 'Wait for completion and print output', widget: 'boolean' },
               { path: 'workspace', title: 'Qualified checkout', widget: 'json' },
               { path: 'env', title: 'Environment overrides', widget: 'json',
       description: 'Literal non-secret environment overrides only (e.g. CI=1, NODE_ENV=test). Never place secrets or tokens in env; use environmentBindings for saved secrets.' },

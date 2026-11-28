@@ -9,6 +9,7 @@ import {
   PROJECT_COMPUTE_ENV_MAX_ENTRIES,
   validateProjectComputeEnv,
 } from '../workspaces/projectComputeEnvV1.js';
+import { resolveWorkspaceSubpathV1, type WorkspaceSubpathResolutionV1 } from '../workspaces/index.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { createActionExecutor } from './actionExecutor.js';
 import { freezeActionCompletionContractV1 } from './actionCompletion.js';
@@ -239,5 +240,99 @@ describe('Project preparation Action contracts', () => {
     const presentation = describeApprovalActionFields({ actionId: 'projects.compute.exec', actionArgs: valid });
     expect(presentation.unrepresentable).toBeNull();
     expect(presentation.rows.map(row => row.path)).toContain('env');
+  });
+
+  it('resolves relative and absolute subpaths inside a workspace root and rejects traversal escapes, drive-relative paths, and extended-length device escapes', () => {
+    const check = (root: string, candidate: string): WorkspaceSubpathResolutionV1 => resolveWorkspaceSubpathV1(root, candidate);
+    expect(check('/repo', 'subdir')).toEqual({ ok: true, path: '/repo/subdir' });
+    expect(check('/repo/', './apps/cli')).toEqual({ ok: true, path: '/repo/apps/cli' });
+    expect(check('/repo', '.')).toEqual({ ok: true, path: '/repo' });
+    expect(check('/repo', 'apps/cli/..')).toEqual({ ok: true, path: '/repo/apps' });
+    expect(check('/repo', '/repo/apps/cli')).toEqual({ ok: true, path: '/repo/apps/cli' });
+    expect(check('/repo', '../outside')).toEqual({ ok: false, reason: 'outside_root' });
+    expect(check('/repo', 'apps/../../outside')).toEqual({ ok: false, reason: 'outside_root' });
+    expect(check('/repo', '/repo/../outside')).toEqual({ ok: false, reason: 'outside_root' });
+    expect(check('/repo', '/etc')).toEqual({ ok: false, reason: 'outside_root' });
+    expect(check('C:\\repo', 'apps\\cli')).toEqual({ ok: true, path: 'C:\\repo\\apps\\cli' });
+    expect(check('C:\\repo', '..\\outside')).toEqual({ ok: false, reason: 'outside_root' });
+
+    // H3: Reject Windows drive-relative paths.
+    expect(check('C:\\repo', 'C:')).toEqual({ ok: false, reason: 'invalid_path' });
+    expect(check('C:\\repo', 'C:foo')).toEqual({ ok: false, reason: 'invalid_path' });
+    expect(check('C:\\repo', 'D:..\\secret')).toEqual({ ok: false, reason: 'invalid_path' });
+    expect(check('/repo', 'C:foo')).toEqual({ ok: false, reason: 'invalid_path' });
+
+    // M3: Handle Windows extended-length device prefixes (`\\?\C:\...` and `\\?\UNC\server\share\...`).
+    expect(check('C:\\', '\\\\?\\C:\\')).toEqual({ ok: true, path: '\\\\?\\c:\\' });
+    expect(check('C:\\repo', '\\\\?\\C:\\repo\\apps')).toEqual({ ok: true, path: '\\\\?\\c:\\repo\\apps' });
+    expect(check('C:\\repo', '\\\\?\\C:\\repo\\..\\outside')).toEqual({ ok: false, reason: 'outside_root' });
+    expect(check('\\\\?\\C:\\', '\\\\?\\C:\\..\\outside')).toEqual({ ok: false, reason: 'outside_root' });
+    expect(check('\\\\?\\UNC\\server\\share\\repo', '\\\\?\\UNC\\server\\share\\repo\\sub')).toEqual({
+      ok: true,
+      path: '\\\\?\\UNC\\server\\share\\repo\\sub',
+    });
+    expect(check('\\\\?\\UNC\\server\\share\\repo', '\\\\?\\UNC\\server\\share\\..\\other\\repo')).toEqual({
+      ok: false,
+      reason: 'outside_root',
+    });
+    expect(check('\\\\?\\UNC\\server\\share', '\\\\?\\UNC\\server\\share\\sub\\..')).toEqual({
+      ok: true,
+      path: '\\\\?\\UNC\\server\\share',
+    });
+  });
+
+  it('produces descriptive approval summaries for projects.script.run across named and native selections and all placements', () => {
+    const spec = getActionSpec('projects.script.run');
+    const workspace = { serverId: 'home', workspaceId: 'ws-1', machineId: 'primary-1', rootPath: '/repo' };
+    const defaultSummary = spec.approvalPresentation?.summary?.({
+      workspace,
+      selection: { kind: 'named', name: 'qa-witness' },
+    });
+    expect(defaultSummary).toContain('"qa-witness"');
+    expect(defaultSummary).toContain('/repo');
+    expect(defaultSummary).toContain('primary-1');
+
+    const poolSummary = spec.approvalPresentation?.summary?.({
+      workspace,
+      selection: { kind: 'named', name: 'qa-witness' },
+      choice: { kind: 'workers', destination: { kind: 'pool', poolId: '00000000-0000-4000-8000-000000000001', selection: 'automatic' } },
+    });
+    expect(poolSummary).toContain('"qa-witness"');
+    expect(poolSummary).toContain('00000000-0000-4000-8000-000000000001');
+
+    const primarySummary = spec.approvalPresentation?.summary?.({
+      workspace,
+      selection: { kind: 'named', name: 'qa-witness' },
+      choice: { kind: 'primary' },
+    });
+    expect(primarySummary).toContain('"qa-witness"');
+    expect(primarySummary).toContain('Primary');
+
+    // L2: Format placement + checkout for `selection.kind === 'native'` too.
+    const nativeWorkerSummary = spec.approvalPresentation?.summary?.({
+      workspace,
+      selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'test' } },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker-1' } },
+    });
+    expect(nativeWorkerSummary).toContain('make');
+    expect(nativeWorkerSummary).toContain('"test"');
+    expect(nativeWorkerSummary).toContain('Makefile');
+    expect(nativeWorkerSummary).toContain('worker-1');
+    expect(nativeWorkerSummary).toContain('/repo');
+    expect(nativeWorkerSummary).toContain('primary-1');
+
+    const pluginNativePoolSummary = spec.approvalPresentation?.summary?.({
+      workspace,
+      selection: {
+        kind: 'native',
+        source: { kind: 'pluginNative', adapter: { pluginId: 'acme.tasks', localId: 'runner' }, file: 'tasks.yml', target: 'verify' },
+      },
+      choice: { kind: 'workers', destination: { kind: 'pool', poolId: '00000000-0000-4000-8000-000000000001', selection: 'automatic' } },
+    });
+    expect(pluginNativePoolSummary).toContain('acme.tasks:runner');
+    expect(pluginNativePoolSummary).toContain('"verify"');
+    expect(pluginNativePoolSummary).toContain('tasks.yml');
+    expect(pluginNativePoolSummary).toContain('00000000-0000-4000-8000-000000000001');
+    expect(pluginNativePoolSummary).toContain('/repo');
   });
 });

@@ -13,6 +13,7 @@ import { isBuiltInHappierToolAdmitted, listBuiltInHappierTools } from './listBui
 import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
 import { resolveActionsSettingsWithEnvironmentOverride } from '@/settings/actionsSettings';
 import { projectMcpToolInputJsonSchema } from '@/mcp/server/projectMcpToolInputJsonSchema';
+import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from '@/mcp/server/projectComputeToolExposure';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 
 function projectJsonSchema(schema: unknown) {
@@ -102,16 +103,23 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
     actionsSettings,
     surface: params.surface,
   });
+  const surface = params.surface ?? 'agent';
+  const requiredDirectActionIds = mergeRequiredDirectActionIds(
+    params.memoryRecallGuidanceEnabled ? MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS : [],
+    resolveProjectComputeDirectActionIds({
+      surface,
+      sessionRootPath: params.sessionRootPath ?? null,
+      sessionWorkspace: params.sessionWorkspace ?? null,
+    }),
+  ) ?? [];
   const tools = listBuiltInHappierTools({
-    surface: params.surface ?? 'agent',
+    surface,
     happierToolsEnabled: params.happierToolsEnabled,
     actionsSettings,
     isActionEnabled,
     sessionMemoryEnabled: params.surface === 'voice' ? undefined : params.sessionMemoryEnabled === true,
     isServerFeatureEnabled: params.isServerFeatureEnabled ?? (() => false),
-    requiredDirectActionIds: params.memoryRecallGuidanceEnabled
-      ? MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS
-      : [],
+    requiredDirectActionIds,
     pluginToolCatalog: params.pluginToolCatalog,
   });
 

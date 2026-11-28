@@ -435,6 +435,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   if (!sessionMcp && !credentials) throw Object.assign(new Error('Not authenticated. Run "happier auth login" first.'), { code: 'not_authenticated' });
   const machineId = readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG) ?? undefined;
   const executionTarget = readActionCliExecutionTarget(args, machineId);
+  let approvalInput: unknown = localInvocation?.input;
   const executorOptions = credentials ? {
     credentials,
     ...(serverIdentityId ? { serverIdentityId } : {}),
@@ -444,6 +445,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     externalActionClient: true as const,
     onApprovalRequested: createCliActionApprovalPresenter({
       actionId: requested, json, envelopeKind: 'actions_invoke', approve: hasInvokeOption(args, INVOKE_YES_FLAG),
+      getInput: () => approvalInput,
     }),
     ...(machineId ? { machineId } : {}),
   } : null;
@@ -544,6 +546,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     ...(defaultSessionId ? { defaultSessionId } : {}),
     ...(executionTarget ? { externalActionTarget: executionTarget } : {}),
   };
+  approvalInput = resolvedInput;
   let data: unknown;
   let automationNotices: ActionExecuteResult['automationNotices'];
   if ((isUpload || isDownload) && machineId && fixedServer && credentials) {

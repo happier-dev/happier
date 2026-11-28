@@ -4,6 +4,10 @@ import { RuntimeActionIdV1Schema } from './actionIds.js';
 import { resolveRuntimeActionExecutionFamily } from './executor/dispatch.js';
 import type { ActionContextualDefaults } from './contextualDefaults.js';
 import type { WorkspaceAddressV1 } from '../workspaces/workspaceRefV1.js';
+import {
+  isAbsoluteWorkspaceRootPathV1,
+  resolveWorkspaceSubpathV1,
+} from '../workspaces/workspaceRefResolutionV1.js';
 
 export type SessionBoundActionToolContext = Readonly<{
   defaultSessionId?: string | null;
@@ -63,6 +67,16 @@ export function bindContextualActionToolInput(params: Readonly<{
       const rootPath = normalizeContextValue(ws?.rootPath);
       if (serverId && workspaceId && machineId && rootPath) {
         additions.workspace = { serverId, workspaceId, machineId, rootPath };
+      }
+    }
+  }
+  if (params.actionId === 'projects.compute.exec' && typeof input.cwd === 'string') {
+    const effectiveWorkspace = (additions.workspace ?? input.workspace) as Readonly<{ rootPath?: unknown }> | undefined;
+    const workspaceRootPath = typeof effectiveWorkspace?.rootPath === 'string' ? effectiveWorkspace.rootPath.trim() : '';
+    if (workspaceRootPath && isAbsoluteWorkspaceRootPathV1(workspaceRootPath)) {
+      const resolvedCwd = resolveWorkspaceSubpathV1(workspaceRootPath, input.cwd);
+      if (resolvedCwd.ok && resolvedCwd.path !== input.cwd) {
+        additions.cwd = resolvedCwd.path;
       }
     }
   }
