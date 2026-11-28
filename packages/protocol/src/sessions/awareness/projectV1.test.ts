@@ -8,6 +8,7 @@ import {
   SessionAwarenessLineageV1Schema,
   projectSessionAwarenessV1,
   readSessionAwarenessPresentationV1,
+  readSessionAwarenessWorkStatusV1,
   type ProjectSessionAwarenessV1Input,
 } from './index.js';
 
@@ -46,6 +47,23 @@ describe('projectSessionAwarenessV1 — operational semantics', () => {
       expect(projectSessionAwarenessV1(next).operational.reasons).toContain('ready');
     }
   });
+  it('presents a fresh manual-only Session quietly while presence is unresolved', () => {
+    const fresh = input({ runtime: { presence: 'unknown', active: true, activityState: 'unknown' } });
+    const viewer = { attention: { reasons: ['manual'] as const } };
+    const awareness = projectSessionAwarenessV1(fresh);
+
+    expect(awareness).toMatchObject({ runtime: 'unknown', operational: { primary: 'none', reasons: [] } });
+    expect(readSessionAwarenessPresentationV1(awareness)).toBe('unknown');
+    expect(readSessionAwarenessWorkStatusV1({ awareness: { ...awareness, viewer } }))
+      .toMatchObject({ state: 'waiting', bucket: 'idle', tone: 'neutral', quietManualStanding: true });
+    expect(readSessionAwarenessPresentationV1({ ...projectSessionAwarenessV1({
+      ...fresh, pending: { hasPendingPermissionRequests: true },
+    }), viewer })).toBe('permission_required');
+    expect(readSessionAwarenessPresentationV1({ ...projectSessionAwarenessV1({
+      ...fresh, lifecycle: { latestTurnStatus: 'cancelled', latestTurnStatusObservedAtMs: NOW - 60_000, meaningfulActivityAtMs: NOW },
+    }), viewer })).toBe('unknown');
+  });
+
   it('presents startup-lock waiting without overriding requests or retaining it after disconnect', () => {
     const waiting = input({ runtime: { presence: 'online', active: true, workStatus: 'waiting_for_startup_lock' },
       pending: { queuedInputCount: 1 } });

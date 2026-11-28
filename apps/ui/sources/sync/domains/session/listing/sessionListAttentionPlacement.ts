@@ -103,6 +103,7 @@ function resolveAttentionReason(
     // A due record is this viewer's explicit reminder, even before the server's
     // relevance projection catches up. A raw viewer flag cannot create it.
     if (dueReminder) return 'standing';
+    if (status.quietManualStanding) return null;
     // Keep the existing personal organization floor and its relevance/access boundary.
     const viewer = normalizeSessionViewerCompatibility(session);
     return viewer.kind === 'legacy_owner' || viewer.kind === 'current' && viewer.viewer.relevance.relevant

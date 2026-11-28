@@ -338,6 +338,27 @@ describe('SessionItem outer row accessible semantics', () => {
         expect(viewer.attention.primary).toBe('ready_after_read');
     });
 
+    it.each([1, 3] as const)('shows and announces fresh manual-only standing on Lines %i', async (rowLines) => {
+        const id = `fresh-manual-${rowLines}`;
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const session = createRowSession({
+            presence: undefined, latestTurnStatus: undefined, runtimeActivityState: 'unknown',
+            pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+            viewer: createSessionViewerFixture({
+                attention: { needsAttention: true, reasons: ['manual'], primary: 'manual', presentation: 'full' },
+            }),
+        }, id);
+        const rowViewModel = createSessionItemRowViewModel({ session, overrides: {
+            attentionStanding: true,
+            sessionStatus: getSessionStatus(session, NOW_MS),
+        } });
+        const screen = await renderScreen(<SessionItem session={session} rowViewModel={rowViewModel}
+            compact={rowLines === 1} compactMinimal={rowLines === 1} />);
+
+        expect(readOuterRow(screen, id).props.accessibilityLabel).toBe('Row name. kept in attention');
+        expect(screen.findByTestId(`session-list-status-word-${id}`)?.props.children).toBe('kept in attention');
+    });
+
     it('keeps the modern viewer ready label when no background work remains', async () => {
         const { screen } = await renderRow({ id: 'modern-ready-settled', density: 'minimal', secondaryLineMode: 'status',
             testCase: { label: 'ready', spoken: null, hasUnreadMessages: false, session: {

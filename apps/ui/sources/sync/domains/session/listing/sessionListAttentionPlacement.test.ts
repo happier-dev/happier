@@ -454,6 +454,24 @@ describe('canonical Needs-you admission', () => {
         })?.promotedCount).toBe(1);
     });
 
+    it('leaves a fresh manual-only Session in the normal list while presence is unresolved', () => {
+        const id = 'fresh-manual';
+        const source = createSource([id]);
+        const row = createRow({
+            id, presence: undefined, latestTurnStatus: undefined, latestTurnStatusObservedAt: undefined,
+            runtimeActivityState: 'unknown',
+            viewer: createSessionViewerFixture({
+                relevance: { relevant: true, reasons: ['followed_by_me'] },
+                attention: { needsAttention: true, reasons: ['manual'], primary: 'manual', presentation: 'full' },
+            }),
+        });
+        expect(buildSessionListAttentionPlacement({
+            source, options: { mode: 'global', standingPolicy: {
+                defaultStanding: false, overridesBySessionKey: { [sessionAddressKey({ serverId: 'server-a', sessionId: id })]: true },
+            } }, nowMs, resolveSessionRow: () => row,
+        })).toBeNull();
+    });
+
     it('keeps modern manual standing below background work and restores it when work settles', () => {
         const source = createSource(['modern-standing-background']);
         const row = (backgroundActive: boolean) => createRow({

@@ -1291,7 +1291,7 @@ const SessionItemContent = React.memo(
         });
         const rowAttentionState = workStatus.state;
         const attentionIndicatorAnimationEnabled = rowAttentionAnimationEnabled && sessionStatus.isPulsing === true;
-        const standingExplanation = attentionStanding === true && workStatus.state === 'waiting'
+        const standingExplanation = attentionStanding === true && workStatus.state === 'waiting' && !workStatus.quietManualStanding
             ? t('status.keptInAttention') : '';
         const workStatusWord = workStatusWordStyle(workStatus.tone);
         // Viewer news is independent of actual background work; speaking it never reclassifies work.
@@ -1353,8 +1353,8 @@ const SessionItemContent = React.memo(
         [needsYouHighlighted, rowAttentionAnimationEnabled, rowHasUnreadAttention]);
         // Status words (the Account's `session.list.statusWords`, opt-in): a state with a word of its own says it,
         // in its tone, before its mark; a calm row then shows its word instead of its age.
-        const showTrailingStatusWord = rowContext?.statusWords === true && Boolean(workStatus.word)
-            && Boolean(workStatus.glyph);
+        const showTrailingStatusWord = workStatus.quietManualStanding === true
+            || (rowContext?.statusWords === true && Boolean(workStatus.word) && Boolean(workStatus.glyph));
         const showTrailingAttentionIndicator = rowStatusMark !== 'none' || showTrailingStatusWord;
         // One status slot (calm ruling 2026-11-01): the row's mark, or its age when the row is calm.
         const trailingAttentionReplacesTime = showTrailingAttentionIndicator;

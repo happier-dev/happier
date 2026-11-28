@@ -388,12 +388,14 @@ export function presentSessionAwarenessV1(
         /** Observation uncertainty changes the wording without settling reported work. */
         freshness?: UiSessionAwareness['freshness'];
         turnRetry?: UiSessionAwareness['turnRetry'];
+        quietManualStanding?: true;
         staleSinceObservationAtMs?: UiSessionAwareness['staleSinceObservationAtMs'];
     }>,
 ): SessionAwarenessPresentationV1 {
     const status = readUiSessionAwarenessWorkStatus({ awareness });
     const presented = presentSessionAwarenessStateV1(status.state, {
         ...options, freshness: awareness.freshness, turnRetry: awareness.turnRetry,
+        quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
     });
     return status.actionRequiredReason ? { ...presented, actionRequiredReason: status.actionRequiredReason } : presented;
@@ -457,7 +459,7 @@ export function presentSessionAwarenessStateV1(
         case 'waiting':
             // An idle, reachable Session is not news: the canonical presenter has always kept
             // this one quiet rather than labelling it.
-            return { state: 'waiting', statusText: t('status.online'), quiet: true };
+            return { state, statusText: t(options?.quietManualStanding ? 'status.keptInAttention' : 'status.online'), quiet: true };
     }
 }
 
@@ -489,6 +491,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     const presented = presentSessionAwarenessStateV1(status.state, {
         freshness: awareness.freshness,
         turnRetry: awareness.turnRetry,
+        quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         lastSeenAtMs: source ? readSessionRuntimeObservation(readSessionListPresentationRuntime(source)).activeAt : session.activeAt,
         disconnectedTextMode: resolvedOptions.disconnectedTextMode,

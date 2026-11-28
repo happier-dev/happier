@@ -38,7 +38,9 @@ export { readWorkStatusPresentationRank } from './workStatusRank';
  */
 export type WorkStatusBucket = HappierWorkStatusBucket;
 export type WorkStatusTone = HappierWorkStatusTone;
-export type WorkStatusPresentation = HappierWorkStatusPresentation;
+export type WorkStatusPresentation = HappierWorkStatusPresentation & Readonly<{
+    quietManualStanding?: true;
+}>;
 
 /** Attention placement and navigation use the same admitted actionable item type. */
 export function isWorkStatusNeedsYou(status: WorkStatusPresentation): boolean {
@@ -428,6 +430,9 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             const attentionType = input.facts.attentionType ?? null;
             const status = readUiSessionAwarenessWorkStatus({ awareness: { ...awareness, viewer, archiving }, settled });
             const actionable = attentionType !== null && inboxItemViewV1(attentionType) === 'needs_you';
+            if (status.quietManualStanding && !actionable) {
+                return { ...workStatus(status.state, status, t('status.keptInAttention'), attentionType), quietManualStanding: true };
+            }
             const quietRequest = requestFollowEvent && !resolveFollowDeliveryV1({ policies: [{ preset: 'important' }], event: requestFollowEvent }).person.push;
             return workStatus(status.state, {
                 bucket: actionable ? 'needs_you' : status.bucket === 'needs_you' ? 'idle' : status.bucket,

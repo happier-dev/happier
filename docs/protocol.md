@@ -152,6 +152,12 @@ process-terminal fact remains separate. Current requests, explicit resume and
 runtime serviceability failures retain precedence; List, Map and report counts
 consume the same decision.
 
+When a fresh Session has unresolved presence, no turn or operational demand,
+and manual standing as the viewer's only attention reason, presentation gives
+it quiet waiting with the **kept in attention** label. The list keeps it in its
+normal position. Runtime presence stays unknown and the viewer's standing
+is preserved.
+
 Two runtime facts stay distinct. *Running* (`isSessionRuntimeRunningV1`) means durable
 `active` with no observed detach. An unobserved presence, as on a freshly opened client
 before the runtime next publishes, is not a stop. Send, steer, pending wake, resume copy,
