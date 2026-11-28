@@ -199,6 +199,7 @@ export type WorkflowStartApprovalPreparationV1 = (args: WorkflowActionExecuteArg
 
 export type WorkflowRunActionOwner = Readonly<{
   prepareStartApproval?: WorkflowStartApprovalPreparationV1;
+  checkRetryApproval?: (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => Promise<void>;
   waitAutomaticCheck?: ActionAutomationWaitV1;
   cancelAutomaticCheck?: ActionAutomationCancelV1;
   waitCombinedAction?: (args: WorkflowActionExecuteArgs<'workflow.run.wait'>, context?: WorkflowIngressContextV1) => Promise<ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse>>;
@@ -232,7 +233,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
   waitCombined: (args: WorkflowActionExecuteArgs<'workflow.run.wait'>) => Promise<ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse> | WorkflowActionFailureV1>;
   prepareStartApproval: (args: WorkflowActionExecuteArgs<'workflow.run.start'>,
   presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>) => Promise<HostReviewedChildrenPreparationV1 | WorkflowActionFailureV1> }> {
-  const resolvePreparation = async (rawArgs: WorkflowActionExecuteArgs) => {
+  const resolvePreparation = async (rawArgs: WorkflowActionExecuteArgs, readIngress = true) => {
       const resolved = resolveWorkflowActionContext(rawArgs.context);
       if (!resolved.ok) throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
       rawArgs = { ...rawArgs, context: resolved.context };
@@ -254,7 +255,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         || actionId === 'workflow.definition.update'
         || actionId === 'workflow.definition.edit'
         || actionId === 'workflow.definition.import';
-      const context = resolvesIngress
+      const context = readIngress && resolvesIngress
         ? await deps.resolveIngressContext?.(rawArgs)
         : undefined;
     return { args: rawArgs, context };
@@ -381,6 +382,15 @@ export function createWorkflowActionExecutor(deps: Readonly<{
     }
   };
   return Object.assign(execute, {
+    checkRetryApproval: async (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => {
+      try {
+        const prepared = await resolvePreparation(args, false);
+        if (!deps.runs.checkRetryApproval) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+        await deps.runs.checkRetryApproval({ ...args, context: prepared.args.context });
+      } catch (error) {
+        return normalizeWorkflowActionThrownError(error, undefined, true, args.actionId);
+      }
+    },
     prepareTriggerMutation: async (args: WorkflowActionExecuteArgs<import('../workflowTriggerActionIds.js').WorkflowTriggerMutationActionId>) => {
       try {
         const prepared = await resolvePreparation(args);

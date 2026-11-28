@@ -141,6 +141,10 @@ function isRetryableInvocationState(index: WorkflowRunInvocationIndexV1, progres
         || progress.uncertainPriorEffects?.activity === 'stopped'));
 }
 
+function allowsInvocationRecovery(state: WorkflowRunSummaryV1['state']): boolean {
+  return state === 'interrupted';
+}
+
 function deriveExactInvocationRecoveryAvailability(params: Readonly<{
   run: WorkflowRunSummaryV1;
   index: WorkflowRunInvocationIndexV1;
@@ -153,7 +157,7 @@ function deriveExactInvocationRecoveryAvailability(params: Readonly<{
   const unavailable = (reason: Exclude<WorkflowInvocationRecoveryAvailabilityV1['retry'], { kind: 'available' }>['reason']) =>
     ({ kind: 'unavailable' as const, reason });
   const available = { kind: 'available' as const };
-  if (params.run.state !== 'interrupted') {
+  if (!allowsInvocationRecovery(params.run.state)) {
     const state = unavailable('run_not_interrupted');
     return { reattach: state, retry: state, continueSameConversation: state, continueFreshAgent: state, restoreWorkspace: state };
   }
@@ -3552,6 +3556,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     deps.assertCurrent?.();
     try {
       return await execute(args, ingressContext, request);
+    } finally {
+      deps.assertCurrent?.();
+    }
+  }, checkRetryApproval: async ({ input, context }: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => {
+    // The Run state can rule out an approval without opening the invocation
+    // graph. The revision-checked recovery transaction still owns the effect.
+    deps.assertCurrent?.();
+    try {
+      const stored = record(await deps.storage.execute({ operation: 'get', projection: 'revision', runId: input.runId },
+        context.signal ? { signal: context.signal } : {}));
+      const state = WorkflowRunSummaryV1Schema.shape.state.parse(record(stored.run).state);
+      if (!allowsInvocationRecovery(state)) throw workflowError('ineligible_state');
+    } catch (error) {
+      translateStorageError(error);
     } finally {
       deps.assertCurrent?.();
     }

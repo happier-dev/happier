@@ -163,6 +163,7 @@ export type UiWorkflowAction = WorkflowActionExecute
     & Readonly<{
     actionAutomationChecks: ReturnType<typeof createWorkflowActorConsentPortV1> & Required<Pick<ActionAutomationPortV1, 'wait' | 'cancel'>>;
     prepareTriggerMutation: NonNullable<WorkflowActionExecute['prepareTriggerMutation']>;
+    checkRetryApproval: NonNullable<WorkflowActionExecute['checkRetryApproval']>;
 }>;
 
 type UiWorkflowActionInput = Readonly<{
@@ -186,7 +187,8 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
         cancel: args => read().actionAutomationChecks.cancel(args),
     };
     const prepareTriggerMutation: UiWorkflowAction['prepareTriggerMutation'] = args => read().prepareTriggerMutation(args);
-    return Object.assign(execute, { actionAutomationChecks, prepareTriggerMutation });
+    const checkRetryApproval: UiWorkflowAction['checkRetryApproval'] = args => read().checkRetryApproval(args);
+    return Object.assign(execute, { actionAutomationChecks, prepareTriggerMutation, checkRetryApproval });
 }
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
@@ -548,6 +550,12 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     };
     const executeAccount = createWorkflowActionExecutor({ definitions, runs, triggers, isWorkflowFeatureEnabled });
     const unavailable = { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' } as const;
+    const normalizeAccountCallerContext = (context: WorkflowActionExecuteArgs['context']) => {
+        try { account.assertCurrent(); } catch { return null; }
+        if (!areServerProfileIdentifiersEquivalent(context.serverId, account.serverId)
+            || context.runtimeAccountId !== account.accountId) return null;
+        return context.serverId === account.serverId ? context : { ...context, serverId: account.serverId };
+    };
     const ordinaryAccountCredential = account.credentialAuthorityKind === 'account' || account.credentialAuthorityKind === 'terminal';
     const resolveExecutionPlacement = (args: WorkflowActionExecuteArgs) => {
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';
@@ -561,11 +569,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     };
     const execute = async (rawArgs: WorkflowActionExecuteArgs,
         confirmation?: WorkflowStartConfirmation): ReturnType<WorkflowActionExecute> => {
-        try { account.assertCurrent(); } catch { return unavailable; }
-        if (!areServerProfileIdentifiersEquivalent(rawArgs.context.serverId, account.serverId)
-            || rawArgs.context.runtimeAccountId !== account.accountId) return unavailable;
-        const args = rawArgs.context.serverId === account.serverId ? rawArgs
-            : { ...rawArgs, context: { ...rawArgs.context, serverId: account.serverId } };
+        const context = normalizeAccountCallerContext(rawArgs.context);
+        if (!context) return unavailable;
+        const args = context === rawArgs.context ? rawArgs : { ...rawArgs, context };
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';
         const savedOccurrence = args.actionId === 'workflow.trigger.run_now';
         const startingRun = args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
@@ -703,14 +709,18 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         },
     };
     return Object.assign(execute, { actionAutomationChecks,
+        checkRetryApproval: async (rawArgs: Parameters<UiWorkflowAction['checkRetryApproval']>[0]) => {
+            const context = normalizeAccountCallerContext(rawArgs.context);
+            if (!context || !ordinaryAccountCredential
+                || (context.externalActionTarget && context.externalActionTarget.kind !== 'machine')) return unavailable;
+            return executeAccount.checkRetryApproval({ ...rawArgs, context });
+        },
         prepareTriggerMutation: async (rawArgs: Parameters<NonNullable<WorkflowActionExecute['prepareTriggerMutation']>>[0]) => {
-            try { account.assertCurrent(); } catch { return unavailable; }
-            if (!areServerProfileIdentifiersEquivalent(rawArgs.context.serverId, account.serverId)
-                || rawArgs.context.runtimeAccountId !== account.accountId) return unavailable;
+            const context = normalizeAccountCallerContext(rawArgs.context);
+            if (!context) return unavailable;
             // Relayed work is prepared by its receiving executor, which owns that invocation's row.
             if (!resolveExecutionPlacement(rawArgs).accountOperation) return null;
-            return executeAccount.prepareTriggerMutation({ ...rawArgs,
-                context: { ...rawArgs.context, serverId: account.serverId } });
+            return executeAccount.prepareTriggerMutation({ ...rawArgs, context });
         },
     });
 }

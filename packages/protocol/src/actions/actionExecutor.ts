@@ -4193,6 +4193,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const approvalRouting: ActionApprovalRoutingDecision = requiredDirectoryApproval && baseApprovalRouting.required
       ? { ...baseApprovalRouting, result: 'required' as const }
       : baseApprovalRouting;
+    if (actionId === 'workflow.run.invocations.retry' && approvalRouting.required
+      && options?.approvalReplay !== true && !ctx.approvedActionReplay) {
+      if (!deps.workflowAction?.checkRetryApproval) {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      }
+      const failure = await deps.workflowAction.checkRetryApproval({
+        actionId, input: WorkflowActionInputSchemasV1[actionId].parse(admittedInput), context: ctx,
+      });
+      if (failure) return failure;
+    }
     // The one approval builder: an approval request, the native confirmation, and a review this host carries back.
     const prepareCurrentApproval = (forCarriedReview = false) => prepareApprovalRequest({
       deps,

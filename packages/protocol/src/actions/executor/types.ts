@@ -1489,6 +1489,7 @@ export type WorkflowActionExecute = ((args: WorkflowActionExecuteArgs) => Promis
 >) & Readonly<{
   prepareTriggerMutation?: (args: WorkflowActionExecuteArgs<import('../workflowTriggerActionIds.js').WorkflowTriggerMutationActionId>)
     => Promise<Pick<ActionExecutorContext, 'workflowTriggerMutationAdmission'> | WorkflowActionFailureV1 | null>;
+  checkRetryApproval?: (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => Promise<WorkflowActionFailureV1 | undefined>;
 }>;
 
 export type PluginSettingsAdministrationActionRequest = Readonly<{

@@ -47,6 +47,8 @@ import { ActionsSettingsV1Schema } from '../actionSettings.js';
 import { createProjectAccountRowCipherV1 } from '../../projects/projectAccountRowCipherV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '../externalActionApi.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
+import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { captureWorkflowDefinitionV1 } from './workflowDefinitionCapture.js';
 import { WorkflowDefinitionCaptureResultV1Schema } from '../../workflows/workflowDiscussionCaptureV1.js';
@@ -947,10 +949,13 @@ describe('shared Account workflow run owner', () => {
     expect(retained.has(runId)).toBe(state === 'running');
   });
 
-  it.each(['owner', 'action', 'action-retired-field', 'action-e2ee-retired-field'] as const)(
+  it.each(['owner', 'action', 'action-retired-field', 'action-e2ee-retired-field', 'approve-interrupted', 'stop-before-approval'] as const)(
     'retries stored original input with frozen renderedText through %s', async entry => {
+      const stopped = entry === 'stop-before-approval';
+      const usesApproval = stopped || entry === 'approve-interrupted';
+      const expectedRevision = usesApproval ? 6 : 2;
       const base = runSnapshot();
-      base.run = { ...base.run, state: 'interrupted', revision: 2 };
+      base.run = { ...base.run, state: stopped ? 'running' : 'interrupted', revision: stopped ? 5 : expectedRevision };
       const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
       const encryption: AvailableAutomationAccountEncryptionV1 = entry === 'action-e2ee-retired-field'
@@ -989,16 +994,30 @@ describe('shared Account workflow run owner', () => {
         blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: recordId,
         execution: { kind: 'session', sessionId: 'stopped-session', localInputId: 'original-input' },
         input: { ...original, ...(entry.includes('retired-field') ? { retiredProjection: true } : {}) } });
-      const rows = new Map([[root.index.id, { index: root.index, contentEnvelope: root.contentEnvelope, parentRevision: 2 }],
-        [recordId, { index, parentRevision: 2, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      const rows = new Map([[root.index.id, { index: root.index, contentEnvelope: root.contentEnvelope }],
+        [recordId, { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
           ...crypto, binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
             recordId, sequence: '1', parentRecordId: root.index.id, memberOrdinal: '0', attempt: '0' }, progress,
         })) }]]);
+      let approvalStateReads = 0;
       const owner = createWorkflowAccountRunActionOwner({
         ...ownerDeps({ execute: async operation => {
-          if (operation.operation === 'get') return snapshot;
+          if (operation.operation === 'get') {
+            if (operation.projection === 'revision') {
+              approvalStateReads++;
+              return { run: { state: snapshot.run.state, revision: snapshot.run.revision } };
+            }
+            return snapshot;
+          }
+          if (operation.operation === 'cancel' && stopped) {
+            snapshot.run = { ...snapshot.run, state: 'cancelled', revision: 6, workflowCustodyState: 'settled' };
+            rows.set(root.index.id, { ...rows.get(root.index.id)!, index: { ...root.index, lifecycle: 'cancelled' } });
+            return { run: snapshot.run, intent: 'cancel_requested' };
+          }
           if (operation.operation === 'invocations.list') return { invocations: [...rows.values()].map(row => row.index), nextCursor: null };
-          if (operation.operation === 'invocations.get') return { invocation: rows.get(String(operation.invocationId)) };
+          if (operation.operation === 'invocations.get') {
+            return { invocation: { ...rows.get(String(operation.invocationId)), parentRevision: snapshot.run.revision } };
+          }
           if (operation.operation !== 'invocations.recover') throw new Error('unexpected_storage_operation');
           // Only the persistent storage transport is substituted. Opening,
           // causal recovery, normalization and sealing use production owners.
@@ -1007,27 +1026,71 @@ describe('shared Account workflow run owner', () => {
           expect(recovery.invocationId).toBe(recordId);
           const replacement = { ...index, id: recovery.newInvocationId, attempt: '1', sequence: '2', lifecycle: 'pending' as const };
           rows.set(recordId, { ...rows.get(recordId)!, index: { ...index, lifecycle: 'superseded' } });
-          rows.set(replacement.id, { index: replacement, contentEnvelope: recovery.contentEnvelope, parentRevision: 3 });
-          snapshot.run = { ...snapshot.run, state: 'queued', revision: 3 };
+          rows.set(replacement.id, { index: replacement, contentEnvelope: recovery.contentEnvelope });
+          snapshot.run = { ...snapshot.run, state: 'queued', revision: expectedRevision + 1 };
           return { disposition: 'accepted', run: snapshot.run, invocations: [replacement] };
         } }),
         resolveEncryption: async () => encryption,
         randomBytes,
         observeRecovery: async () => ({ activity: 'not_active', canReattach: false, canContinueConversation: false }),
       });
-      const input = { runId, invocation: { recordId }, expectedRevision: 2, causalInvocationIds: [recordId],
+      const input = { runId, invocation: { recordId }, expectedRevision, causalInvocationIds: [recordId],
         conversation: 'fresh_agent' as const, input: { kind: 'original' as const } };
       const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo', actionRequestId: 'retry-original' } as const;
-      const accepted = { disposition: 'accepted', run: { state: 'queued', revision: 3 }, invocation: { attempt: '1', lifecycle: 'pending' } };
+      const accepted = { disposition: 'accepted', run: { state: 'queued', revision: expectedRevision + 1 }, invocation: { attempt: '1', lifecycle: 'pending' } };
       if (entry === 'owner') {
         await expect(owner.execute({ actionId: 'workflow.run.invocations.retry', input, context })).resolves.toMatchObject(accepted);
       } else {
         const unexpected = (): never => { throw new Error('retry_must_not_access_definitions'); };
         const definitions = createWorkflowDefinitionActions({ encodeListCursor: unexpected, assertDefinitionWriteAllowed: unexpected,
           artifactStore: { read: unexpected, list: unexpected, create: unexpected, update: unexpected, delete: unexpected } });
-        const actions = createActionExecutor({ workflowAction: createWorkflowActionExecutor({ definitions, runs: owner,
-          isWorkflowFeatureEnabled: () => true }) });
-        await expect(actions.execute('workflow.run.invocations.retry', input, context)).resolves.toMatchObject({ ok: true, result: accepted });
+        const workflowAction = createWorkflowActionExecutor({ definitions, runs: owner, isWorkflowFeatureEnabled: () => true });
+        if (usesApproval) {
+          const cliContext = { ...context, surface: 'cli' as const, callerPermissionMode: 'default' as const,
+            serverId: 'home', serverIdentityId: 'home-identity', actionCaller: { kind: 'host' as const },
+            runtimeAccountId: 'account-1', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+              'workflow.run.invocations.retry': { approvalRequiredSurfaces: ['cli'] },
+            } }) };
+          const artifactId = 'retry-approval';
+          let approval: ApprovalRequest | null = null;
+          const actions = createActionExecutor({ workflowAction,
+            approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+            approvalsGet: async () => approval,
+            approvalsUpdate: async ({ request, expectedStatus }) => {
+              if (!approval) throw new Error('missing_approval');
+              const next = ApprovalRequestV2Schema.parse(request);
+              const transition = decideApprovalRequestTransition(approval, next, { expectedStatus });
+              if (!transition.ok) return transition;
+              approval = next;
+              return { ok: true };
+            },
+            isApprovalExecutionOriginCurrent: async () => true,
+          });
+          if (stopped) {
+            await expect(actions.execute('workflow.run.cancel', { runId, expectedRevision: 0 }, cliContext))
+              .resolves.toMatchObject({ ok: true });
+            expect(snapshot.run).toMatchObject({ state: 'cancelled', revision: 6, workflowCustodyState: 'settled' });
+          }
+          const retry = await actions.execute('workflow.run.invocations.retry', input, cliContext);
+          if (stopped) {
+            // On regression, exercise the erroneous approval so RED captures
+            // the failure at the original approval decision boundary.
+            const decision = approval && await actions.execute('approval.request.decide', { artifactId, decision: 'approve' }, cliContext);
+            expect(retry, JSON.stringify({ retry, decision })).toMatchObject({ ok: false, errorCode: 'ineligible_state' });
+            expect(approval).toBeNull();
+            expect(rows.get(recordId)?.index.lifecycle).toBe('failed');
+            expect(snapshot.run.revision).toBe(6);
+            expect(approvalStateReads).toBe(1);
+            return;
+          }
+          expect(retry).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+          await expect(actions.execute('approval.request.decide', { artifactId, decision: 'approve' }, cliContext))
+            .resolves.toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: accepted } } });
+          expect(approvalStateReads).toBe(1);
+        } else {
+          await expect(createActionExecutor({ workflowAction }).execute('workflow.run.invocations.retry', input, context))
+            .resolves.toMatchObject({ ok: true, result: accepted });
+        }
       }
       const replacement = [...rows.values()].find(row => row.index.attempt === '1')!;
       const envelope = parseWorkflowStoredContentEnvelopeV1(replacement.contentEnvelope)!;
