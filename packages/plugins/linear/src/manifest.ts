@@ -11,6 +11,7 @@ const sources = TriageSourcesContributionProtocolV1;
 export const LINEAR_PLUGIN = definePlugin({
   id: LINEAR_PLUGIN_ID, version: '0.0.0', displayName: 'Linear',
   description: 'Live Linear team issues in PRs, Issues & Tasks.',
+  brand: { iconResourceId: 'brand-icon', monochrome: true },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'linear-graphql', capability: 'network', reason: 'Read and edit Linear issues in the included teams.',
@@ -95,6 +96,7 @@ export const LINEAR_PLUGIN = definePlugin({
     }),
   } } },
   resources: {
+    'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
     "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
     "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
     "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },

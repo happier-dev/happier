@@ -30,6 +30,7 @@ import { useMachineServiceResource } from '@/components/machines/resources/useMa
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { SectionRowBleedContext } from '@/components/ui/lists/bareRowBleed';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -469,8 +470,16 @@ function DeploymentTelemetryTabs(props: Readonly<{
     <PageContentColumn testID="project-deployments.telemetry.recording">
     <View style={styles.panel}>
       {/* Until exceptions arrive, Getting ready says so; the summary stands once there is one to summarize. */}
-      {capabilities.exceptions && status?.capabilityLastSampleAt?.exceptions != null ? <TelemetryExceptionSummary active={active} environmentId={environment.id} lifetime={lifetime}
-        retainedLastSeen={status?.capabilityLastSampleAt?.exceptions} /> : null}
+      {/* The summary stands on the tab's edge like its lines: its row bleeds by its own inset, so its text keeps that edge
+          and its rule stops on the content's trailing edge rather than running into the margin (R188). */}
+      {capabilities.exceptions && status?.capabilityLastSampleAt?.exceptions != null ? (
+        <SectionRowBleedContext.Provider value={PAGE_LIST_METRICS.rowPaddingHorizontalPx}>
+          <View style={styles.edge}>
+            <TelemetryExceptionSummary active={active} environmentId={environment.id} lifetime={lifetime}
+              retainedLastSeen={status?.capabilityLastSampleAt?.exceptions} />
+          </View>
+        </SectionRowBleedContext.Provider>
+      ) : null}
       {status?.capabilityLastSampleAt && status.lastReceivedAt !== undefined ? (
         <TelemetryCapabilityReadiness lastReceivedAt={status.lastReceivedAt} samples={status.capabilityLastSampleAt}
           recorded={capabilities} onAddTelemetry={addTelemetry} addingTelemetry={openingSetup} />
@@ -776,6 +785,7 @@ const styles = StyleSheet.create((theme) => ({
   // The tab's own lines stand on the edge its Collection and the page's sections inset to.
   // Its bar keeps the section gap under the page's own tabs (lab p7Flows-mark).
   lines: { gap: theme.space.s16, paddingTop: theme.space.s16, paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
+  edge: { paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
   facts: { color: theme.colors.text.secondary },
   failedStatus: { color: theme.colors.state.danger.foreground },
   bar: {
