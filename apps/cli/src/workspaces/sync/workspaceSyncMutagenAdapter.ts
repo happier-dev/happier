@@ -290,7 +290,8 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
     for (const [id, definition] of this.definitions) {
       if ('relationshipId' in definition) {
         const replacement = replacements.get(id);
-        if (!replacement || !areWorkspaceSyncRelationshipDefinitionsEqual(definition, replacement)) {
+        if (!replacement || !areWorkspaceSyncRelationshipDefinitionsEqual(definition, replacement)
+          || definition.enabled !== replacement.enabled) {
           this.lastCleanSyncAtMs.delete(id);
         }
         this.definitions.delete(id);
@@ -442,6 +443,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
     signal?: AbortSignal,
   ): Promise<WorkspaceSyncStatusV1> {
     const generic = this.acceptSession(value, relationship);
+    if (!relationship.enabled) this.lastCleanSyncAtMs.delete(relationship.relationshipId);
     if (generic.paused === !relationship.enabled) {
       return await this.project(value, relationship, 'none');
     }
@@ -508,17 +510,14 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
   async ensure(relationship: WorkspaceSyncRelationshipV1, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1> {
     const previous = this.definitions.get(relationship.relationshipId);
     if (previous && (!('relationshipId' in previous)
-      || !areWorkspaceSyncRelationshipDefinitionsEqual(previous, relationship))) {
+      || !areWorkspaceSyncRelationshipDefinitionsEqual(previous, relationship)
+      || previous.enabled !== relationship.enabled)) {
       this.lastCleanSyncAtMs.delete(relationship.relationshipId);
     }
     this.definitions.set(relationship.relationshipId, relationship);
     try {
       const existing = await this.findClaimedSession(relationship.relationshipId, signal);
       if (existing) {
-        if (!relationship.enabled) {
-          await this.terminateRuntimeSession(relationship.relationshipId, existing.generic.identifier, signal);
-          return await this.projectMissingPausedRelationship(relationship);
-        }
         try {
           return await this.reconcileRelationshipState(existing.raw, relationship, signal);
         } catch (error) {
@@ -527,6 +526,7 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
             throw error;
           }
           await this.terminateRuntimeSession(relationship.relationshipId, existing.generic.identifier, signal);
+          if (!relationship.enabled) return await this.projectMissingPausedRelationship(relationship);
           throw runtimeMismatch(error);
         }
       }
@@ -574,10 +574,6 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
       }
       const definition = this.definitions.get(id);
       if (!definition || !('relationshipId' in definition)) {
-        await this.terminateRuntimeSession(id, generic.identifier, signal);
-        continue;
-      }
-      if (!definition.enabled) {
         await this.terminateRuntimeSession(id, generic.identifier, signal);
         continue;
       }
@@ -734,8 +730,11 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
   }
   private async selected(relationshipId: string, command: 'get' | 'flush' | 'pause' | 'resume', signal?: AbortSignal): Promise<WorkspaceSyncStatusV1> {
     const definition = this.definitions.get(relationshipId);
-    if (!definition || !('relationshipId' in definition)) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
+    if (!definition || !('relationshipId' in definition) || ((command === 'flush' || command === 'resume') && !definition.enabled)) {
+      throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
+    }
     const sessionIdentifier = this.requireSessionIdentifier(relationshipId);
+    if (command === 'pause') this.lastCleanSyncAtMs.delete(relationshipId);
     if (command === 'flush' && definition.enabled) {
       const current = await this.options.send({
         t: 'get', requestId: this.requestId(), sessionIdentifier,

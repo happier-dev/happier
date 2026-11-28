@@ -5872,4 +5872,468 @@ describe('replaceRelationshipId custody security, target snapshot refresh, and r
       await rm(fixture, { recursive: true, force: true });
     }
   });
+
+  it('permits same-Account custodian replace of a v1 direct-RPC worker copy via signed External Action while failing closed for guests and mismatched targets', async () => {
+    const fixture = await realpath(await mkdtemp(join(tmpdir(), 'workspace-sync-replace-mixed-custodian-')));
+    const alphaRoot = join(fixture, 'alpha');
+    const betaRoot = join(fixture, 'beta');
+    const otherBetaRoot = join(fixture, 'other-beta');
+    await mkdir(alphaRoot);
+    await writeFile(join(alphaRoot, 'payload.txt'), 'custodian legacy copy');
+    const installation = {
+      version: 1 as const,
+      createdAt: 1,
+      installationId: 'target-installation-mixed',
+      publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
+      privateKey: Buffer.from(tweetnacl.sign.keyPair().secretKey).toString('base64url'),
+    };
+    const osIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
+    onTestFinished(() => osIdentity.mockRestore());
+
+    const legacyRelId = deriveWorkspaceSyncRelationshipId('custodian-legacy-op');
+    const guestReplaceOpId = 'guest-replace-legacy-op';
+    const guestReplaceRelId = deriveWorkspaceSyncRelationshipId(guestReplaceOpId);
+    const wrongTargetOpId = 'custodian-wrong-target-op';
+    const wrongTargetRelId = deriveWorkspaceSyncRelationshipId(wrongTargetOpId);
+    const custodianReplaceOpId = 'custodian-replace-legacy-op';
+    const custodianReplaceRelId = deriveWorkspaceSyncRelationshipId(custodianReplaceOpId);
+
+    const makeWorkerRel = (id: string, targetRefId: string, enabled = true) => ({
+      v: 1 as const,
+      relationshipId: id,
+      controllerMachineId: 'machine-a',
+      alphaWorkspaceRefId: 'workspace-alpha',
+      betaWorkspaceRefId: targetRefId,
+      mode: 'keep_both_in_sync' as const,
+      contentPolicy,
+      enabled,
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      committedAtMs: enabled ? 1 : null,
+      provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: 'workspace-alpha', targetWorkspaceRefId: targetRefId },
+    });
+    const legacyRel = makeWorkerRel(legacyRelId, 'workspace-beta', false);
+    let currentSnapshot: ActiveProjectAccountRowsSnapshot = {
+      source: 'network',
+      accountMode: 'plain',
+      workspaceRefs: [
+        { id: 'workspace-alpha', serverId: 'server-1', machineId: 'machine-a', rootPath: alphaRoot, createdAtMs: 1 },
+        { id: 'workspace-beta', serverId: 'server-1', machineId: 'machine-b', rootPath: betaRoot, createdAtMs: 1 },
+        { id: 'workspace-beta-other', serverId: 'server-1', machineId: 'machine-b', rootPath: otherBetaRoot, createdAtMs: 1 },
+      ],
+      relationships: [legacyRel],
+      graphRevision: 1,
+      organizations: [],
+      rows: [],
+      loadedAtMs: 1,
+      scopeKey: 'owner',
+    };
+    const harness = createAuthorityHarness({
+      localMachineId: 'machine-b',
+      localAccountId: 'owner',
+      getProjectSnapshot: () => currentSnapshot,
+      materializeRemoteSeed: async ({ operationId, canonicalRoot, materializationReceiptPath, targetFence }) =>
+        await materializeLocalWorkspaceSyncSeed({
+          operationId, activeServerDir: fixture,
+          sourcePath: alphaRoot, targetPath: canonicalRoot,
+          materializationReceiptPath, targetFence,
+          workspaceTransfer: { includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: [] },
+          registry: createScmBackendRegistry([]),
+        }),
+    });
+    const makeSignedReplaceContext = (
+      actorAccountId: string,
+      opId: string,
+      targetRootPath: string,
+      phase: 'prepare' | 'release',
+      replaceId: string,
+    ): RpcHandlerContext => {
+      const actionInput = {
+        v: 1 as const,
+        sourceWorkspaceRefId: 'workspace-alpha',
+        targetMachineId: 'machine-b',
+        targetPath: targetRootPath,
+        mode: 'keep_both_in_sync' as const,
+        destinationIntent: 'use_existing' as const,
+        contentPolicy,
+        purpose: 'worker_clean_copy' as const,
+        replaceRelationshipId: replaceId,
+      };
+      const envelope = ExternalActionRequestEnvelopeSchema.parse({
+        v: 1, requestId: opId, target: { kind: 'machine', machineId: 'machine-a' }, input: actionInput,
+      });
+      const auth = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1,
+        token: `signed-${actorAccountId}-${opId}`,
+        binding: {
+          accountId: actorAccountId,
+          custodianAccountId: 'owner',
+          authentication: { kind: 'account', tokenEpoch: 0 },
+          accountEncryptionMode: 'plain',
+          serverIdentityId: 'server-1',
+          machineId: 'machine-a',
+          installationId: 'source-installation-1',
+          actionId: 'workspace.sync.relationship.replace',
+          requestId: opId,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          admittedMachineRole: 'manage',
+          target: { kind: 'machine', machineId: 'machine-a' },
+        },
+      });
+      const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({
+        v: 1,
+        sourceWriter: { machineId: 'machine-a', installationId: 'source-installation-1' },
+        source: {
+          v: 1, phase: 'prepare', operationId: opId, accountServerId: 'server-1',
+          sourceMachineId: 'machine-a', sourceRootPath: alphaRoot,
+          sourceContext: {
+            callerAuthority: 'present_user',
+            machineAdmission: {
+              actorAccountId, custodianAccountId: 'owner',
+              machineId: 'machine-a', installationId: 'source-installation-1',
+              role: 'manage', encryptionMode: 'plain',
+            },
+          },
+        },
+        target: {
+          v: 1, phase, operationId: deriveWorkspaceSyncRelationshipId(opId), accountServerId: 'server-1',
+          targetMachineId: 'machine-b', targetRootPath,
+        },
+      });
+      return {
+        signal: new AbortController().signal,
+        callerAuthority: 'present_user',
+        ...(phase === 'prepare' ? { callerInputAuthorization: auth } : {}),
+        workspaceSyncSourceWriterTargetRouting: routing,
+        machineAdmission: {
+          actorAccountId: phase === 'release' ? 'owner' : actorAccountId,
+          custodianAccountId: 'owner',
+          machineId: phase === 'release' ? 'machine-a' : 'machine-b',
+          installationId: phase === 'release' ? 'source-installation-1' : installation.installationId,
+          role: 'manage',
+          encryptionMode: 'plain',
+        },
+        verifyMachineAdmissionCurrent: async () => true,
+      };
+    };
+
+    try {
+      // 1. Installed custodian creates a direct-RPC worker copy (writes v: 1 READY fact) and commits it.
+      await harness.authority.prepareBootstrapHere(prepareRequest({
+        bootstrapOperationId: legacyRelId,
+        owner: { kind: 'relationship', relationshipId: legacyRelId },
+        transientRelationship: { ...legacyRel, enabled: true },
+        targetWorkspaceRefId: 'workspace-beta',
+        targetBootstrap: 'materialize_from_source_workspace',
+      }));
+      await harness.authority.releaseBootstrapHere({
+        v: 1, bootstrapOperationId: legacyRelId, targetWorkspaceRefId: 'workspace-beta', reason: 'relationship_committed',
+      });
+      // Retire from active graph so replace is permitted against the retained v: 1 READY fact.
+      currentSnapshot = { ...currentSnapshot, relationships: [] };
+      await harness.authority.reconcileRetainedBootstraps();
+
+      // 2. Cross-Account guest attempting signed External Action replace of owner's v: 1 copy MUST fail closed.
+      await expect(harness.authority.prepareBootstrapHere(prepareRequest({
+        bootstrapOperationId: guestReplaceRelId,
+        owner: { kind: 'relationship', relationshipId: guestReplaceRelId },
+        transientRelationship: makeWorkerRel(guestReplaceRelId, 'workspace-beta', true),
+        targetWorkspaceRefId: 'workspace-beta',
+        targetBootstrap: 'use_existing',
+        replaceRelationshipId: legacyRelId,
+      }), undefined, makeSignedReplaceContext('guest', guestReplaceOpId, betaRoot, 'prepare', legacyRelId)))
+        .rejects.toMatchObject({ code: 'forbidden' });
+
+      // 3. Same installed custodian targeting a mismatched endpoint ref MUST fail closed.
+      await mkdir(otherBetaRoot);
+      const wrongTargetStaged = makeWorkerRel(wrongTargetRelId, 'workspace-beta-other', false);
+      currentSnapshot = { ...currentSnapshot, relationships: [wrongTargetStaged] };
+      await expect(harness.authority.prepareBootstrapHere(prepareRequest({
+        bootstrapOperationId: wrongTargetRelId,
+        owner: { kind: 'relationship', relationshipId: wrongTargetRelId },
+        transientRelationship: makeWorkerRel(wrongTargetRelId, 'workspace-beta-other', true),
+        targetWorkspaceRefId: 'workspace-beta-other',
+        targetBootstrap: 'use_existing',
+        replaceRelationshipId: legacyRelId,
+      }), undefined, makeSignedReplaceContext('owner', wrongTargetOpId, otherBetaRoot, 'prepare', legacyRelId)))
+        .rejects.toMatchObject({ code: 'forbidden' });
+
+      // 4. Same installed custodian replacing the v: 1 copy via signed External Action MUST succeed and rebind custody!
+      const custodianReplaceStaged = makeWorkerRel(custodianReplaceRelId, 'workspace-beta', false);
+      currentSnapshot = { ...currentSnapshot, relationships: [custodianReplaceStaged] };
+      await expect(harness.authority.prepareBootstrapHere(prepareRequest({
+        bootstrapOperationId: custodianReplaceRelId,
+        owner: { kind: 'relationship', relationshipId: custodianReplaceRelId },
+        transientRelationship: makeWorkerRel(custodianReplaceRelId, 'workspace-beta', true),
+        targetWorkspaceRefId: 'workspace-beta',
+        targetBootstrap: 'use_existing',
+        replaceRelationshipId: legacyRelId,
+      }), undefined, makeSignedReplaceContext('owner', custodianReplaceOpId, betaRoot, 'prepare', legacyRelId)))
+        .resolves.toMatchObject({ state: 'ready', targetWorkspaceRefId: 'workspace-beta' });
+      await harness.authority.releaseBootstrapHere({
+        v: 1, bootstrapOperationId: custodianReplaceRelId, targetWorkspaceRefId: 'workspace-beta', reason: 'relationship_committed',
+      }, undefined, makeSignedReplaceContext('owner', custodianReplaceOpId, betaRoot, 'release', legacyRelId));
+      await expect(inspectCommittedWorkspaceTargetMaterialization({
+        targetPath: betaRoot,
+        receiptPath: workspaceSyncMaterializationReceiptPath(harness.materializationDirectory, custodianReplaceRelId, 'beta'),
+      })).resolves.toMatchObject({ workerCopyCreation: { relationshipId: custodianReplaceRelId } });
+    } finally {
+      await harness.authority.releaseAllRetainedBootstraps();
+      await harness.cleanup();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it('delegates managed-target replaceRelationshipId READY-fact custody to native child while keeping parent active-predecessor checks', async () => {
+    const fixture = await realpath(await mkdtemp(join(tmpdir(), 'workspace-sync-replace-managed-native-')));
+    const alphaRoot = join(fixture, 'alpha');
+    const managedBetaRoot = join(fixture, 'managed-beta');
+    await mkdir(alphaRoot);
+    await writeFile(join(alphaRoot, 'payload.txt'), 'managed native copy');
+    const installation = {
+      version: 1 as const,
+      createdAt: 1,
+      installationId: 'managed-controller-inst-1',
+      publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
+      privateKey: Buffer.from(tweetnacl.sign.keyPair().secretKey).toString('base64url'),
+    };
+    const osIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
+    onTestFinished(() => osIdentity.mockRestore());
+
+    const origOpId = 'managed-orig-op';
+    const origRelId = deriveWorkspaceSyncRelationshipId(origOpId);
+    const replaceOpId = 'managed-replace-op';
+    const replaceRelId = deriveWorkspaceSyncRelationshipId(replaceOpId);
+    const guestReplaceOpId = 'managed-guest-replace-op';
+    const guestReplaceRelId = deriveWorkspaceSyncRelationshipId(guestReplaceOpId);
+
+    const managedBetaWorkspace = {
+      id: 'workspace-beta-managed',
+      serverId: 'server-1',
+      v: 2 as const,
+      kind: 'managed' as const,
+      managedId: 'managed-target-1',
+      controller: { machineId: 'machine-b', installationId: installation.installationId },
+      rootPath: managedBetaRoot,
+      createdAtMs: 1,
+    };
+    const makeWorkerRel = (id: string, enabled = true) => ({
+      v: 1 as const,
+      relationshipId: id,
+      controllerMachineId: 'machine-a',
+      alphaWorkspaceRefId: 'workspace-alpha',
+      betaWorkspaceRefId: managedBetaWorkspace.id,
+      mode: 'keep_both_in_sync' as const,
+      contentPolicy,
+      enabled,
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      committedAtMs: enabled ? 1 : null,
+      provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: 'workspace-alpha', targetWorkspaceRefId: managedBetaWorkspace.id },
+    });
+    const origRel = makeWorkerRel(origRelId, true);
+    let currentSnapshot: ActiveProjectAccountRowsSnapshot = {
+      source: 'network',
+      accountMode: 'plain',
+      workspaceRefs: [
+        { id: 'workspace-alpha', serverId: 'server-1', machineId: 'machine-a', rootPath: alphaRoot, createdAtMs: 1 },
+        managedBetaWorkspace,
+      ],
+      relationships: [origRel],
+      graphRevision: 1,
+      organizations: [],
+      rows: [],
+      loadedAtMs: 1,
+      scopeKey: 'owner',
+    };
+    let childSnapshot: ActiveProjectAccountRowsSnapshot = currentSnapshot;
+    const childMaterializationDirectory = join(fixture, 'child-materialization');
+    const childRootOwnership = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'child-locks') });
+    const nativeChild = createWorkspaceSyncTargetAuthority({
+      localServerId: 'server-1',
+      localMachineId: 'machine-b',
+      localAccountId: 'owner',
+      localManagedTarget: { managedId: managedBetaWorkspace.managedId, controller: managedBetaWorkspace.controller },
+      getProjectSnapshot: () => childSnapshot,
+      callMachineRpc: async () => { throw new Error('unexpected machine RPC'); },
+      bootstrap: {
+        materializationDirectory: childMaterializationDirectory,
+        rootOwnershipManager: childRootOwnership,
+        materializeRemoteSeed: async ({ operationId, canonicalRoot, materializationReceiptPath, targetFence }) =>
+          await materializeLocalWorkspaceSyncSeed({
+            operationId, activeServerDir: fixture,
+            sourcePath: alphaRoot, targetPath: canonicalRoot,
+            materializationReceiptPath, targetFence,
+            workspaceTransfer: { includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: [] },
+            registry: createScmBackendRegistry([]),
+          }),
+      },
+    });
+    const nativePrepareSpy = vi.fn(nativeChild.prepareBootstrapHere);
+    const parentMaterializationDirectory = join(fixture, 'parent-materialization');
+    const parentRootOwnership = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'parent-locks') });
+    const parentAuthority = createWorkspaceSyncTargetAuthority({
+      localServerId: 'server-1',
+      localMachineId: 'machine-b',
+      localAccountId: 'owner',
+      getProjectSnapshot: () => currentSnapshot,
+      callMachineRpc: async () => { throw new Error('unexpected machine RPC'); },
+      resolveNativeTargetExecution: async () => ({
+        ...nativeChild,
+        replaceSnapshot: async next => { childSnapshot = next; },
+        prepareBootstrapHere: nativePrepareSpy,
+      }),
+      bootstrap: {
+        materializationDirectory: parentMaterializationDirectory,
+        rootOwnershipManager: parentRootOwnership,
+      },
+    });
+    const makeManagedContext = (
+      actorAccountId: string,
+      opId: string,
+      phase: 'prepare' | 'release',
+      actionId: 'workspace.sync.relationship.create' | 'workspace.sync.relationship.replace',
+      replaceId?: string,
+    ): RpcHandlerContext => {
+      const actionInput = {
+        v: 1 as const,
+        sourceWorkspaceRefId: 'workspace-alpha',
+        targetMachineId: 'machine-b',
+        targetPath: managedBetaRoot,
+        mode: 'keep_both_in_sync' as const,
+        destinationIntent: replaceId ? 'use_existing' as const : 'materialize_from_source_workspace' as const,
+        contentPolicy,
+        purpose: 'worker_clean_copy' as const,
+        ...(replaceId ? { replaceRelationshipId: replaceId } : {}),
+      };
+      const envelope = ExternalActionRequestEnvelopeSchema.parse({
+        v: 1, requestId: opId, target: { kind: 'machine', machineId: 'machine-a' }, input: actionInput,
+      });
+      const auth = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1,
+        token: `managed-${actorAccountId}-${opId}`,
+        binding: {
+          accountId: actorAccountId,
+          custodianAccountId: 'owner',
+          authentication: { kind: 'account', tokenEpoch: 0 },
+          accountEncryptionMode: 'plain',
+          serverIdentityId: 'server-1',
+          machineId: 'machine-a',
+          installationId: 'source-installation-1',
+          actionId,
+          requestId: opId,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          admittedMachineRole: 'manage',
+          target: { kind: 'machine', machineId: 'machine-a' },
+        },
+      });
+      const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({
+        v: 1,
+        sourceWriter: { machineId: 'machine-a', installationId: 'source-installation-1' },
+        source: {
+          v: 1, phase: 'prepare', operationId: opId, accountServerId: 'server-1',
+          sourceMachineId: 'machine-a', sourceRootPath: alphaRoot,
+          sourceContext: {
+            callerAuthority: 'present_user',
+            machineAdmission: {
+              actorAccountId, custodianAccountId: 'owner',
+              machineId: 'machine-a', installationId: 'source-installation-1',
+              role: 'manage', encryptionMode: 'plain',
+            },
+          },
+        },
+        target: {
+          v: 1, phase, operationId: deriveWorkspaceSyncRelationshipId(opId), accountServerId: 'server-1',
+          targetMachineId: 'machine-b', targetRootPath: managedBetaRoot,
+          targetManaged: { managedId: managedBetaWorkspace.managedId, controller: managedBetaWorkspace.controller },
+        },
+      });
+      return {
+        signal: new AbortController().signal,
+        callerAuthority: 'present_user',
+        ...(phase === 'prepare' ? { callerInputAuthorization: auth } : {}),
+        workspaceSyncSourceWriterTargetRouting: routing,
+        machineAdmission: {
+          actorAccountId: phase === 'release' ? 'owner' : actorAccountId,
+          custodianAccountId: 'owner',
+          machineId: phase === 'release' ? 'machine-a' : 'machine-b',
+          installationId: phase === 'release' ? 'source-installation-1' : installation.installationId,
+          role: 'manage',
+          encryptionMode: 'plain',
+        },
+        verifyMachineAdmissionCurrent: async () => true,
+      };
+    };
+
+    try {
+      // 1. Materialize & commit original managed worker copy: READY fact is written ONLY to childMaterializationDirectory, NOT parent!
+      await parentAuthority.prepareBootstrapHere(prepareRequest({
+        bootstrapOperationId: origRelId,
+        owner: { kind: 'relationship', relationshipId: origRelId },
+        transientRelationship: origRel,
+        targetWorkspaceRefId: managedBetaWorkspace.id,
+        targetBootstrap: 'materialize_from_source_workspace',
+      }), undefined, makeManagedContext('owner', origOpId, 'prepare', 'workspace.sync.relationship.create'));
+      await parentAuthority.releaseBootstrapHere({
+        v: 1, bootstrapOperationId: origRelId, targetWorkspaceRefId: managedBetaWorkspace.id, reason: 'relationship_committed',
+      }, undefined, makeManagedContext('owner', origOpId, 'release', 'workspace.sync.relationship.create'));
+
+      // 2. While origRel is STILL active on the parent, replace MUST fail with bootstrap_definition_conflict BEFORE calling native child.
+      nativePrepareSpy.mockClear();
+      currentSnapshot = { ...currentSnapshot, relationships: [origRel, makeWorkerRel(replaceRelId, false)] };
+      await expect(parentAuthority.prepareBootstrapHere(prepareRequest({
+        bootstrapOperationId: replaceRelId,
+        owner: { kind: 'relationship', relationshipId: replaceRelId },
+        transientRelationship: makeWorkerRel(replaceRelId, true),
+        targetWorkspaceRefId: managedBetaWorkspace.id,
+        targetBootstrap: 'use_existing',
+        replaceRelationshipId: origRelId,
+      }), undefined, makeManagedContext('owner', replaceOpId, 'prepare', 'workspace.sync.relationship.replace', origRelId)))
+        .rejects.toMatchObject({ code: 'bootstrap_definition_conflict' });
+      expect(nativePrepareSpy).not.toHaveBeenCalled();
+
+      // 3. Retire origRel from active snapshot and release it on parent + native child.
+      currentSnapshot = { ...currentSnapshot, relationships: [] };
+      childSnapshot = currentSnapshot;
+      await parentAuthority.releaseBootstrapHere({
+        v: 1, bootstrapOperationId: origRelId, targetWorkspaceRefId: managedBetaWorkspace.id, reason: 'abort',
+      }, undefined, makeManagedContext('owner', origOpId, 'release', 'workspace.sync.relationship.create'));
+
+      // 4. Cross-Account guest replace MUST still fail closed with forbidden (enforced by native child against childMaterializationDirectory!).
+      await expect(parentAuthority.prepareBootstrapHere(prepareRequest({
+        bootstrapOperationId: guestReplaceRelId,
+        owner: { kind: 'relationship', relationshipId: guestReplaceRelId },
+        transientRelationship: makeWorkerRel(guestReplaceRelId, true),
+        targetWorkspaceRefId: managedBetaWorkspace.id,
+        targetBootstrap: 'use_existing',
+        replaceRelationshipId: origRelId,
+      }), undefined, makeManagedContext('guest', guestReplaceOpId, 'prepare', 'workspace.sync.relationship.replace', origRelId)))
+        .rejects.toMatchObject({ code: 'forbidden' });
+      expect(nativePrepareSpy).toHaveBeenCalledTimes(1);
+
+      // 5. Owning Account replace MUST bypass parent-side READY-fact lookup and succeed via native child!
+      const stagedReplace = makeWorkerRel(replaceRelId, false);
+      currentSnapshot = { ...currentSnapshot, relationships: [stagedReplace] };
+      await expect(parentAuthority.prepareBootstrapHere(prepareRequest({
+        bootstrapOperationId: replaceRelId,
+        owner: { kind: 'relationship', relationshipId: replaceRelId },
+        transientRelationship: makeWorkerRel(replaceRelId, true),
+        targetWorkspaceRefId: managedBetaWorkspace.id,
+        targetBootstrap: 'use_existing',
+        replaceRelationshipId: origRelId,
+      }), undefined, makeManagedContext('owner', replaceOpId, 'prepare', 'workspace.sync.relationship.replace', origRelId)))
+        .resolves.toMatchObject({ state: 'ready', targetWorkspaceRefId: managedBetaWorkspace.id });
+      await parentAuthority.releaseBootstrapHere({
+        v: 1, bootstrapOperationId: replaceRelId, targetWorkspaceRefId: managedBetaWorkspace.id, reason: 'relationship_committed',
+      }, undefined, makeManagedContext('owner', replaceOpId, 'release', 'workspace.sync.relationship.replace', origRelId));
+      await expect(inspectCommittedWorkspaceTargetMaterialization({
+        targetPath: managedBetaRoot,
+        receiptPath: workspaceSyncMaterializationReceiptPath(childMaterializationDirectory, replaceRelId, 'beta'),
+      })).resolves.toMatchObject({ workerCopyCreation: { relationshipId: replaceRelId } });
+    } finally {
+      await parentAuthority.releaseAllRetainedBootstraps();
+      await nativeChild.releaseAllRetainedBootstraps();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
 });

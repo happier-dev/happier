@@ -1301,6 +1301,12 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
       && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
       ? binding.actionId : null;
   }
+  if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE) {
+    return binding?.actionId === 'workspace.sync.conflict.resolve'
+      && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
+      ? binding.actionId : null;
+  }
   if (binding?.actionId === 'session.agent.transition') {
     // Only installed transition stop/activation packets use this composite root.
     // The decrypted receiver still admits resume semantics, not fresh spawn.

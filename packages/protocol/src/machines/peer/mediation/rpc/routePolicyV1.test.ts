@@ -282,6 +282,24 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(resolve(method)).toBeNull();
     }
   });
+  it('maps workspace.sync.conflict.resolve to DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE only for its exact target machine', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'sync-conflict-resolve-root', binding: {
+      accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'controller-machine', installationId: 'controller-installation',
+      actionId: 'workspace.sync.conflict.resolve', requestId: 'sync-conflict-resolve', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'controller-machine' },
+    } }).binding;
+    const selected = { machineId: 'controller-machine', installationId: 'controller-installation' };
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, binding)).toBe('workspace.sync.conflict.resolve');
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, binding, selected)).toBe('workspace.sync.conflict.resolve');
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, { ...binding, actionId: 'workspace.sync.relationship.create' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, { ...binding, actionId: 'machines.terminal.open' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, { ...binding, target: { kind: 'machine', machineId: 'other-machine' } })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, binding, { ...selected, machineId: 'other-machine' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE, binding, { ...selected, installationId: 'other-installation' })).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE)).toBeNull();
+  });
   it.each(['machines.agents.list', 'review.engines.list'])('spends the exact %s inventory root on both inventory observation phases', async actionId => {
     const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'inventory-root', binding: {

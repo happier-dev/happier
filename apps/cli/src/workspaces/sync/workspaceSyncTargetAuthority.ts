@@ -3484,64 +3484,82 @@ export function createWorkspaceSyncTargetAuthority(
           || invocationSnapshot.relationships.some(candidate => candidate.relationshipId === request.replaceRelationshipId)) {
           throw authorityError('bootstrap_definition_conflict', 'The link selected for replacement is still active');
         }
-        const predecessorReadyFact = await readWorkspaceSyncFinalReadyFact(
-          bootstrap.materializationDirectory,
-          request.replaceRelationshipId,
-          request.endpointRole,
-        );
-        if (sourceWriterTargetRouting || sourceInvocation || requesterCopyCustody) {
-          const callerAccountId = requesterCopyCustody?.actorAccountId
-            ?? sourceWriterTargetRouting?.source.sourceContext.machineAdmission.actorAccountId
-            ?? context?.callerInputAuthorization?.binding.accountId;
-          if (workerCopyCreation) {
-            const pred = predecessorReadyFact?.v === 2 ? predecessorReadyFact.requesterCopyCustody : null;
-            const predWorkerCopy = pred ? getWorkspaceSyncWorkerCopyV1(pred.relationship) : null;
-            const matchesRequesterPredecessor = predecessorReadyFact !== null
-              && predecessorReadyFact.v === 2
-              && requesterCopyCustody !== undefined
-              && pred !== null
-              && predecessorReadyFact.relationshipId === request.replaceRelationshipId
-              && predecessorReadyFact.endpointRole === request.endpointRole
-              && predecessorReadyFact.targetWorkspaceRefId === owner.targetWorkspaceRefId
-              && pred.accountServerId === requesterCopyCustody.accountServerId
-              && pred.actorAccountId === requesterCopyCustody.actorAccountId
-              && isDeepStrictEqual(pred.sourceWriter, requesterCopyCustody.sourceWriter)
-              && isDeepStrictEqual(pred.sourceWorkspace, requesterCopyCustody.sourceWorkspace)
-              && isDeepStrictEqual(pred.target, requesterCopyCustody.target)
-              && pred.relationship.relationshipId === request.replaceRelationshipId
-              && predWorkerCopy?.sourceWorkspaceRefId === workerCopyCreation.sourceWorkspaceRefId
-              && predWorkerCopy?.targetWorkspaceRefId === workerCopyCreation.targetWorkspaceRefId;
-            if (!matchesRequesterPredecessor) {
+        if (!nativeExecution) {
+          const predecessorReadyFact = await readWorkspaceSyncFinalReadyFact(
+            bootstrap.materializationDirectory,
+            request.replaceRelationshipId,
+            request.endpointRole,
+          );
+          if (sourceWriterTargetRouting || sourceInvocation || requesterCopyCustody) {
+            const callerAccountId = requesterCopyCustody?.actorAccountId
+              ?? sourceWriterTargetRouting?.source.sourceContext.machineAdmission.actorAccountId
+              ?? context?.callerInputAuthorization?.binding.accountId;
+            if (workerCopyCreation) {
+              const pred = predecessorReadyFact?.v === 2 ? predecessorReadyFact.requesterCopyCustody : null;
+              const predWorkerCopy = pred ? getWorkspaceSyncWorkerCopyV1(pred.relationship) : null;
+              const matchesRequesterPredecessor = predecessorReadyFact !== null
+                && predecessorReadyFact.v === 2
+                && requesterCopyCustody !== undefined
+                && pred !== null
+                && predecessorReadyFact.relationshipId === request.replaceRelationshipId
+                && predecessorReadyFact.endpointRole === request.endpointRole
+                && predecessorReadyFact.targetWorkspaceRefId === owner.targetWorkspaceRefId
+                && pred.accountServerId === requesterCopyCustody.accountServerId
+                && pred.actorAccountId === requesterCopyCustody.actorAccountId
+                && isDeepStrictEqual(pred.sourceWriter, requesterCopyCustody.sourceWriter)
+                && isDeepStrictEqual(pred.sourceWorkspace, requesterCopyCustody.sourceWorkspace)
+                && isDeepStrictEqual(pred.target, requesterCopyCustody.target)
+                && pred.relationship.relationshipId === request.replaceRelationshipId
+                && predWorkerCopy?.sourceWorkspaceRefId === workerCopyCreation.sourceWorkspaceRefId
+                && predWorkerCopy?.targetWorkspaceRefId === workerCopyCreation.targetWorkspaceRefId;
+              const localInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
+              const matchesCustodianLegacyPredecessor = predecessorReadyFact !== null
+                && predecessorReadyFact.v === 1
+                && dependencies.localAccountId !== undefined
+                && callerAccountId === dependencies.localAccountId
+                && localInstallationId !== undefined
+                && (requesterCopyCustody === undefined || (
+                  requesterCopyCustody.accountServerId === localServerId
+                  && requesterCopyCustody.actorAccountId === dependencies.localAccountId
+                  && requesterCopyCustody.target.machineId === localMachineId
+                  && requesterCopyCustody.target.installationId === localInstallationId
+                ))
+                && predecessorReadyFact.relationshipId === request.replaceRelationshipId
+                && predecessorReadyFact.endpointRole === request.endpointRole
+                && predecessorReadyFact.targetWorkspaceRefId === owner.targetWorkspaceRefId;
+              if (!matchesRequesterPredecessor && !matchesCustodianLegacyPredecessor) {
+                throw authorityError('forbidden', 'The link selected for replacement does not match caller custody');
+              }
+              allowReplaceRebind = true;
+            } else if (predecessorReadyFact?.v === 3
+              || (predecessorReadyFact?.v === 2 && predecessorReadyFact.requesterCopyCustody.actorAccountId !== callerAccountId)) {
               throw authorityError('forbidden', 'The link selected for replacement does not match caller custody');
             }
-            allowReplaceRebind = true;
-          } else if (predecessorReadyFact?.v === 2 && predecessorReadyFact.requesterCopyCustody.actorAccountId !== callerAccountId) {
+          } else if (predecessorReadyFact?.v === 2) {
+            const localInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
+            const pred = predecessorReadyFact.requesterCopyCustody;
+            const matchesInstalledOwner = dependencies.localAccountId !== undefined
+              && pred.accountServerId === localServerId
+              && pred.actorAccountId === dependencies.localAccountId
+              && pred.target.machineId === localMachineId
+              && pred.target.installationId === localInstallationId
+              && predecessorReadyFact.relationshipId === request.replaceRelationshipId
+              && predecessorReadyFact.endpointRole === request.endpointRole
+              && predecessorReadyFact.targetWorkspaceRefId === owner.targetWorkspaceRefId;
+            if (!matchesInstalledOwner) {
+              throw authorityError('forbidden', 'The link selected for replacement belongs to another account');
+            }
+            allowReplaceRebind = Boolean(workerCopyCreation);
+          } else if (predecessorReadyFact?.v === 3) {
             throw authorityError('forbidden', 'The link selected for replacement does not match caller custody');
+          } else if (predecessorReadyFact?.v === 1) {
+            if (predecessorReadyFact.relationshipId !== request.replaceRelationshipId
+              || predecessorReadyFact.endpointRole !== request.endpointRole
+              || predecessorReadyFact.targetWorkspaceRefId !== owner.targetWorkspaceRefId) {
+              throw authorityError('forbidden', 'The link selected for replacement does not match target endpoint');
+            }
+            allowReplaceRebind = Boolean(workerCopyCreation);
           }
-        } else if (predecessorReadyFact?.v === 2) {
-          const localInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
-          const pred = predecessorReadyFact.requesterCopyCustody;
-          const matchesInstalledOwner = dependencies.localAccountId !== undefined
-            && pred.accountServerId === localServerId
-            && pred.actorAccountId === dependencies.localAccountId
-            && pred.target.machineId === localMachineId
-            && pred.target.installationId === localInstallationId
-            && predecessorReadyFact.relationshipId === request.replaceRelationshipId
-            && predecessorReadyFact.endpointRole === request.endpointRole
-            && predecessorReadyFact.targetWorkspaceRefId === owner.targetWorkspaceRefId;
-          if (!matchesInstalledOwner) {
-            throw authorityError('forbidden', 'The link selected for replacement belongs to another account');
-          }
-          allowReplaceRebind = Boolean(workerCopyCreation);
-        } else if (predecessorReadyFact?.v === 3) {
-          throw authorityError('forbidden', 'The link selected for replacement does not match caller custody');
-        } else if (predecessorReadyFact?.v === 1) {
-          if (predecessorReadyFact.relationshipId !== request.replaceRelationshipId
-            || predecessorReadyFact.endpointRole !== request.endpointRole
-            || predecessorReadyFact.targetWorkspaceRefId !== owner.targetWorkspaceRefId) {
-            throw authorityError('forbidden', 'The link selected for replacement does not match target endpoint');
-          }
-          allowReplaceRebind = Boolean(workerCopyCreation);
         }
       }
       const sourceIsLocal = owner.sourceWorkspace !== null && isLocalWorkspace(owner.sourceWorkspace);

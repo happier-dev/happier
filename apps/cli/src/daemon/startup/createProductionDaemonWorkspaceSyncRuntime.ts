@@ -1302,11 +1302,15 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       if (!retained.execution.managedTarget || retained.phase !== 'relationship'
         || retained.execution.accountRowsCustody.accountId !== installedAccountId) continue;
       const relationship = snapshot.relationships.find(value => value.relationshipId === retained.relationshipId);
-      if (!relationship?.enabled) {
+      if (!relationship) {
         await runtime.managedWorkspaceSync.terminate(retained.relationshipId ?? retained.input.operationId);
-        if (!relationship) await registry.release(retained.input.operationId);
-        else { await retained.execution.replaceSnapshot?.(snapshot); await retained.execution.managedTarget.close(); }
-      } else await retained.execution.replaceSnapshot?.(snapshot);
+        await registry.release(retained.input.operationId);
+      } else if (!relationship.enabled) {
+        await retained.execution.replaceSnapshot?.(snapshot);
+        await retained.execution.managedTarget.close();
+      } else {
+        await retained.execution.replaceSnapshot?.(snapshot);
+      }
     }
     for (const relationship of snapshot.relationships) {
       if (!relationship.enabled || registry.findByRelationshipId(relationship.relationshipId)) continue;

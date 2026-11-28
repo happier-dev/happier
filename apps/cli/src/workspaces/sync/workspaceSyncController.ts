@@ -1207,11 +1207,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           ownedHandles: [...acquiredHandles],
         });
       }
-      if (!previous) this.definitions.set(valid.relationshipId, valid);
+      const runtimeDefinition = !valid.enabled && preparation?.transient ? { ...valid, enabled: true } : valid;
+      if (needsOwnership) this.definitions.set(valid.relationshipId, runtimeDefinition);
       await this.assertRelationshipOwnershipCurrent(valid.relationshipId);
       await this.recoverConflictResolutionForRelationship(valid, signal);
       await this.lifecycle.start();
-      const runtimeDefinition = !valid.enabled && preparation?.transient ? { ...valid, enabled: true } : valid;
       const status = await this.adapter.ensure(runtimeDefinition, signal);
       // A cold staged row may already occupy definitions. After successful
       // transient engine admission, retain its live definition, not that
@@ -1226,7 +1226,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       return this.publish(status);
     } catch (error) {
       if (needsOwnership) {
-        if (!previous) this.definitions.delete(valid.relationshipId);
+        if (previous) this.definitions.set(valid.relationshipId, previous);
+        else this.definitions.delete(valid.relationshipId);
         if (!previous) this.transientDefinitions.delete(valid.relationshipId);
         await this.releaseRootHandles(acquiredHandles ?? []).catch(reportRefusedRootCleanup);
         await this.releaseSharedHubParticipation(valid.relationshipId).catch(reportRefusedRootCleanup);
@@ -1446,6 +1447,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       if (expected && definition && !areWorkspaceSyncRelationshipDefinitionsEqual(definition, expected.relationship)) {
         throw Object.assign(new Error('Workspace sync native definition conflicts with the admitted effect'), { code: 'relationship_definition_conflict' });
       }
+      if (definition && !definition.enabled) {
+        throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
+      }
       if (definition) await this.recoverConflictResolutionForRelationship(definition, signal);
       await this.lifecycle.start();
       await this.assertRelationshipOwnershipCurrent(id);
@@ -1464,10 +1468,11 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     await this.admitTransfer(id, signal);
     if (this.ownershipLost.has(id)) {
       const definition = this.definitions.get(id) ?? await this.resolveDefinition(id);
-      if (!definition) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
+      if (!definition || !definition.enabled) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
       return await this.ensureWithinQueue(validateWorkspaceSyncRelationship(definition), signal);
     }
     const definition = this.definitions.get(id);
+    if (definition && !definition.enabled) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
     if (definition) await this.recoverConflictResolutionForRelationship(definition, signal);
     await this.lifecycle.start();
     await this.assertRelationshipOwnershipCurrent(id);
@@ -2947,6 +2952,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     }).find(({ operationId, role }) => deriveWorkspaceSyncEndpointId(operationId, role) === input.endpointId);
     if (!match) throw Object.assign(new Error('Workspace sync endpoint is not owned'), { code: 'relationship_not_owned' });
     const { operation, operationId, role } = match;
+    if ('relationshipId' in operation && !operation.enabled) {
+      throw Object.assign(new Error('Workspace sync endpoint is not owned'), { code: 'relationship_not_owned' });
+    }
     if (this.ownershipLost.has(operationId)) {
       throw Object.assign(new Error('Workspace root ownership was lost'), { code: 'workspace_root_ownership_lost' });
     }

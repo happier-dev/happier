@@ -1864,7 +1864,7 @@ describe('WorkspaceSyncController', () => {
     expect(adapter.ensure).not.toHaveBeenCalled();
   });
 
-  it('terminates an existing disabled runtime even when every enabled relationship requires unavailable Git', async () => {
+  it('pauses an existing disabled runtime even when every enabled relationship requires unavailable Git', async () => {
     const disabled = {
       ...definition,
       relationshipId: 'disabled-persisted',
@@ -1903,7 +1903,7 @@ describe('WorkspaceSyncController', () => {
     const send = vi.fn(async (command: { t: string }) => {
       commands.push(command.t);
       if (command.t === 'list') return { sessions: [persistedSession(false)], nextCursor: null };
-      if (command.t === 'terminate') return null;
+      if (command.t === 'pause') return persistedSession(true);
       throw new Error(`unexpected Mutagen command: ${command.t}`);
     });
     const adapter = createWorkspaceSyncMutagenAdapter({
@@ -1931,7 +1931,7 @@ describe('WorkspaceSyncController', () => {
         errorCode: 'git_selection_unavailable',
       }),
     ]);
-    expect(commands).toEqual(['list', 'list', 'terminate']);
+    expect(commands).toEqual(['list', 'list', 'pause']);
     expect(prepareRelationshipTarget).not.toHaveBeenCalled();
   });
 
@@ -3984,6 +3984,78 @@ describe('WorkspaceSyncController copy_once restart recovery', () => {
     await expect(controller.shutdown()).resolves.toBeUndefined();
     expect(releaseTarget).toHaveBeenCalledTimes(2);
     expect(releaseRoot).toHaveBeenCalledOnce();
+  });
+
+  it('fails closed on flush, resume, and openExternalStream for disabled relationships without conflict recovery or stream open, and allows stream open during re-enable', async () => {
+    const disabled = { ...definition, enabled: false };
+    const disabledRemote = { ...definition, relationshipId: 'r2', alphaWorkspaceRefId: 'a2', betaWorkspaceRefId: 'b2', enabled: false };
+    const pausedStatus = { ...status, state: 'paused' as const };
+    const recoverConflictResolutionAtTarget = vi.fn(async () => ({ recovered: false as const }));
+    const openLocalWorkspaceAgentStream = vi.fn(async () => ({ stream: new PassThrough(), stop: async () => undefined }));
+    const openManagedWorkspaceAgentStream = vi.fn(async () => ({ stream: new PassThrough(), stop: async () => undefined }));
+    const openPrivateLocalWorkspaceAgentStream = vi.fn(async () => ({ stream: new PassThrough(), stop: async () => undefined }));
+    const openMachineCarrierTunnel = vi.fn(async () => { throw new Error('unexpected remote carrier open'); });
+    let controller!: WorkspaceSyncController;
+    let openDuringEnsureSucceeded = false;
+    const adapter = completeAdapter({
+      rehydrate: vi.fn(async () => [pausedStatus, { ...pausedStatus, relationshipId: 'r2' }]),
+      ensure: vi.fn(async (rel: WorkspaceSyncRelationshipV1) => {
+        const stream = await controller.openExternalStream({ endpointId: deriveWorkspaceSyncEndpointId(rel.relationshipId, 'beta') });
+        stream.destroy();
+        openDuringEnsureSucceeded = true;
+        return status;
+      }),
+    });
+    controller = new WorkspaceSyncController({
+      adapter,
+      lifecycle: lifecycle(),
+      rootOwnershipManager: rootOwnership(),
+      localMachineId: 'm1',
+      resolveWorkspaceRef: (id) => {
+        if (id === 'a') return { machineId: 'm1', rootPath: '/a' };
+        if (id === 'b') return { v: 2 as const, kind: 'managed' as const, managedId: 'managed-b', controller: { machineId: 'm1', installationId: 'inst-1' }, rootPath: '/b' };
+        if (id === 'a2') return { machineId: 'm1', rootPath: '/a2' };
+        return { machineId: 'm2', rootPath: '/b2' };
+      },
+      recoverConflictResolutionAtTarget,
+      openLocalWorkspaceAgentStream,
+      openManagedWorkspaceAgentStream,
+      openPrivateLocalWorkspaceAgentStream,
+      openMachineCarrierTunnel,
+    });
+
+    await controller.rehydrateFromSettings([disabled, disabledRemote]);
+    recoverConflictResolutionAtTarget.mockClear();
+    adapter.flush.mockClear();
+    adapter.resume.mockClear();
+
+    await expect(controller.flush(disabled.relationshipId)).rejects.toMatchObject({ code: 'relationship_not_ready' });
+    await expect(controller.resume(disabled.relationshipId)).rejects.toMatchObject({ code: 'relationship_not_ready' });
+    expect(recoverConflictResolutionAtTarget).not.toHaveBeenCalled();
+    expect(adapter.flush).not.toHaveBeenCalled();
+    expect(adapter.resume).not.toHaveBeenCalled();
+
+    // Refuse private-local (alpha), managed (beta), and remote (r2 beta) stream opens on disabled relationships.
+    await expect(controller.openExternalStream({
+      endpointId: deriveWorkspaceSyncEndpointId(disabled.relationshipId, 'alpha'),
+    })).rejects.toMatchObject({ code: 'relationship_not_owned' });
+    await expect(controller.openExternalStream({
+      endpointId: deriveWorkspaceSyncEndpointId(disabled.relationshipId, 'beta'),
+    })).rejects.toMatchObject({ code: 'relationship_not_owned' });
+    await expect(controller.openExternalStream({
+      endpointId: deriveWorkspaceSyncEndpointId(disabledRemote.relationshipId, 'beta'),
+    })).rejects.toMatchObject({ code: 'relationship_not_owned' });
+    expect(openLocalWorkspaceAgentStream).not.toHaveBeenCalled();
+    expect(openManagedWorkspaceAgentStream).not.toHaveBeenCalled();
+    expect(openPrivateLocalWorkspaceAgentStream).not.toHaveBeenCalled();
+    expect(openMachineCarrierTunnel).not.toHaveBeenCalled();
+
+    await expect(controller.ensure({ ...disabled, enabled: true }, undefined, {
+      transient: true,
+      targetBootstrap: 'use_existing',
+    })).resolves.toMatchObject({ relationshipId: disabled.relationshipId, state: 'watching' });
+    expect(openDuringEnsureSucceeded).toBe(true);
+    expect(openManagedWorkspaceAgentStream).toHaveBeenCalledOnce();
   });
 });
 

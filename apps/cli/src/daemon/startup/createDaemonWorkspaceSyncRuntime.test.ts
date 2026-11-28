@@ -317,7 +317,8 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
       expect(await inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['sync'] });
       release();
       await runtime.whenProjectsSettled({ graphRevision: 2, scopeKey: 'account-1' });
-      expect(await runtime.managedWorkspaceSync.get(relationship.relationshipId)).toBeNull();
+      expect(await runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .toMatchObject({ relationshipId: relationship.relationshipId, state: 'paused' });
       expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' });
     } finally {
       release();
@@ -343,7 +344,8 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
       await expect(runtime.whenProjectsSettled()).rejects.toThrow('native read unavailable');
       harness.publishSnapshot({ ...changed, loadedAtMs: 3 });
       await runtime.whenProjectsSettled({ graphRevision: 2, scopeKey: 'account-1' });
-      expect(await runtime.managedWorkspaceSync.get(relationship.relationshipId)).toBeNull();
+      expect(await runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .toMatchObject({ relationshipId: relationship.relationshipId, state: 'paused' });
     } finally {
       await runtime.stop();
     }
@@ -523,7 +525,7 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
     }
   });
 
-  it('terminates disabled Project relationships, recreates them on enable, and terminates them on removal', async () => {
+  it('pauses disabled Project relationships, resumes them on enable, and terminates them on removal', async () => {
     const harness = boundaries();
     const runtime = createDaemonWorkspaceSyncRuntime(harness.deps);
     await runtime.start();
@@ -533,19 +535,27 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
 
     harness.publishSnapshot(snapshot([{ ...relationship, enabled: false, updatedAtMs: 2 }], 2));
     await runtime.whenProjectsSettled({ graphRevision: 2, scopeKey: 'account-1' });
-    await expect(runtime.managedWorkspaceSync.list()).resolves.toEqual([]);
-    await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId)).resolves.toBeNull();
+    await expect(runtime.managedWorkspaceSync.list()).resolves.toEqual([
+      expect.objectContaining({ relationshipId: relationship.relationshipId, state: 'paused' }),
+    ]);
+    await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
+      .resolves.toMatchObject({ relationshipId: relationship.relationshipId, state: 'paused' });
+    expect(harness.command).toHaveBeenCalledWith(expect.objectContaining({ t: 'pause' }), undefined, relationship.relationshipId);
+    expect(harness.command).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'terminate' }), expect.anything());
 
     harness.command.mockClear();
     harness.publishSnapshot(snapshot([{ ...relationship, updatedAtMs: 3 }], 3));
     await runtime.whenProjectsSettled({ graphRevision: 3, scopeKey: 'account-1' });
     await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
       .resolves.toMatchObject({ state: 'watching' });
+    expect(harness.command).toHaveBeenCalledWith(expect.objectContaining({ t: 'resume' }), undefined, relationship.relationshipId);
+    expect(harness.command).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'create' }), expect.anything(), expect.anything());
 
     harness.command.mockClear();
     harness.publishSnapshot(snapshot([], 4));
     await runtime.whenProjectsSettled({ graphRevision: 4, scopeKey: 'account-1' });
     await expect(runtime.managedWorkspaceSync.list()).resolves.toEqual([]);
+    expect(harness.command).toHaveBeenCalledWith(expect.objectContaining({ t: 'terminate' }), undefined, undefined);
     await runtime.stop();
   });
 

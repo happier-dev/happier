@@ -5780,4 +5780,173 @@ describe('recovered requester cleanup target phase routing', () => {
     expect(removeCommittedCopyAtTarget).toHaveBeenCalledTimes(1);
     expect(guestSnapshot.relationships).toHaveLength(1);
   });
+
+  it('closes managedTarget without terminating Mutagen on disable, and terminates plus releases registry on removal', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'prod-ws-managed-disable-'));
+    onTestFinished(async () => { await rm(happyHomeDir, { recursive: true, force: true }); });
+    const serverId = 'server-managed-disable';
+    const ownerToken = [
+      Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url'),
+      Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url'),
+      'sig',
+    ].join('.');
+    const relationship: WorkspaceSyncRelationshipV1 = {
+      v: 1,
+      relationshipId: 'managed-disable-rel-1',
+      controllerMachineId: 'machine-a',
+      alphaWorkspaceRefId: 'ws-alpha',
+      betaWorkspaceRefId: 'ws-managed-beta',
+      mode: 'keep_synced',
+      contentPolicy,
+      enabled: true,
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      committedAtMs: 1,
+    };
+    const workspaceRefs: readonly WorkspaceRefV1[] = [
+      { id: 'ws-alpha', serverId, machineId: 'machine-a', rootPath: '/work/alpha', createdAtMs: 1 },
+      {
+        id: 'ws-managed-beta',
+        serverId,
+        v: 2,
+        kind: 'managed',
+        managedId: 'sandbox-1',
+        controller: { machineId: 'machine-a', installationId: 'inst-1' },
+        rootPath: '/managed/beta',
+        createdAtMs: 1,
+      },
+    ];
+    const makeSnapshot = (
+      relationships: readonly WorkspaceSyncRelationshipV1[],
+      graphRevision: number,
+    ): ActiveProjectAccountRowsSnapshot => ({
+      source: 'network',
+      accountMode: 'plain',
+      organizations: [],
+      rows: [],
+      graphRevision,
+      loadedAtMs: graphRevision,
+      scopeKey: 'owner',
+      ...parseProjectAccountSnapshotV1({ workspaceRefs, relationships }),
+    });
+
+    let currentSnapshot = makeSnapshot([relationship], 1);
+    let snapshotListener: (() => void) | undefined;
+    let settleResolvers: Array<() => void> = [];
+    let settleRejecters: Array<(error: unknown) => void> = [];
+    let warnError: unknown;
+    let reconciledCount = 0;
+    const waitForReconcile = (targetCount: number) => {
+      if (warnError !== undefined) return Promise.reject(warnError);
+      if (reconciledCount >= targetCount) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        const check = () => {
+          if (warnError !== undefined) reject(warnError);
+          else if (reconciledCount >= targetCount) resolve();
+          else settleResolvers.push(check);
+        };
+        settleResolvers.push(check);
+        settleRejecters.push(reject);
+      });
+    };
+
+    const terminateSpy = vi.fn(async () => undefined);
+    const { createWorkspaceSyncHandoffAdapter } = await import('@/workspaces/sync/workspaceSyncHandoffAdapter');
+    type RuntimeFactories = NonNullable<Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[1]>;
+    let handoffAdapter!: ReturnType<typeof createWorkspaceSyncHandoffAdapter>;
+
+    const production = await createProductionDaemonWorkspaceSyncRuntime({
+      happyHomeDir,
+      activeServerDir: join(happyHomeDir, 'servers', serverId),
+      activeServerId: serverId,
+      localMachineId: 'machine-a',
+      releaseChannel: 'publicdev',
+      credentials: { token: ownerToken, encryption: null },
+      openManagedWorkspaceTarget: vi.fn(async () => {
+        throw new Error('openManagedWorkspaceTarget should not be called until lazy open');
+      }),
+    }, {
+      createDaemonRuntime: vi.fn<NonNullable<RuntimeFactories['createDaemonRuntime']>>(input => {
+        handoffAdapter = createWorkspaceSyncHandoffAdapter({
+          sync: {} as Parameters<typeof createWorkspaceSyncHandoffAdapter>[0]['sync'],
+          bootstrap: input.bootstrap,
+          prepareBetween: input.handoffPrepareBetween,
+          resolveExecutionInput: input.resolveHandoffExecutionInput,
+        });
+        return {
+          start: vi.fn(async () => undefined),
+          stop: vi.fn(async () => undefined),
+          whenProjectsSettled: vi.fn(async () => undefined),
+          reconcilePrivateRelationships: vi.fn(async () => undefined),
+          managedWorkspaceSync: {
+            terminate: terminateSpy,
+          },
+          handoffAdapter,
+        } as unknown as ReturnType<NonNullable<RuntimeFactories['createDaemonRuntime']>>;
+      }),
+      createTargetAuthority: vi.fn<NonNullable<RuntimeFactories['createTargetAuthority']>>(() => ({
+        reconcileRetainedBootstraps: vi.fn(async () => {
+          reconciledCount += 1;
+          const pending = settleResolvers;
+          settleResolvers = [];
+          for (const notify of pending) notify();
+        }),
+        releaseAllRetainedBootstraps: vi.fn(async () => undefined),
+        releaseNativeTargetExecution: vi.fn(async () => undefined),
+      } as unknown as ReturnType<NonNullable<RuntimeFactories['createTargetAuthority']>>)),
+      createRootOwnershipManager: vi.fn(() => ({ tryAcquire: vi.fn() })),
+      resolveRootOwnershipDirectory: vi.fn(() => join(happyHomeDir, 'locks')),
+      createPeerIdentityValidator: vi.fn(() => ({ setExpectedSidecarPid: vi.fn(), validate: vi.fn(async () => true) })),
+      createBroker: vi.fn(async () => ({ marker: 'broker' })),
+      spawnSidecar: vi.fn(),
+      launchLocalAgent: vi.fn(),
+      prepareGitTarget: vi.fn(async () => undefined),
+      getProjectSnapshot: () => currentSnapshot,
+      subscribeProjectSnapshot: vi.fn(listener => {
+        snapshotListener = listener;
+        return () => { snapshotListener = undefined; };
+      }),
+      callMachineRpc: vi.fn(),
+      materializeSeedExport: vi.fn(),
+      materializeLocalSeed: vi.fn(),
+      prepareSourceSeedExport: vi.fn(),
+      warn: vi.fn((message: string, error?: unknown) => {
+        warnError = error ?? new Error(message);
+        const rejecters = settleRejecters;
+        settleRejecters = [];
+        for (const reject of rejecters) reject(warnError);
+      }),
+    } as Partial<RuntimeFactories>);
+    onTestFinished(async () => { await production.stop(); });
+
+    production.start();
+    await waitForReconcile(1);
+
+    const retainedList = handoffAdapter.listPrivateExecutions();
+    expect(retainedList).toHaveLength(1);
+    const retained = retainedList[0]!;
+    expect(retained.relationshipId).toBe(relationship.relationshipId);
+    expect(retained.execution.managedTarget).toBeDefined();
+    const closeSpy = vi.spyOn(retained.execution.managedTarget!, 'close');
+    const replaceSnapshotSpy = vi.spyOn(retained.execution, 'replaceSnapshot');
+
+    // 1. Disabling the managed relationship MUST close managedTarget and refresh snapshot WITHOUT terminating Mutagen.
+    currentSnapshot = makeSnapshot([{ ...relationship, enabled: false, updatedAtMs: 2 }], 2);
+    snapshotListener!();
+    await waitForReconcile(2);
+
+    expect(terminateSpy).not.toHaveBeenCalled();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(replaceSnapshotSpy).toHaveBeenCalledWith(currentSnapshot);
+    expect(handoffAdapter.listPrivateExecutions()).toHaveLength(1);
+
+    // 2. Removing the managed relationship from the Project graph MUST terminate Mutagen and release the registry entry.
+    currentSnapshot = makeSnapshot([], 3);
+    snapshotListener!();
+    await waitForReconcile(3);
+
+    expect(terminateSpy).toHaveBeenCalledTimes(1);
+    expect(terminateSpy).toHaveBeenCalledWith(relationship.relationshipId);
+    expect(handoffAdapter.listPrivateExecutions()).toHaveLength(0);
+  });
 });
