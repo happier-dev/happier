@@ -34,26 +34,16 @@ const PANEL_LOCATION = Object.freeze({
 });
 const PANEL_OPTIONS = Object.freeze({ pageLocation: false });
 
-/** Where the target came from, said once: "PostgreSQL · from DATABASE_URL in web". */
+/** The title of a discovered service database already names the service and variable. */
 function targetSubtitle(
   target: WorkbenchTarget,
   translate: PluginTranslate,
 ): string {
-  const origin =
-    'variable' in target.origin
-      ? translate(
-          'plugins.database.target.fromService',
-          'from {variable} in {service}',
-          {
-            variable: target.origin.variable,
-            service: target.origin.serviceName,
-          },
-        )
-      : translate(
-          'plugins.database.target.connectedBy',
-          'connected by {name}',
-          { name: target.origin.connectedBy },
-        );
+  const origin = target.connectedBy === null ? null : translate(
+    'plugins.database.target.connectedBy',
+    'connected by {name}',
+    { name: target.connectedBy },
+  );
   return [target.engineLabel, origin, target.endpointLabel]
     .filter(Boolean)
     .join(' · ');

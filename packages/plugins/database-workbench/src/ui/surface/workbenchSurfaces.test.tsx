@@ -1357,9 +1357,16 @@ describe('Database workbench surfaces', () => {
       executeAction.mockClear();
       await fixture.press(await fixture.getByRole('button', { name: 'New row' }));
       expect(await fixture.getByRole('textbox', { name: 'id' })).toBeTruthy();
+      const id = document.querySelector<HTMLInputElement>('input[aria-label="id"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(id, '1201');
+        id.dispatchEvent(new Event('input', { bubbles: true }));
+      });
       await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
       expect(await fixture.getByText('New row')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('1,201');
+      expect(document.body.textContent).toContain('1201');
       expect(await fixture.getByRole('heading', { name: 'Review 1 change' })).toBeTruthy();
       expect(document.body.textContent).toContain(`in ${environmentName}`);
       if (environment === 'production') expect(document.body.textContent).toContain('on Production');
@@ -1846,7 +1853,14 @@ describe('Database workbench surfaces', () => {
   });
 
   it('lists the checkout’s databases on Dev servers and opens the chosen one in the workbench', async () => {
-    const executeAction = daemonAnswers([descriptor]);
+    const serviceId = 'project-service:b23fd0716317c5857e0d65711ce1c98926fdc5a05b5edd1856ead753c530a445';
+    const captured = {
+      ...descriptor,
+      label: 'capture · DATABASE_URL',
+      origin: { label: 'capture' },
+      target: { ...scope, source: { kind: 'service', serviceId, variable: 'DATABASE_URL' } },
+    } satisfies DatabaseDescriptorV1;
+    const executeAction = daemonAnswers([descriptor, captured]);
     const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'panel', mountNonce: 'panel' },
@@ -1871,6 +1885,8 @@ describe('Database workbench surfaces', () => {
       await settle();
       // Capture has one control owner, the Dev servers capture view: the panel draws no second control set.
       await expect(fixture.queryByText('Local capture')).resolves.toBeUndefined();
+      expect(await fixture.getByText('capture · DATABASE_URL')).toBeTruthy();
+      expect(document.body.textContent).not.toContain(serviceId);
       await act(async () => {
         const row = (await fixture.getAllByRole('button')).find(button => button.name?.includes('billing_dev'));
         expect(row).toBeDefined();

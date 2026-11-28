@@ -128,7 +128,7 @@ export function openExceptionIssue(
   };
 }
 
-/** Demand refresh: counts with their as-of time, lifecycle untouched. */
+/** Refresh the occurrence summary and its as-of time while preserving lifecycle. */
 export function refreshExceptionIssue(
   record: ExceptionIssueRecord,
   group: CaptureExceptionGroup,

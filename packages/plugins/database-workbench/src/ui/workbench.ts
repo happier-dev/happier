@@ -247,7 +247,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                     const machine = await machineReads.get(machineKey);
                     return { targetKey, target: descriptor.target, name: descriptor.label, engineLabel: databaseEngineName(descriptor.engine),
                         facts: databaseFacts(descriptor),
-                        origin: source?.kind === 'service' ? { variable: source.variable, serviceName: source.serviceId } : { connectedBy: descriptor.origin.label },
+                        connectedBy: source?.kind === 'service' ? null : descriptor.origin.label,
                         endpointLabel: descriptor.endpointLabel ?? null, relationCount: null,
                         machineLabel: machine?.status === 'ready' ? machine.displayName : null };
                 })), looked: result.looked ?? [], completeness: result.completeness };

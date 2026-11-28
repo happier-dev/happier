@@ -145,6 +145,7 @@ export function useStructure(relation: DatabaseRelationV1) {
     const snapshot = useResource(resource);
     return useMemo(() => ({ columns: snapshot.data?.columns.map(column => ({ name: column.name, type: column.nativeType,
         nullable: column.nullable, default: column.defaultExpression ?? null })) ?? emptyColumns,
+        relationStructure: snapshot.data,
         viewDefinition: snapshot.data?.viewDefinition,
         primaryKey: snapshot.data?.primaryKey ?? emptyColumns, foreignKeys: snapshot.data?.foreignKeys ?? emptyRows,
         incomingForeignKeys: snapshot.data?.incomingForeignKeys ?? emptyRows,

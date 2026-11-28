@@ -649,8 +649,10 @@ detail renderer, which the UI owner supplies. Its issue records live in the plug
 Collection. The collector daemon's telemetry plugin is their only writer. It
 creates a record for a new group and regresses a resolved record when a release
 that wasn't seen before the resolution recurs. It also applies Resolve, Reopen
-and Ignore, which arrive as Environment-admitted telemetry Actions. Count-only
-arrivals write nothing.
+and Ignore, which arrive as Environment-admitted telemetry Actions. When an
+ingest batch advances a group's latest occurrence, the writer updates the
+Account issue's occurrence summary. Only lifecycle transitions publish
+Triage observations.
 
 After each committed lifecycle write, the writer admits one `issue-transition`
 observation and calls the same `publishTriageIssueTransitionV1` that the vendor

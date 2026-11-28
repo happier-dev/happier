@@ -168,7 +168,6 @@ export function createExceptionIssueWriter(
         await options.publish({ phase: 'open', row, regressed: false });
         continue;
       }
-      const browserOriginAdded = group.applicationOrigin === 'browser' && current.value.applicationOrigin !== 'browser';
       const resolution =
         current.value.status === 'resolved'
           ? current.value.resolution
@@ -179,7 +178,6 @@ export function createExceptionIssueWriter(
         resolution.atMs,
         resolution.priorVersions,
       ) : null;
-      if (!recurrence && !browserOriginAdded) continue;
       let regressed = false;
       const row = await write(id, (existing) => {
         regressed = false;
@@ -188,8 +186,10 @@ export function createExceptionIssueWriter(
           regressed = true;
           return regressExceptionIssue(existing.value, group, now());
         }
-        // A mixed group may acquire proven browser traffic after the issue was created.
-        // Retain that provenance once, without count churn or a lifecycle event.
+        if (group.lastAt > existing.value.lastSeenAtMs) {
+          return refreshExceptionIssue(existing.value, group, now());
+        }
+        // A mixed group may acquire proven browser traffic even when its latest timestamp is unchanged.
         return group.applicationOrigin === 'browser' && existing.value.applicationOrigin !== 'browser'
           ? { ...existing.value, applicationOrigin: 'browser', updatedAtMs: now() }
           : null;

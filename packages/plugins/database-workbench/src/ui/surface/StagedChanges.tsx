@@ -18,9 +18,11 @@ import {
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
-import { useDatabaseAccess, useWorkbenchDraft, useWorkbenchInstance } from '../hooks.js';
+import { useDatabaseAccess, useStructure, useWorkbenchDraft, useWorkbenchInstance } from '../hooks.js';
 import type { WorkbenchApplyOutcome, WorkbenchConflictReloadFailure, WorkbenchReview } from '../models.js';
+import { projectColumn } from '../projections.js';
 import { presentCell } from './cells.js';
+import { isIdentifierColumn } from './grid.js';
 import { translateUnverifiedServerNotice } from './connectionCopy.js';
 import { formatMoment } from './insights/format.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
@@ -188,6 +190,12 @@ function ReviewGroup(
   }>,
 ) {
   const { translate } = props;
+  const { relationStructure } = useStructure(props.group.relation);
+  const identifiers = React.useMemo(() => new Set(
+    relationStructure?.columns
+      .filter((column) => isIdentifierColumn(projectColumn(column, relationStructure)))
+      .map((column) => column.name),
+  ), [relationStructure]);
   return (
     <ItemGroup
       title={props.group.relation.name}
@@ -252,17 +260,18 @@ function ReviewGroup(
                     : translate('plugins.database.review.reloadIncomplete', 'The full row could not be read.')} />
                 ) : null}
                 {row.kind === 'delete' ? null : row.changes.map((change) => {
+                  const identifier = identifiers.has(change.column);
                   const next =
                     change.new?.kind === 'default'
                       ? translate('plugins.database.cell.default', 'default')
-                      : presentCell(change.new?.kind === 'value' ? change.new.cell : undefined, translate).text;
+                      : presentCell(change.new?.kind === 'value' ? change.new.cell : undefined, translate, { identifier }).text;
                   return (
                     <DiffViewer
                       key={change.column}
                       label={change.column}
                       unifiedDiff={valueDiff(
                         change.column,
-                        change.old === undefined ? undefined : presentCell(change.old, translate).text,
+                        change.old === undefined ? undefined : presentCell(change.old, translate, { identifier }).text,
                         next,
                       )}
                     />

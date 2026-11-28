@@ -243,10 +243,16 @@ describe('native exception issue writer on the collector', () => {
         ['open', false],
       ]);
 
-      // A count-only arrival: no Account write, no transition.
       await f.post(failure('00000000000000a2', 'build-1', clock - 4_000));
-      expect((await f.rows())[0]!.revision).toBe(created!.revision);
+      const [seenAgain] = await f.rows();
+      expect(seenAgain!.value).toMatchObject({
+        status: 'open',
+        firstSeenAtMs: clock - 5_000,
+        lastSeenAtMs: clock - 4_000,
+      });
       expect(f.published).toHaveLength(1);
+      await f.writer.replay(environment, 10);
+      expect((await f.rows())[0]!.revision).toBe(seenAgain!.revision);
 
       clock += 1_000;
       const resolved = await f.writer.transition({
@@ -269,7 +275,7 @@ describe('native exception issue writer on the collector', () => {
       // Late traffic from the release already seen before the fix does not reopen.
       clock += 1_000;
       await f.post(failure('00000000000000a3', 'build-1', clock));
-      expect((await f.rows())[0]!.value.status).toBe('resolved');
+      expect((await f.rows())[0]!.value).toMatchObject({ status: 'resolved', lastSeenAtMs: clock });
       expect(f.published).toHaveLength(2);
 
       // The fixed release recurring reopens the same issue as regressed (phase open).
