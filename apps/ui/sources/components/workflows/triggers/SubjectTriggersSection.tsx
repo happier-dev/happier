@@ -13,6 +13,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider, useListPresentation } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetGlanceRow } from '@/components/widgets/glance/WidgetGlanceRow';
 import { PageRowDensityProvider } from '@/components/ui/lists/useResolvedItemDensity';
@@ -88,6 +90,7 @@ type Opening =
 export type ActionAutomationsSubject = Readonly<{ kind: 'action'; actionId: string }>;
 
 export type SubjectTriggersSectionProps = Readonly<{
+  showFailedRunLinks?: boolean;
       /** A legacy page subject (Machine, Environment, service) keeps its starters; a canonical subject is read as itself. */
       subject: TriggerSubject | AutomationSubjectV1 | ActionAutomationsSubject;
       contextSubjects?: readonly AutomationSubjectV1[];
@@ -218,6 +221,9 @@ export const SubjectTriggersSectionContent = React.memo(
       ? props.deploymentEnvironment !== undefined : starter !== 'deployOnPush' || props.pushSetup !== undefined;
     const empty = rows.length === 0;
     const serverId = accountLifetime?.scope.serverId;
+    const openRun = React.useCallback((runId: string) => {
+      if (serverId) router.push(createWorkflowRunRoute(runId, serverId) as never);
+    }, [router, serverId]);
     // Another person's trigger and a broader one that also matches here are read here and changed in their
     // workflow: the row opens it (its trigger editor when it has no saved workflow).
     const openWorkflow = React.useCallback((workflowId: string) => {
@@ -304,6 +310,7 @@ export const SubjectTriggersSectionContent = React.memo(
             }}
             onRemove={editor.remove}
             onOpenWorkflow={openWorkflow}
+            onOpenRun={props.showFailedRunLinks && serverId ? openRun : undefined}
           />
         ));
     // An open editor owns its draft independently of the row read's availability.
@@ -400,13 +407,14 @@ const StarterRow = React.memo(function StarterRow(
 });
 
 /** The last Run as every trigger row says it ("Passed 2h ago"), from the Run lifecycle owner's tone and word. */
-function useAttachmentOutcome(row: AccountTriggerRow): TriggerRowOutcome | null {
+function useAttachmentOutcome(row: AccountTriggerRow): (TriggerRowOutcome & { failedRunId: string | null }) | null {
   const lastRun = row.attachment?.lastRun;
   return React.useMemo(() => {
     if (!lastRun) return null;
     const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(lastRun) });
     const atMs = Date.parse(lastRun.startedAt);
-    return { text: status.word, tone: status.tone, relativeAge: { atMs, state: status.word } };
+    return { text: status.word, tone: status.tone, relativeAge: { atMs, state: status.word },
+      failedRunId: status.state === 'failed' ? lastRun.id : null };
   }, [lastRun]);
 }
 
@@ -445,6 +453,7 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
     onRemove: (row: AccountTriggerRow) => unknown;
     /** Opens the saved workflow this trigger runs (the row's ⋯ → Open workflow). */
     onOpenWorkflow: (workflowId: string) => void;
+    onOpenRun?: (runId: string) => void;
   }>,
 ) {
   const anchorRef = React.useRef<View>(null);
@@ -467,6 +476,7 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
   // A page sheet names a trigger by what it runs, its event the quiet line (the column leads with the event).
   const manual = row.triggerId === null;
   const outcome = useAttachmentOutcome(row);
+  const failedRunId = outcome?.failedRunId;
   // A watcher that cannot observe (its typed source status) is said on its row, where a stuck start is looked for;
   // pressing the row opens the trigger to fix it (DEPLOY-AUDIT-1123).
   const sourceWarning = row.off ? null : formatAutomationSourceStatusWarning(row.attachment?.sourceStatus);
@@ -487,6 +497,10 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
         onToggle={props.onToggle}
         onPress={() => props.onOpen(anchorRef)}
       />
+      {failedRunId && props.onOpenRun ? <View style={styles.actions}>
+        <TextLinkButton testID={`subject-triggers:open-run:${failedRunId}`} label={t('sessionWork.automationsPane.openRun')}
+          onPress={() => props.onOpenRun?.(failedRunId)} />
+      </View> : null}
     </View>
   );
 });

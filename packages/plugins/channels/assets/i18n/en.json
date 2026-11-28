@@ -42,6 +42,8 @@
   "plugins.channels.session.groupLive": "Live",
   "plugins.channels.session.groupPaused": "Paused",
   "plugins.channels.session.needsYouCount": "{count} needs you",
+  "plugins.channels.session.oneConversation": "1 conversation",
+  "plugins.channels.session.conversationsCount": "{count} conversations",
   "plugins.channels.session.hears": "Hears",
   "plugins.channels.session.gets": "Gets",
   "plugins.channels.session.approvals": "Approvals",

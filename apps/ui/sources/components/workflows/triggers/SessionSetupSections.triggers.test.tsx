@@ -79,6 +79,7 @@ installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 const { SessionHabitsSection, SessionSetupSections } =
   await import('@/components/sessions/work/SessionSetupSections');
 const { SessionWorkComingUp } = await import('@/components/sessions/work/SessionWorkComingUp');
+const { SessionAutomationsPane } = await import('@/components/sessions/panes/SessionAutomationsPane');
 
 /** The Session's Info host of its Setup and Habits sections (lab csinfo I2). */
 function SessionInfoSetup(props: Readonly<{ sessionId: string; onHabitRender?: React.ProfilerOnRenderCallback; offlineStatedAbove?: boolean }>) {
@@ -327,6 +328,43 @@ async function seedSessionMachine(machineActive: boolean) {
 }
 
 const ROW = 'subject-triggers:set-1:trig-1';
+
+it('saves and reuses one Session-lifetime weekly upkeep automation from the Suggestions switch', async () => {
+  const store = getStorage();
+  const session = store.getState().sessions['session-1']!;
+  const bot = { ...session, metadata: { ...session.metadata!, bot: { kind: 'bot' as const } } };
+  act(() => store.getState().applySessions([bot]));
+  const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+    <AppPaneProvider><SessionAutomationsPane sessionId={bot.id} serverId={home.serverId} /></AppPaneProvider>
+  </InjectedAuthProvider>);
+  const control = () => screen.findAllByProps({ testID: 'session-automations-suggestions' })
+    .find(node => typeof node.props.onValueChange === 'function' && typeof node.props.value === 'boolean');
+  await vi.waitFor(() => expect(control()?.props.disabled).toBe(false));
+  expect(control()?.props.value).toBe(false);
+  await act(async () => { await control()!.props.onValueChange(true); });
+  await vi.waitFor(() => expect(control()?.props.value).toBe(true));
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ scopeSessionId: bot.id, triggers: [{ kind: 'schedule', enabled: true }] });
+  await act(async () => { await control()!.props.onValueChange(false); });
+  await vi.waitFor(() => expect(control()?.props.value).toBe(false));
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.triggers[0]?.enabled).toBe(false);
+});
+
+it('updates the Automations pause switch when another client pauses the Bot', async () => {
+  const store = getStorage();
+  const session = store.getState().sessions['session-1']!;
+  const bot = { ...session, metadata: { ...session.metadata!, bot: { kind: 'bot' as const } } };
+  act(() => store.getState().applySessions([bot]));
+  const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+    <AppPaneProvider><SessionAutomationsPane sessionId={bot.id} serverId={home.serverId} /></AppPaneProvider>
+  </InjectedAuthProvider>);
+  const pauseValue = () => screen.findAllByProps({ testID: 'session-automations-pause' })
+    .find(node => typeof node.props.value === 'boolean')?.props.value;
+  expect(pauseValue()).toBe(false);
+  act(() => store.getState().applySessions([{ ...bot, botPausedAt: Date.now() }]));
+  await vi.waitFor(() => expect(pauseValue()).toBe(true));
+});
 
 describe('the Session Info page Automations section', () => {
   it('shares the admitted failures with Work even when inherited triggers group into one editor row', async () => {

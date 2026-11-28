@@ -114,8 +114,8 @@ import { retainShallow } from '@/sync/domains/state/structuralSharing';
 
 const loadSessionCollaborationSurface = async () => (await import('@/components/sessions/collaboration/SessionCollaborationSurface')).SessionCollaborationSurface;
 const loadSessionSkillsPane = async () => (await import('@/components/sessions/capabilities/SessionSkillsPane')).SessionSkillsPane;
-const loadSessionAutomationsPane = async () => (await import('@/components/sessions/work/SessionSetupSections')).SessionHabitsSection;
-const loadSessionConnectionsPane = async () => (await import('./SessionConnectionsPane')).SessionConnectionsDestination;
+const loadSessionAutomationsPane = async () => (await import('./SessionAutomationsPane')).SessionAutomationsPane;
+const loadSessionConnectionsPane = async () => (await import('./SessionConnectionsPane')).SessionConnectionsPane;
 // The one Companion body (the same screen the phone Cockpit shows), presented as this panel's Companion tab.
 const loadSessionCompanionPane = async () => (await import('@/components/sessions/companion/SessionCompanionScreen')).SessionCompanionScreen;
 
@@ -902,7 +902,7 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
                                 <SessionPaneLazyLoader key={sessionAddressKey(collaborationAddress)} load={loadSessionConnectionsPane}
                                     testID="session-connections-loading"
                                     props={{ address: collaborationAddress, tabs: rightPanelTabs, runtime: pluginRuntime,
-                                        active: activeTab === 'connections', onRevealComposer: model.backToTranscript, onSelectTab: selectTab }} />
+                                        active: activeTab === 'connections', binding: pluginBinding }} />
                             </SessionRetainedPane>
                         ) : null}
                         {availableTabIds.has('collaboration') && collaborationAddress ? (

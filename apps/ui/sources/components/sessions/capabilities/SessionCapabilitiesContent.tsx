@@ -9,9 +9,12 @@ import { presentCapabilityStatus } from '@/components/capabilities/status/capabi
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
+import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
@@ -58,7 +61,7 @@ export type SessionCapabilitiesContentProps = Readonly<{
    * scroll, the heading and the edges: no scroller or top rule of its own, no group heading that repeats the host
    * row, dividers on the row inset, and the destinations as trailing rows.
    */
-  presentation?: 'popover' | 'embedded';
+  presentation?: 'popover' | 'embedded' | 'connections';
   skillDetails?: (skillId: string) => Pick<CapabilityRowProps, 'description' | 'mark' | 'note' | 'onPress'>;
   skillSection?: (skillId: string) => Readonly<{ key: string; title: string; order?: number }>;
   adding?: boolean;
@@ -121,7 +124,8 @@ export function SessionCapabilitiesContent(
   props: SessionCapabilitiesContentProps,
 ): React.ReactElement {
   const { model } = props;
-  const embedded = props.presentation === 'embedded';
+  const connections = props.presentation === 'connections';
+  const embedded = props.presentation === 'embedded' || connections;
   const stateLineStyle = embedded ? styles.stateLineEmbedded : styles.stateLine;
   const groups = React.useMemo(() => (props.kind ? model.groups.filter(group => group.kind === props.kind) : model.groups)
     .flatMap(group => {
@@ -266,6 +270,7 @@ export function SessionCapabilitiesContent(
                       onChange={props.onChange}
                       renderMark={props.renderMark}
                       skillDetails={props.skillDetails}
+                      switchControl={connections}
                       testID={`${props.testID}:row:${row.key}`}
                     />
                   ))}
@@ -356,6 +361,19 @@ export function SessionCapabilitiesContent(
     </View>
   ) : null;
 
+  if (connections) {
+    return (
+      <ItemGroup testID="session-connections.mcp" title={t('capabilities.session.mcpServers')}
+        description={t('sessionWork.connections.mcpDescription')}
+        titleAccessory={model.state === 'ready' ? <Text variant="meta">{t('sessionWork.comingUp.enabledCount', { count: model.counts.mcp })}</Text> : undefined}
+        action={<SectionActionButton title={t('common.add')} icon="plus"
+          disabled={model.state !== 'ready'} onPress={() => setAdding(!adding)} />}>
+        {body}
+        {undoLine}
+        {adding ? addControl : null}
+      </ItemGroup>
+    );
+  }
   if (embedded) {
     // Hosted in a page row: the menu-anatomy parts (rows, state lines, the add row) move onto the host's text
     // edge and value column; "All your skills" is already a page row.
@@ -453,6 +471,7 @@ function SessionCapabilityRow(
     onChange: SessionCapabilitiesChange;
     renderMark?: (serverId: string) => React.ReactNode;
     skillDetails?: SessionCapabilitiesContentProps['skillDetails'];
+    switchControl?: boolean;
     testID: string;
   }>,
 ) {
@@ -467,7 +486,12 @@ function SessionCapabilityRow(
     : undefined;
   const removalState = sessionCapabilityRowRemovalState(row);
   const rowAction = row.action;
-  const action = (
+  const toggleState = rowAction.kind === 'turn_on' ? rowAction.state : removalState === null ? null : 'off';
+  const action = props.switchControl ? (
+    <Switch testID={`${props.testID}:switch`} accessibilityLabel={row.title} value={!row.dimmed}
+      disabled={toggleState === null || row.readOnlyReason !== null}
+      onValueChange={() => { if (toggleState !== null) void set(toggleState); }} />
+  ) : (
     <>
       {rowAction.kind === 'turn_on' ? (
         <TextLinkButton

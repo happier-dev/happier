@@ -95,7 +95,7 @@ async function render(
     preview?: boolean;
     knownRows?: Readonly<{ skills: number; mcp: number }>;
     kind?: Parameters<typeof SessionCapabilitiesContent>[0]['kind'];
-    presentation?: 'popover' | 'embedded';
+    presentation?: 'popover' | 'embedded' | 'connections';
     onOpen?: (destination: 'skills' | 'mcp') => void;
     skillDetails?: Parameters<typeof SessionCapabilitiesContent>[0]['skillDetails'];
     skillSection?: Parameters<typeof SessionCapabilitiesContent>[0]['skillSection'];
@@ -162,6 +162,19 @@ async function press(
 }
 
 describe('SessionCapabilitiesContent', () => {
+  it('turns off a session-added MCP server from its Connections switch', async () => {
+    const { screen, changes } = await render([
+      { kind: 'mcp_server', id: 'session-server', ruleOn: false, override: 'added' },
+    ], 'ready', { kind: 'mcp', presentation: 'connections' });
+    const control = screen.findAll(node => typeof node.props?.testID === 'string'
+      && node.props.testID.startsWith('caps:row:') && node.props.testID.endsWith(':switch')
+      && typeof node.props.onValueChange === 'function')[0];
+    expect(control?.props.value).toBe(true);
+    const { act } = await import('react');
+    await act(async () => { control!.props.onValueChange(false); });
+    expect(changes).toEqual([{ kind: 'mcp_server', id: 'session-server', state: 'off' }]);
+  });
+
   it('opens MCP settings and offers only MCP additions from the MCP section', async () => {
     const opened: string[] = [];
     const { screen } = await render([

@@ -133,6 +133,8 @@ describe('isPublicRouteForUnauthenticated', () => {
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'scripts', 'other'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'soft-surfaces'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['dev', 'soft-surfaces'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['dev', 'bots-sidebars'])).toBe(true);
+                expect(isPublicRouteForUnauthenticated(['dev', 'bots-sidebars', 'nested'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'soft-surfaces', 'other'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'media'])).toBe(true);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'media', 'other'])).toBe(false);
@@ -157,6 +159,7 @@ describe('isPublicRouteForUnauthenticated', () => {
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'prompts'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'scripts'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'soft-surfaces'])).toBe(false);
+                expect(isPublicRouteForUnauthenticated(['dev', 'bots-sidebars'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'glyphs'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'first-open'])).toBe(false);
                 expect(isPublicRouteForUnauthenticated(['(app)', 'dev', 'media'])).toBe(false);

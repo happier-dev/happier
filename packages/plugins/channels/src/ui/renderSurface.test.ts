@@ -10083,6 +10083,7 @@ describe('Channels Session tab (round 2)', () => {
     try {
       await expect(fixture.findByRole('button', { name: 'happier-dev' })).resolves.toBeDefined();
       await expect(fixture.getByText('Needs you')).resolves.toBeDefined();
+      await expect(fixture.getByText('1 needs you · 3 conversations')).resolves.toBeDefined();
       await expect(fixture.getByText('Live')).resolves.toBeDefined();
       await expect(fixture.getByText('Paused')).resolves.toBeDefined();
       await expect(fixture.getByText('Connected Account credential needs attention')).resolves.toBeDefined();
@@ -10141,7 +10142,6 @@ describe('Channels Session tab (round 2)', () => {
     const executeAction = vi.fn(async () => ({}) as JsonValue);
     const fixture = await mountSessionTab({ conversations: threeConversations, executeAction });
     try {
-      await fixture.press(await fixture.findByRole('button', { name: 'Ops on-call' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Resume' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
@@ -10150,6 +10150,7 @@ describe('Channels Session tab (round 2)', () => {
         }));
       });
 
+      await fixture.press(await fixture.findByRole('button', { name: 'Ops on-call' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Unlink Ops on-call' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({

@@ -31,7 +31,9 @@ import { useSessionCapabilityRestart } from './sessionCapabilityRestart';
 /** The Session destination borrows the composer's capability owner and its existing Actions. */
 export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?: string | null; kind?: 'skills' | 'mcp';
     /** `embedded`: hosted in Session Info's Skills row (the same component as the rail's panel). */
-    presentation?: 'pane' | 'embedded' }>) {
+    presentation?: 'pane' | 'embedded' | 'connections';
+    onMcpCount?: (count: number | null) => void;
+}>) {
     const serverId = props.serverId ?? null;
     const kind = props.kind ?? 'skills';
     const router = useRouter();
@@ -55,7 +57,7 @@ export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?
     const skillIds = React.useMemo(() => owner.model.groups.flatMap(group => group.kind === 'skills'
         ? group.rows.map(row => row.id) : []), [owner.model.groups]);
     const selectedDemand = React.useMemo(() => ({ skillIds, enabled: kind === 'skills' && owner.modelInput.view !== null }), [kind, skillIds, owner.modelInput.view]);
-    const { detail, library } = useSessionCapabilitiesDetail(serverId, machineOnline, onRetry, target, owner.modelInput,
+    const { detail, library, renderMark } = useSessionCapabilitiesDetail(serverId, machineOnline, onRetry, target, owner.modelInput,
         machineName, undefined, selectedDemand);
     const makers = useSkillMakers(library.items, library.scope);
     const skills = React.useMemo(() => new Map(library.items.map(item => [item.skillId, item])), [library.items]);
@@ -90,6 +92,9 @@ export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?
     }, [skills, makers, props.sessionId]);
     const model = React.useMemo(() => buildSessionCapabilitiesModel({ ...presentation, ...detail, ...owner.modelInput }),
         [presentation, detail, owner.modelInput]);
+    const count = model.state === 'ready' ? model.counts.mcp : null;
+    const onMcpCount = props.onMcpCount;
+    React.useLayoutEffect(() => { onMcpCount?.(count); }, [count, onMcpCount]);
     const execution = useMountedActionExecution(library.scope);
     const stop = React.useCallback(async (invocation?: CurrentUiContextCommandInvocation) => (await executeSessionLifecycleAction('session.stop', props.sessionId,
         { serverId, stopIntent: 'lifecycle_control', ...(invocation ? { mountedCommand: { invocation, engine: execution } } : {}) })).success,
@@ -146,10 +151,11 @@ export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?
         }) : []),
     ], [onOpen, onRetry, undo, owner.undoLast, reportFailure, restart.badge, restart.restart, model.groups, skills, makers, openSkill, openMaker, onChange, destination.available]);
     useCurrentUiContextLocalCommands(kind === 'skills' ? commands : []);
-    const embedded = props.presentation === 'embedded';
+    const embedded = props.presentation === 'embedded' || props.presentation === 'connections';
     const testID = kind === 'mcp' ? 'session-mcp' : 'session-skills';
     return <View style={embedded ? undefined : { flex: 1, minHeight: 0 }}>
-        <SessionCapabilitiesContent kind={kind} presentation={embedded ? 'embedded' : 'popover'} model={model} onChange={onChange} undo={undo}
+        <SessionCapabilitiesContent kind={kind} presentation={props.presentation === 'connections' ? 'connections' : embedded ? 'embedded' : 'popover'} model={model} onChange={onChange} undo={undo}
+            renderMark={props.presentation === 'connections' ? renderMark : undefined}
             skillDetails={skillDetails} skillSection={skillSection} adding={adding} onAddingChange={setAdding}
             onRetry={onRetry} onOpen={onOpen} openUnavailableReason={kind === 'skills' ? destination.unavailableLabel : undefined}
             machineName={machineName} testID={testID} />

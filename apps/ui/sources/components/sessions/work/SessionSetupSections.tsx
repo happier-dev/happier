@@ -165,6 +165,16 @@ type SessionHabitsSectionProps = Readonly<{
     onOpenAllAutomations?: () => void;
     offlineStatedAbove?: boolean;
     onOpenEditor?: () => void;
+    frame?: React.ComponentType<SessionHabitsFrameProps>;
+}>;
+
+export type SessionHabitsFrameProps = Readonly<{
+    session: Session | null;
+    serverId: string;
+    sessionId: string;
+    title: string;
+    automations: ReturnType<typeof useResourceAutomationsSection>;
+    children: React.ReactNode;
 }>;
 
 export const SessionHabitsSection = React.memo(function SessionHabitsSection(props: SessionHabitsSectionProps) {
@@ -247,11 +257,12 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
   const params = useLocalSearchParams();
   const exactTurn = parseExactTurnAutomationPrefillRoute(params);
   const exactTurnPrefill = exactTurn.kind === 'valid' && exactTurn.prefill.sourceSessionId === sessionId ? exactTurn.prefill : undefined;
-  return (
+  const content = (
     <WorkSectionPlacementProvider value="page">
       <SessionTriggerHistoryScope>
         <View nativeID={SESSION_SETUP_TRIGGERS_ANCHOR_ID} collapsable={false}>
           <SubjectTriggersSection testID="session-automations-editor" subject={subject} subjectName={title ?? ''} automations={combined}
+            showFailedRunLinks={Boolean(props.frame)}
             exactTurnPrefill={exactTurnPrefill}
             // Work's "+" › Add a trigger… lands here (`/session/[id]/triggers?addTrigger=<token>`) and opens the builder once.
             {...(typeof params.addTrigger === 'string' ? { openNewToken: params.addTrigger } : {})}
@@ -282,6 +293,9 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
       </SessionTriggerHistoryScope>
     </WorkSectionPlacementProvider>
   );
+  const Frame = props.frame;
+  return Frame ? <Frame session={shell} sessionId={sessionId} serverId={props.serverId}
+    title={title ?? ''} automations={automations}>{content}</Frame> : content;
 }
 
 /**

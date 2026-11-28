@@ -42,6 +42,8 @@
   "plugins.channels.session.groupLive": "Активные",
   "plugins.channels.session.groupPaused": "На паузе",
   "plugins.channels.session.needsYouCount": "Нужны вы: {count}",
+  "plugins.channels.session.oneConversation": "1 переписка",
+  "plugins.channels.session.conversationsCount": "Переписки: {count}",
   "plugins.channels.session.hears": "Слышит",
   "plugins.channels.session.gets": "Получает",
   "plugins.channels.session.approvals": "Одобрения",

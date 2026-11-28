@@ -14315,38 +14315,18 @@ function SessionConversationActions(props: Readonly<{
   const { t } = props;
   const { binding } = props.row.presentation;
   const title = bindingEndpointLabel(binding, t);
-  const setEnabled = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled);
   const remove = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete);
-  const paused = props.row.group === 'paused';
-  const toggle = React.useCallback(async () => {
-    const settled = await setEnabled.execute({
-      bindingId: binding.bindingId,
-      expectedRevision: binding.revision,
-      enabled: paused,
-    });
-    if (settled.status === 'success') props.onRefresh();
-  }, [binding.bindingId, binding.revision, paused, props, setEnabled]);
   const unlink = React.useCallback(async () => {
     const settled = await remove.execute({ bindingId: binding.bindingId, expectedRevision: binding.revision });
     if (settled.status === 'success') props.onRefresh();
   }, [binding.bindingId, binding.revision, props, remove]);
-  const failed = [setEnabled.execution, remove.execution].some((execution) =>
-    execution.status === 'outcomeUnknown'
-    || (execution.status === 'error' && !isPluginActionConfirmationDeclined(execution)),
-  );
+  const failed = remove.execution.status === 'outcomeUnknown'
+    || (remove.execution.status === 'error' && !isPluginActionConfirmationDeclined(remove.execution));
 
   return (
     <Stack gap="small">
       <Row gap="small" align="center">
-        <Button
-          testID={`channels-session-conversation-${paused ? 'resume' : 'pause'}:${binding.bindingId}`}
-          variant={paused ? 'primary' : 'secondary'}
-          title={paused
-            ? t('plugins.channels.session.resume', 'Resume')
-            : t('plugins.channels.session.pause', 'Pause')}
-          busy={setEnabled.execution.status === 'pending'}
-          onPress={() => toggle()}
-        />
+        <SessionConversationEnabledAction row={props.row} onRefresh={props.onRefresh} t={t} />
         <OpenInChannelsAction
           bindingId={binding.bindingId}
           testID={`channels-session-conversation-peek-open:${binding.bindingId}`}
@@ -14374,6 +14354,34 @@ function SessionConversationActions(props: Readonly<{
       ) : null}
     </Stack>
   );
+}
+
+function SessionConversationEnabledAction(props: Readonly<{
+  row: SessionConversationRowModel;
+  onRefresh: () => void;
+  t: Translate;
+}>): React.ReactElement {
+  const { t, row, onRefresh } = props;
+  const { binding } = row.presentation;
+  const paused = row.group === 'paused';
+  const action = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled);
+  const failed = action.execution.status === 'outcomeUnknown'
+    || (action.execution.status === 'error' && !isPluginActionConfirmationDeclined(action.execution));
+  return <Stack gap="xsmall">
+    <Button
+      testID={`channels-session-conversation-${paused ? 'resume' : 'pause'}:${binding.bindingId}`}
+      variant="secondary"
+      title={paused ? t('plugins.channels.session.resume', 'Resume') : t('plugins.channels.session.pause', 'Pause')}
+      busy={action.execution.status === 'pending'}
+      onPress={async () => {
+        const settled = await action.execute({ bindingId: binding.bindingId, expectedRevision: binding.revision, enabled: paused });
+        if (settled.status === 'success') onRefresh();
+      }}
+    />
+    {failed ? <Status tone="warning" label={t('plugins.channels.session.actionFailed',
+      'That didn’t go through. Refresh and try again, or change it in Channels.')}
+      action={<Action.Refresh title={t('plugins.channels.surface.refresh', 'Refresh')} onRefresh={onRefresh} />} /> : null}
+  </Stack>;
 }
 
 /** What the conversation is to this session, in words: calm label/value pairs, then its actions. */
@@ -14440,7 +14448,7 @@ function SessionConversationRow(props: Readonly<{
   const lastReply = row.group === 'paused' || row.lastDelivery === undefined
     ? undefined
     : formatConversationTime(row.lastDelivery.atMs, locale);
-  return (
+  return <>
     <List.Item
       testID={`channels-session-conversation:${binding.bindingId}`}
       {...(lastReply === undefined ? {} : { detail: lastReply })}
@@ -14448,6 +14456,10 @@ function SessionConversationRow(props: Readonly<{
       titleNumberOfLines={1}
       subtitle={subtitle}
       subtitleNumberOfLines={1}
+      accessory={!props.offline && !props.expanded && row.group === 'paused'
+        ? <SessionConversationEnabledAction row={row} onRefresh={props.onRefresh} t={t} />
+        : undefined}
+      accessoryOutsidePressable
       accessibilityLabel={title}
       accessibilityHint={attention === undefined ? subtitle : `${subtitle}. ${sessionBindingAttentionTitle(attention.reason, t)}`}
       icon={connection === undefined
@@ -14456,7 +14468,7 @@ function SessionConversationRow(props: Readonly<{
       onPress={() => { props.onToggle(binding.bindingId); }}
       expanded={props.expanded}
       expandedContent={<SessionConversationPeek row={row} offline={props.offline} onRefresh={props.onRefresh} t={t} />}
-    >
+    />
       {attention === undefined ? null : (
         <Stack gap="small" testID={`channels-session-conversation-attention:${binding.bindingId}`}>
           <Row gap="xsmall" align="center">
@@ -14468,8 +14480,7 @@ function SessionConversationRow(props: Readonly<{
             : <OpenInChannelsAction bindingId={binding.bindingId} variant="secondary" t={t} />}
         </Stack>
       )}
-    </List.Item>
-  );
+  </>;
 }
 
 /** The header "+": Channels' own link journey, on the bot the person picks (skipped when there is one). */
@@ -14642,7 +14653,12 @@ function SessionConversationsTab(props: Readonly<{
   );
   const header = (
     <PaneHeaderContent
-      line={needsYou > 0 ? [{ text: t('plugins.channels.session.needsYouCount', '{count} needs you', { count: needsYou }), attention: true }] : []}
+      line={[
+        ...(needsYou > 0 ? [{ text: t('plugins.channels.session.needsYouCount', '{count} needs you', { count: needsYou }), attention: true as const }] : []),
+        presentations.length === 1
+          ? t('plugins.channels.session.oneConversation', '1 conversation')
+          : t('plugins.channels.session.conversationsCount', '{count} conversations', { count: presentations.length }),
+      ]}
       actions={headerActions}
     />
   );

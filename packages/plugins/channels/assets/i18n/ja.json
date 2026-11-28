@@ -42,6 +42,8 @@
   "plugins.channels.session.groupLive": "稼働中",
   "plugins.channels.session.groupPaused": "一時停止中",
   "plugins.channels.session.needsYouCount": "{count} 件の対応が必要",
+  "plugins.channels.session.oneConversation": "1 件の会話",
+  "plugins.channels.session.conversationsCount": "{count} 件の会話",
   "plugins.channels.session.hears": "受け取る",
   "plugins.channels.session.gets": "返信",
   "plugins.channels.session.approvals": "承認",

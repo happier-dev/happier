@@ -42,6 +42,8 @@
   "plugins.channels.session.groupLive": "進行中",
   "plugins.channels.session.groupPaused": "已暫停",
   "plugins.channels.session.needsYouCount": "{count} 個需要你處理",
+  "plugins.channels.session.oneConversation": "1 個對話",
+  "plugins.channels.session.conversationsCount": "{count} 個對話",
   "plugins.channels.session.hears": "接收",
   "plugins.channels.session.gets": "回覆",
   "plugins.channels.session.approvals": "審批",
