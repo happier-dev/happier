@@ -1,5 +1,4 @@
 import { spawn, type SpawnOptions } from 'child_process';
-import { mkdir } from 'node:fs/promises';
 
 import { logger } from '@/ui/logger';
 import type { TerminalHostLaunchFailure } from '@/integrations/terminalHost/_types';
@@ -35,6 +34,7 @@ import {
   writeTmuxSpawnScript,
 } from './spawnScript';
 import { parseTmuxCursorPosition, type TmuxCursorPosition } from './cursorPosition';
+import { prepareTmuxSocketRoot } from './socketRoot';
 
 export interface TmuxSpawnOptions extends Omit<SpawnOptions, 'env'> {
   /** Target tmux session name */
@@ -569,7 +569,7 @@ export class TmuxUtilities {
     let launchDisposition: TerminalHostLaunchFailure['launchDisposition'] = 'not_started';
     try {
       const socketRoot = this.tmuxCommandEnv?.TMUX_TMPDIR;
-      if (socketRoot) await mkdir(socketRoot, { recursive: true });
+      if (socketRoot) await prepareTmuxSocketRoot(socketRoot);
 
       // Check if tmux is available
       const tmuxCheck = await this.executeTmuxCommand(['list-sessions']);

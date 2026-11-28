@@ -1568,6 +1568,12 @@ host creation and records it in the attachment for subsequent control and attach
 The shared tmux spawn owner creates a missing socket root before contacting tmux;
 passing the root only into the pane's environment would create the host on the
 ambient server while recording a different attachment endpoint.
+On macOS, a new Happier-owned tmux host defaults to a private socket root scoped
+to the Happier installation and its executable path. An update can change the
+path macOS uses for protected-folder grants while the previous tmux server is
+still running. New hosts use the current executable's socket. Existing
+attachments continue to use their recorded sockets, and explicit socket roots
+and shared tmux sessions retain their selected server.
 For these shared provider-attach runtimes, the hosted native TUI is optional:
 `spawnHooks.resolveDaemonTerminalPresentation` keeps the controller headless,
 and `createSharedProviderLocalControl.onTerminalExit` releases the local-control
