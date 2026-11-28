@@ -44,8 +44,29 @@ export const loadingPlanetDecodeS = 0.8;
  */
 export const loadingPlanetBreathS = PLANET_BREATH_SECONDS / 2;
 export const loadingPlanetBreathScale = 0.06;
-const gatheringDigits = 22;
+/** How many digits gather into the Loading planet, each on its own cycle. */
+export const loadingGatheringDigits = 22;
 const gatheringPeriodS = 3.2;
+
+/**
+ * One gathering digit's flight on its `cycle` (the live scene and the HTML shell's CSS digits share it): it leaves
+ * `from` at `emitS` on the scene clock and lands in the limb at `into` (`R` is the planet's radius then) over
+ * `durationS`, fading in and out. `seed` picks its sunrise tone. Cycle 0 starts after the first moment, so the
+ * Still frame carries no digit.
+ */
+export function loadingGatheringFlight(index, cycle, origin = loadingPlanetOrigin, R = origin.R) {
+    const seed = cellHash(index, 32);
+    const period = gatheringPeriodS * (0.85 + 0.3 * seed);
+    const offset = period * ((index + seed) / loadingGatheringDigits);
+    const angle = Math.PI * 2 * (index * 0.618 + cycle * 0.382 + seed * 0.1);
+    const from = origin.R * (1.5 + 0.3 * cellHash(index, cycle + 7));
+    const into = angle + 0.35 + 0.25 * seed;
+    return {
+        from: { x: origin.cx + Math.cos(angle) * from, y: origin.cy + Math.sin(angle) * from },
+        into: { x: origin.cx + Math.cos(into) * R * 0.9, y: origin.cy + Math.sin(into) * R * 0.9 },
+        offsetS: offset, periodS: period, emitS: offset + cycle * period, durationS: period * 0.8, seed,
+    };
+}
 
 /**
  * The Loading planet: a whole planet that breathes (`loadingPlanetBreathS`, in step with the brand cycle) while digits drift in from around
@@ -55,31 +76,25 @@ const gatheringPeriodS = 3.2;
  * decodes in through the shared front over `loadingPlanetDecodeS`.
  */
 export function createLoadingPlanetScene() {
-    const particles = new Float32Array(gatheringDigits * 8);
+    const particles = new Float32Array(loadingGatheringDigits * 8);
     const gathering = travellerGlyphLayer({ particles, ink: 'sunrise', small: true, alpha: 0.9, fade: true });
     return (seconds, origin = loadingPlanetOrigin, digitOpacity = 1, decodeFromS) => {
         const start = decodeFromS ?? 0;
         const since = Math.max(0, seconds - start);
         const breath = planetBreathAt(since * PLANET_BREATH_SECONDS / loadingPlanetBreathS);
         const R = origin.R * (1 + loadingPlanetBreathScale * breath);
-        for (let index = 0; index < gatheringDigits; index++) {
+        for (let index = 0; index < loadingGatheringDigits; index++) {
             const at = index * 8;
-            const seed = cellHash(index, 32);
-            // Each digit leaves after the first moment, so that frame carries none, then repeats on its own cycle.
-            const period = gatheringPeriodS * (0.85 + 0.3 * seed);
-            const offset = period * ((index + seed) / gatheringDigits);
-            const cycle = Math.max(0, Math.floor((since - offset) / period));
-            const angle = Math.PI * 2 * (index * 0.618 + cycle * 0.382 + seed * 0.1);
-            const from = origin.R * (1.5 + 0.3 * cellHash(index, cycle + 7));
-            const into = angle + 0.35 + 0.25 * seed;
-            particles[at] = origin.cx + Math.cos(angle) * from;
-            particles[at + 1] = origin.cy + Math.sin(angle) * from;
-            particles[at + 2] = origin.cx + Math.cos(into) * R * 0.9;
-            particles[at + 3] = origin.cy + Math.sin(into) * R * 0.9;
-            particles[at + 4] = offset + cycle * period;
-            particles[at + 5] = period * 0.8;
+            const { offsetS, periodS } = loadingGatheringFlight(index, 0, origin, R);
+            const flight = loadingGatheringFlight(index, Math.max(0, Math.floor((since - offsetS) / periodS)), origin, R);
+            particles[at] = flight.from.x;
+            particles[at + 1] = flight.from.y;
+            particles[at + 2] = flight.into.x;
+            particles[at + 3] = flight.into.y;
+            particles[at + 4] = flight.emitS;
+            particles[at + 5] = flight.durationS;
             particles[at + 6] = 0;
-            particles[at + 7] = seed;
+            particles[at + 7] = flight.seed;
         }
         const geometry = { ...origin, R, rotate: -1.5, halo: loadingPlanetHalo, light: loadingPlanetLight, glow: 1 + 0.25 * breath };
         const decoding = decodeFromS !== undefined && since < loadingPlanetDecodeS;

@@ -8,7 +8,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 
-import { finishLaunchCurtain, readLaunchShellBreathS, useLaunchCurtainHold, useLaunchCurtainState } from '@/boot/launchCurtain';
+import { finishLaunchCurtain, markLaunchPlanet, readLaunchShellBreathS, useLaunchCurtainHold, useLaunchCurtainState } from '@/boot/launchCurtain';
 
 /** Above the app's own surfaces, below the step stage's frozen and painted layers. */
 const CURTAIN_Z = 999;
@@ -112,7 +112,11 @@ function LivePlanet({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
     let startMs: number | undefined;
     return { kind: 'sequence', readTimeS: (now) => (now - (startMs ??= now - readLaunchShellBreathS() * 1000)) / 1000, continues: () => true };
   }, []);
-  const onReady = React.useCallback<NonNullable<GlyphSurfaceProps['onReady']>>(status => setReady(status === 'ready'), []);
+  const onReady = React.useCallback<NonNullable<GlyphSurfaceProps['onReady']>>((status) => {
+    setReady(status === 'ready');
+    // The shell's CSS digits hand over to the live planet's own.
+    markLaunchPlanet(status);
+  }, []);
   const Surface = surface;
   return <>
     {!ready && <StillPlanet theme={theme} />}

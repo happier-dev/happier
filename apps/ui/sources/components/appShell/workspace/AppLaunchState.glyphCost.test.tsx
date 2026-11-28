@@ -6,7 +6,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { loadingPlanetBreathS, loadingPlanetBreathScale } from '@happier-dev/brand/glyph-scene';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { readLaunchShellBreathS } from '@/boot/launchCurtain';
+import { markLaunchPlanet, readLaunchShellBreathS } from '@/boot/launchCurtain';
+// @ts-expect-error The shell generator is a plain build script without declarations.
+import { withLaunchShellDigits } from '../../../../scripts/launchShellDigits.mjs';
 import { AppLaunchState, LaunchCurtain } from './AppLaunchState';
 
 const glyphModuleEvaluated = vi.hoisted(() => vi.fn());
@@ -32,6 +34,7 @@ vi.mock('@/components/atmosphere/glyph/GlyphSurface.web', async importOriginal =
 afterEach(() => {
     standardCleanup();
     document.documentElement.classList.remove('launch-planet');
+    delete document.documentElement.dataset.launchPlanet;
     reducedMotion.value = false;
     glyphModuleEvaluated.mockClear();
 });
@@ -86,4 +89,23 @@ it('breathes the HTML shell on the Loading planet\'s own cycle', () => {
     const html = readFileSync(resolve(__dirname, '../../../../public/index.html'), 'utf8');
     expect(html).toContain(`launch-planet-breath ${loadingPlanetBreathS}s`);
     expect(html).toContain(`scale(${1 + loadingPlanetBreathScale})`);
+});
+
+it('draws the shell\'s gathering digits from the Loading planet\'s own flights', () => {
+    // Regenerate with `node apps/ui/scripts/launchShellDigits.mjs --write` after a brand change.
+    const html = readFileSync(resolve(__dirname, '../../../../public/index.html'), 'utf8');
+    expect(withLaunchShellDigits(html)).toBe(html);
+});
+
+it('hands the shell\'s CSS digits over to what draws the planet next', () => {
+    const root = document.documentElement;
+    markLaunchPlanet('ready');
+    expect(root.dataset.launchPlanet).toBe('ready');
+    // A curtain that leaves after the live planet painted keeps that fact.
+    markLaunchPlanet('leaving');
+    expect(root.dataset.launchPlanet).toBe('ready');
+    delete root.dataset.launchPlanet;
+    // A curtain that leaves before any live planet painted still takes the shell digits with it.
+    markLaunchPlanet('leaving');
+    expect(root.dataset.launchPlanet).toBe('leaving');
 });

@@ -27,7 +27,20 @@ function current(): LaunchCurtainState {
   return state;
 }
 
+/**
+ * Tells the HTML shell what now draws the planet (`data-launch-planet` on the document): the live planet has painted
+ * (`ready`) or settled on its Still frame (`still`, no GPU), or the curtain is leaving. The shell's CSS digits go then,
+ * and a `still` planet stops breathing.
+ */
+export function markLaunchPlanet(drawn: 'ready' | 'still' | 'leaving'): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (drawn === 'leaving' && root.dataset.launchPlanet) return;
+  root.dataset.launchPlanet = drawn;
+}
+
 function publish(next: LaunchCurtainState) {
+  if (next !== 'up') markLaunchPlanet('leaving');
   state = next;
   for (const listener of listeners) listener();
 }

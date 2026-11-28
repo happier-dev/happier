@@ -118,6 +118,14 @@ export const loadingPlanetDecodeS: number;
 /** The Loading planet's breath period and depth (shared with the HTML shell's CSS breath). */
 export const loadingPlanetBreathS: number;
 export const loadingPlanetBreathScale: number;
+/** How many digits gather into the Loading planet. */
+export const loadingGatheringDigits: number;
+export type LoadingGatheringFlight = Readonly<{
+    from: Readonly<{ x: number; y: number }>; into: Readonly<{ x: number; y: number }>;
+    offsetS: number; periodS: number; emitS: number; durationS: number; seed: number;
+}>;
+/** One gathering digit's flight on its cycle; the live scene and the HTML shell's CSS digits share it. */
+export function loadingGatheringFlight(index: number, cycle: number, origin?: Pick<GlyphPlanetGeometry, 'cx' | 'cy' | 'R'>, R?: number): LoadingGatheringFlight;
 /**
  * The Loading planet on its surface's clock: a whole planet breathing while digits gather into it. The first
  * moment is the Still frame (whole planet, no digit in flight); a planet that was not on screen passes
