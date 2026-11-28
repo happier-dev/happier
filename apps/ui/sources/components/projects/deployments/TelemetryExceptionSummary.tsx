@@ -12,7 +12,7 @@ import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plu
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { resolvePluginContextualResourceBinding } from '@/components/plugins/surfaces/pluginResourceBinding';
-import { PluginContextualResourceState } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
+import { PluginContextualResourceState, PluginContextualResourceStoreProvider } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { Item } from '@/components/ui/lists/Item';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -86,7 +86,11 @@ export function TelemetryExceptionSummary(props: Readonly<{
       /> : null}
     </>;
   };
-  return binding ? <PluginContextualResourceState active={props.active} binding={binding} resource={RESOURCE}>
-    {(snapshot, controls) => render(snapshot, controls.refresh)}
-  </PluginContextualResourceState> : render(null);
+  // The Telemetry tab mounts no other contextual Resource consumer, so the summary brings the access boundary itself;
+  // without it the store owner is missing and only the retained timestamp would ever show (R188).
+  return binding ? <PluginContextualResourceStoreProvider>
+    <PluginContextualResourceState active={props.active} binding={binding} resource={RESOURCE}>
+      {(snapshot, controls) => render(snapshot, controls.refresh)}
+    </PluginContextualResourceState>
+  </PluginContextualResourceStoreProvider> : render(null);
 }

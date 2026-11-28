@@ -1142,17 +1142,19 @@ it('fails factory-backed Resource admission explicitly in an unsupported Account
 });
 
 async function createPortableAccountResourceHarness(runtime?: PluginDynamicResourceRuntime,
-    dependencies: Readonly<Record<string, PluginDynamicResourceRuntime>> = {}, scope: 'global' | 'session' | 'surface' = 'session') {
+    dependencies: Readonly<Record<string, PluginDynamicResourceRuntime>> = {}, scope: 'global' | 'session' | 'surface' = 'session',
+    named: Readonly<{ pluginId?: string; resourceId?: string }> = {}) {
     const account = await createAccountLifetime({ accountId: 'portable-resource-account' });
     const { createPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
     const { createPluginUiCommonJsLoaderBackend } = await import('@/components/plugins/reactNative/commonJsLoaderBackend');
     const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
     const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
-    const pluginId = 'acme.portable-resource';
+    const pluginId = named.pluginId ?? 'acme.portable-resource';
+    const resourceId = named.resourceId ?? 'status';
     const hostAccountOrigin = { ...account.lifetime.scope, custodyId: 'portable-resource-custody',
         sourceCustody: { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'source_declaration' as const, packageName: '@acme/portable-resource' } } };
     const target = { realm: 'account' as const, artifactId: 'portable-resource', exportName: 'activate', platform: 'web' as const };
-    const declaration = { pluginId, id: 'status', source: 'dynamic' as const, resourceKind: 'config' as const,
+    const declaration = { pluginId, id: resourceId, source: 'dynamic' as const, resourceKind: 'config' as const,
         scope, contentType: 'application/json', occurrenceId: hostAccountOrigin.custodyId,
         execution: { target: 'account' as const, account: { artifactId: target.artifactId, exportName: target.exportName } }, hostAccountOrigin };
     const declarations = [declaration, ...Object.keys(dependencies).map(id => ({ ...declaration, id }))];
@@ -1160,7 +1162,7 @@ async function createPortableAccountResourceHarness(runtime?: PluginDynamicResou
     const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, resourcesById };
     const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
     const cache = createPluginReactNativeBundleCache();
-    const identity = { pluginId, contributionId: 'resources/status', artifactId: target.artifactId,
+    const identity = { pluginId, contributionId: `resources/${resourceId}`, artifactId: target.artifactId,
         artifactDigest: `sha256:${'a'.repeat(64)}` as const, platform: 'web' as const };
     cache.putInstalledArtifact({ identity, format: 'plainJs', bytes: new TextEncoder().encode(
         "exports.activate = function(api) { let reads = 0; api.resources.registerDynamicResource('status', {read(options) { return JSON.stringify({sessionId: options.context.sessionId, reads: ++reads}); }, observe() { return {dispose() {}}; }}); };",
@@ -1178,7 +1180,7 @@ async function createPortableAccountResourceHarness(runtime?: PluginDynamicResou
                 loadInstalledBundle: async () => (api: PluginAccountApi) => {
                     activationEntered = true;
                     try {
-                        api.resources.registerDynamicResource('status', runtime);
+                        api.resources.registerDynamicResource(resourceId, runtime);
                         for (const [id, dependency] of Object.entries(dependencies)) api.resources.registerDynamicResource(id, dependency);
                     } catch (error) { activationError = error; throw error; }
                 } }
@@ -1194,6 +1196,41 @@ async function createPortableAccountResourceHarness(runtime?: PluginDynamicResou
             async dispose() { unpublish(); await composition.invalidatePlugin(pluginId); } };
     } catch (error) { unpublish(); await composition.invalidatePlugin(pluginId); throw error; }
 }
+
+it('offers the latest Account issue on the Telemetry tab, which mounts no other contextual Resource consumer (R188)', async () => {
+    const { TELEMETRY_LAST_ISSUE_SEEN_FACT_ID, TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID, TELEMETRY_OPEN_ISSUES_FIELD } =
+        await import('@happier-dev/plugins-telemetry/capture-views');
+    const { buildTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
+    const { TelemetryExceptionSummary } = await import('@/components/projects/deployments/TelemetryExceptionSummary');
+    const entry = buildTriageEntryRouteSegmentV1({ source: { pluginId: 'happier.telemetry', localId: 'exceptions' },
+        kindId: 'exception', collisionScope: 'account:self', entryId: 'checkout-failure' });
+    const harness = await createPortableAccountResourceHarness({
+        read({ context }) {
+            const input = context.kind === 'surface' ? PluginServiceListFieldResourceInputV1Schema.parse(context.launchInput) : null;
+            return JSON.stringify({ items: (input?.environmentIds ?? []).map(environmentId => ({ environmentId, value: null, facts: {
+                [TELEMETRY_OPEN_ISSUES_FIELD.id]: { value: 1 }, [TELEMETRY_LAST_ISSUE_SEEN_FACT_ID]: { value: 1_795_900_000_000 },
+                [TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID]: { value: entry } } })) });
+        },
+        observe() { return { dispose() {} }; },
+    }, {}, 'surface', { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, resourceId: TELEMETRY_OPEN_ISSUES_FIELD.source.resource });
+    const lifetime = harness.account.lifetime;
+    // The Account-executed Resource binds only for an enabled installed package, as the App's committed projection carries it.
+    const manifest = PluginManifestV2Schema.parse(definePlugin({ id: harness.pluginId, version: '1.0.0' }).manifest);
+    const projection = { ...normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), undefined,
+        widgetInstalledPackage(harness.pluginId, 'Telemetry')), resourcesById: harness.input.resourcesById };
+    const unpublish = publishCommittedAppShellPluginUiProjection(() => projection);
+    const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+        pluginUiProjection: projection, accountLifetime: lifetime,
+        pluginBrowserProjection: null, phase: 'current', interactionEnabled: true, serverId: lifetime.scope.serverId, machineId: null,
+        platform: 'web', clientExecutableActivation: { status: 'ready' }, reloadConnectedAccountProjection() {}, reloadClientExecutables() {},
+    }}>
+        <TelemetryExceptionSummary active environmentId="env-billing" lifetime={lifetime} retainedLastSeen={1_795_800_000_000} />
+    </AppShellPluginUiProjectionValueProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('project-deployments.telemetry.exceptions.open-triage')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('deploymentTelemetry.exceptionSummary.openCount', { count: 1 }));
+    } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
+});
 
 it('correlates a mounted Session Resource refusal when its committed Account declaration disappears', async () => {
     const harness = await createPortableAccountResourceHarness();
