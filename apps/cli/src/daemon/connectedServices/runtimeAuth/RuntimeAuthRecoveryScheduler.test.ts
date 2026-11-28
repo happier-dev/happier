@@ -944,6 +944,48 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     } finally { scheduler.dispose(); }
   });
 
+  it('continues an exact profile-limit recovery when matching quota evidence arrives before reset', async () => {
+    const nowMs = 1_000;
+    const continueAfterUsageLimitReset = vi.fn(async () => ({ ok: true, status: 'continuation_enqueued' }));
+    const failure = classificationFor({
+      groupId: null,
+      resetsAtMs: 60_000,
+      sourceProviderAccountId: 'acct-1',
+      sourceProviderOrganizationId: 'org-1',
+    });
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      recover: async () => ({ status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } }),
+      continueAfterUsageLimitReset,
+    });
+    try {
+      const begun = await scheduler.beginClassifiedFailure({
+        sessionId: 'quota-observed', switchesThisTurn: 0, classification: failure,
+      });
+      if (!begun.attemptId) throw new Error('Expected armed recovery attempt');
+      const recoveryKey = buildRuntimeAuthRecoveryKey({
+        sessionId: 'quota-observed', serviceId: failure.serviceId, profileId: failure.profileId, groupId: null,
+      });
+      scheduler.wakeForQuotaRecovery({
+        recoveryKey, attemptId: begun.attemptId,
+        providerAccountId: 'another-account', providerOrganizationId: 'org-1',
+      });
+      expect(continueAfterUsageLimitReset).not.toHaveBeenCalled();
+
+      scheduler.wakeForQuotaRecovery({
+        recoveryKey, attemptId: begun.attemptId,
+        providerAccountId: 'acct-1', providerOrganizationId: 'org-1',
+      });
+      await vi.waitFor(() => expect(continueAfterUsageLimitReset).toHaveBeenCalledOnce());
+      expect(continueAfterUsageLimitReset).toHaveBeenCalledWith(expect.objectContaining({
+        attemptId: begun.attemptId,
+      }), 'provider_ready');
+      expect(scheduler.readForSession('quota-observed')[0]).toMatchObject({
+        status: 'resumed_awaiting_proof', attemptId: begun.attemptId,
+      });
+    } finally { scheduler.dispose(); }
+  });
+
   it('bounds timer proof waits without letting manual checks exhaust an admitted continuation', async () => {
     let nowMs = 1000;
     const pending: string[] = [];
