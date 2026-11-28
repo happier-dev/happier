@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
@@ -13,6 +13,7 @@ import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } f
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
+import { ComposerTrayQuestionPresentation, usePresentComposerTrayQuestions } from '@/components/tools/renderers/workflow/useQuestionForm';
 import { ApprovalPromptRoomContext, resolveApprovalPromptTrayMaxHeight, shareApprovalPromptRoom, type ApprovalPromptCardHeights, type ApprovalPromptRoom } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { Typography } from '@/constants/Typography';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
@@ -53,25 +54,24 @@ const TRAY_BOTTOM_INSET_PX = 2;
 const TRAY_DIVIDER_PX = 1;
 
 const stylesheet = StyleSheet.create((theme) => ({
-    permissionRequestsContainer: {
-        // Cancel out AgentInput's `unifiedPanel` padding so this block can go edge-to-edge.
-        marginHorizontal: -8,
-        // Cancel out the panel's top padding so the chrome reaches the top edge.
-        marginTop: -2,
-    },
     permissionRequestTitle: {
         color: theme.colors.text.secondary,
         ...Typography.variant('meta', 'semiBold'),
     },
+    // The tray caps the composer: the top of the same shell (its radius and rim are the panel's), one warm step
+    // off the input below it and one hairline above the input (lab session-orchestration R6, the two-tone shell).
     chrome: {
-        borderTopLeftRadius: Platform.select({ default: 16, android: 20 }),
-        borderTopRightRadius: Platform.select({ default: 16, android: 20 }),
-        borderBottomLeftRadius: 0,
-        borderBottomRightRadius: 0,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
+        borderBottomWidth: TRAY_DIVIDER_PX,
+        borderBottomColor: theme.colors.border.default,
         backgroundColor: theme.colors.surface.elevated,
         overflow: 'hidden',
+    },
+    // The warm stone of the lab: the warning amber laid under the content at 4% (light) and 6% (dark) of full ink
+    // (lab session-orchestration R6 stone); the theme's warning tint is 6% and 15%, so it is dialled to that.
+    warmth: {
+        ...StyleSheet.absoluteFillObject,
+        backgroundColor: theme.colors.state.warning.background,
+        opacity: theme.dark ? 0.4 : 0.67,
     },
     pager: {
         flexDirection: 'row',
@@ -252,6 +252,10 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
         trayScrollRef.current?.scrollToEnd({ animated: false });
     };
 
+    // The transcript folds each question the tray hosts to one line pointing here.
+    usePresentComposerTrayQuestions(props.serverId, props.sessionId,
+        pendingRequests.flatMap((item) => item.kind === 'question' ? [item.request.id] : []));
+
     if (attentionRequests.length === 0) {
         return null;
     }
@@ -302,8 +306,9 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
     const earlierFailuresToggle = failuresShown ? t('common.hide') : t('approvals.earlierFailuresShow');
 
     return (
-        <View style={styles.permissionRequestsContainer}>
+        <ComposerTrayQuestionPresentation.Provider value={true}>
             <View testID="agentInput.permissionRequests.chrome" style={styles.chrome}>
+                <View pointerEvents="none" style={styles.warmth} />
                 <View style={foldedFailures.length > 0 ? styles.pendingFirst : null}>
                 <View style={{ position: 'relative' }}>
                     <ScrollView
@@ -394,6 +399,6 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
                     </View>
                 ) : null}
             </View>
-        </View>
+        </ComposerTrayQuestionPresentation.Provider>
     );
 });

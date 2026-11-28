@@ -65,7 +65,8 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
         <View testID="user-action-prompt-card" style={[styles.container, chrome === 'inline' ? styles.containerInline : null]}>
             <View style={styles.header}>
                 <View style={styles.icon}>
-                    <Icon name="chat-circle-dots" size={16} color={theme.colors.state.neutral.foreground} />
+                    {/* A waiting question needs the person: its one mark of state is the attention ink. */}
+                    <Icon name="chat-circle-dots" size={16} color={theme.colors.state.attention.foreground} />
                 </View>
                 <View style={styles.headerText}>
                     <Text style={styles.title} numberOfLines={1}>

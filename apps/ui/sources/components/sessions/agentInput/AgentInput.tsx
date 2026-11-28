@@ -245,6 +245,7 @@ import {
     resolveAgentInputPanelInnerShadowStyle,
     resolveAgentInputPanelShadowStyle,
     resolveAgentInputPhonePanelLayoutStyle,
+    resolveAgentInputPanelCapStyle,
 } from './components/agentInputChromeStyles';
 import { resolveComposerCardContentInsetX } from './composerContentInset';
 import { AgentInputChipRowReach, resolveAgentInputChipRailHitReach } from './definitions/agentInputChipRowReach';
@@ -943,6 +944,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     unifiedPanel: resolveAgentInputPanelLayoutStyle(theme),
     // A phone's card puts its content on the composer's phone line (card on 16, content on 28).
     unifiedPanelPhone: resolveAgentInputPhonePanelLayoutStyle(theme),
+    attentionCap: resolveAgentInputPanelCapStyle(theme, false),
+    attentionCapPhone: resolveAgentInputPanelCapStyle(theme, true),
     // The composer style changes its shadow; the Elements material owns its fill and
     // `resolveGlassRimStyle` its edge: no lip, no line on light (DESIGN.md, owner 2026-11-16).
     // The cast shadow lives on the `panelShadow` wrapper (glass mode only).
@@ -2865,6 +2868,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const fixedComposerAttentionRequestsNode = composerAttentionRequestsNode ? (
         <View
             testID="agentInput.permissionRequests.fixed"
+            style={embeddedPanel ? null : isMobileLayoutWidth(screenWidth) ? styles.attentionCapPhone : styles.attentionCap}
             onLayout={(event) => {
                 updateLayoutHeight(setComposerAttentionHeightPx, event.nativeEvent.layout.height);
             }}

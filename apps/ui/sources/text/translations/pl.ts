@@ -10929,6 +10929,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       lasting: 'Obowiązuje od teraz',
       rememberThis: 'Zapamiętaj',
       remembered: 'Zapisano',
+      answeringBelow: 'Odpowiedź poniżej',
     },
     exitPlanMode: {
       approve: "Zatwierdź plan",

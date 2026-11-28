@@ -3,6 +3,7 @@ import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/pe
 import type { ToolCall, TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import type { AgentState } from '@happier-dev/session-core/state';
 
+import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { t } from '@/text';
 import { resolvePermissionRequestId } from '@/components/tools/renderers/core/resolvePermissionRequestId';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -73,6 +74,17 @@ export function resolveAskUserQuestionLead(
     return { kind: 'not_blocking', assumption: input.questionV1.assumption };
   }
   return null;
+}
+
+/**
+ * Whether the composer tray hosts a pending request: a structured agent question that waits for its answer. One asked
+ * without waiting (`mode: 'continue'`) keeps working on its stated assumption, so it stays a live form where it was
+ * asked (lab session-orchestration A4); a blocking ask has the tray to itself.
+ */
+export function isComposerTrayQuestion(request: Readonly<{ tool: string; kind?: unknown; questionV1?: unknown }>): boolean {
+  if (!isStructuredAgentQuestion({ toolName: request.tool, requestKind: request.kind, questionV1: request.questionV1 })) return false;
+  const context = request.questionV1;
+  return !(typeof context === 'object' && context !== null && 'mode' in context && context.mode === 'continue');
 }
 
 export type AskUserQuestionFooterHint =

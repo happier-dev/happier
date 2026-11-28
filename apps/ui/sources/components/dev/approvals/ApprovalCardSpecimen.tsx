@@ -18,6 +18,8 @@ import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testki
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { useActiveServerAccountScope, storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { AgentStateSchema, type AgentState } from '@happier-dev/session-core/state';
+import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
 
@@ -26,7 +28,7 @@ const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
-export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn'] as const;
+export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question'] as const;
 export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
@@ -34,8 +36,24 @@ const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1
 
 const PAGE = 'https://en.wikipedia.org/wiki/Price_point';
 
+/** A blocking question in the tray (lab session-orchestration A1): the Session's turn waits on it. */
+const QUESTION_ID = 'dev-approval-card-question';
+const QUESTION_REQUEST = {
+  tool: 'AskUserQuestion', kind: 'user_action', turnId: 'dev-turn', createdAt: 1,
+  arguments: { questions: [{
+    header: 'TestFlight group', question: 'Who gets 0.3.0-rc.2 (build 412) on TestFlight?', multiSelect: false,
+    options: [
+      { label: 'All 38 testers', description: 'The external group. It reaches everyone tonight.' },
+      { label: 'Internal team only', description: '6 people. External testers wait for rc.3.' },
+    ],
+    freeform: { placeholder: 'Other: type your own answer' },
+  }] },
+} as const;
+const QUESTION_AGENT_STATE = AgentStateSchema.parse({ requests: { [QUESTION_ID]: QUESTION_REQUEST } });
+const QUESTION_REQUESTS: readonly PendingPermissionRequest[] = [{ id: QUESTION_ID, ...QUESTION_REQUEST }];
+
 /** The waiting and failed Browser open an Agent asks for, and a request with a longer list of facts. */
-function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'delivery'>, scope: ServerAccountScope): ApprovalRequest {
+function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'delivery' | 'question'>, scope: ServerAccountScope): ApprovalRequest {
   // A current request, as an Agent's ask is stored today: it carries the origin it replays from.
   const origin = (actionId: string) => ({
     v: 1 as const,
@@ -177,6 +195,7 @@ function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): rea
       header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval) },
     approval,
   });
+  if (scene === 'question') return [];
   if (scene === 'delivery') return deliveryRequests(scope);
   if (scene !== 'earlierFailures') return [entry(scene, sceneApproval(scene, scope))];
   const notRun = {
@@ -188,14 +207,14 @@ function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): rea
   return [entry('failed', sceneApproval('failed', scope)), entry('not-run', notRun), entry('open', sceneApproval('open', scope))];
 }
 
-function useSpecimenTranscriptSource(): SessionTranscriptSource {
+function useSpecimenTranscriptSource(agentState: AgentState | null): SessionTranscriptSource {
   const router = useRouter();
   return React.useMemo(
     () => ({
       ...createReadOnlySessionTranscriptSource({
         sessionId: SESSION_ID,
         messages: [],
-        agentState: null,
+        agentState,
         metadata: null,
         reducerState: null,
         interaction: { canSendMessages: true, canApprovePermissions: true },
@@ -209,7 +228,7 @@ function useSpecimenTranscriptSource(): SessionTranscriptSource {
       }),
       navigate: (route: string) => router.push(route as Href),
     }),
-    [router],
+    [agentState, router],
   );
 }
 
@@ -222,7 +241,7 @@ export function ApprovalCardSpecimen(
   props: Readonly<{ scene: ApprovalCardScene; roomPx: number }>,
 ) {
   const scope = useActiveServerAccountScope();
-  const source = useSpecimenTranscriptSource();
+  const source = useSpecimenTranscriptSource(props.scene === 'question' ? QUESTION_AGENT_STATE : null);
   React.useEffect(() => {
     if (props.scene !== 'projectCommand' || !scope) return;
     const machines = Object.values(storage.getState().machines);
@@ -251,6 +270,7 @@ export function ApprovalCardSpecimen(
           ) : <AgentInputPermissionRequests
             sessionId={SESSION_ID}
             permissionRequests={NO_PERMISSIONS}
+            questionRequests={props.scene === 'question' ? QUESTION_REQUESTS : undefined}
             approvalRequests={requests}
             permissionLocationsById={NO_LOCATIONS}
             approvalLocationsByArtifactId={NO_LOCATIONS}

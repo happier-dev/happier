@@ -10931,6 +10931,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       lasting: 'S’applique dorénavant',
       rememberThis: 'Retenir',
       remembered: 'Enregistré',
+      answeringBelow: 'Réponse ci-dessous',
     },
     exitPlanMode: {
       approve: "Approuver le plan",

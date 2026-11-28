@@ -11019,6 +11019,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             lasting: 'Gilt ab jetzt',
             rememberThis: 'Merken',
             remembered: 'Gespeichert',
+            answeringBelow: 'Antwort unten',
         },
         exitPlanMode: {
             approve: 'Plan freigeben',

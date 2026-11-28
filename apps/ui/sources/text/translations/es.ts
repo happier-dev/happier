@@ -11093,6 +11093,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       lasting: 'Se aplica a partir de ahora',
       rememberThis: 'Recordar',
       remembered: 'Guardado',
+      answeringBelow: 'Respondiendo abajo',
     },
     exitPlanMode: {
       approve: "Aprobar plan",

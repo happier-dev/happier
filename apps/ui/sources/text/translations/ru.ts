@@ -10951,6 +10951,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       lasting: 'Действует с этого момента',
       rememberThis: 'Запомнить',
       remembered: 'Сохранено',
+      answeringBelow: 'Ответ ниже',
     },
     exitPlanMode: {
       approve: "Одобрить план",

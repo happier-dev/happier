@@ -11248,6 +11248,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       lasting: 'Vale da ora in poi',
       rememberThis: 'Ricorda',
       remembered: 'Salvato',
+      answeringBelow: 'Risposta qui sotto',
     },
     exitPlanMode: {
       approve: "Approva piano",

@@ -1,6 +1,10 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { Item } from '@/components/ui/lists/Item';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 export type GroupedQuestionResult = 'sent' | 'replaced' | 'unconfirmed' | Readonly<{ failure: string }>;
@@ -81,10 +85,59 @@ function QuestionSendGroupControls({ group }: Readonly<{ group: ReturnType<typeo
             setSendingCount(0);
         }
     };
+    const count = sendingCount || ready.length;
     return <>
-        {ready.length > 0 || sendingCount > 0 ? <Item testID="question-group-send" title={t('sessionWork.questions.send', { count: sendingCount || ready.length })}
-            disabled={sendingCount > 0} onPress={() => { void send(); }} /> : null}
-        {results.map(({ id, label, result }) => <Item key={id} testID={`question-group-result:${id}`} title={label}
-            subtitle={typeof result === 'string' ? t(`sessionWork.questions.${result}`) : result.failure} />)}
+        {/* One Send for every ready answer, at the foot of the asks it sends (lab session-orchestration W3). */}
+        {count > 0 ? (
+            <View style={styles.sendBar}>
+                <RoundButton testID="question-group-send" size="small" display="default"
+                    title={t('sessionWork.questions.send', { count })} disabled={sendingCount > 0} onPress={() => { void send(); }} />
+            </View>
+        ) : null}
+        {results.length > 0 ? (
+            <View testID="question-group-results" style={styles.results}>
+                {results.map(({ id, label, result }) => <QuestionSendResult key={id} id={id} label={label} result={result} />)}
+            </View>
+        ) : null}
     </>;
 }
+
+/** One answer's outcome: sent, refused because its question changed (the draft stays held), or unconfirmed. */
+function QuestionSendResult(props: Readonly<{ id: string; label: string; result: GroupedQuestionResult }>) {
+    const { theme } = useUnistyles();
+    const { result } = props;
+    const sent = result === 'sent';
+    const statusColor = sent || result === 'unconfirmed' ? theme.colors.text.secondary
+        : result === 'replaced' ? theme.colors.state.attention.textForeground : theme.colors.state.danger.textForeground;
+    return (
+        <View testID={`question-group-result:${props.id}`} style={styles.result}>
+            <Icon name={sent ? 'check' : 'warning-circle'} size={14} color={sent ? theme.colors.text.secondary : statusColor} />
+            <View style={styles.resultText}>
+                <Text variant="body" numberOfLines={2}>{props.label}</Text>
+                <Text variant="meta" style={{ color: statusColor }}>{typeof result === 'string' ? t(`sessionWork.questions.${result}`) : result.failure}</Text>
+            </View>
+        </View>
+    );
+}
+
+const styles = StyleSheet.create((theme) => ({
+    sendBar: {
+        flexDirection: 'row',
+        justifyContent: 'flex-end',
+        paddingTop: theme.space.s12,
+    },
+    results: {
+        gap: theme.space.s8,
+        paddingTop: theme.space.s12,
+    },
+    result: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s8,
+    },
+    resultText: {
+        flex: 1,
+        minWidth: 0,
+        gap: theme.space.s2,
+    },
+}));

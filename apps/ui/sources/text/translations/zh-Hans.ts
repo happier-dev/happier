@@ -10751,6 +10751,7 @@ export const zhHans: TranslationStructure = {
       lasting: '从现在起生效',
       rememberThis: '记住',
       remembered: '已保存',
+      answeringBelow: '在下方回答',
     },
     exitPlanMode: {
       approve: "批准计划",

@@ -89,6 +89,15 @@ export function resolveAgentInputPhonePanelLayoutStyle(theme: Theme) {
     return { paddingHorizontal, paddingTop: resolveAgentInputPanelPaddingTop(paddingHorizontal) };
 }
 
+/**
+ * The attention tray caps the card: it reaches the card's inner edge past the panel's own padding, so the tray and
+ * the input read as one two-tone shell under the panel's radius and rim.
+ */
+export function resolveAgentInputPanelCapStyle(theme: Theme, phone: boolean) {
+    const paddingX = phone ? resolveAgentInputPhonePanelPaddingX(theme) : theme.space.s8;
+    return { marginHorizontal: -paddingX, marginTop: -resolveAgentInputPanelPaddingTop(paddingX) };
+}
+
 export function resolveAgentInputBandStyle(theme: Theme) {
     return { alignItems: 'center' as const, width: '100%' as const, paddingTop: theme.space.s8, paddingBottom: theme.space.s8 };
 }

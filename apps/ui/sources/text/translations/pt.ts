@@ -11210,6 +11210,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       lasting: 'Vale daqui em diante',
       rememberThis: 'Lembrar',
       remembered: 'Salvo',
+      answeringBelow: 'Respondendo abaixo',
     },
     exitPlanMode: {
       approve: "Aprovar plano",

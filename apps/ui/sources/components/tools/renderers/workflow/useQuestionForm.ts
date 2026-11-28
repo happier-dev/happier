@@ -79,6 +79,49 @@ type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: nu
 
 export const PresentedQuestionRequest = React.createContext<QuestionFormRequest | null>(null);
 
+/**
+ * The composer's attention tray hosts a Session's blocking questions. While it does, the transcript keeps one
+ * quiet line where the question was asked instead of a second full form (lab session-orchestration A1).
+ */
+export const ComposerTrayQuestionPresentation = React.createContext(false);
+
+const trayQuestionCounts = new Map<string, number>();
+const trayQuestionListeners = new Set<() => void>();
+const subscribeTrayQuestions = (listener: () => void) => {
+    trayQuestionListeners.add(listener);
+    return () => { trayQuestionListeners.delete(listener); };
+};
+const notifyTrayQuestions = () => { for (const listener of trayQuestionListeners) listener(); };
+
+function trayQuestionKey(serverId: string | null | undefined, sessionId: string, requestId: string): string {
+    return JSON.stringify([serverId ?? null, sessionId, requestId]);
+}
+
+/** The tray says which questions it hosts for as long as they are in it. */
+export function usePresentComposerTrayQuestions(serverId: string | null | undefined, sessionId: string, requestIds: readonly string[]) {
+    const keys = requestIds.map(id => trayQuestionKey(serverId, sessionId, id)).join('\n');
+    React.useLayoutEffect(() => {
+        if (!keys) return;
+        const presented = keys.split('\n');
+        for (const key of presented) trayQuestionCounts.set(key, (trayQuestionCounts.get(key) ?? 0) + 1);
+        notifyTrayQuestions();
+        return () => {
+            for (const key of presented) {
+                const count = (trayQuestionCounts.get(key) ?? 1) - 1;
+                if (count > 0) trayQuestionCounts.set(key, count); else trayQuestionCounts.delete(key);
+            }
+            notifyTrayQuestions();
+        };
+    }, [keys]);
+}
+
+/** Whether the composer tray hosts this exact Session question right now. */
+export function useQuestionInComposerTray(serverId: string | null | undefined, sessionId: string | undefined, requestId: string | null): boolean {
+    const key = sessionId && requestId ? trayQuestionKey(serverId, sessionId, requestId) : null;
+    const read = React.useCallback(() => key !== null && trayQuestionCounts.has(key), [key]);
+    return React.useSyncExternalStore(subscribeTrayQuestions, read, read);
+}
+
 export function matchesQuestionFormRequest(current: QuestionFormRequest, expected: QuestionFormRequest): boolean {
     return current.id === expected.id && current.turnId === expected.turnId && current.createdAt === expected.createdAt;
 }

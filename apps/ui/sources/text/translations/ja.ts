@@ -11331,6 +11331,7 @@ localTailscale: {
       lasting: '今後も適用されます',
       rememberThis: '記憶する',
       remembered: '保存しました',
+      answeringBelow: '下で回答中',
     },
     exitPlanMode: {
       approve: "プランを承認",

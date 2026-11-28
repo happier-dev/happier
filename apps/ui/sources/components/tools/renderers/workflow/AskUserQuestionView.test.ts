@@ -1856,6 +1856,35 @@ describe('AskUserQuestionView', () => {
             answers: { 'Which file should I inspect?': ['held in composer'] } });
     });
 
+    it('folds the transcript question to one line while the composer tray hosts it, and restores the form when the tray settles', async () => {
+        const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+        const request = { id: 'toolu_1', tool: 'AskUserQuestion', kind: 'user_action' as const,
+            turnId: 'tray-turn', createdAt: 1, arguments: makeFreeformTool().input };
+        askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: request } } };
+        const transcript = makeToolViewProps(makeFreeformTool({ permission: { id: 'toolu_1', status: 'pending', turnId: 'tray-turn' } }), { sessionId: 's1' });
+        let settleTray: React.Dispatch<React.SetStateAction<boolean>> = () => {};
+        function SessionScreen() {
+            const [trayOpen, setTrayOpen] = React.useState(true);
+            settleTray = (value) => setTrayOpen(value);
+            return React.createElement(React.Fragment, null,
+                React.createElement(AskUserQuestionView, transcript),
+                trayOpen ? React.createElement(AgentInputPermissionRequests, {
+                    sessionId: 's1', serverId: account.serverId, permissionRequests: [], questionRequests: [request],
+                    permissionLocationsById: new Map(), metadata: null, canApprovePermissions: true, maxHeightPx: 500,
+                    onContentSizeChange: () => {}, onLayout: () => {}, onScroll: () => {},
+                }) : null);
+        }
+        const screen = await renderScreen(React.createElement(SessionScreen));
+        const fields = () => screen.findAll(node => node.props.testID === 'ask-user-question.freeform:0' && typeof node.type === 'string');
+        expect(screen.findAllByTestId('ask-user-question.answering-in-tray').length).toBeGreaterThan(0);
+        expect(fields()).toHaveLength(1);
+        expect(fields()[0]?.props.editable).toBe(true);
+        await act(async () => settleTray(false));
+        expect(screen.findAllByTestId('ask-user-question.answering-in-tray')).toHaveLength(0);
+        expect(fields()).toHaveLength(1);
+        expect(fields()[0]?.props.editable).toBe(true);
+    });
+
     it('keeps a stale answer as recoverable text without filling the replacement question', async () => {
         const form = makeToolViewProps(makeFreeformTool(), { sessionId: 's1' });
         activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'old-turn' };

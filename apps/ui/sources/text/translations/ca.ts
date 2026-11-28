@@ -10356,6 +10356,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             lasting: 'S’aplica a partir d’ara',
             rememberThis: 'Recorda-ho',
             remembered: 'Desat',
+            answeringBelow: 'Responent a sota',
         },
         exitPlanMode: {
             approve: 'Aprovar el pla',
