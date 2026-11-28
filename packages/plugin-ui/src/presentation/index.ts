@@ -33,6 +33,8 @@ export {
 export { useHappierSearchDisclosure, type HappierSearchDisclosure } from './collection/searchDisclosure.js';
 // Host-only: how a shrink-wrapping container (a popover, a capture window) places a sized state.
 export { HappierSurfaceStateFit } from './state/InfoState.js';
+// Host-only: custom controls such as the Bots rail share the discrete press feedback of plugin buttons.
+export { happierDiscretePressStyle } from './interaction/pressFeedback.js';
 // Host-only: a tab bar shows the pressed tab before its owner builds the new surface (P03-TAB-SWITCH). Core bars and
 // the public Tabs draw through it; not part of the governed public plugin API.
 export { useHappierTabSelection } from './navigation/tabSelection.js';
