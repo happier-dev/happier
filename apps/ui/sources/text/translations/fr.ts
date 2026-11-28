@@ -1373,6 +1373,12 @@ export const fr: TranslationStructure = {
 	        moreActions: 'Plus d’actions',
 	        moreActionsHint: 'Ouvre un menu avec plus d’actions',
 	        cancel: 'Annuler',
+	        primaryModifierBypassWarning: {
+	            title: 'Avertissement',
+	            body: ({ modifier }: { modifier: string }) => `Si tu maintiens ${modifier} en cliquant sur ce contrôle, la confirmation sera contournée.`,
+	            acknowledge: 'Compris',
+	            abort: 'Abandonner',
+	        },
 	        close: 'Fermer',
 	        minimizeWindow: "Réduire la fenêtre",
 	        maximizeWindow: "Agrandir la fenêtre",

@@ -1472,6 +1472,12 @@ export const ca: TranslationStructure = {
           moreActions: 'Més accions',
           moreActionsHint: 'Obre un menú amb més accions',
           cancel: 'Cancel·la',
+          primaryModifierBypassWarning: {
+              title: 'Avís',
+              body: ({ modifier }: { modifier: string }) => `Si mantens ${modifier} mentre fas clic en aquest control, s’ometrà la confirmació.`,
+              acknowledge: 'Ho entenc',
+              abort: 'Interromp',
+          },
           close: 'Tancar',
           minimizeWindow: "Minimitza la finestra",
           maximizeWindow: "Maximitza la finestra",

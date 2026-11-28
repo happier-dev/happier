@@ -9,6 +9,7 @@ import { canSteerUserMessageNow, supportsInFlightSteerUserMessage } from '@/sync
 import { getPendingMaterializingKey, getPendingMessageSendPresentation, sendPendingMessageWithIntent } from './pendingMessageSendActions';
 import { Modal } from '@/modal';
 import { isPrimaryModifierPressEvent } from '@/keyboard/pressModifiers';
+import { confirmPrimaryModifierConfirmationBypass } from '@/components/ui/interaction/primaryModifierConfirmationBypass';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { Text } from '@/components/ui/text/Text';
@@ -1501,13 +1502,13 @@ const PendingMessageCopyAction = React.memo(function PendingMessageCopyAction(pr
     );
 });
 
-/** Ctrl+click (Cmd+click on macOS) removes a queued message without the confirmation prompt. */
+/** Ctrl+click (Cmd+click on macOS) removes a queued message without its ordinary confirmation prompt. */
 async function confirmPendingRemoval(
     primaryModifier: boolean,
     title: string,
     body: string,
 ): Promise<boolean> {
-    if (primaryModifier) return true;
+    if (primaryModifier) return await confirmPrimaryModifierConfirmationBypass();
     return await Modal.confirm(title, body, { confirmText: t('common.remove'), destructive: true });
 }
 

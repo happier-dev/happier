@@ -135,7 +135,15 @@ describe('delete eligibility at execution', () => {
         expect(storage.getState().sessions[session.id]).toBe(session);
     });
 
-    it('skips the stop confirmation only when the primary modifier was held', async () => {
+    it('acknowledges the first modified stop click on this device before skipping later stop confirmations', async () => {
+        vi.mocked(Modal.confirm).mockClear();
+        await expect(confirmSessionStop({ primaryModifier: true })).resolves.toBe(true);
+        expect(Modal.confirm).toHaveBeenCalledWith(
+            'Warning',
+            'Holding CTRL while clicking this control will bypass confirmation.',
+            expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
+        );
+
         vi.mocked(Modal.confirm).mockClear();
         await expect(confirmSessionStop({ primaryModifier: true })).resolves.toBe(true);
         expect(Modal.confirm).not.toHaveBeenCalled();
@@ -143,6 +151,20 @@ describe('delete eligibility at execution', () => {
         vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
         await expect(confirmSessionStop({ primaryModifier: false })).resolves.toBe(false);
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not stop when the first-use bypass warning is aborted', async () => {
+        vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+
+        await expect(confirmSessionStop({ primaryModifier: true })).resolves.toBe(false);
+
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(Modal.confirm).toHaveBeenCalledWith(
+            'Warning',
+            'Holding CTRL while clicking this control will bypass confirmation.',
+            expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
+        );
     });
 
     it('names the session in the delete confirmation', async () => {

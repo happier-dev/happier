@@ -1513,6 +1513,12 @@ export const zhHans: TranslationStructure = {
     moreActions: "更多操作",
     moreActionsHint: "打开包含更多操作的菜单",
     cancel: "取消",
+    primaryModifierBypassWarning: {
+        title: '警告',
+        body: ({ modifier }: { modifier: string }) => `按住 ${modifier} 并点击此控件将绕过确认。`,
+        acknowledge: '知道了',
+        abort: '中止',
+    },
     close: "关闭",
     minimizeWindow: "最小化窗口",
     maximizeWindow: "最大化窗口",

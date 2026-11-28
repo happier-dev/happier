@@ -1313,9 +1313,10 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(discardPendingMessage).not.toHaveBeenCalled();
     });
 
-    it('removes a queued message without confirmation when the primary modifier is held', async () => {
+    it('warns on the first modified queued-message removal, then skips later removal confirmations on this device', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        deletePendingMessage.mockResolvedValueOnce(undefined);
+        modalConfirm.mockResolvedValue(true);
+        deletePendingMessage.mockResolvedValue(undefined);
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
                 sessionId: 's1',
                 pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
@@ -1328,14 +1329,54 @@ describe('PendingMessagesTranscriptBlock', () => {
         await act(async () => {
             invokeTestInstanceHandler(remove, 'onPress', { nativeEvent: { ctrlKey: true, metaKey: true } }, 'pendingMessages.remove:p1');
             await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
         });
 
-        expect(modalConfirm).not.toHaveBeenCalled();
+        expect(modalConfirm).toHaveBeenCalledWith(
+            'Warning',
+            'Holding CTRL while clicking this control will bypass confirmation.',
+            expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
+        );
         expect(deletePendingMessage).toHaveBeenCalledWith('s1', 'p1');
+
+        await act(async () => {
+            invokeTestInstanceHandler(remove, 'onPress', { nativeEvent: { ctrlKey: true, metaKey: true } }, 'pendingMessages.remove:p1');
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(modalConfirm).toHaveBeenCalledTimes(1);
+        expect(deletePendingMessage).toHaveBeenCalledTimes(2);
     });
 
-    it('removes a discarded message without confirmation when the primary modifier is held', async () => {
+    it('does not remove a queued message when the first-use bypass warning is aborted', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        modalConfirm.mockResolvedValueOnce(false);
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1',
+                pendingMessages: [{ id: 'p1', text: 'hello', displayText: undefined, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {} }],
+                discardedMessages: [],
+            }));
+
+        await hoverPendingMessageRow(screen, 'p1');
+        const remove = screen.findByTestId('pendingMessages.remove:p1');
+
+        await act(async () => {
+            invokeTestInstanceHandler(remove, 'onPress', { nativeEvent: { ctrlKey: true, metaKey: true } }, 'pendingMessages.remove:p1');
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(modalConfirm).toHaveBeenCalledTimes(1);
+        expect(deletePendingMessage).not.toHaveBeenCalled();
+    });
+
+    it('warns on the first modified discarded-message removal before removing it', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        modalConfirm.mockResolvedValueOnce(true);
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
                 sessionId: 's1',
                 pendingMessages: [],
@@ -1348,16 +1389,22 @@ describe('PendingMessagesTranscriptBlock', () => {
         await act(async () => {
             invokeTestInstanceHandler(remove, 'onPress', { ctrlKey: true, metaKey: true }, 'pendingMessages.discarded.remove:d1');
             await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
         });
 
-        expect(modalConfirm).not.toHaveBeenCalled();
+        expect(modalConfirm).toHaveBeenCalledWith(
+            'Warning',
+            'Holding CTRL while clicking this control will bypass confirmation.',
+            expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
+        );
         expect(deleteDiscardedPendingMessage).toHaveBeenCalledWith('s1', 'd1');
     });
 
     it.each([
-        { primaryModifier: true, confirms: false },
-        { primaryModifier: false, confirms: true },
-    ])('removes from the message menu (primary modifier: $primaryModifier)', async ({ primaryModifier, confirms }) => {
+        { primaryModifier: true },
+        { primaryModifier: false },
+    ])('removes from the message menu (primary modifier: $primaryModifier)', async ({ primaryModifier }) => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         modalConfirm.mockResolvedValueOnce(true);
         deletePendingMessage.mockResolvedValueOnce(undefined);
@@ -1376,7 +1423,12 @@ describe('PendingMessagesTranscriptBlock', () => {
             await remove.props.onPress({ primaryModifier });
         });
 
-        expect(modalConfirm).toHaveBeenCalledTimes(confirms ? 1 : 0);
+        expect(modalConfirm).toHaveBeenCalledTimes(1);
+        expect(modalConfirm).toHaveBeenCalledWith(
+            primaryModifier ? 'Warning' : t('session.pendingMessages.removeConfirm.title'),
+            expect.any(String),
+            expect.anything(),
+        );
         expect(deletePendingMessage).toHaveBeenCalledWith('s1', 'p1');
     });
 

@@ -1531,6 +1531,12 @@ export const it: TranslationStructure = {
     moreActions: "Altre azioni",
     moreActionsHint: "Apre un menu con altre azioni",
     cancel: "Annulla",
+    primaryModifierBypassWarning: {
+        title: 'Avviso',
+        body: ({ modifier }: { modifier: string }) => `Mantenendo ${modifier} mentre fai clic su questo controllo, la conferma verrà bypassata.`,
+        acknowledge: 'Ho capito',
+        abort: 'Interrompi',
+    },
     close: "Chiudi",
     minimizeWindow: "Riduci a icona la finestra",
     maximizeWindow: "Ingrandisci la finestra",

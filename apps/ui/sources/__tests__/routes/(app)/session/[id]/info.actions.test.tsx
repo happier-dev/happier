@@ -195,8 +195,23 @@ describe('session info lifecycle actions', () => {
             return screen.findByTestId('sessionInfo.stopSession') as any;
         }
 
-        it('skips the confirmation for a pointer press with the primary modifier held', async () => {
+        it('acknowledges the first modified pointer press, then skips later stop confirmations', async () => {
             const stop = await renderStopItem();
+            confirm.mockResolvedValue(true);
+            await act(async () => {
+                stop.props.onMouseDownCapture({ ctrlKey: true, metaKey: true });
+                await stop.props.onPress();
+            });
+            expect(confirm).toHaveBeenCalledWith(
+                'common.primaryModifierBypassWarning.title',
+                'common.primaryModifierBypassWarning.body',
+                expect.objectContaining({
+                    cancelText: 'common.primaryModifierBypassWarning.abort',
+                    confirmText: 'common.primaryModifierBypassWarning.acknowledge',
+                }),
+            );
+
+            confirm.mockClear();
             await act(async () => {
                 stop.props.onMouseDownCapture({ ctrlKey: true, metaKey: true });
                 await stop.props.onPress();
