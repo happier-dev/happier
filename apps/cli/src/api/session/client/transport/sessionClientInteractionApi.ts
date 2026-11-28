@@ -282,7 +282,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     crypto: SessionStoredContentCryptoContext;
     executionRun?: boolean;
     signal?: AbortSignal;
-    expectedDiscussionAddressing?: DiscussionAddressV1;
+    expectedDiscussionAddressing?: DiscussionAddressingV1;
     readCurrentAutonomousCheckIn?: (origin?: DiscussionAddressV1) => Promise<Readonly<{ afterTurns: number | null }> | null>;
 }>): Promise<ReconciledPendingInput> {
     const localId = params.message.localId;

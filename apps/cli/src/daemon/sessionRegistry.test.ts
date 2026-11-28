@@ -1101,13 +1101,13 @@ describe('sessionRegistry', () => {
         return fs.readFile(...args);
       } };
     });
-    const { daemonSessionsDir, readSessionMarker, updateSessionMarkerActiveTurn, writeSessionMarker } =
+    const { readSessionMarker, updateSessionMarkerActiveTurn, writeSessionMarker } =
       await import('./sessionRegistry');
     const trackingKey = legacyPidSessionTrackingKey(12347);
     await writeSessionMarker({
       trackingKey, pid: 12347, happySessionId: 'sess-active-turn', startedBy: 'daemon', createdAt: 100,
     });
-    markerPath = join(daemonSessionsDir(), 'pid-12347.json');
+    markerPath = join(happyHomeDir, 'tmp', 'daemon-sessions', 'pid-12347.json');
     const admission = { turnId: 'turn-1', inputId: 'input-1', userMessageSeq: 7, userMessageSeqs: [7] };
     await expect(updateSessionMarkerActiveTurn({
       trackingKey, sessionId: 'sess-active-turn', activeTurnId: admission.turnId,
