@@ -60,6 +60,18 @@ When the session is currently read, Happier shows **Mark as unread**.
 
 When the session is currently unread, Happier shows **Mark as read**.
 
+In unreleased 0.3 development, keyboard triage follows the highlighted row while
+the session list has focus. If rows are selected, it acts on each selected session.
+Toggle read/unread uses each session's own current read state. Settle, Snooze and
+Archive use the same Action executor as the session menus; Snooze opens the Action
+input form for the reminder time. A failed row keeps its own failure cause while
+the other selected sessions can still succeed.
+
+Inbox offers the same commands for eligible highlighted items and advances after
+a successful Settle, Snooze or Archive. Canceling the reminder form or a failed
+action keeps the current item. Commands that do not apply to an item are unavailable.
+See [Keyboard shortcuts](/apps/keyboard-shortcuts) for defaults and rebinding.
+
 ## What Mark as unread does
 
 Use **Mark as unread** when you want a session to stay in your attention flow.

@@ -9225,6 +9225,7 @@ const pl: typeof en = {
         reportsTo: ({ lead }) => `Raportuje do ${lead}`,
         landing: 'Do scalenia',
         settle: 'Zamknij',
+        toggleRead: 'Przełącz przeczytane/nieprzeczytane',
         snoozedUntil: ({ time }) => `Odłożona do ${time}`,
         more: 'Więcej działań',
         approvalNeeded: 'Wymaga twojej zgody',

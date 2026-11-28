@@ -24,7 +24,8 @@ import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { useInboxItemNavigation } from '@/hooks/inbox/useInboxItemNavigation';
 import { InboxKeyHints } from '@/components/inbox/InboxKeyHints';
-import { selectInboxItemsForView } from '@/components/inbox/inboxItems';
+import { selectInboxItemsForView, type InboxItem } from '@/components/inbox/inboxItems';
+import { createInboxItemTriageActions } from '@/components/inbox/inboxItemTriage';
 import { useDestinationFocus, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 
 const styles = StyleSheet.create((theme) => ({
@@ -155,7 +156,7 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{ 
             {phone ? (
                 <FocusedItemPage focus={focusedItem} list={renderList(undefined)} close={close} />
             ) : <InboxListDetail focusedItem={focusedItem} renderList={renderList} select={select} close={close}
-                keyboard={{ model, view, open }} />}
+                keyboard={{ model, view, open, selectedItem: selected }} />}
         </View>
     );
 });
@@ -167,6 +168,7 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{ 
  */
 const InboxKeyboardNavigation = React.memo(function InboxKeyboardNavigation(props: Readonly<{
     model: InboxModel; view: InboxContentView; focusedItem: InboxItemFocus | null;
+    selectedItem: InboxItem | undefined;
     select: (focus: InboxItemFocus) => void; close: () => void; open: (route: string) => void;
 }>) {
     const { model, focusedItem } = props;
@@ -174,7 +176,8 @@ const InboxKeyboardNavigation = React.memo(function InboxKeyboardNavigation(prop
     const visible = useDestinationVisibility();
     const enabled = focused && visible;
     useInboxItemNavigation({ items: model.items, focus: focusedItem, view: props.view, enabled,
-        select: props.select, close: props.close, open: props.open, markOpened: model.markItemOpened });
+        select: props.select, close: props.close, open: props.open, markOpened: model.markItemOpened,
+        triageActions: enabled ? createInboxItemTriageActions(props.selectedItem, model) : undefined });
     return null;
 });
 
@@ -235,7 +238,7 @@ const InboxListDetail = React.memo(function InboxListDetail(props: Readonly<{
     select: (focus: InboxItemFocus) => void;
     close: () => void;
     renderList: (onSelectItem: ((focus: InboxItemFocus) => void) | undefined) => React.ReactNode;
-    keyboard: Readonly<{ model: InboxModel; view: InboxContentView; open: (route: string) => void }>;
+    keyboard: Readonly<{ model: InboxModel; view: InboxContentView; open: (route: string) => void; selectedItem: InboxItem | undefined }>;
 }>) {
     const { theme } = useUnistyles();
     const { fontScale } = useWindowDimensions();

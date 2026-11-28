@@ -9207,6 +9207,7 @@ const fr: typeof en = {
         reportsTo: ({ lead }) => `Rend compte à ${lead}`,
         landing: 'À fusionner',
         settle: 'Clore',
+        toggleRead: 'Basculer lu/non lu',
         snoozedUntil: ({ time }) => `Reportée jusqu’à ${time}`,
         more: 'Plus d’actions',
         approvalNeeded: 'Attend ton approbation',

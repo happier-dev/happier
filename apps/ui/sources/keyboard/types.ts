@@ -87,6 +87,8 @@ export type KeyboardCommandId =
     | 'inbox.item.previous'
     | 'inbox.item.open'
     | 'inbox.item.close'
+    | 'inbox.item.settle' | 'inbox.item.snooze' | 'inbox.item.read.toggle' | 'inbox.item.archive'
+    | `sessions.triage.${'settle' | 'snooze' | 'toggleRead' | 'archive' | 'open'}`
     | 'session.new'
     | 'session.pending.next'
     | 'session.mru.next'

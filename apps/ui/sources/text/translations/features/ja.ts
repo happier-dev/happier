@@ -9145,6 +9145,7 @@ const ja: typeof en = {
         reportsTo: ({ lead }) => `${lead} に報告`,
         landing: 'マージ待ち',
         settle: '完了にする',
+        toggleRead: '既読／未読を切り替え',
         snoozedUntil: ({ time }) => `${time} までスヌーズ`,
         more: 'その他の操作',
         approvalNeeded: '承認が必要です',

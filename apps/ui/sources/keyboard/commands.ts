@@ -11,7 +11,33 @@ export const sessionPanelKeyboardCommands = [
     { id: 'session.panel.agents.open', tabId: 'agents', settingsTitleKey: 'sessionWork.title' },
 ] as const satisfies readonly (Pick<KeyboardCommand, 'id' | 'settingsTitleKey'> & { tabId: string })[];
 
+/** Focus-owned triage commands share discovery between Keyboard settings and Search. */
+export const triageKeyboardCommands: readonly KeyboardCommand[] = [
+    ...([
+        ['settle', 'inbox.work.rows.settle', 'e'],
+        ['snooze', 'sessionsList.reminders.title', 'h'],
+        ['read.toggle', 'inbox.work.rows.toggleRead', 'u'],
+        ['archive', 'sessionInfo.archiveSession', '#'],
+    ] as const).map(([verb, settingsTitleKey, binding]): KeyboardCommand => ({
+        id: `inbox.item.${verb}`, settingsTitleKey,
+        defaultBindings: (binding === '#' ? [binding, 'Shift+#'] : [binding]).map(binding => ({ binding, conflictScope: 'inbox' })),
+        when: context => !context.isEditableTarget && !context.isInteractiveTarget,
+    })),
+    ...([
+        ['settle', 'inbox.work.rows.settle', 'e'],
+        ['snooze', 'sessionsList.reminders.title', 'h'],
+        ['toggleRead', 'inbox.work.rows.toggleRead', 'u'],
+        ['archive', 'sessionInfo.archiveSession', '#'],
+        ['open', 'common.open', 'Enter'],
+    ] as const).map(([verb, settingsTitleKey, binding]): KeyboardCommand => ({
+        id: `sessions.triage.${verb}`, settingsTitleKey,
+        defaultBindings: (binding === '#' ? [binding, 'Shift+#'] : [binding]).map(binding => ({ binding, platforms: ['web'], conflictScope: 'sessionListSelection' })),
+        when: context => !context.isEditableTarget,
+    })),
+];
+
 export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
+    ...triageKeyboardCommands,
     ...DERIVED_KEYBOARD_COMMAND_METADATA.map((command): KeyboardCommand => ({
         id: command.id, settingsTitleKey: command.titleKey, nativeConsumable: true, allowInEditable: true,
         ...('title' in command ? { settingsTitle: command.title } : {}),

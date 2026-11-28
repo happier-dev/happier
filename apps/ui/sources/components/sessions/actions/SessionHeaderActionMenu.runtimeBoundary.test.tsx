@@ -50,6 +50,7 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { useUniversalSearchRuntime, type UniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
+import { executeSessionTriage } from './sessionTriage';
 
 vi.hoisted(async () => {
     const { mkdirSync, realpathSync } = await import('node:fs');
@@ -240,6 +241,190 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         organizationEditorsEnabled = false;
     });
 
+    it('uses the existing Action reminder form once and dispatches only its submitted choice to every row', async () => {
+        const targets = [{ sessionId: 'one', serverId: homes.homes.projection!.id, agentStateVersion: 7 },
+            { sessionId: 'two', serverId: homes.homes.focused!.id, agentStateVersion: 9 }];
+        const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+        const pending = executeSessionTriage({ verb: 'snooze', targets, execute });
+        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
+        const shown = modalShow.mock.calls[0]![0] as { props: {
+            form: import('@/components/plugins/actions/actionInputForm').ActionInputForm;
+        }; onRequestClose(): void };
+        const form = shown.props.form;
+        expect(form.getFields().map(field => field.path)).toEqual(['remindAt']);
+        expect(execute).not.toHaveBeenCalled();
+        form.replaceInput({ ...form.getInput(), remindAt: 2_000_000_000_000 });
+        await form.submit();
+        expect((await pending).map(row => row.result.ok)).toEqual([true, true]);
+        expect(execute.mock.calls).toEqual([
+            ['session.attention.set', { sessionId: 'one', remindAt: 2_000_000_000_000, expectedAgentStateVersion: 7 }, targets[0]],
+            ['session.attention.set', { sessionId: 'two', remindAt: 2_000_000_000_000, expectedAgentStateVersion: 9 }, targets[1]],
+        ]);
+        execute.mockClear();
+        modalShow.mockClear();
+        const canceled = executeSessionTriage({ verb: 'snooze', targets, execute });
+        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
+        (modalShow.mock.calls[0]![0] as { onRequestClose(): void }).onRequestClose();
+        expect(await canceled).toEqual([]);
+        expect(execute).not.toHaveBeenCalled();
+    });
+
+    it('waits for the current selected Session rename dialog before opening the next row dialog', async () => {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(homes.homes.projection!.serverUrl))!;
+        const first = storage.getState().sessions.sess_1!;
+        const second = { ...first, id: 'sess_2' };
+        storage.setState({ sessions: { [first.id]: first, [second.id]: second } });
+        let runtime: UniversalSearchRuntime | null = null;
+        function Publication() { runtime = useUniversalSearchRuntime(); return null; }
+        const answers: ((answer: string | null) => void)[] = [];
+        modalPrompt.mockImplementation(() => new Promise(resolve => answers.push(resolve)));
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <CommandPaletteProvider><CurrentUiContextActionHost /><Publication />
+                        <SessionHeaderActionMenu sessionId={first.id} session={first} commandsOnly />
+                        <SessionHeaderActionMenu sessionId={second.id} session={second} commandsOnly />
+                    </CommandPaletteProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const pending = runtime!.buildCommands().find(command => command.id === `session.action:${SESSION_ACTION_RENAME_ID}`)!.action();
+        await flushHookEffects();
+        expect(answers).toHaveLength(1);
+        await act(async () => { answers[0]!(null); });
+        await vi.waitFor(() => expect(answers).toHaveLength(2));
+        await act(async () => { answers[1]!(null); await pending; });
+        await screen.unmount();
+        modalPrompt.mockImplementation(async () => null);
+    });
+
+    it.each([false, true])('publishes the Session menu through the real palette provider and runs its bound rename (commandsOnly=%s)', async (commandsOnly) => {
+        organizationEditorsEnabled = true;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(homes.homes.projection!.serverUrl))!;
+        let reader: CurrentUiContextReader | null = null;
+        let runtime: UniversalSearchRuntime | null = null;
+        function Publication() {
+            reader = useOptionalCurrentUiContextReader();
+            runtime = useUniversalSearchRuntime();
+            return null;
+        }
+        const session = storage.getState().sessions.sess_1!;
+        const serverId = homes.homes.projection!.id;
+        const sessionKey = buildSessionOrganizationSessionKey(serverId, session.id);
+        storage.setState({
+            sessionOrganizationTagsByTagKey: { [buildSessionOrganizationServerKey(serverId, 'urgent')]: {
+                tagId: 'urgent', tagKey: 'urgent', sortKey: null, archivedAt: null, createdAt: 1, updatedAt: 1,
+                display: { t: 'plain', v: { label: 'Urgent' } }, displayState: { status: 'available', value: null },
+            } },
+            sessionOrganizationTagAssignmentsBySessionKey: { [sessionKey]: { sessionId: session.id, tagIds: ['urgent'] } },
+            sessionOrganizationFolderAssignmentsBySessionKey: { [sessionKey]: { sessionId: session.id, folderId: 'work' } },
+        });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <CommandPaletteProvider><CurrentUiContextActionHost /><Publication />
+                        <SessionHeaderActionMenu sessionId={session.id} session={session} commandsOnly={commandsOnly} />
+                    </CommandPaletteProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const current = reader!;
+        const source = current.readCurrentUiContext()!.commands.find(descriptor => {
+            const command = current.resolveCurrentUiCommand(descriptor.id)?.command;
+            return command?.kind === 'hostLocal' && 'key' in command
+                && command.key === (commandsOnly ? 'session.list.menu.open' : 'session.menu.open');
+        });
+        expect(source).toBeDefined();
+        const { executeCommandPaletteKeyboardCommand } = await import('@/components/appShell/commandPalette/commandPaletteActionRuntime');
+        const invocationScope = { ...captureActiveServerAccountScopeLifetime()!.scope, serverId, sessionId: session.id,
+            machineId: null, rootPath: null };
+        const commands = runtime!.buildCommands(session.id, invocationScope);
+        expect(commands).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: `session.action:${SESSION_ACTION_RENAME_ID}` }),
+            expect.objectContaining({ id: 'session.action:header.reportIssue' }),
+            expect.objectContaining({ id: 'session.action:session.copySessionId' }),
+            expect.objectContaining({ id: 'session.action:ui.session.tags.edit' }),
+            expect.objectContaining({ id: 'session.action:ui.session.move-to-folder' }),
+        ]));
+        const { buildCommandPaletteSelectionListSections } = await import('@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections');
+        const sections = buildCommandPaletteSelectionListSections(commands);
+        expect(sections[0]?.kind === 'static' ? sections[0].options[0]?.id : null).toContain('session.action:');
+        const cursor = await import('@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore');
+        cursor.setTranscriptMessageCursor({ sessionAddress: { serverId, sessionId: session.id }, messageId: 'focused', routeMessageId: 'focused' });
+        const releaseCursor = cursor.registerTranscriptMessageCursorActions('focused', { list: () => [{
+            id: 'copy', commandId: cursor.TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS.copy, title: 'Copy', run: () => {},
+        }] });
+        try {
+            const focusedSections = buildCommandPaletteSelectionListSections(runtime!.buildCommands());
+            expect(focusedSections[0]?.kind === 'static' ? focusedSections[0].options[0]?.id : null)
+                .toContain(cursor.TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS.copy);
+        } finally { releaseCursor(); cursor.clearTranscriptMessageCursor(); }
+        if (commandsOnly) expect(screen.findAllByType(DropdownMenu)).toHaveLength(0);
+        else expect(screen.findByType(DropdownMenu).props.open).toBe(false);
+        await act(async () => {
+            expect(executeCommandPaletteKeyboardCommand(`session.action:${SESSION_ACTION_RENAME_ID}`)).toBe('handled');
+        });
+        expect(modalPrompt).toHaveBeenCalledWith(expect.any(String), undefined, expect.objectContaining({ defaultValue: expect.any(String) }));
+        const editingTags = commands.find(command => command.id === 'session.action:ui.session.tags.edit')!.action();
+        await flushHookEffects();
+        const tagsModal = modalShow.mock.calls.at(-1)![0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+        const editor = await renderScreen(React.createElement(tagsModal.component, tagsModal.props));
+        expect(editor.findByType(SelectionList).props.rootStep.sections[0].options).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'urgent', label: 'Urgent', rightAccessory: expect.anything() }),
+        ]));
+        await editor.unmount();
+        (tagsModal.props.onRequestClose as () => void)();
+        await editingTags;
+        const movingFolder = commands.find(command => command.id === 'session.action:ui.session.move-to-folder')!.action();
+        await flushHookEffects();
+        const folderModal = modalShow.mock.calls.at(-1)![0] as { props: { value: unknown; onCancel(): void } };
+        expect(folderModal.props.value).toEqual({ serverId, sectionId: 'work' });
+        await act(async () => { folderModal.props.onCancel(); });
+        await movingFolder;
+        const retainedTags = commands.find(command => command.id === 'session.action:ui.session.tags.edit')!.action();
+        await flushHookEffects();
+        const retainedTagsModal = modalShow.mock.calls.at(-1)![0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+        await act(async () => { await homes.switchAccount('projection', 'replacement-account'); });
+        const retiredEditor = await renderScreen(React.createElement(retainedTagsModal.component, retainedTagsModal.props));
+        await flushHookEffects();
+        expect(retiredEditor.findAllByType(SelectionList).length).toBe(0);
+        await retiredEditor.unmount();
+        await retainedTags;
+        await screen.unmount();
+    });
+
+    it('keeps a typed Home refusal behind Technical details in the real header action catch', async () => {
+        const session = { ...storage.getState().sessions.sess_1!, active: true,
+            metadata: { ...storage.getState().sessions.sess_1!.metadata!, sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } };
+        storage.setState({ sessions: { [session.id]: session } });
+        const machine = { ...storage.getState().machines[MACHINE_ID]!, active: false };
+        storage.getState().applyMachines([machine], true, { sourceServerId: homes.homes.projection!.id });
+        vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
+        deleteReply = () => Response.json({ error: 'Forbidden' }, { status: 403 });
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        try {
+            expect(screen.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: SESSION_ACTION_DELETE_ID }),
+            ]));
+            await act(async () => {
+                screen.findByType(DropdownMenu).props.onSelect(SESSION_ACTION_DELETE_ID);
+            });
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+            await vi.waitFor(() => expect(modalAlert).toHaveBeenCalled(), { timeout: 10_000 });
+            const { t } = await import('@/text');
+            expect(modalAlert).toHaveBeenLastCalledWith(t('common.error'), expect.any(String),
+                expect.arrayContaining([expect.objectContaining({ text: t('approvals.technicalDetails') })]));
+            const buttons = modalAlert.mock.calls.at(-1)?.[2];
+            const technical = buttons?.find((button: { text?: string }) => button.text === t('approvals.technicalDetails'));
+            technical?.onPress?.();
+            const details = String(modalAlert.mock.calls.at(-1)?.[1]);
+            expect(details).toContain(`${t('common.error')}: home_forbidden`);
+            expect(details).not.toContain('[object Object]');
+        } finally { await screen.unmount(); }
+    });
+
     it('offers a labelled reset in the session header for an override and clears back to the project colour', async () => {
         const serverId = homes.homes.projection!.id;
         const session = storage.getState().sessions.sess_1!;
@@ -292,123 +477,6 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         expect(selectEffectiveSessionAppearanceColor(storage.getState(), target)).toEqual(projectColor);
         await act(async () => { menu().onOpenChange(true); });
         expect(resetItem()).toBeUndefined();
-    });
-
-    it('publishes the unopened Session menu through the real palette provider and runs its bound rename', async () => {
-        organizationEditorsEnabled = true;
-        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const credentials = (await TokenStorage.getCredentialsForServerUrl(homes.homes.projection!.serverUrl))!;
-        let reader: CurrentUiContextReader | null = null;
-        let runtime: UniversalSearchRuntime | null = null;
-        function Publication() {
-            reader = useOptionalCurrentUiContextReader();
-            runtime = useUniversalSearchRuntime();
-            return null;
-        }
-        const session = storage.getState().sessions.sess_1!;
-        const serverId = homes.homes.projection!.id;
-        const sessionKey = buildSessionOrganizationSessionKey(serverId, session.id);
-        storage.setState({
-            sessionOrganizationTagsByTagKey: { [buildSessionOrganizationServerKey(serverId, 'urgent')]: {
-                tagId: 'urgent', tagKey: 'urgent', sortKey: null, archivedAt: null, createdAt: 1, updatedAt: 1,
-                display: { t: 'plain', v: { label: 'Urgent' } }, displayState: { status: 'available', value: null },
-            } },
-            sessionOrganizationTagAssignmentsBySessionKey: { [sessionKey]: { sessionId: session.id, tagIds: ['urgent'] } },
-            sessionOrganizationFolderAssignmentsBySessionKey: { [sessionKey]: { sessionId: session.id, folderId: 'work' } },
-        });
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
-            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
-                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-                    <CommandPaletteProvider><CurrentUiContextActionHost /><Publication />
-                        <SessionHeaderActionMenu sessionId={session.id} session={session} />
-                    </CommandPaletteProvider>
-                </PluginSurfaceFocusEligibilityProvider>
-            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
-        </InjectedAuthProvider>);
-        const current = reader!;
-        const source = current.readCurrentUiContext()!.commands.find(descriptor => {
-            const command = current.resolveCurrentUiCommand(descriptor.id)?.command;
-            return command?.kind === 'hostLocal' && 'key' in command && command.key === 'session.menu.open';
-        });
-        expect(source).toBeDefined();
-        const { executeCommandPaletteKeyboardCommand } = await import('@/components/appShell/commandPalette/commandPaletteActionRuntime');
-        const invocationScope = { ...captureActiveServerAccountScopeLifetime()!.scope, serverId, sessionId: session.id,
-            machineId: null, rootPath: null };
-        const commands = runtime!.buildCommands(session.id, invocationScope);
-        expect(commands).toEqual(expect.arrayContaining([
-            expect.objectContaining({ id: `session.action:${SESSION_ACTION_RENAME_ID}` }),
-            expect.objectContaining({ id: 'session.action:header.reportIssue' }),
-            expect.objectContaining({ id: 'session.action:session.copySessionId' }),
-            expect.objectContaining({ id: 'session.action:ui.session.tags.edit' }),
-            expect.objectContaining({ id: 'session.action:ui.session.move-to-folder' }),
-        ]));
-        const { buildCommandPaletteSelectionListSections } = await import('@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections');
-        const sections = buildCommandPaletteSelectionListSections(commands);
-        expect(sections[0]?.kind === 'static' ? sections[0].options[0]?.id : null).toContain('session.action:');
-        const cursor = await import('@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore');
-        cursor.setTranscriptMessageCursor({ sessionAddress: { serverId, sessionId: session.id }, messageId: 'focused', routeMessageId: 'focused' });
-        const releaseCursor = cursor.registerTranscriptMessageCursorActions('focused', { list: () => [{
-            id: 'copy', commandId: cursor.TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS.copy, title: 'Copy', run: () => {},
-        }] });
-        try {
-            const focusedSections = buildCommandPaletteSelectionListSections(runtime!.buildCommands());
-            expect(focusedSections[0]?.kind === 'static' ? focusedSections[0].options[0]?.id : null)
-                .toContain(cursor.TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS.copy);
-        } finally { releaseCursor(); cursor.clearTranscriptMessageCursor(); }
-        expect(screen.findByType(DropdownMenu).props.open).toBe(false);
-        await act(async () => {
-            expect(executeCommandPaletteKeyboardCommand(`session.action:${SESSION_ACTION_RENAME_ID}`)).toBe('handled');
-        });
-        expect(modalPrompt).toHaveBeenCalledWith(expect.any(String), undefined, expect.objectContaining({ defaultValue: expect.any(String) }));
-        await act(async () => { await commands.find(command => command.id === 'session.action:ui.session.tags.edit')!.action(); });
-        const tagsModal = modalShow.mock.calls.at(-1)![0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
-        const editor = await renderScreen(React.createElement(tagsModal.component, tagsModal.props));
-        expect(editor.findByType(SelectionList).props.rootStep.sections[0].options).toEqual(expect.arrayContaining([
-            expect.objectContaining({ id: 'urgent', label: 'Urgent', rightAccessory: expect.anything() }),
-        ]));
-        await editor.unmount();
-        await act(async () => { await commands.find(command => command.id === 'session.action:ui.session.move-to-folder')!.action(); });
-        const folderModal = modalShow.mock.calls.at(-1)![0] as { props: { value: unknown; onCancel(): void } };
-        expect(folderModal.props.value).toEqual({ serverId, sectionId: 'work' });
-        await act(async () => { folderModal.props.onCancel(); });
-        await act(async () => { await commands.find(command => command.id === 'session.action:ui.session.tags.edit')!.action(); });
-        const retainedTagsModal = modalShow.mock.calls.at(-1)![0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
-        await act(async () => { await homes.switchAccount('projection', 'replacement-account'); });
-        const retiredEditor = await renderScreen(React.createElement(retainedTagsModal.component, retainedTagsModal.props));
-        await flushHookEffects();
-        expect(retiredEditor.findAllByType(SelectionList).length).toBe(0);
-        await retiredEditor.unmount();
-        await screen.unmount();
-    });
-
-    it('keeps a typed Home refusal behind Technical details in the real header action catch', async () => {
-        const session = { ...storage.getState().sessions.sess_1!, active: true,
-            metadata: { ...storage.getState().sessions.sess_1!.metadata!, sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } };
-        storage.setState({ sessions: { [session.id]: session } });
-        const machine = { ...storage.getState().machines[MACHINE_ID]!, active: false };
-        storage.getState().applyMachines([machine], true, { sourceServerId: homes.homes.projection!.id });
-        vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
-        deleteReply = () => Response.json({ error: 'Forbidden' }, { status: 403 });
-        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
-        try {
-            expect(screen.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([
-                expect.objectContaining({ id: SESSION_ACTION_DELETE_ID }),
-            ]));
-            await act(async () => {
-                screen.findByType(DropdownMenu).props.onSelect(SESSION_ACTION_DELETE_ID);
-            });
-            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
-            await vi.waitFor(() => expect(modalAlert).toHaveBeenCalled(), { timeout: 10_000 });
-            const { t } = await import('@/text');
-            expect(modalAlert).toHaveBeenLastCalledWith(t('common.error'), expect.any(String),
-                expect.arrayContaining([expect.objectContaining({ text: t('approvals.technicalDetails') })]));
-            const buttons = modalAlert.mock.calls.at(-1)?.[2];
-            const technical = buttons?.find((button: { text?: string }) => button.text === t('approvals.technicalDetails'));
-            technical?.onPress?.();
-            const details = String(modalAlert.mock.calls.at(-1)?.[1]);
-            expect(details).toContain(`${t('common.error')}: home_forbidden`);
-            expect(details).not.toContain('[object Object]');
-        } finally { await screen.unmount(); }
     });
 
     it.each([

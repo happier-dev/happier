@@ -1,6 +1,7 @@
-import type { ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { SessionBoundActionToolContext } from '@happier-dev/protocol/actions/actionToolContext';
+import { getActionContextualDefaults, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { bindContextualActionToolInput, type SessionBoundActionToolContext } from '@happier-dev/protocol/actions/actionToolContext';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { InputTypePickerHostContext } from './InputTypePickerHostProvider';
 import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -11,11 +12,40 @@ export async function openCatalogAction(params: Readonly<{
     context: SessionBoundActionToolContext;
     pickerContext?: InputTypePickerHostContext;
     execute: (input: unknown) => Promise<ActionExecuteResult>;
+    /** A selected list uses one draft; the contextual-default owner binds each row at dispatch. */
+    targets?: readonly Readonly<{
+        context: SessionBoundActionToolContext;
+        label: string;
+        execute: (input: unknown) => Promise<ActionExecuteResult>;
+    }>[];
 }>): Promise<void> {
+    const executeInput = async (candidate: Readonly<Record<string, unknown>>): Promise<ActionExecuteResult | null> => {
+        if (!params.targets) return params.execute(candidate);
+        const [{ presentActionExecutionFailure, presentActionExecutionResult }, { alertActionFailure, readSafeFailureDetails }] = await Promise.all([
+            import('@/sync/ops/actions/resolveActionExecutionFailureMessage'), import('@/utils/errors/alertActionFailure'),
+        ]);
+        const contextualFields = new Set(Object.keys(getActionContextualDefaults(params.spec.id, candidate) ?? {}));
+        const commonInput = Object.fromEntries(Object.entries(candidate).filter(([field]) => !contextualFields.has(field)));
+        for (const target of params.targets) {
+            const input = bindContextualActionToolInput({ actionId: params.spec.id, input: commonInput, context: target.context });
+            let result: ActionExecuteResult;
+            try { result = await target.execute(input); }
+            catch (error) { result = { ok: false, ...normalizeActionExecutorThrownError(error, 'catalog.selectedSession') }; }
+            if (result.ok) presentActionExecutionResult(result);
+            else if (!isActionApprovalDeclinedErrorCode(result.errorCode)) alertActionFailure({
+                title: target.label, reason: presentActionExecutionFailure(result).reason,
+                code: result.errorCode, requestId: result.requestId, failureCause: result.failureCause,
+                context: { ...readSafeFailureDetails(result.details),
+                    ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }) },
+            });
+        }
+        return null;
+    };
     const input = buildActionDraftInput({ actionId: params.spec.id, context: params.context });
     const parsed = params.spec.inputSchema.safeParse(input);
     if (parsed.success) {
-        const result = await params.execute(parsed.data);
+        const result = await executeInput(parsed.data as Record<string, unknown>);
+        if (result === null) return;
         const { presentActionExecutionResult } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
         presentActionExecutionResult(result);
         return;
@@ -25,13 +55,17 @@ export async function openCatalogAction(params: Readonly<{
         import('@/components/plugins/actions/actionInputForm'),
         import('@/components/plugins/actions/presentActionInputForm'),
     ]);
+    const contextualFields = params.targets ? new Set(Object.keys(getActionContextualDefaults(params.spec.id, input) ?? {})) : null;
     const form = createActionInputForm({
         presentation: { title: params.spec.title, description: params.spec.description ?? null,
-            inputHints: params.spec.inputHints ?? { fields: [] } },
+            inputHints: params.spec.inputHints && contextualFields
+                ? { ...params.spec.inputHints, fields: params.spec.inputHints.fields.filter(field => !contextualFields.has(field.path)) }
+                : params.spec.inputHints ?? { fields: [] } },
         initialInput: input,
         accountLifetime,
         submit: async candidate => {
-            const result = await params.execute(candidate);
+            const result = await executeInput(candidate);
+            if (result === null) return { ok: true };
             if (result.ok) {
                 const { presentActionExecutionResult } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
                 presentActionExecutionResult(result);

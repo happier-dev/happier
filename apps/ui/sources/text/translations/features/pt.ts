@@ -9185,6 +9185,7 @@ const pt: typeof en = {
         reportsTo: ({ lead }) => `Reporta a ${lead}`,
         landing: 'Aguardando merge',
         settle: 'Encerrar',
+        toggleRead: 'Alternar lido/não lido',
         snoozedUntil: ({ time }) => `Adiada até ${time}`,
         more: 'Mais ações',
         approvalNeeded: 'Precisa da sua aprovação',

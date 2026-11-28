@@ -91,13 +91,43 @@ it('opens Search with legacy gates off while honoring individual command opt-out
     const session = createSessionFixture({ id: 'palette-session', serverId: homes.homes.session!.id });
     route.pathname = `/session/${session.id}`; route.params = { id: session.id };
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(null);
-    storage.setState({ isDataReady: true, sessions: { [session.id]: session }, settings });
+    const [{ readFocusedSessionActionTargetSource }, { useSessionListActionCommands },
+        { buildSessionListRenderableFromSession }, { buildVisibleSessionNavigationEntries },
+        { HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT }] = await Promise.all([
+        import('@/components/sessions/actions/focusedSessionActionTargets'),
+        import('@/components/sessions/shell/selection/useSessionListActionCommands'),
+        import('@/sync/domains/session/listing/sessionListRenderable'),
+        import('@/sync/domains/session/navigation/sessionNavigationOrder'), import('@happier-dev/plugin-ui/presentation'),
+    ]);
+    const items = [{ type: 'session' as const, sessionId: session.id, serverId: session.serverId! }];
+    const entries = buildVisibleSessionNavigationEntries(items);
+    const pinnedKeys = new Set<string>();
+    let enableList = () => {};
+    function ListCommands(props: { focused: boolean }) {
+        return useSessionListActionCommands({ focused: props.focused, items, entries,
+            selection: HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT,
+            currentKey: props.focused ? entries[0]!.sessionKey : null, currentUserId: 'alice',
+            pinnedKeys, hideInactiveSessions: false, navigate: () => {} });
+    }
+    function ListMenu() {
+        const [listMode, setListMode] = React.useState(false);
+        const [focused, setFocused] = React.useState(false);
+        enableList = () => setListMode(true);
+        if (!listMode) return <SessionHeaderActionMenu sessionId={session.id} session={session} />;
+        return <div tabIndex={0} data-testid="session-list-focus" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
+            <PluginSurfaceFocusEligibilityProvider active={focused} currentUiContextActive={focused}>
+                <ListCommands focused={focused} />
+            </PluginSurfaceFocusEligibilityProvider>
+        </div>;
+    }
+    storage.setState({ isDataReady: true, sessions: { [session.id]: session }, settings,
+        sessionListRowsByServerId: { [session.serverId!]: { [session.id]: buildSessionListRenderableFromSession(session) } } });
     try {
         await act(async () => root.render(<InjectedAuthProvider credentials={credentials}>
             <ModalProvider><AppPaneProvider><MainAppTabStateProvider><CurrentUiContextProvider>
                 <CurrentUiContextActionHost />
                 <CommandPaletteProvider><PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-                    <SessionHeaderActionMenu sessionId={session.id} session={session} />
+                    <ListMenu />
                     <textarea data-testid="session-composer" />
                 </PluginSurfaceFocusEligibilityProvider></CommandPaletteProvider>
             </CurrentUiContextProvider></MainAppTabStateProvider></AppPaneProvider></ModalProvider>
@@ -110,10 +140,32 @@ it('opens Search with legacy gates off while honoring individual command opt-out
             key: 'u', code: 'KeyU', metaKey: command, ctrlKey: !command, altKey: true, bubbles: true, cancelable: true,
         })));
         await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+        const host = () => document.querySelector('[data-testid="universal-search-host"]');
         await act(async () => composer.dispatchEvent(new KeyboardEvent('keydown', {
             key: 'k', code: 'KeyK', metaKey: command, ctrlKey: !command, bubbles: true, cancelable: true,
         })));
-        const host = () => document.querySelector('[data-testid="universal-search-host"]');
+        await vi.waitFor(() => expect(host()?.textContent).toContain('Rename'));
+        const ambientInput = host()!.querySelector('input')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(ambientInput, 'rename');
+            ambientInput.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await vi.waitFor(() => {
+            const active = document.getElementById(ambientInput.getAttribute('aria-activedescendant') ?? '');
+            expect(active?.closest('[data-testid*="session.action:ui.session.rename"]')).not.toBeNull();
+        });
+        await act(async () => ambientInput.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter', code: 'Enter', bubbles: true, cancelable: true,
+        })));
+        await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(host()).toBeNull());
+        await act(async () => enableList());
+        const listFocus = container.querySelector<HTMLElement>('[data-testid="session-list-focus"]')!;
+        await act(async () => listFocus.focus());
+        await vi.waitFor(() => expect(readFocusedSessionActionTargetSource()?.[0]?.sessionId).toBe(session.id));
+        await act(async () => listFocus.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'k', code: 'KeyK', metaKey: command, ctrlKey: !command, bubbles: true, cancelable: true,
+        })));
         await vi.waitFor(() => expect(host()?.textContent).toContain('Rename'));
         const input = host()!.querySelector('input')!;
         await act(async () => {
@@ -125,6 +177,32 @@ it('opens Search with legacy gates off while honoring individual command opt-out
             key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
         })));
         await vi.waitFor(() => expect(host()).toBeNull());
+        await act(async () => composer.focus());
+        await vi.waitFor(() => expect(readFocusedSessionActionTargetSource()).toBeNull());
+        await act(async () => listFocus.focus());
+        await vi.waitFor(() => expect(readFocusedSessionActionTargetSource()?.[0]?.sessionId).toBe(session.id));
+        await act(async () => listFocus.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'k', code: 'KeyK', metaKey: command, ctrlKey: !command, bubbles: true, cancelable: true,
+        })));
+        await vi.waitFor(() => expect(host()?.textContent).toContain('Rename'));
+        const nextInput = host()!.querySelector('input')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nextInput, 'rename');
+            nextInput.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const renameRow = () => host()?.querySelector<HTMLElement>('[data-testid*="session.action:ui.session.rename"]');
+        await vi.waitFor(() => expect(renameRow()).not.toBeNull());
+        await vi.waitFor(() => {
+            const active = document.getElementById(nextInput.getAttribute('aria-activedescendant') ?? '');
+            expect(active !== null && (active === renameRow() || renameRow()!.contains(active))).toBe(true);
+        });
+        await act(async () => nextInput.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter', code: 'Enter', bubbles: true, cancelable: true,
+        })));
+        await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(3));
+        await vi.waitFor(() => expect(host()).toBeNull());
+        await act(async () => composer.focus());
+        await vi.waitFor(() => expect(readFocusedSessionActionTargetSource()).toBeNull());
         await act(async () => storage.setState({ settings: { ...storage.getState().settings,
             keyboardShortcutDisabledCommandIdsV1: ['commandPalette.open'] } }));
         composer.focus();

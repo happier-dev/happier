@@ -76,6 +76,7 @@ import { useAskHappierStarter } from '@/components/sessions/bots/useAskHappierOf
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { readSessionComposerActionChipOffer, readSessionComposerModelFavorites, requestRegisteredSessionComposerActionChip } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { SESSION_MODEL_PICKER_CHIP_KEY } from '@/components/sessions/presentation/useSessionModelPickerEntry';
+import { readFocusedSessionActionTargetSource } from '@/components/sessions/actions/focusedSessionActionTargets';
 
 export function readActiveSessionIdFromRoute(
     segments: readonly string[],
@@ -325,11 +326,15 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             : undefined;
         const sessionModelFavorites = modelPickerAddress ? readSessionComposerModelFavorites(modelPickerAddress) : [];
         const askHappierCurrentContext = readCurrentUiContextActionReader({ surface: 'ui' })?.readCurrentUiContext() ?? null;
+        const focusedSessionTargets = exactSessionContext ? readFocusedSessionActionTargetSource() : null;
+        const sessionActionTargets = focusedSessionTargets ?? [];
+        const listTarget = sessionActionTargets[0];
         return buildCommandPaletteCommands({
             sessionsById: storage.getState().sessions,
             isDev: __DEV__ === true,
-            activeSessionId: requestedActiveSessionId,
-            activeSessionServerId: requestedScope?.serverId
+            activeSessionId: focusedSessionTargets !== null ? listTarget?.sessionId ?? null : requestedActiveSessionId,
+            sessionActionTargets,
+            activeSessionServerId: focusedSessionTargets !== null ? listTarget?.serverId ?? null : requestedScope?.serverId
                 ?? (requestedActiveSessionId === commandContextSessionId ? commandContextServerId : null),
             features: { executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled },
             shortcutLabels,
@@ -547,7 +552,8 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                 if (openUniversalSearchModalRef.current?.id === modalId) {
                     openUniversalSearchModalRef.current = null;
                     setPaletteOpen(false);
-                    releaseSessionCommands.setModalId(undefined);
+                    releaseSessionCommands();
+                    if (sessionCommandDemandRelease.current === releaseSessionCommands) sessionCommandDemandRelease.current = null;
                 }
             };
             openPaletteSessionFacts.current = readOpenPaletteSessionFacts(invocationScope.sessionId);

@@ -88,7 +88,7 @@ export function useSessionOrganizationEditors({ target, sourceLabel, projection,
     }, [actions.executeValue, currentFolderId, foldersEnabled, listView.sections, serverId, sessionId, sourceLabel]);
     const [movingToFolder, performMoveToFolder] = useHappyAction(moveToFolder);
     return { tagsAvailable: Boolean(serverId), foldersAvailable: Boolean(serverId) && foldersEnabled, tagMenuOpen, setTagMenuOpen, editingTags, tagMenuContent, tagsDetail,
-        currentSectionTitle, foldersEnabled, movingToFolder, performMoveToFolder };
+        currentSectionTitle, foldersEnabled, movingToFolder, performMoveToFolder, moveToFolder };
 }
 
 type TagsPresenterParams = Readonly<{ target: SessionActionTarget; sourceLabel: string; binding: ServerCredentialAccountScopeBinding | null }>;
@@ -117,9 +117,13 @@ function SessionTagsEditor(props: TagsEditorProps) {
     </ServerCredentialAccountScopeBindingProvider>;
 }
 
-export function openSessionTagsEditor(params: TagsPresenterParams): void {
-    let modalId = '';
-    modalId = Modal.show({ component: SessionTagsEditor,
-        chrome: { kind: 'card', title: t('sessionTags.editTagsLabel') }, closeOnBackdrop: true,
-        props: { ...params, onRequestClose: () => Modal.hide(modalId) } });
+export function openSessionTagsEditor(params: TagsPresenterParams): Promise<void> {
+    return new Promise(resolve => {
+        let modalId = '';
+        const close = () => { Modal.hide(modalId); resolve(); };
+        modalId = Modal.show({ component: SessionTagsEditor,
+            chrome: { kind: 'card', title: t('sessionTags.editTagsLabel') }, closeOnBackdrop: true,
+            onRequestClose: close, onHostUnmount: resolve,
+            props: { ...params, onRequestClose: close } });
+    });
 }

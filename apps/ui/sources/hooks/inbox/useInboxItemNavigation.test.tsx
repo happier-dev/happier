@@ -7,7 +7,7 @@ import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import { ESCAPE_LAYER_PRIORITIES, registerEscapeLayer } from '@/keyboard/escape';
 import type { InboxItem, InboxItemView } from '@/components/inbox/inboxItems';
 import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
-import { useInboxItemNavigation } from './useInboxItemNavigation';
+import { useInboxItemNavigation, type InboxItemTriageVerb } from './useInboxItemNavigation';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -21,6 +21,8 @@ vi.mock('@/components/inbox/inboxItemFocus', async (importOriginal) => {
 const initialSettings = storage.getState().settings;
 const opened: string[] = [];
 const read: string[] = [];
+const triaged: Array<Readonly<{ key: string; action: string }>> = [];
+let completeTriage: (action: string) => Promise<boolean> = async () => true;
 const initialItems: readonly InboxItem[] = ['first', 'next', 'update', 'mention'].map((id, index) => ({
     key: id, producer: 'live', type: index < 2 ? 'decision' : index === 2 ? 'update' : 'mention',
     view: index < 2 ? 'needs_you' : index === 2 ? 'updates' : 'mentions', title: id, context: null, createdAt: 1,
@@ -42,8 +44,19 @@ function Probe() {
         read.push(item.key);
         setItems(items => items.map(row => row.key === item.key ? { ...row, read: true } : row));
     }, []);
+    const triageItem = async (item: InboxItem, action: InboxItemTriageVerb) => {
+        triaged.push({ key: item.key, action });
+        const applied = await completeTriage(action);
+        if (applied && action === 'read.toggle') {
+            setItems(items => items.map(row => row.key === item.key ? { ...row, read: !row.read } : row));
+        }
+        return applied;
+    };
     useInboxItemNavigation({ items, view, focus, enabled: true, select: setFocus, close, open, markOpened,
-        ...{ selectedResolved } });
+        ...{ selectedResolved }, triageActions: {
+            settle: item => triageItem(item, 'settle'), snooze: item => triageItem(item, 'snooze'),
+            'read.toggle': item => triageItem(item, 'read.toggle'), archive: item => triageItem(item, 'archive'),
+        } });
     state = { focus, setFocus, setItems, setView, setSelectedResolved };
     return null;
 }
@@ -60,7 +73,8 @@ function key(key: string, overrides: Record<string, unknown> = {}) {
 
 describe('Inbox selection through the shared keyboard runtime', () => {
     beforeEach(() => {
-        opened.length = 0; read.length = 0; state = null;
+        opened.length = 0; read.length = 0; triaged.length = 0; state = null;
+        completeTriage = async () => true;
         vi.stubGlobal('window', new EventTarget());
         vi.stubGlobal('navigator', { platform: 'Linux' });
         storage.setState({ settings: { ...initialSettings, keyboardSingleKeyShortcutsEnabled: true } });
@@ -90,6 +104,63 @@ describe('Inbox selection through the shared keyboard runtime', () => {
         expect(state?.focus?.id).toBe('next');
         await act(async () => key('Escape'));
         expect(state?.focus).toBeNull();
+    });
+
+    it.each([['e', 'settle'], ['h', 'snooze'], ['#', 'archive']] as const)(
+        'applies %s to the highlighted item and advances only after completion', async (binding, action) => {
+            let finish!: (applied: boolean) => void;
+            completeTriage = () => new Promise(resolve => { finish = resolve; });
+            await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+            await act(async () => key('j'));
+            await act(async () => key(binding));
+            expect(triaged).toEqual([{ key: 'first', action }]);
+            expect(state?.focus?.id).toBe('first');
+            // A settled row can leave the list before its Action finishes.
+            await act(async () => state!.setItems(items => items.filter(row => row.key !== 'first')));
+            await act(async () => finish(true));
+            expect(state?.focus?.id).toBe('next');
+        },
+    );
+
+    it('keeps read toggles, canceled actions and a newer user selection in place', async () => {
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        await act(async () => key('j'));
+        await act(async () => key('u'));
+        expect(triaged).toEqual([{ key: 'first', action: 'read.toggle' }]);
+        expect(state?.focus?.id).toBe('first');
+        completeTriage = async () => false;
+        await act(async () => key('e'));
+        expect(state?.focus?.id).toBe('first');
+        await act(async () => state!.setItems(items => [...items, { ...initialItems[0]!, key: 'last',
+            focus: { kind: 'session', serverId: 'home-a', id: 'last' } }]));
+        let finish!: (applied: boolean) => void;
+        completeTriage = () => new Promise(resolve => { finish = resolve; });
+        await act(async () => key('h'));
+        await act(async () => { key('j'); });
+        await act(async () => { key('j'); });
+        await act(async () => finish(true));
+        expect(state?.focus?.id).toBe('last');
+    });
+
+    it('closes a completed last item and does not triage while a modal holds focus', async () => {
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        await act(async () => state!.setItems([initialItems[0]!]));
+        await act(async () => key('j'));
+        const removeModal = registerEscapeLayer({ priority: ESCAPE_LAYER_PRIORITIES.modal, onEscape: () => {} });
+        try { await act(async () => key('e')); expect(triaged).toEqual([]); }
+        finally { removeModal(); }
+        await act(async () => key('e'));
+        expect(triaged).toEqual([{ key: 'first', action: 'settle' }]);
+        expect(state?.focus).toBeNull();
+    });
+
+    it('does not automatically read an informational item again after explicitly marking it unread', async () => {
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><Probe /></KeyboardShortcutProvider>);
+        await act(async () => { state!.setView('updates'); state!.setFocus(initialItems[2]!.focus); });
+        expect(read).toEqual(['update']);
+        await act(async () => key('u'));
+        expect(triaged).toEqual([{ key: 'update', action: 'read.toggle' }]);
+        expect(read).toEqual(['update']);
     });
 
     it('moves selection, opens the full page and closes without reading Needs you or stealing an editor/modal key', async () => {

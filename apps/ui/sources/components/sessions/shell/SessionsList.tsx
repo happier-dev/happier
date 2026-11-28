@@ -581,6 +581,7 @@ function VisibleSessionsListViewContent(
         <SessionListOrganizeModeProvider>
         <SessionListStagedMoveProvider handleRowKey={viewState.stagedMove.handleRowKey}>
             <SessionListViewportDemandPublisher {...viewState.viewportDemand} />
+            {viewState.actionCommands}
         <KeyboardAwareScreen
             testID="sessions-list-keyboard-frame"
             mode="form"

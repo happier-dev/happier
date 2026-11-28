@@ -5,6 +5,7 @@ import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionEx
 import { getSessionActionMetadata } from '@/components/sessions/actions/sessionActionMetadata';
 import { t } from '@/text';
 import type { Command } from './types';
+import { readFocusedSessionActionCommandSource, readFocusedSessionActionTargetSource } from '@/components/sessions/actions/focusedSessionActionTargets';
 
 type SessionCommandParams = Readonly<{
     reader: CurrentUiContextReader | null;
@@ -16,11 +17,18 @@ type SessionCommandParams = Readonly<{
 export function buildSessionCommands(params: SessionCommandParams): Command[] {
     const reader = params.reader;
     if (!reader) return [];
-    const commands = (reader.readCurrentUiContext()?.commands ?? []).flatMap(descriptor => {
+    const focusedSource = readFocusedSessionActionCommandSource();
+    const descriptors = reader.readCurrentUiContext()?.commands ?? [];
+    const listCommands = descriptors.filter(descriptor => {
+        const command = reader.resolveCurrentUiCommand(descriptor.id)?.command;
+        return command?.kind === 'hostLocal' && command.key?.startsWith('session.list.action:');
+    });
+    const commands = (readFocusedSessionActionTargetSource() !== null ? listCommands : descriptors).flatMap(descriptor => {
         const resolved = reader.resolveCurrentUiCommand(descriptor.id);
         const command = resolved?.command;
         if (resolved?.retirementSignal.aborted || command?.kind !== 'hostLocal' || !command.key) return [];
-        const id = command.key.startsWith('session.action:') ? command.key
+        const id = command.key.startsWith('session.list.action:') ? `session.action:${command.key.slice('session.list.action:'.length)}`
+            : command.key.startsWith('session.action:') ? command.key
             : command.key.startsWith('session.info.') ? `session.action:${command.key}` : null;
         if (!id) return [];
         const metadata = getSessionActionMetadata(id.slice('session.action:'.length));
@@ -47,7 +55,19 @@ export function buildSessionCommands(params: SessionCommandParams): Command[] {
             action: async () => { presentActionExecutionResult(await invoke(params.execute)); },
         }];
     });
-    return [...new Map(commands.map(command => [command.id, command])).values()];
+    const grouped = new Map<string, Command[]>();
+    for (const command of commands) {
+        const group = grouped.get(command.id);
+        if (group) group.push(command);
+        else grouped.set(command.id, [command]);
+    }
+    return [...grouped.values()].map(group => ({ ...group[0]!,
+        action: async () => {
+            focusedSource?.setCommandPalettePresented(true);
+            try { for (const command of group) await command.action(); }
+            finally { focusedSource?.setCommandPalettePresented(false); }
+        },
+    }));
 }
 
 export type SessionCommandDemand = (() => void) & Readonly<{ setModalId(modalId: string | null | undefined): void }>;
@@ -55,12 +75,14 @@ export type SessionCommandDemand = (() => void) & Readonly<{ setModalId(modalId:
 /** Returns the same mounted source's withdrawal, including after its descriptors leave the snapshot. */
 export function setSessionCommandPalettePresented(params: SessionCommandParams & Readonly<{ presented: boolean; modalId?: string | null }>): SessionCommandDemand {
     const reader = params.reader;
+    const focusedSource = reader ? readFocusedSessionActionCommandSource() : null;
     const sources = reader?.readCurrentUiContext()?.commands.flatMap(descriptor => {
         const resolved = reader.resolveCurrentUiCommand(descriptor.id);
         const command = resolved?.command;
         return command?.kind === 'hostLocal' && command.key?.startsWith('session.') && command.setCommandPalettePresented
             ? [{ setPresented: command.setCommandPalettePresented }] : [];
     }) ?? [];
+    if (focusedSource) sources.push({ setPresented: focusedSource.setCommandPalettePresented });
     if (!reader || sources.length === 0) return Object.assign(() => {}, { setModalId: () => {} });
     const release = Object.assign(() => { for (const source of sources) source.setPresented(false); }, {
         setModalId: (modalId: string | null | undefined) => { for (const source of sources) source.setPresented(true, modalId); },

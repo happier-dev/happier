@@ -3,9 +3,10 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook } from '@/dev/testkit';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
-import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storage';
 import { useAccountSessionFollowEditorHost } from './useAccountSessionFollowEditorHost';
 import { openFollowNotificationSettings } from './openFollowNotificationSettings';
@@ -16,9 +17,10 @@ const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 // Device geometry and router are platform boundaries; feature decisions and host logic remain real.
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeNativeMock({ platformOS: 'ios' }, {
+    const native = await createReactNativeNativeMock({ platformOS: 'ios' }, {
         useWindowDimensions: () => platformState,
     });
+    return { ...native, Dimensions: { ...native.Dimensions, get: () => ({ ...platformState, scale: 1, fontScale: 1 }) } };
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -26,6 +28,8 @@ vi.mock('expo-router', async () => {
 });
 
 const initialState = getStorage().getState();
+installDisconnectedServerSocketBoundary();
+let homes: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 
 beforeEach(() => {
     resetServerFeaturesClientForTests();
@@ -34,13 +38,14 @@ beforeEach(() => {
     platformState.width = 390;
     platformState.height = 844;
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(async () => { await homes?.dispose(); homes = undefined; vi.unstubAllGlobals(); });
 
 async function prepareHomes(following: unknown) {
-    const active = await upsertServerProfile({ serverUrl: 'https://active-follow.example', name: 'Active', source: 'manual' });
-    const target = await upsertServerProfile({ serverUrl: 'https://target-follow.example', name: 'Target', source: 'manual' });
-    await setActiveServerId(active.id, { scope: 'device' });
-    vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+    homes = await serveActionHomes({ homes: [
+        { key: 'target', serverUrl: 'https://target-follow.example', accountId: 'alice', currentAccount: true },
+        { key: 'active', serverUrl: 'https://active-follow.example', accountId: 'alice', currentAccount: true },
+    ], route: request => {
+        if (request.path !== '/v1/features') return undefined;
         const response = buildServerFeaturesResponse();
         return new Response(JSON.stringify({
                 ...response,
@@ -49,11 +54,12 @@ async function prepareHomes(following: unknown) {
                     sessions: {
                         ...response.features.sessions,
                         enabled: true,
-                        following: String(url).includes('target-follow.example') ? following : { enabled: true },
+                        following: request.home === 'target' ? following : { enabled: true },
                     },
                 },
             }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }));
+    } });
+    const { active, target } = homes.homes;
     await getServerFeaturesSnapshot({ serverId: target.id, force: true });
     return { active, target };
 }
@@ -94,7 +100,14 @@ describe('shared Account Session Follow editor host', () => {
         platformState.width = 1280;
         const { target } = await prepareHomes({ enabled: true });
         const hook = await renderHook(() => useAccountSessionFollowEditorHost({ serverId: target.id, sessionId: 'same-id' }));
-        await act(async () => hook.getCurrent().openEditor({ address: { serverId: target.id, sessionId: 'same-id' } }));
+        let settled = false;
+        expect(hook.getCurrent().enabled).toBe(true);
+        let pending: Promise<void>;
+        await act(async () => {
+            pending = Promise.resolve(hook.getCurrent().openEditor({ address: { serverId: target.id, sessionId: 'same-id' } }))
+                .then(() => { settled = true; });
+        });
+        expect(settled).toBe(false);
         expect(navigation.push).not.toHaveBeenCalled();
         const editor = hook.getCurrent().editor;
         expect(React.isValidElement(editor)).toBe(true);
@@ -106,6 +119,8 @@ describe('shared Account Session Follow editor host', () => {
             title: 'Follow it',
         });
         await act(async () => panel?.props.onRequestClose());
+        await pending!;
+        expect(settled).toBe(true);
         expect(hook.getCurrent().editor).toBeNull();
         await hook.unmount();
     });

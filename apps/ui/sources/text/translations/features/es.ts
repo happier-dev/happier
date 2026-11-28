@@ -9086,6 +9086,7 @@ const es: typeof en = {
         reportsTo: ({ lead }) => `Informa a ${lead}`,
         landing: 'Pendiente de fusionar',
         settle: 'Cerrar',
+        toggleRead: 'Alternar leído/no leído',
         snoozedUntil: ({ time }) => `Pospuesta hasta ${time}`,
         more: 'Más acciones',
         approvalNeeded: 'Necesita tu aprobación',

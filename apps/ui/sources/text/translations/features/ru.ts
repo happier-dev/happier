@@ -9227,6 +9227,7 @@ const ru: typeof en = {
         reportsTo: ({ lead }) => `Подчиняется ${lead}`,
         landing: 'Ожидает слияния',
         settle: 'Закрыть',
+        toggleRead: 'Переключить прочитано/не прочитано',
         snoozedUntil: ({ time }) => `Отложена до ${time}`,
         more: 'Другие действия',
         approvalNeeded: 'Нужно ваше одобрение',

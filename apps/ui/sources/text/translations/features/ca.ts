@@ -9191,6 +9191,7 @@ const ca: typeof en = {
         reportsTo: ({ lead }) => `Depèn de ${lead}`,
         landing: 'Pendent de fusionar',
         settle: 'Tanca',
+        toggleRead: 'Alterna llegit/no llegit',
         snoozedUntil: ({ time }) => `Posposada fins ${time}`,
         more: 'Més accions',
         approvalNeeded: 'Necessita la teva aprovació',

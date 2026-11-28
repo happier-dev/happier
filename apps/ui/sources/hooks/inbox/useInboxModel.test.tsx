@@ -56,6 +56,7 @@ import { DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussion
 import { readRegisteredDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 
 import { t } from '@/text';
+import { Modal, ModalProvider } from '@/modal';
 import { InboxModelProvider, useInboxModel, type InboxModel } from './useInboxModel';
 import { useInboxExecutionRunCount } from './useInboxExecutionRunSource';
 import { useInboxDiscussionSource } from './useInboxDiscussionSource';
@@ -69,6 +70,7 @@ import { InboxSummaryProvider, useSharedInboxSummary, type InboxSummary } from '
 import { countInbox, countInboxNeedsYou } from '@/components/inbox/inboxCounts';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import { useInboxItemNavigation } from './useInboxItemNavigation';
+import { createInboxItemTriageActions } from '@/components/inbox/inboxItemTriage';
 import { useInboxItemResolved } from './useInboxItemResolved';
 import { createInboxItemRoute, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
@@ -116,6 +118,7 @@ const reviewReadBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), follows: vi.fn(), rules: vi.fn() }));
 let executionRunRelay: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+let attentionConflict = false;
 function seedArtifacts(artifacts: Record<string, DecryptedArtifact>, opaqueRows: readonly Artifact[] = []) {
     artifactStore.clear();
     for (const artifact of Object.values(artifacts)) {
@@ -1047,6 +1050,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         model = null;
         executionRunCount = null;
         executed.length = 0;
+        attentionConflict = false;
         listRuns.mockReset();
         automationBoundary.request.mockReset();
         resourceBoundary.request.mockReset();
@@ -1121,6 +1125,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 const sessionId = decodeURIComponent(path.split('/').at(-1)!);
                 const request = SetSessionAttentionStandingRequestSchema.parse(JSON.parse(String(init?.body)));
                 executed.push({ actionId: 'session.attention.set', input: { sessionId, ...request } });
+                if (attentionConflict) return Response.json({ error: 'session_attention_changed' }, { status: 409 });
                 return Response.json(SetSessionAttentionStandingResponseSchema.parse({ standing:
                     request.standing === null || request.remindAt === null ? null : {
                         sessionId, standing: request.standing ?? false, updatedAt: 1,
@@ -1318,6 +1323,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         expect(executionRunBoundary.follows).toHaveBeenCalledTimes(1);
         expect(executionRunBoundary.rules).not.toHaveBeenCalled();
         const rendersBeforePermission = summaryRenders;
+        expect(summary.current!.needsYouCount).toBe(0);
         executionRunBoundary.list.mockResolvedValue({ runs: [{ ...run,
             attention: { kind: 'permission_required', requestIds: ['permission-a'] } }] });
         await act(async () => notifyExecutionRunActivity({ serverId, sessionId: 'run-session' }, { runId: run.runId }));
@@ -1325,7 +1331,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             type: 'approval', view: 'needs_you', key: row.key,
         }));
         expect(summary.current!.count).toBe(1);
-        expect(summaryRenders).toBe(rendersBeforePermission);
+        expect(summary.current!.needsYouCount).toBe(1);
+        expect(summaryRenders).toBeGreaterThan(rendersBeforePermission);
         executionRunBoundary.list.mockResolvedValue({ runs: [{ ...run, status: 'succeeded', finishedAtMs: 200 }] });
         await act(async () => notifyExecutionRunActivity({ serverId, sessionId: 'run-session' }, { runId: run.runId }));
         await vi.waitFor(() => expect(model!.items.filter(item => item.source.kind === 'execution_run')).toEqual([]));
@@ -1800,6 +1807,54 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         expect(hook.getCurrent()).toBe(false);
     });
 
+    it.each(['settle', 'archive'] as const)('triages a highlighted notice with %s through its existing dismissal owner', async verb => {
+        listRuns.mockResolvedValue(page([]));
+        const artifact = createAccountNoticeArtifactFixture();
+        seedArtifacts({ [artifact.id]: artifact });
+        const screen = await renderModel();
+        try {
+            const row = model!.items.find(item => item.source.id === artifact.id)!;
+            const actions = createInboxItemTriageActions(row, model!);
+            expect(actions['read.toggle']).toBeUndefined();
+            const action = actions[verb];
+            expect(action).toBeTypeOf('function');
+            await act(async () => { expect(await action!(row)).toBe(true); });
+            expect(readAccountNoticeArtifactHeader(storage.getState().artifacts[artifact.id]!, 'account-a'))
+                .toMatchObject({ status: 'dismissed' });
+            expect(model!.items.find(item => item.source.id === artifact.id)).toBeUndefined();
+        } finally { await screen.unmount(); }
+    });
+
+    it('snoozes a highlighted notice through the catalog input form and preserves cancellation', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const artifact = createAccountNoticeArtifactFixture({ header: { type: 'decision' } });
+        seedArtifacts({ [artifact.id]: artifact });
+        const screen = await renderModel(<ModalProvider />);
+        const show = vi.spyOn(Modal, 'show');
+        try {
+            const row = model!.items.find(item => item.source.id === artifact.id)!;
+            const action = createInboxItemTriageActions(row, model!).snooze;
+            expect(action).toBeTypeOf('function');
+            let pending!: Promise<boolean>;
+            const shownCount = show.mock.calls.length;
+            await act(async () => { pending = action!(row); });
+            await vi.waitFor(() => expect(show.mock.calls.length).toBeGreaterThan(shownCount));
+            const shown = show.mock.calls.at(-1)?.[0];
+            const form = shown?.props?.form as import('@/components/plugins/actions/actionInputForm').ActionInputForm;
+            expect(form).toBeDefined();
+            form.cancel();
+            await expect(pending).resolves.toBe(false);
+            await act(async () => { pending = action!(row); });
+            await vi.waitFor(() => expect(show.mock.calls.length).toBeGreaterThan(shownCount + 1));
+            const nextForm = show.mock.calls.at(-1)?.[0].props?.form as import('@/components/plugins/actions/actionInputForm').ActionInputForm;
+            const remindAt = Date.now() + 3_600_000;
+            nextForm.replaceInput({ ...nextForm.getInput(), remindAt });
+            await act(async () => { await nextForm.submit(); });
+            await expect(pending).resolves.toBe(true);
+            expect(model!.items.find(item => item.source.id === artifact.id)).toMatchObject({ remindAt, view: 'updates' });
+        } finally { show.mockRestore(); await screen.unmount(); }
+    });
+
     it.each([['read', 'host'], ['dismiss', 'host'], ['read', 'plugin'], ['dismiss', 'plugin']] as const)(
         'settles recovered health on %s for %s in both stored header and body', async (intent, source) => {
         listRuns.mockResolvedValue(page([]));
@@ -2007,6 +2062,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 { headerVersion: artifact.headerVersion + 1, bodyVersion: artifact.bodyVersion! + 1 });
             artifactStore.replaceStoredRow(createPlainArtifactHttpFixture(reopened, 'account-a'));
             await expect(model!.dismissAccountNotice(stale)).rejects.toMatchObject({
+                ok: false, errorCode: 'usage_notice_changed',
+            });
+            await expect(model!.setAccountNoticeReminder(stale, Date.now() + 3_600_000)).rejects.toMatchObject({
                 ok: false, errorCode: 'usage_notice_changed',
             });
             expect(JSON.parse(artifactStore.readPlainBody(artifact.id)!)).toMatchObject({ healthPhase: 'open', resolved: false });
@@ -2471,12 +2529,39 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('settles through the one attention Action and the read-state Action, in that order', async () => {
+    it('preserves the attention refusal and stops before changing read state', async () => {
         listRuns.mockResolvedValue(page([]));
+        await renderModel(<ModalProvider />);
+        attentionConflict = true;
+        const alert = vi.spyOn(Modal, 'alert');
+        const session = createSessionFixture({ id: 'session-1', serverId: appliedSnapshot().serverId });
+        await act(async () => { await model!.settle(session); });
+        expect(executed).toEqual([{ actionId: 'session.attention.set', input: { sessionId: session.id, standing: false } }]);
+        const buttons = alert.mock.calls.at(-1)?.[2];
+        const details = buttons?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(details).toBeDefined();
+        details!.onPress?.();
+        expect(alert.mock.calls.at(-1)?.[1]).toContain('session_attention_changed');
+        alert.mockRestore();
+    });
+
+    it.each(['row', 'keyboard'] as const)('settles through the one attention Action and the read-state Action, in that order (%s)', async surface => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const session = createSessionFixture({ id: 'session-1', serverId, active: false, seq: 3, latestReadyEventSeq: 3,
+            viewer: createSessionViewerFixture({ readState: { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: 1_000 },
+                relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full' } }) });
+        storage.setState({ sessions: { [session.id]: session }, ordinarySessionListMembershipByServerId: { [serverId]: [session.id] },
+            sessionListRowsByServerId: { [serverId]: { [session.id]: buildSessionListRenderableFromSession(session) } } });
         await renderModel();
 
         await act(async () => {
-            await model?.settle(createSessionFixture({ id: 'session-1', serverId: appliedSnapshot().serverId }));
+            if (surface === 'row') await model!.settle(session);
+            else {
+                const row = model!.items.find(item => item.source.id === session.id)!;
+                expect(await createInboxItemTriageActions(row, model!).settle!(row)).toBe(true);
+            }
         });
 
         expect(executed).toEqual([
@@ -2546,7 +2631,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         });
 
         expect(executed).toEqual([
-            { actionId: 'session.attention.set', input: { sessionId: 'session-1', remindAt: 9_000 } },
+            { actionId: 'session.attention.set', input: { sessionId: 'session-1', remindAt: 9_000, expectedAgentStateVersion: 1 } },
             { actionId: 'session.attention.set', input: { sessionId: 'session-1', remindAt: null } },
         ]);
     });

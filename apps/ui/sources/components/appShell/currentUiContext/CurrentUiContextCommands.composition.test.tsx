@@ -10,6 +10,7 @@ import { createSessionFixture, invokeTestInstanceHandler, renderScreen, standard
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { MainAppTabStateProvider, useMainAppTabState } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { MainView } from '@/components/navigation/shell/MainView';
@@ -124,6 +125,76 @@ afterEach(async () => {
 });
 
 describe('mounted current-context descendant commands', () => {
+    it('retains the highlighted list target while Search takes focus before its Session hydrates', async () => {
+        const hydration = createDeferred<void>();
+        let session: ReturnType<typeof createSessionFixture> | undefined;
+        const boundary = createSessionMetadataHttpBoundary(() => session ? { [session.id]: session } : {});
+        const sessionReads = createSessionReadBatchHttpBoundary(request => boundary.handle(request.url)
+            ?? (request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined));
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://pending-list-palette.test', accountId: 'account-a', currentAccount: true }],
+            route: async request => {
+                if (request.path.includes('/sessions')) await hydration.promise;
+                return sessionReads.handle(request);
+            } });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const [{ useSessionListActionCommands }, { buildSessionListRenderableFromSession },
+            { buildVisibleSessionNavigationEntries }, { HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT },
+            { buildSessionCommands, setSessionCommandPalettePresented },
+            { readFocusedSessionActionTargetSource }] = await Promise.all([
+            import('@/components/sessions/shell/selection/useSessionListActionCommands'),
+            import('@/sync/domains/session/listing/sessionListRenderable'),
+            import('@/sync/domains/session/navigation/sessionNavigationOrder'),
+            import('@happier-dev/plugin-ui/presentation'), import('../commandPalette/sessionCommands'),
+            import('@/components/sessions/actions/focusedSessionActionTargets'),
+        ]);
+        session = createSessionFixture({ id: 'pending-highlighted', serverId: server.id, encryptionMode: 'plain', active: false });
+        getStorage().setState({ sessions: {}, sessionListRowsByServerId: {
+            [server.id]: { [session.id]: buildSessionListRenderableFromSession(session) },
+        } });
+        const items = [{ type: 'session' as const, sessionId: session.id, serverId: server.id }];
+        const entries = buildVisibleSessionNavigationEntries(items);
+        const pinnedKeys = new Set<string>();
+        function ListCommands(props: Readonly<{ focused: boolean }>) {
+            return useSessionListActionCommands({ focused: props.focused, items, entries,
+                selection: HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT, currentKey: props.focused ? entries[0]!.sessionKey : null,
+                currentUserId: 'account-a', pinnedKeys, hideInactiveSessions: false, navigate: () => {} });
+        }
+        const tree = (focused: boolean) => <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><ModalProvider><CurrentUiContextProvider>
+                <CurrentUiContextActionHost /><ObserveReader />
+                <PluginSurfaceFocusEligibilityProvider active={focused} currentUiContextActive={focused}>
+                    <ListCommands focused={focused} />
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></ModalProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(tree(true));
+        try {
+            const executor = (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor();
+            const execute: Parameters<typeof buildSessionCommands>[0]['execute'] = (actionId, input) => executor.execute(actionId, input, { surface: 'ui' });
+            expect(readFocusedSessionActionTargetSource()?.map(target => target.sessionId)).toEqual([session.id]);
+            expect(buildSessionCommands({ reader: reader!, execute })).toEqual([]);
+            let demand!: ReturnType<typeof setSessionCommandPalettePresented>;
+            await act(async () => { demand = setSessionCommandPalettePresented({ reader: reader!, execute, presented: true }); });
+            let modalId = '';
+            await act(async () => { modalId = Modal.show({ component: () => <View /> }); demand.setModalId(modalId); });
+            await screen.update(tree(false));
+            expect(readFocusedSessionActionTargetSource()?.map(target => target.sessionId)).toEqual([session.id]);
+            // The real Session carrier arrives after the list has already lost keyboard focus.
+            await act(async () => { hydration.resolve(); getStorage().getState().applySessions([session!]); });
+            await vi.waitFor(() => expect(buildSessionCommands({ reader: reader!, execute }).map(command => command.id))
+                .toContain('session.action:ui.session.rename'));
+            await act(async () => { Modal.hide(modalId); demand.setModalId(undefined); });
+            await screen.update(tree(true));
+            await act(async () => { demand(); });
+            expect(readFocusedSessionActionTargetSource()?.map(target => target.sessionId)).toEqual([session.id]);
+            await screen.update(tree(false));
+            expect(readFocusedSessionActionTargetSource()).toBeNull();
+        } finally { hydration.resolve(); }
+    });
+
     it('keeps the mounted Session menu out of another requested Session on the same Home', async () => {
         // Browser event subscription is the platform boundary; no keyboard event is dispatched here.
         vi.stubGlobal('window', new EventTarget());

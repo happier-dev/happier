@@ -22,6 +22,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
+import { useSessionListActionCommands } from './selection/useSessionListActionCommands';
 import { getAllKnownTags, getTagsForSession } from './sessionTagUtils';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import { resolveSessionListShellFlags } from './resolveSessionListShellFlags';
@@ -1681,6 +1682,17 @@ export function useSessionListViewStateFromPaneState(
         selectedRowRenderableByKey,
         selectedSessionListItems,
     ]);
+    const actionCommands = useSessionListActionCommands({
+        focused: surfaceOwnership.interactive && sessionListKeyboardFocused,
+        entries: selectionScopeSessionNavigationEntries,
+        items: renderModels.selectionScopeListItems,
+        selection: sessionListSelectionSnapshot,
+        currentKey: resolveSelectionKeyboardCurrentKey(),
+        currentUserId,
+        pinnedKeys: orderingPersistenceState.pinnedKeySet,
+        hideInactiveSessions: hideInactiveSessions === true,
+        navigate: navigateToSessionTarget,
+    });
     const rowLabelByTreeRowId = React.useMemo(() => {
         const labels = new Map<string, string>();
         for (const item of renderedListItems) {
@@ -2638,6 +2650,7 @@ export function useSessionListViewStateFromPaneState(
 
     return {
         viewportDemand,
+        actionCommands,
         setWorkspaceColor,
         setSessionAppearance,
         sectionDraftController,

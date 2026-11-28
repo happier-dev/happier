@@ -8,6 +8,9 @@ import { findInboxItemForFocus, moveInboxItem,
     readInboxItemSelectionKey as selectionKey } from '@/components/inbox/inboxItemNavigation';
 import { selectInboxItemsForView, type InboxItem, type InboxItemView } from '@/components/inbox/inboxItems';
 
+export type InboxItemTriageVerb = 'settle' | 'snooze' | 'read.toggle' | 'archive';
+export type InboxItemTriageActions = Readonly<Partial<Record<InboxItemTriageVerb, (item: InboxItem) => Promise<boolean>>>>;
+
 /** URL selection and explicit mail-key navigation; source owners keep every lifecycle. */
 export function useInboxItemNavigation(options: Readonly<{
     items: readonly InboxItem[];
@@ -18,6 +21,8 @@ export function useInboxItemNavigation(options: Readonly<{
     open: (route: string) => void;
     close: () => void;
     markOpened: (item: InboxItem) => Promise<void>;
+    /** Source owners expose only the operations this highlighted item supports. */
+    triageActions?: InboxItemTriageActions;
 }>): void {
     const current = React.useRef(options);
     current.current = options;
@@ -26,10 +31,15 @@ export function useInboxItemNavigation(options: Readonly<{
     const selected = React.useMemo(() => findInboxItemForFocus(options.items, options.focus),
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the selection is identified by its key, not its object.
         [options.items, focusKey]);
+    const openedSelection = React.useRef<string | null>(null);
     // Selection is a real read intent only in the two informational views. Answering remains at the request owner.
     React.useEffect(() => {
-        if (options.enabled && selected && selected.view === options.view && selected.view !== 'needs_you' && !selected.read) void options.markOpened(selected);
-    }, [options.enabled, options.markOpened, options.view, selected]);
+        const intent = focusKey ? JSON.stringify([options.view, focusKey]) : null;
+        if (intent === null) openedSelection.current = null;
+        if (!options.enabled || !selected || selected.view !== options.view || openedSelection.current === intent) return;
+        openedSelection.current = intent;
+        if (selected.view !== 'needs_you' && !selected.read) void options.markOpened(selected);
+    }, [focusKey, options.enabled, options.markOpened, options.view, selected]);
 
     const navigate = React.useCallback((direction: -1 | 1): KeyboardShortcutDisposition => {
         const active = current.current;
@@ -49,6 +59,28 @@ export function useInboxItemNavigation(options: Readonly<{
         active.open(active.focus?.kind === 'session' ? resolveInboxItemPageRoute(active.focus) : focused.pageRoute);
         return 'handled';
     }, []);
+    const triage = React.useCallback((verb: InboxItemTriageVerb): KeyboardShortcutDisposition => {
+        const active = current.current;
+        if (!active.enabled || getMaxEscapeKeyBlockerPriority() > ESCAPE_LAYER_PRIORITIES.pane) return 'pass';
+        const action = active.triageActions?.[verb];
+        const items = selectInboxItemsForView(active.items, active.view);
+        const focused = findInboxItemForFocus(items, active.focus);
+        if (!focused || !action) return 'pass';
+        const next = items[items.indexOf(focused) + 1];
+        void action(focused).then(applied => {
+            const latest = current.current;
+            if (!applied || verb === 'read.toggle' || !latest.enabled || latest.view !== active.view
+                || selectionKey(latest.focus) !== selectionKey(focused.focus)) return;
+            const survivor = next && findInboxItemForFocus(selectInboxItemsForView(latest.items, latest.view), next.focus);
+            if (survivor) latest.select(survivor.focus);
+            else latest.close();
+        });
+        return 'handled';
+    }, []);
+    const canSettle = Boolean(options.triageActions?.settle);
+    const canSnooze = Boolean(options.triageActions?.snooze);
+    const canToggleRead = Boolean(options.triageActions?.['read.toggle']);
+    const canArchive = Boolean(options.triageActions?.archive);
     const handlers = React.useMemo<KeyboardShortcutHandlers>(() => options.enabled ? {
         'inbox.item.next': () => navigate(1), 'inbox.item.previous': () => navigate(-1), 'inbox.item.open': open,
         'inbox.item.close': () => {
@@ -57,7 +89,11 @@ export function useInboxItemNavigation(options: Readonly<{
             active.close();
             return 'handled';
         },
-    } : {}, [navigate, open, options.enabled]);
+        ...(canSettle ? { 'inbox.item.settle': () => triage('settle') } : {}),
+        ...(canSnooze ? { 'inbox.item.snooze': () => triage('snooze') } : {}),
+        ...(canToggleRead ? { 'inbox.item.read.toggle': () => triage('read.toggle') } : {}),
+        ...(canArchive ? { 'inbox.item.archive': () => triage('archive') } : {}),
+    } : {}, [canArchive, canSettle, canSnooze, canToggleRead, navigate, open, options.enabled, triage]);
     useKeyboardShortcutHandlers(handlers);
     useEscapeLayer({ priority: ESCAPE_LAYER_PRIORITIES.pane, enabled: options.enabled && options.focus !== null,
         onEscape: () => { current.current.close(); } });

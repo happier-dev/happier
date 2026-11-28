@@ -407,7 +407,7 @@ export async function executeSessionAction(params: Readonly<{
             if (params.target.followEnabled !== true || !params.target.serverId?.trim()) return;
             const openEditor = params.context?.operations?.openFollowEditor;
             if (!openEditor) throwUnsupportedSingleTargetAction();
-            openEditor({
+            await openEditor({
                 address: { serverId: params.target.serverId, sessionId: params.target.sessionId },
                 archived: params.target.isArchived,
             });

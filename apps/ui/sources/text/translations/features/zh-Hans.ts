@@ -9085,6 +9085,7 @@ const zhHans: typeof en = {
         reportsTo: ({ lead }) => `向 ${lead} 汇报`,
         landing: '待合并',
         settle: '结束',
+        toggleRead: '切换已读/未读',
         snoozedUntil: ({ time }) => `已推迟到 ${time}`,
         more: '更多操作',
         approvalNeeded: '需要你的批准',

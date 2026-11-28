@@ -1,5 +1,9 @@
 import { it, expect, vi } from 'vitest';
 import { buildCommandPaletteCommands } from './buildCommandPaletteCommands';
+import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { registerFocusedSessionActionTargets } from '@/components/sessions/actions/focusedSessionActionTargets';
+import { executeSessionTriage } from '@/components/sessions/actions/sessionTriage';
 let mockedState: unknown = { settings: {} };
 vi.mock('@/sync/domains/state/storage', async () => {
   const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
@@ -51,6 +55,49 @@ it('opens incomplete generic Actions in the existing form and dispatches its sub
   expect(execute).toHaveBeenCalledWith('session.open', expect.objectContaining({ sessionId: 's1' }), { defaultSessionId: null, surface: 'ui' });
 });
 
+it('uses one catalog form for selected Sessions and binds the submitted choice per target Home', async () => {
+  const { Modal } = await import('@/modal');
+  vi.mocked(Modal.show).mockClear();
+  const targets = ['one', 'two'].map((id, index) => createSessionActionTarget({
+    session: createSessionFixture({ id, serverId: `home-${index}` }), serverId: `home-${index}`,
+  }));
+  const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+  const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: 'ambient',
+    sessionActionTargets: targets, features: { executionRunsEnabled: true, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, actions: { execute }, alert: () => {},
+  });
+  await commands.find(command => command.id === 'action:review.walkthrough')!.action();
+  expect(Modal.show).toHaveBeenCalledTimes(1);
+  expect(execute).not.toHaveBeenCalled();
+  const shown = vi.mocked(Modal.show).mock.calls[0]![0] as unknown as {
+    props: { form: import('@/components/plugins/actions/actionInputForm').ActionInputForm }; onRequestClose(): void;
+  };
+  shown.props.form.replaceInput({ ...shown.props.form.getInput(), runId: 'review-run', comparisonId: 'comparison' });
+  await shown.props.form.submit();
+  expect(execute.mock.calls).toEqual([
+    ['review.walkthrough', { sessionId: 'one', runId: 'review-run', comparisonId: 'comparison' }, { defaultSessionId: 'one', serverId: 'home-0', surface: 'ui' }],
+    ['review.walkthrough', { sessionId: 'two', runId: 'review-run', comparisonId: 'comparison' }, { defaultSessionId: 'two', serverId: 'home-1', surface: 'ui' }],
+  ]);
+  execute.mockClear();
+  vi.mocked(Modal.show).mockClear();
+  await commands.find(command => command.id === 'action:review.walkthrough')!.action();
+  const canceled = vi.mocked(Modal.show).mock.calls[0]![0] as unknown as { onRequestClose(): void };
+  canceled.onRequestClose();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('waits for the selected Session menu owner before offering its run launcher', () => {
+  mockedState = { settings: {} };
+  const target = createSessionActionTarget({ session: createSessionFixture({ id: 'selected', serverId: 'home' }), serverId: 'home' });
+  const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: 'ambient',
+    sessionActionTargets: [target], sessionCommands: [],
+    features: { executionRunsEnabled: true, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+    actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
+  });
+  expect(commands.some(command => command.id === 'action:review.start')).toBe(false);
+});
+
 it('labels only the Voice preset that the derived shortcut actually invokes', () => {
   mockedState = { settings: {} };
   const commands = buildCommandPaletteCommands({
@@ -63,4 +110,82 @@ it('labels only the Voice preset that the derived shortcut actually invokes', ()
   const presets = commands.filter(command => command.actionSpecId === 'ui.voice_global.set_muted');
   expect(presets).toHaveLength(2);
   expect(presets.map(command => command.shortcut)).toEqual(['Ctrl+Shift+M', undefined]);
+});
+
+it('lists available list and Inbox triage commands through their existing keyboard owners', async () => {
+  mockedState = { settings: {} };
+  const invoked: string[] = [];
+  const available = new Set(['sessions.triage.settle', 'inbox.item.snooze']);
+  const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: null,
+    features: { executionRunsEnabled: false, voiceEnabled: false },
+    keyboardCommands: { isAvailable: id => available.has(id), execute: id => { invoked.push(id); return true; } },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+    actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
+  });
+  expect(commands.some(command => command.id === 'sessions.triage.settle')).toBe(true);
+  expect(commands.some(command => command.id === 'sessions.triage.archive')).toBe(false);
+  await commands.find(command => command.id === 'inbox.item.snooze')!.action();
+  expect(invoked).toEqual(['inbox.item.snooze']);
+});
+
+it('retains the admitted highlighted Session triage after palette focus and close change keyboard handlers', async () => {
+  mockedState = { settings: {} };
+  const target = createSessionActionTarget({ session: createSessionFixture({ id: 'highlighted', serverId: 'highlighted-home' }), serverId: 'highlighted-home' });
+  const applied: string[] = [];
+  const source = {
+    read: () => [target], setCommandPalettePresented: () => {},
+    keyboardCommands: { 'sessions.triage.settle': async () => {
+      await executeSessionTriage({ verb: 'settle', targets: [{ sessionId: target.sessionId, serverId: target.serverId, actionTarget: target }],
+        execute: async (_action, _input, row) => { applied.push(`${row.serverId}:${row.sessionId}`); return { ok: true, result: {} }; } });
+    } },
+  };
+  const withdraw = registerFocusedSessionActionTargets(source);
+  try {
+    const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: 'open-session',
+      features: { executionRunsEnabled: false, voiceEnabled: false },
+      keyboardCommands: { isAvailable: () => false, execute: () => { applied.push('ambient:open-session'); return true; } },
+      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
+    });
+    const command = commands.find(candidate => candidate.id === 'sessions.triage.settle');
+    expect(command).toBeDefined();
+    withdraw();
+    await command!.action();
+    expect(applied).toEqual(['highlighted-home:highlighted', 'highlighted-home:highlighted']);
+  } finally { withdraw(); }
+});
+
+it('uses the list owner targets for catalog Actions on each selected Session and Home', async () => {
+  mockedState = { settings: {} };
+  const execute = vi.fn(async () => ({ ok: true, result: {} }));
+  const targets = ['home-a', 'home-b'].map((serverId, index) => createSessionActionTarget({
+    session: createSessionFixture({ id: `selected-${index}`, serverId }), serverId,
+  }));
+  const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: 'open-session',
+    sessionActionTargets: targets,
+    sessionCommands: [{ id: 'session.action:ui.session.rename', title: 'Rename', action: () => {} }],
+    features: { executionRunsEnabled: false, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+    actions: { execute }, alert: () => {},
+  });
+  expect(commands.some(command => command.id === 'session.action:ui.session.rename')).toBe(true);
+  await commands.find(command => command.id === 'action:session.open')!.action();
+  expect(execute.mock.calls).toEqual([
+    ['session.open', expect.objectContaining({ sessionId: 'selected-0' }), { defaultSessionId: 'selected-0', surface: 'ui', serverId: 'home-a' }],
+    ['session.open', expect.objectContaining({ sessionId: 'selected-1' }), { defaultSessionId: 'selected-1', surface: 'ui', serverId: 'home-b' }],
+  ]);
+});
+
+it('uses the selected Session menu launcher for a catalog run shortcut', async () => {
+  mockedState = { settings: { experiments: true, featureToggles: { 'execution.runs': true } } };
+  const launched: string[] = [];
+  const targets = ['one', 'two'].map(id => createSessionActionTarget({ session: createSessionFixture({ id, serverId: 'target-home' }), serverId: 'target-home' }));
+  const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: 'one', sessionActionTargets: targets,
+    sessionCommands: [{ id: 'session.action:review.start', title: 'Review', action: () => { launched.push(...targets.map(target => target.sessionId)); } }],
+    features: { executionRunsEnabled: true, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+    actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
+  });
+  await commands.find(command => command.id === 'action:review.start')!.action();
+  expect(launched).toEqual(['one', 'two']);
 });

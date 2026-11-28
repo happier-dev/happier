@@ -48,10 +48,27 @@ const GROUPS = [
       'sessions.selection.extendDown': 'Extend the selection down',
       'sessions.selection.selectAll': 'Select every session',
       'sessions.selection.clear': 'Clear the selection',
+      'sessions.triage.settle': 'Settle highlighted or selected sessions',
+      'sessions.triage.snooze': 'Snooze highlighted or selected sessions',
+      'sessions.triage.toggleRead': 'Toggle read/unread for highlighted or selected sessions',
+      'sessions.triage.archive': 'Archive highlighted or selected sessions',
+      'sessions.triage.open': 'Open the highlighted session',
       'sessionList.filter.open': 'Open list filters',
       ...Object.fromEntries(Array.from({ length: 9 }, (_, index) => [
         `sessionList.space.select${index + 1}`, `Select space ${index + 1}`,
       ])),
+    },
+  },
+  {
+    title: 'Inbox',
+    commands: {
+      'inbox.item.next': 'Highlight the next item',
+      'inbox.item.previous': 'Highlight the previous item',
+      'inbox.item.open': 'Open the highlighted item',
+      'inbox.item.settle': 'Settle the highlighted item',
+      'inbox.item.snooze': 'Snooze the highlighted item',
+      'inbox.item.read.toggle': 'Toggle read/unread for the highlighted item',
+      'inbox.item.archive': 'Archive the highlighted item',
     },
   },
   {
@@ -180,8 +197,10 @@ files and commits in one grouped list.
 ${formatBindings(commands.get('commandPalette.open'))}
 
 In unreleased 0.3 development source, Search includes enabled catalog Actions.
-Actions for the open Session appear first before you type. An Action runs with
-the available context or opens its input form when more information is needed.
+Session Actions use the highlighted or selected rows while the session list has
+focus; otherwise they use the open Session. Contextual Actions appear first before
+you type. An Action runs with the available context or opens its input form when
+more information is needed.
 Use **Settings → Keyboard shortcuts** to assign a shortcut to an Action; these commands
 have no default binding and use the same execution path as their Search row.
 

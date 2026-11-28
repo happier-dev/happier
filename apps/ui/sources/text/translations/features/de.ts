@@ -9202,6 +9202,7 @@ const de: typeof en = {
         reportsTo: ({ lead }) => `Berichtet an ${lead}`,
         landing: 'Wird gemergt',
         settle: 'Abschließen',
+        toggleRead: 'Gelesen/ungelesen umschalten',
         snoozedUntil: ({ time }) => `Zurückgestellt bis ${time}`,
         more: 'Weitere Aktionen',
         approvalNeeded: 'Braucht deine Freigabe',

@@ -31,24 +31,31 @@ export function useAccountSessionFollowEditorHost(params: Readonly<{
     const enabled = Boolean(params.serverId?.trim()) && featureEnabled;
     const usePopover = useIsTablet();
     const [openedTarget, setOpenedTarget] = React.useState<FollowEditorTarget | null>(null);
-    const close = React.useCallback(() => setOpenedTarget(null), []);
+    const pendingClose = React.useRef<(() => void) | null>(null);
+    const settleClose = React.useCallback(() => {
+        pendingClose.current?.();
+        pendingClose.current = null;
+    }, []);
+    const close = React.useCallback(() => { setOpenedTarget(null); settleClose(); }, [settleClose]);
 
     React.useEffect(() => {
-        if (!enabled) setOpenedTarget(null);
-    }, [enabled]);
+        if (!enabled) close();
+    }, [close, enabled]);
+    React.useEffect(() => settleClose, [settleClose]);
 
-    const openEditor = React.useCallback((target: FollowEditorTarget) => {
-        if (!enabled || target.address.serverId !== params.serverId || target.address.sessionId !== params.sessionId) return;
+    const openEditor = React.useCallback((target: FollowEditorTarget): Promise<void> => {
+        if (!enabled || target.address.serverId !== params.serverId || target.address.sessionId !== params.sessionId) return Promise.resolve();
         if (usePopover) {
-            setOpenedTarget(target);
-            return;
+            settleClose();
+            return new Promise(resolve => { pendingClose.current = resolve; setOpenedTarget(target); });
         }
         router.push(buildScopedSessionRouteHref({
             ...target.address,
             suffix: '/follow',
             query: { archived: target.archived === true ? '1' : undefined },
         }) as Href);
-    }, [enabled, params.serverId, params.sessionId, router, usePopover]);
+        return Promise.resolve();
+    }, [enabled, params.serverId, params.sessionId, router, settleClose, usePopover]);
 
     const editor = openedTarget ? (
         <AccountSessionFollowControl {...openedTarget} onClose={close}

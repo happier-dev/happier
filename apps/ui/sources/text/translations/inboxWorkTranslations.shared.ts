@@ -35,6 +35,7 @@ export const en = {
         reportsTo: ({ lead }: { lead: string }) => `Reports to ${lead}`,
         landing: 'Landing',
         settle: 'Settle',
+        toggleRead: 'Toggle read/unread',
         snoozedUntil: ({ time }: { time: string }) => `Snoozed until ${time}`,
         more: 'More actions',
         approvalNeeded: 'Needs your approval',

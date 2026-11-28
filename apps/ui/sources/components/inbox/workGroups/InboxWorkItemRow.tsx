@@ -17,6 +17,7 @@ import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/r
 import { formatSessionAttentionReminderDateTime } from '@/components/sessions/shell/row/actionMenu/sessionAttentionReminderAction';
 import { describeWorkflowRunState, isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
@@ -401,13 +402,15 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                     facts={[t('inbox.work.rows.landing'), ...(!statusColumn ? [stateWord] : []), readInboxSessionTitle(session, sessionServerId(session))]}
                     mark={glyph('git-pull-request')}
                     trailingAccessory={(
-                        <RoundButton
-                            testID={`inbox.landing.${session.id}.settle`}
-                            size="small"
-                            display="secondary"
-                            title={t('inbox.work.rows.settle')}
-                            action={() => props.settle(session)}
-                        />
+                        <Tooltip label={t('inbox.work.rows.settle')} shortcutCommandId="inbox.item.settle">
+                            <RoundButton
+                                testID={`inbox.landing.${session.id}.settle`}
+                                size="small"
+                                display="secondary"
+                                title={t('inbox.work.rows.settle')}
+                                action={() => props.settle(session)}
+                            />
+                        </Tooltip>
                     )}
                     onPress={() => { props.onBeforeNavigate?.(); void openResourceUrl(link.url); }}
                 />

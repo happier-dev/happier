@@ -9198,6 +9198,7 @@ const it: typeof en = {
         reportsTo: ({ lead }) => `Risponde a ${lead}`,
         landing: 'Da unire',
         settle: 'Chiudi',
+        toggleRead: 'Alterna letto/non letto',
         snoozedUntil: ({ time }) => `Rimandata fino a ${time}`,
         more: 'Altre azioni',
         approvalNeeded: 'Richiede la tua approvazione',

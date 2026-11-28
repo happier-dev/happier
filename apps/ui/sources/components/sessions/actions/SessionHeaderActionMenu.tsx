@@ -195,6 +195,10 @@ function resolveSessionHandoffMenuSubtitle(handoffAvailability: ReturnType<typeo
 type SessionHeaderActionMenuProps = Readonly<{
   sessionId: string;
   session: Session;
+  /** A focused Session list borrows this exact source and its editors without drawing header chrome. */
+  commandsOnly?: boolean;
+  commandPalettePresentation?: Readonly<{ presented: boolean; modalId?: string | null }>;
+  onCommandPalettePresented?: (presented: boolean, modalId?: string | null) => void;
   /**
    * Optional extra items to include in the action menu (typically from adjacent header icon actions
    * that are folded into the three-dots menu on narrow layouts).
@@ -266,14 +270,14 @@ function readCurrentSessionActionTargetSnapshot(
   return scopedRenderable ?? fallback;
 }
 
-function showSessionHeaderActionError(error: unknown): void {
+function showSessionHeaderActionError(error: unknown, title?: string): void {
   if (error instanceof HappyError) {
-    alertActionFailure({ reason: error.message, code: error.code ?? null, requestId: error.requestId, failureCause: error.failureCause,
+    alertActionFailure({ title, reason: error.message, code: error.code ?? null, requestId: error.requestId, failureCause: error.failureCause,
       context: { ...readSafeFailureDetails(error.details),
         ...(error.effectAttempted === undefined ? {} : { effectAttempted: error.effectAttempted }) } });
     return;
   }
-  Modal.alert(t('common.error'), t('errors.unknownError'));
+  Modal.alert(title ?? t('common.error'), t('errors.unknownError'));
 }
 
 type WebActionMenuTriggerProps = React.ButtonHTMLAttributes<HTMLButtonElement> & Readonly<{
@@ -356,6 +360,9 @@ function didSessionHeaderActionMenuPropsChange(
   next: SessionHeaderActionMenuProps,
 ): boolean {
   if (prev.sessionId !== next.sessionId) return true;
+  if (prev.commandsOnly !== next.commandsOnly) return true;
+  if (prev.commandPalettePresentation !== next.commandPalettePresentation) return true;
+  if (prev.onCommandPalettePresented !== next.onCommandPalettePresented) return true;
   if (prev.extraItems !== next.extraItems) return true;
   if (prev.onSelectExtraItem !== next.onSelectExtraItem) return true;
   if (prev.pluginUiProjection !== next.pluginUiProjection) return true;
@@ -913,16 +920,16 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     taskLinks,
     theme.colors.chrome.header.foreground,
   ]);
+  const handleActionError = (error: unknown) => showSessionHeaderActionError(error,
+    props.commandsOnly ? getSessionName(session, sessionServerId) : undefined);
   const select = (actionId: string, selection?: DropdownMenuSelection) => {
     if (actionId === SESSION_ACTION_EDIT_TAGS_ID) {
       setOpen(false);
-      openSessionTagsEditor({ target: sessionActionTarget, sourceLabel: getSessionName(session), binding: organizationActions.binding });
-      return;
+      return openSessionTagsEditor({ target: sessionActionTarget, sourceLabel: getSessionName(session), binding: organizationActions.binding });
     }
     if (actionId === SESSION_ACTION_MOVE_TO_FOLDER_ID) {
       setOpen(false);
-      organizationEditors.performMoveToFolder();
-      return;
+      return organizationEditors.moveToFolder().catch(handleActionError);
     }
     if (actionId === SESSION_INFO_SAME_SETUP_ACTION_ID) {
       const lifetime = props.actionAccountLifetime;
@@ -946,7 +953,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     if (workspaceOpen.select(actionId)) { setOpen(false); return; }
     if (actionId === SESSION_ACTION_SET_APPEARANCE_COLOR_ID || actionId.startsWith(`${SESSION_ACTION_SET_APPEARANCE_COLOR_ID}:`)) {
       // Custom color… keeps the menu open while the picker loads; the choice closes it when ready.
-      fireAndForget((async () => {
+      return (async () => {
         const color = await resolveSessionAppearanceColorMenuChoice({
           menuId: SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
           itemId: actionId,
@@ -962,11 +969,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
           sessionId: props.sessionId,
           color,
         });
-      })(), {
-        tag: 'SessionHeaderActionMenu.execute.sessionAppearance',
-        onError: () => Modal.alert(t('common.error'), t('errors.unknownError')),
-      });
-      return;
+      })().catch(handleActionError);
     }
     if (actionId === 'header.giveBotCopy') {
       // The menu stays open with the row's spinner until the editor is ready (the Custom color… pattern).
@@ -1082,7 +1085,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       surface: 'sessionHeader',
     }));
     if (manualReadState || handledSessionActionIds.has(actionId)) {
-      fireAndForget((async () => {
+      return (async () => {
         try {
           if (actionId === SESSION_ACTION_RENAME_ID) {
             const currentSessionTitle = readSessionDisplayTitleField(session).value ?? ownerMetadata?.name ?? '';
@@ -1137,10 +1140,9 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
               : {}),
           });
         } catch (error) {
-          showSessionHeaderActionError(error);
+          handleActionError(error);
         }
-      })(), { tag: 'SessionHeaderActionMenu.execute.sessionAction' });
-      return;
+      })();
     }
     if (actionId === 'session.fork') {
       // A launcher only. The header must not also run the old auto-strategy
@@ -1172,24 +1174,22 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       return;
     }
     if (actionId === 'session.compact') {
-      fireAndForget((async () => {
+      return (async () => {
         try {
           requireActionSuccess(await executor.execute('session.compact', { sessionId: props.sessionId }, {
             surface: 'ui', defaultSessionId: props.sessionId, serverId: sessionServerId ?? undefined,
           }), 'session.compact');
-        } catch (error) { showSessionHeaderActionError(error); }
-      })(), { tag: 'SessionHeaderActionMenu.execute.compact' });
-      return;
+        } catch (error) { handleActionError(error); }
+      })();
     }
     if (actionId === 'session.handoff') {
       if (!handoffAvailability.available) {
         return;
       }
-      fireAndForget((async () => {
+      return (async () => {
         const res = await runHandoff();
         if (!res?.ok) return;
-      })(), { tag: 'SessionHeaderActionMenu.execute.sessionHandoff' });
-      return;
+      })().catch(handleActionError);
     }
     const defaultBackend = resolveSessionActionDefaultBackend({
       session,
@@ -1217,7 +1217,8 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const stableSelect = React.useCallback((actionId: string, selection?: DropdownMenuSelection) => latestSelect.current(actionId, selection), []);
   const paletteCommands = React.useMemo(() => buildSessionMenuCommands({
     items: actions, select: stableSelect,
-  }), [actions, stableSelect]);
+    ...(props.commandsOnly ? { keyPrefix: 'session.list.action:' as const } : {}),
+  }), [actions, stableSelect, props.commandsOnly]);
   useCurrentUiContextLocalCommands(paletteCommands, { contextKey: JSON.stringify(companionAddress), foregroundModalId: props.paletteModalId });
   const { publish } = props;
   // Only an open menu draws rows; a shut one keeps whatever it last showed and publishes nothing.
@@ -1227,8 +1228,10 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
 
 function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
   const [open, setOpen] = React.useState(false);
-  const [palettePresented, setPalettePresented] = React.useState(false);
-  const [paletteModalId, setPaletteModalId] = React.useState<string | null | undefined>(undefined);
+  const [localPalettePresented, setPalettePresented] = React.useState(false);
+  const [localPaletteModalId, setPaletteModalId] = React.useState<string | null | undefined>(undefined);
+  const palettePresented = props.commandPalettePresentation?.presented ?? localPalettePresented;
+  const paletteModalId = props.commandPalettePresentation ? props.commandPalettePresentation.modalId : localPaletteModalId;
   // Controls without a current-context command consumer still defer rows until the menu first opens.
   const [rowsMounted, setRowsMounted] = React.useState(false);
   const [rowsStore] = React.useState(createSessionHeaderMenuRowsStore);
@@ -1243,10 +1246,11 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
     setOpen(next);
   }, []);
   const setCommandPalettePresented = React.useCallback((presented: boolean, modalId?: string | null) => {
+    props.onCommandPalettePresented?.(presented, modalId);
     setPaletteModalId(presented ? modalId : undefined);
     if (presented) setRowsMounted(true);
     setPalettePresented(presented);
-  }, []);
+  }, [props.onCommandPalettePresented]);
   const session = React.useMemo(
     () => open || palettePresented ? readCurrentSessionForOpenMenu(props.sessionId, props.session) : props.session,
     [open, palettePresented, props.session, props.sessionId],
@@ -1263,7 +1267,7 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
     () => normalizeSessionAddress(sessionServerId, props.sessionId),
     [props.sessionId, sessionServerId],
   );
-  useCurrentUiContextLocalCommands([{ key: 'session.menu.open', title: t('session.actionMenu.openA11y'),
+  useCurrentUiContextLocalCommands([{ key: props.commandsOnly ? 'session.list.menu.open' : 'session.menu.open', title: t('session.actionMenu.openA11y'),
     setCommandPalettePresented,
     invoke: () => handleOpenChange(true) }], { contextKey: JSON.stringify(companionAddress), foregroundModalId: paletteModalId });
   const companionRevealPort = useSessionCompanionRevealPort(companionAddress);
@@ -1359,6 +1363,16 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
     ? props.pluginHeaderActions ?? []
     : [];
 
+  const commandRows = rowsDemanded ? (
+    <SessionHeaderActionMenuRows {...props} open={open} commandsActive={commandsActive}
+      palettePresented={palettePresented} paletteModalId={paletteModalId} setOpen={setOpen}
+      session={session} sessionServerId={sessionServerId} companionAddress={companionAddress}
+      followEditor={followEditor} showCompanionInOverflow={showCompanionInOverflow}
+      companionHeaderIntent={companionHeaderIntent} applyCompanionHeaderIntent={applyCompanionHeaderIntent}
+      invokePluginHeaderAction={invokePluginHeaderAction} publish={rowsStore.set} />
+  ) : null;
+  if (props.commandsOnly) return <>{followEditor.editor}{commandRows}</>;
+
   return (
     <>
       {showCompanionDirect && companionHeaderIntent ? (
@@ -1394,25 +1408,7 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
       ) : null}
       {followEditor.editor}
       {props.beforeMenu ?? null}
-      {rowsDemanded ? (
-        <SessionHeaderActionMenuRows
-          {...props}
-          open={open}
-          commandsActive={commandsActive}
-          palettePresented={palettePresented}
-          paletteModalId={paletteModalId}
-          setOpen={setOpen}
-          session={session}
-          sessionServerId={sessionServerId}
-          companionAddress={companionAddress}
-          followEditor={followEditor}
-          showCompanionInOverflow={showCompanionInOverflow}
-          companionHeaderIntent={companionHeaderIntent}
-          applyCompanionHeaderIntent={applyCompanionHeaderIntent}
-          invokePluginHeaderAction={invokePluginHeaderAction}
-          publish={rowsStore.set}
-        />
-      ) : null}
+      {commandRows}
     <View ref={menuAnchorRef} collapsable={false}>
     <SessionHeaderMenuDropdown
       rows={rowsStore}

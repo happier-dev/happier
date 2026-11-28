@@ -3,7 +3,7 @@ title: Keyboard shortcuts
 description: Every rebindable shortcut and Search, with the defaults for web and native.
 ---
 
-Happier has 277 keyboard commands. Every one can be rebound, and the defaults
+Happier has 286 keyboard commands. Every one can be rebound, and the defaults
 differ between the web client and the native apps where the platform already
 claims a key.
 
@@ -24,8 +24,10 @@ files and commits in one grouped list.
 `Mod+K` · `Alt+K` (web)
 
 In unreleased 0.3 development source, Search includes enabled catalog Actions.
-Actions for the open Session appear first before you type. An Action runs with
-the available context or opens its input form when more information is needed.
+Session Actions use the highlighted or selected rows while the session list has
+focus; otherwise they use the open Session. Contextual Actions appear first before
+you type. An Action runs with the available context or opens its input form when
+more information is needed.
 Use **Settings → Keyboard shortcuts** to assign a shortcut to an Action; these commands
 have no default binding and use the same execution path as their Search row.
 
@@ -67,6 +69,11 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | Extend the selection down | `Shift+ArrowDown` (web) |
 | Select every session | `Mod+A` (web) |
 | Clear the selection | `Escape` (web) |
+| Settle highlighted or selected sessions | `e` (web) |
+| Snooze highlighted or selected sessions | `h` (web) |
+| Toggle read/unread for highlighted or selected sessions | `u` (web) |
+| Archive highlighted or selected sessions | `#` (web) · `Shift+#` (web) |
+| Open the highlighted session | `Enter` (web) |
 | Open list filters | `Alt+F` (desktop) |
 | Select space 1 | `Ctrl+1` (macOS) · `Alt+1` (Windows, Linux desktop) |
 | Select space 2 | `Ctrl+2` (macOS) · `Alt+2` (Windows, Linux desktop) |
@@ -77,6 +84,18 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | Select space 7 | `Ctrl+7` (macOS) · `Alt+7` (Windows, Linux desktop) |
 | Select space 8 | `Ctrl+8` (macOS) · `Alt+8` (Windows, Linux desktop) |
 | Select space 9 | `Ctrl+9` (macOS) · `Alt+9` (Windows, Linux desktop) |
+
+### Inbox
+
+| Action | Default |
+| --- | --- |
+| Highlight the next item | `ArrowDown` · `j` |
+| Highlight the previous item | `ArrowUp` · `k` |
+| Open the highlighted item | `Enter` |
+| Settle the highlighted item | `e` |
+| Snooze the highlighted item | `h` |
+| Toggle read/unread for the highlighted item | `u` |
+| Archive the highlighted item | `#` · `Shift+#` |
 
 ### Writing and sending
 
@@ -286,9 +305,6 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | `editor.selection.ask` | `Alt+i` (browser) · `Mod+i` (desktop) · `Mod+i` (everywhere else) |
 | `files.track.toggle` | _Unbound by default_ |
 | `file.blame.toggle` | _Unbound by default_ |
-| `inbox.item.next` | `ArrowDown` · `j` |
-| `inbox.item.previous` | `ArrowUp` · `k` |
-| `inbox.item.open` | `Enter` |
 | `inbox.item.close` | `Escape` |
 | `appearance.theme.toggle` | `Mod+Shift+L` (desktop) · `Mod+Shift+L` (browser) · `Mod+Shift+L` (everywhere else) |
 | `browser.address.focus` | `Mod+L` (desktop) · `Alt+L` (browser) · `Mod+L` (everywhere else) |

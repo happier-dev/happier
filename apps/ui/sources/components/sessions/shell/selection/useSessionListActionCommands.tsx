@@ -1,0 +1,88 @@
+import * as React from 'react';
+import { useSessionListRowRenderablesForItems } from '@/sync/domains/state/storage';
+import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { registerFocusedSessionActionTargets } from '@/components/sessions/actions/focusedSessionActionTargets';
+import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
+import { executeSessionTriage, type SessionTriageVerb } from '@/components/sessions/actions/sessionTriage';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { presentActionExecutionFailure, presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
+import { buildServerScopedSessionKey, type VisibleSessionNavigationEntry } from '@/sync/domains/session/navigation/sessionNavigationOrder';
+import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import type { SessionListSelectionSnapshot } from './sessionListSelectionTypes';
+import { resolveSessionListActionEntries } from './sessionListActionTargets';
+import { resolveSessionListRowStoreScopeKey } from '../row/sessionListVisibleRowStoreScopes';
+import { SessionListActionCommands } from './SessionListActionCommands';
+
+const EMPTY_TARGETS: readonly SessionActionTarget[] = Object.freeze([]);
+const execute = createFrontDoorActionExecute();
+
+export function useSessionListActionCommands(params: Readonly<{
+    focused: boolean;
+    entries: readonly VisibleSessionNavigationEntry[];
+    items: readonly SessionListIndexItem[];
+    selection: SessionListSelectionSnapshot;
+    currentKey: string | null;
+    currentUserId: string | null;
+    pinnedKeys: ReadonlySet<string>;
+    hideInactiveSessions: boolean;
+    navigate(target: VisibleSessionNavigationEntry): void;
+}>): React.ReactNode {
+    const [palette, setPalette] = React.useState<{ presented: boolean; modalId?: string | null }>({ presented: false });
+    const setCommandPalettePresented = React.useCallback((presented: boolean, modalId?: string | null) => {
+        setPalette(current => current.presented === presented && current.modalId === modalId ? current : { presented, modalId });
+    }, []);
+    const entries = React.useMemo(() => resolveSessionListActionEntries({ entries: params.entries,
+        selectedKeys: params.selection.selectedKeys, currentKey: params.currentKey }),
+    [params.entries, params.selection.selectedKeys, params.currentKey]);
+    const itemsByKey = React.useMemo(() => new Map(params.items.flatMap(item => item.type === 'session'
+        ? [[buildServerScopedSessionKey(item.sessionId, item.serverId, item.keyParts), item] as const] : [])), [params.items]);
+    const targetedItems = React.useMemo(() => params.focused ? entries.flatMap(entry => {
+        const item = itemsByKey.get(entry.sessionKey);
+        return item ? [item] : [];
+    }) : [], [params.focused, entries, itemsByKey]);
+    const rows = useSessionListRowRenderablesForItems(targetedItems);
+    const targets = React.useMemo(() => targetedItems.flatMap(item => {
+        const session = rows.get(resolveSessionListRowStoreScopeKey(item));
+        return session ? [createSessionActionTarget({ session, serverId: item.serverId,
+            currentUserId: params.currentUserId, isPinned: params.pinnedKeys.has(buildServerScopedSessionKey(item.sessionId, item.serverId)) })] : [];
+    }), [targetedItems, rows, params.currentUserId, params.pinnedKeys]);
+    const lastSelection = React.useRef({ targets: EMPTY_TARGETS, entries });
+    React.useLayoutEffect(() => { if (params.focused) lastSelection.current = { targets, entries }; }, [params.focused, targets, entries]);
+    const activeTargets = params.focused ? targets : palette.presented ? lastSelection.current.targets : EMPTY_TARGETS;
+    const activeEntries = params.focused ? entries : lastSelection.current.entries;
+
+    const triage = React.useCallback(async (verb: SessionTriageVerb) => {
+        const results = await executeSessionTriage({ verb, targets: activeTargets.map(target => ({
+            sessionId: target.sessionId, serverId: target.serverId,
+            actionTarget: target,
+            agentStateVersion: 'agentStateVersion' in target.session ? target.session.agentStateVersion : undefined,
+        })), execute: (actionId, input, target) => execute(actionId, input, {
+            surface: 'ui', defaultSessionId: target.sessionId, serverId: target.serverId ?? undefined,
+        }) });
+        for (const { target, result } of results) if (result.ok) presentActionExecutionResult(result);
+        else if (!isActionApprovalDeclinedErrorCode(result.errorCode)) alertActionFailure({
+            title: target.actionTarget ? getSessionName(target.actionTarget.session, target.serverId) : target.sessionId,
+            reason: presentActionExecutionFailure(result).reason, code: result.errorCode,
+            requestId: result.requestId, failureCause: result.failureCause,
+            context: { ...readSafeFailureDetails(result.details), targetHome: target.serverId ?? null,
+                ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }) },
+        });
+    }, [activeTargets]);
+    const keyboardCommands = React.useMemo(() => params.focused || palette.presented ? {
+        'sessions.triage.settle': () => triage('settle'),
+        'sessions.triage.snooze': () => triage('snooze'),
+        'sessions.triage.toggleRead': () => triage('toggleRead'),
+        'sessions.triage.archive': () => triage('archive'),
+        'sessions.triage.open': () => { for (const entry of activeEntries) params.navigate(entry); },
+    } : {}, [params.focused, palette.presented, params.navigate, activeEntries, triage]);
+    useKeyboardShortcutHandlers(keyboardCommands);
+    React.useLayoutEffect(() => params.focused || palette.presented
+        ? registerFocusedSessionActionTargets({ read: () => activeTargets, setCommandPalettePresented, keyboardCommands }) : undefined,
+    [activeTargets, params.focused, palette.presented, setCommandPalettePresented, keyboardCommands]);
+    return <SessionListActionCommands targets={activeTargets} commandPalettePresentation={palette}
+        setCommandPalettePresented={setCommandPalettePresented} />;
+}

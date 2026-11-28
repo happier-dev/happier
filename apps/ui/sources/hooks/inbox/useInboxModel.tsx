@@ -74,6 +74,8 @@ import type { InboxMachineSignInItem, InboxMachineSignInTarget } from '@/compone
 import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { InboxPluginSessionControlInvoker } from './useInboxPluginSessionControls';
+import { executeSessionTriage } from '@/components/sessions/actions/sessionTriage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useInboxDiscussionSource } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactItems, type InboxArtifactSource } from './useInboxArtifactSource';
@@ -395,7 +397,7 @@ function useCreateInboxModel(
             remindAt,
         }, { surface: 'ui', authority: 'present_user', serverId: profileScope?.serverId,
             expectedAccountId: profileScope?.accountId });
-        if (!result.ok) throw new Error(result.errorCode ?? 'usage_notice_unavailable');
+        if (!result.ok) throw createActionExecuteFailureError(result);
     }, [profileScope]);
     const noticeInvestigation = useAccountNoticeInvestigation();
     const markItemOpened = React.useCallback(async (item: InboxItem) => {
@@ -422,8 +424,11 @@ function useCreateInboxModel(
     const settle = React.useCallback(async (session: Pick<Session, 'id' | 'serverId'>) => {
         const serverId = session.serverId ?? null;
         try {
-            await runInboxAction('session.attention.set', { sessionId: session.id, standing: false }, serverId);
-            await runInboxAction('session.read_state.set', { sessionId: session.id, state: 'read' }, serverId);
+            const results = await executeSessionTriage({ verb: 'settle', targets: [{ sessionId: session.id, serverId }],
+                execute: (actionId, input, target) => executeInboxAction(actionId, input, {
+                    surface: 'ui', authority: 'present_user', ...(target.serverId ? { serverId: target.serverId } : {}),
+                }) });
+            for (const { result } of results) presentActionExecutionResult(result);
         } catch {
             Modal.alert(t('common.error'), t('inbox.work.settleFailed'));
         }

@@ -11,7 +11,9 @@ export function createUiSessionPresenterCommand(command: CurrentUiContextLocalCo
 
 export function buildSessionMenuCommands(params: Readonly<{
     items: readonly DropdownMenuItem[];
-    select: (actionId: string) => void;
+    select: (actionId: string) => void | Promise<void>;
+    keyPrefix?: 'session.action:' | 'session.list.action:';
+    setCommandPalettePresented?: CurrentUiContextLocalCommand['setCommandPalettePresented'];
 }>): CurrentUiContextLocalCommand[] {
     const commands: CurrentUiContextLocalCommand[] = [];
     const append = (items: readonly DropdownMenuItem[], parentTitle?: string) => {
@@ -21,9 +23,10 @@ export function buildSessionMenuCommands(params: Readonly<{
             if (!getSessionActionMetadata(item.id)) {
                 if (item.submenu) append(item.submenu.items, title);
             } else {
-                commands.push(createUiSessionPresenterCommand({ key: `session.action:${item.id}`, title,
+                commands.push(createUiSessionPresenterCommand({ key: `${params.keyPrefix ?? 'session.action:'}${item.id}`, title,
                     ...(item.subtitle ? { description: item.subtitle } : {}),
-                    invoke: () => { params.select(item.id); } }));
+                    ...(params.setCommandPalettePresented ? { setCommandPalettePresented: params.setCommandPalettePresented } : {}),
+                    invoke: () => params.select(item.id) }));
             }
         }
     };
