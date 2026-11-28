@@ -12,9 +12,8 @@ import { resolveAttentionNotificationSound } from '@happier-dev/protocol/account
 import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1 } from '@happier-dev/protocol/push/activityRemoteAlert';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { resolveActivityRequestEventIdentityV1, resolveActivitySequenceEventIdentityV1, resolveActivityTranscriptLocalIdEventIdentityV1, resolveActivityTurnEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
-import { resolveSessionPersonalEventEligibilityV1, resolveSessionPersonalFollowEventV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
-import { projectSessionFinishedPersonFollowV1, resolveEffectiveAccountFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { resolveSessionPersonalEventEligibilityV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
+import { resolveEffectiveAccountFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveActivityAttentionDeliveryPlan } from '@/activity/delivery/resolveActivityAttentionDeliveryPlan';
 import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
@@ -191,6 +190,7 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
         Object.values(audienceSource.serverProfilesById).map(resolveServerProfileScopeId),
     )], [audienceSource.serverProfilesById]);
     const resolveAccountSettings = useExactHomeAccountSettings(audienceSource.audienceScopes);
+    const lastFinishedSequence = React.useRef(new Map<string, number>());
     React.useEffect(() => {
         if (Platform.OS !== 'android') return;
         const policies = new Set<AttentionDeliveryPolicyV1>();
@@ -264,10 +264,12 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
             const scope = audienceSource.audienceScopes?.get(event.address.serverId);
             if (!scope) return;
             // Read once per Home Account; refreshed only by their own change push.
-            const scopes = await readAccountDeliveryMutedScopes(scope);
-            if (controller.signal.aborted || scopes === null || isFollowDeliveryMutedV1(scopes, {
-                senderSessionId: event.address.sessionId, source: { kind: 'session', sessionId: event.address.sessionId },
-            })) return;
+            if (event.kind !== 'ready') {
+                const scopes = await readAccountDeliveryMutedScopes(scope);
+                if (controller.signal.aborted || scopes === null || isFollowDeliveryMutedV1(scopes, {
+                    senderSessionId: event.address.sessionId, source: { kind: 'session', sessionId: event.address.sessionId },
+                })) return;
+            }
             if (!readSessionRecordingVisibility()(event.address)) return;
             const state = storage.getState();
             const directSession = state.sessions[event.address.sessionId];
@@ -290,7 +292,7 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
             const tracked = isSessionPersonallyTrackedForViewer(session);
             // Pre-viewer Homes carry no Follow facts. Only their identified owner
             // retains the released default; unknown collaborators remain quiet.
-            if (!viewer && !tracked) return;
+            if (event.kind !== 'ready' && !viewer && !tracked) return;
             const isSessionOwner = viewer
                 ? viewer.relevance.reasons.includes('owned_by_me')
                 : tracked;
@@ -298,10 +300,9 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
                 access: session.access,
                 active: session.active,
             });
-            const followEvent = event.kind === 'ready' ? resolveSessionPersonalFollowEventV1(event.event)
-                : stalledOccurrence ? { kind: 'stalled' as const }
+            const followEvent = stalledOccurrence ? { kind: 'stalled' as const }
                 : event.kind === 'session-update' && event.event === 'message' ? event.followEvent : undefined;
-            const eligibility = resolveSessionPersonalEventEligibilityV1({
+            if (event.kind !== 'ready' && !resolveSessionPersonalEventEligibilityV1({
                 event: event.event,
                 isSessionOwner,
                 tracked,
@@ -318,24 +319,13 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
                     canSubmitAgentInput: interaction.canSendMessages,
                     canApprovePermissions: interaction.canApprovePermissions,
                 },
-            });
-            if (!eligibility.eligible) return;
+            }).eligible) return;
             const accountSettings = resolveAccountSettings(event.address.serverId);
             if (!accountSettings) return;
             const followPolicy = followEvent ? resolveEffectiveAccountFollowPolicyV1({
                 facts: viewer?.follow ?? { follows: false, notificationLevel: null }, isSessionOwner,
             }) : null;
             const nowMs = Date.now();
-            const readyAwareness = event.kind === 'ready' ? projectUiSessionAwareness(session, nowMs) : null;
-            const readyReasons = readyAwareness?.operational.reasons;
-            if (readyReasons?.includes('background_activity') || readyReasons?.includes('working') || readyReasons?.includes('failed')) return;
-            const managerId = event.kind === 'ready' ? readSessionManagerSessionIdV1(session) : null;
-            const manager = managerId ? findSessionListLookupSession(state, { ...event.address, sessionId: managerId })?.session : null;
-            const settledSessionPerson = event.kind === 'ready' ? projectSessionFinishedPersonFollowV1({
-                originKind: session.origin?.kind,
-                isSessionOwner,
-                manager: managerId ? manager?.active === false || manager?.archivedAt != null ? 'offline' : 'assigned' : undefined,
-            }) : undefined;
             const deliveryPlan = resolveActivityAttentionDeliveryPlan({
                 accountSettings,
                 localSettings,
@@ -344,7 +334,7 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
                 sameSessionVisible: isSessionActivelyViewedForLocalNotification(event, scope.accountId),
                 foregroundState: resolveDocumentHostForegroundState(),
                 now: new Date(nowMs),
-                ...(followEvent ? { follow: { event: followEvent, policies: followPolicy ? [followPolicy] : [], settledSessionPerson } } : {}),
+                ...(followEvent ? { follow: { event: followEvent, policies: followPolicy ? [followPolicy] : [] } } : {}),
             });
             if (deliveryPlan.delivery === 'suppress') {
                 return;
@@ -352,6 +342,13 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
 
             const eventIdentity = resolveLocalNotificationEventIdentity(event);
             const accountId = scope.accountId;
+            const committedSequence = 'committedSequence' in event ? event.committedSequence : undefined;
+            if (event.kind === 'ready' && committedSequence) {
+                const key = JSON.stringify([accountId, sessionAddressKey(event.address)]);
+                const last = lastFinishedSequence.current.get(key);
+                if (last !== undefined && committedSequence.sequence <= last) return;
+                lastFinishedSequence.current.set(key, committedSequence.sequence);
+            }
             // Desktop has no Expo foreground presentation callback. Native
             // arrivals arbitrate there after current policy, not while scheduling.
             // Identityless state observations always continue through the
@@ -374,17 +371,18 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
                     ? activeServer.serverUrl
                     : null);
             if (!serverUrl) return;
-            const awareness = readyAwareness ?? projectUiSessionAwareness(session, nowMs);
+            const awareness = projectUiSessionAwareness(session, nowMs);
             const mayShowPrivateContent = viewer?.attention.presentation !== 'status_only'
                 && isSessionAwarenessContentReadableV1(awareness.encryption);
             // An alert may enrich itself only from the exact committed row
             // already opened for this Home. It never fetches/decrypts a preview
             // or borrows another Home's same-id Session transcript.
-            const contentEvent = event.kind === 'session-update' && 'committedSequence' in event
+            const contentEvent = (event.kind === 'session-update' || event.kind === 'ready' && !event.messages)
+                && committedSequence
                 ? { ...event, messages: mayShowPrivateContent && directScopedSession
-                    && event.committedSequence.sequenceDomain === 'session_transcript'
+                    && committedSequence.sequenceDomain === 'session_transcript'
                     ? Object.values(state.sessionMessages[event.address.sessionId]?.messagesMap ?? {})
-                        .filter((message) => message.seq === event.committedSequence.sequence)
+                        .filter((message) => message.seq === committedSequence.sequence)
                     : undefined }
                 : event;
             const notification = buildActivityLocalNotificationContent({

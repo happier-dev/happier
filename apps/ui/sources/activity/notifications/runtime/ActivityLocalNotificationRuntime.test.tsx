@@ -552,9 +552,12 @@ describe('ActivityLocalNotificationRuntime', () => {
     it('does not schedule an OS alert for a muted source and preserves its source row', async () => {
         mutedScopes = [{ kind: 'sender_session', sessionId: 'session-1' }];
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
-        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const { notifyActivitySessionUpdate } = await import('./activityLocalNotificationBus');
         const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
-        await act(async () => { notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []); });
+        await act(async () => {
+            notifyActivitySessionUpdate({ address: { serverId: 'srv_home_a', sessionId: 'session-1' },
+                event: 'message', committedSequence: { sequenceDomain: 'session_transcript', sequence: 1 } });
+        });
         expect(sendExpoLocalNotification).not.toHaveBeenCalled();
         expect(storage.getState().sessions['session-1']).toBeDefined();
         await screen.unmount();
@@ -573,10 +576,9 @@ describe('ActivityLocalNotificationRuntime', () => {
             },
         };
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
-        const { notifyActivityReady, notifyActivityAgentRequest } = await import('./activityLocalNotificationBus');
+        const { notifyActivityAgentRequest } = await import('./activityLocalNotificationBus');
         const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
         await act(async () => {
-            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
             notifyActivityAgentRequest({ address: { serverId: 'srv_home_a', sessionId: 'session-1' },
                 requestId: 'request-1', requestKind: 'user_action', toolName: 'AskUserQuestion', toolArgs: {} });
         });
@@ -705,12 +707,12 @@ describe('ActivityLocalNotificationRuntime', () => {
         sendExpoLocalNotification.mockClear();
         await act(async () => {
             notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [{
-                kind: 'agent-text', id: 'ready-7-local-first', createdAt: 3, seq: 7, text: 'Ready locally',
+                kind: 'agent-text', id: 'ready-9-local-first', createdAt: 3, seq: 9, text: 'Ready locally',
             } as any, {
-                kind: 'agent-text', id: 'later-8-local-first', createdAt: 4, seq: 8, text: 'Later locally',
+                kind: 'agent-text', id: 'later-10-local-first', createdAt: 4, seq: 10, text: 'Later locally',
             } as any], {
                 sequenceDomain: 'session_transcript',
-                sequence: 7,
+                sequence: 9,
             });
         });
         await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(1));
@@ -721,7 +723,7 @@ describe('ActivityLocalNotificationRuntime', () => {
             isSessionVisible: () => false,
         });
         await expect(resolveForegroundNotificationBehavior({
-            content: { data: remoteReady(7) },
+            content: { data: remoteReady(9) },
             localSettings: localSettingsParse(localSettingsValue),
             now: new Date('2026-09-26T12:00:00Z'),
             isSessionVisible: () => false,
@@ -825,7 +827,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         await act(async () => { screen.tree.unmount(); });
     });
 
-    it('applies the Session Follow policy to local Finished notifications', async () => {
+    it('preserves status-only privacy for a Finished occurrence selected by Home', async () => {
         const viewer: NonNullable<Session['viewer']> = {
             latestFailureSeq: null,
             readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null },
@@ -842,14 +844,8 @@ describe('ActivityLocalNotificationRuntime', () => {
         const { notifyActivityReady } = await import('./activityLocalNotificationBus');
         const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
         await act(async () => {
-            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
-        });
-        expect(sendExpoLocalNotification).not.toHaveBeenCalled();
-
-        viewer.follow.notificationLevel = 'all_messages';
-        viewer.follow.policy = { preset: 'everything' };
-        await act(async () => {
-            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, undefined,
+                { sequenceDomain: 'session_transcript', sequence: 1 });
         });
         // Status-only privacy withholds the private title and the message preview, not the
         // authorized structural context this viewer already sees on the row (L07-R42/L07-I37).
@@ -859,13 +855,6 @@ describe('ActivityLocalNotificationRuntime', () => {
         })));
         const statusOnly = sendExpoLocalNotification.mock.calls[0]?.[0];
         expect(`${statusOnly?.title} ${statusOnly?.body}`).not.toContain('Private title');
-        sendExpoLocalNotification.mockClear();
-        viewer.follow.notificationLevel = 'none';
-        viewer.follow.policy = { preset: 'custom', events: {} };
-        await act(async () => {
-            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
-        });
-        expect(sendExpoLocalNotification).not.toHaveBeenCalled();
         await act(async () => { screen.tree.unmount(); });
     });
 

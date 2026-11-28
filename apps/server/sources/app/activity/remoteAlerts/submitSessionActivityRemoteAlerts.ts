@@ -1,12 +1,12 @@
 import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1, ActivityRemoteAlertV2Schema, resolveActivityRemoteAlertEventForPersonalEventV2, type ActivityRemoteAlertCommittedMessageV2, type ActivityRemoteAlertEventV2 } from '@happier-dev/protocol/push/activityRemoteAlert';
-import { SESSION_CHANGED_WAKE_TYPE, SessionChangedWakeV1Schema } from '@happier-dev/protocol/push/sessionChangedWake';
+import { SESSION_CHANGED_WAKE_TYPE, SessionChangedWakeV1Schema, type SessionChangedWakeV1 } from '@happier-dev/protocol/push/sessionChangedWake';
 import { resolveAccountRemoteAlertPolicyCurrentness, resolveRemoteAlertPolicyDecision } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { resolveExpoNotificationSoundName, resolvePushNotificationAndroidChannelId, resolvePushNotificationAndroidChannelKind } from '@happier-dev/protocol/push/pushNotificationActions';
 import { resolveAttentionPushSoundId } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { shouldMuteMobileAlertsForComputerFocus } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { resolveSessionPersonalFollowEventV1, type SessionPersonalEventKindV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
 import type { PersonalFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import type { FollowEventV1, ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { resolveFollowDeliveryV1, type FollowEventV1, type ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 import { listSessionPersonalEventRecipients } from "@/app/session/personal/eventEligibility";
 import { acceptAccountSessionFollowOnceDelivery } from '@/app/session/follow/accountFollowService';
@@ -109,6 +109,7 @@ export type SubmitSessionActivityRemoteAlertsParams = Readonly<{
     onceOnly?: boolean;
     /** The canonical Session readiness owner admitted this committed Finished marker. */
     settledFinished?: true;
+    finishedOccurrence?: NonNullable<SessionChangedWakeV1['finished']>['occurrence'];
     /** Request-owner projection, including continue mode and current handler. */
     followEvent?: FollowEventV1;
     /** Only the committed presence owner supplies this exact in-flight Turn/fence. */
@@ -180,7 +181,7 @@ export async function submitSessionActivityRemoteAlerts(
         followEvent: params.followEvent,
         settledFinished: params.settledFinished,
         targetAccountIds: [...new Set([...(params.targetAccountIds ?? []), ...acceptedOnceAccountIds])],
-    }, alertEvent !== null && !params.onceOccurrence && acceptedOnceAccountIds.size === 0 ? {
+    }, alertEvent !== null && !params.finishedOccurrence && !params.onceOccurrence && acceptedOnceAccountIds.size === 0 ? {
         narrowCandidates: async accountIds => {
             const devices = await readDevices(accountIds);
             narrowed.devices = devices;
@@ -200,6 +201,8 @@ export async function submitSessionActivityRemoteAlerts(
     const excluded = new Set(params.excludeAccountIds ?? []);
     const followByAccountId = new Map<string, ResolveFollowDeliveryV1Params>();
     const candidates: string[] = [];
+    const finishedRecipients = new Set<string>();
+    const finishedOccurrence = params.finishedOccurrence;
     for (const recipient of recipients) {
         const accountId = recipient.accountId;
         if (accountId === params.sourceAccountId || excluded.has(accountId)) continue;
@@ -220,6 +223,9 @@ export async function submitSessionActivityRemoteAlerts(
                 && session.agentStateVersion !== params.onceOccurrence.agentStateVersion) continue;
         }
         if (params.onceOnly && !acceptedOnce) continue;
+        if (finishedOccurrence && follow && resolveFollowDeliveryV1(follow).person.push) {
+            finishedRecipients.add(accountId);
+        }
         // The rich sender owns only its supported ongoing topics. It does not
         // perform the Account-private one-shot CAS or deliver that override.
         if (richOwnerSenderOwnsDelivery && accountId === session.accountId && !acceptedOnce
@@ -227,6 +233,18 @@ export async function submitSessionActivityRemoteAlerts(
         if (follow) followByAccountId.set(accountId, { ...follow, event: params.followEvent ?? follow.event });
         candidates.push(accountId);
     }
+    if (finishedOccurrence) await Promise.all([...finishedRecipients].map(async accountId => {
+        try {
+            await eventRouter.emitEphemeral({
+                userId: accountId,
+                payload: { type: 'session-personal-event', sessionId: params.sessionId, event: 'ready',
+                    eventId: String(finishedOccurrence.messageSeq), occurrence: finishedOccurrence },
+                recipientFilter: { type: 'all-interested-in-session', sessionId: params.sessionId },
+            });
+        } catch (error) {
+            log({ module: 'activity-remote-alerts', level: 'warn' }, 'failed to publish settled Finished', error);
+        }
+    }));
     if (!alertEvent || candidates.length === 0) return [];
 
     const policyEvent = ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1[alertEvent.type];
@@ -325,7 +343,9 @@ export async function submitSessionActivityRemoteAlerts(
                 // it as a plain data message. It is best effort by platform
                 // contract and never renders anything by itself.
                 _contentAvailable: true,
-                data: mutedTokens.has(token.token) ? { ...wakeData, alert: 'muted' } : wakeData,
+                data: mutedTokens.has(token.token) ? { ...wakeData, alert: 'muted' }
+                    : finishedOccurrence && finishedRecipients.has(token.accountId)
+                        ? { ...wakeData, finished: { accountId: token.accountId, occurrence: finishedOccurrence } } : wakeData,
             },
         });
     }

@@ -2,6 +2,7 @@ import { SessionBotPausedAtV1Schema } from '../sessions/identity/sessionBotV1.js
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PushTokensRemoteAlertProjectionV2Schema } from '../push/pushTokenRegistration.js';
+import { SettledSessionFinishedOccurrenceV1Schema } from '../push/sessionChangedWake.js';
 import { SessionSystemRecordInvalidationV1Schema } from '../sessions/board/changeHint.js';
 import { PushedAccountChangesPageV1Schema } from '../changes/index.js';
 import { MachineKindFromLegacyProjectionSchema } from '../machines/machineKind.js';
@@ -438,6 +439,7 @@ const SessionPersonalEventEphemeralBaseV1Schema = lazyZodSchema(() => z.strictOb
 }));
 
 export const SessionPersonalEventEphemeralV1Schema = lazyZodSchema(() => z.discriminatedUnion('event', [
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('ready'), occurrence: SettledSessionFinishedOccurrenceV1Schema })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('directly_shared') })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('assigned'), assignmentAutoFollowed: z.optional(z.boolean()) })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('source_unavailable'),

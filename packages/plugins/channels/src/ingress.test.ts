@@ -2517,6 +2517,50 @@ describe('Conversation provider observation ingress', () => {
     }
   });
 
+  it.each(['sender removed', 'temporarily disabled', 'resumed while disabled'] as const)(
+    'settles held Bot input with current Channel authority (%s)', async change => {
+      const now = Date.now();
+      let botPausedAt: number | null = now - 1;
+      const harness = createIngressHarness({ sessionSummary: id => ({
+        id, state: 'idle', runtimeAvailability: { status: 'available' },
+        storagePolicy: 'optional', encryptionMode: 'e2ee', updatedAtMs: now, botPausedAt,
+      }) });
+      const input = observation({ messageRevision: 'held-authority', occurredAt: now });
+      await ingestConversationProviderObservationForInvocation(input, harness.context);
+      await runConversationIngressDueWorkForInvocation({}, harness.context);
+      const held = [...harness.rows.values()].find(row => row.value['record-kind'] === 'ingress-obligation')!;
+      expect(held.value.payload).toMatchObject({ lifecycle: { phase: 'heldForBotPause', attemptCount: 0 } });
+      expect(harness.send).not.toHaveBeenCalled();
+      const setBindingEnabled = (enabled: boolean) =>
+        updateConversationBindingForInvocation(ConversationBindingUpdateInputV1Schema.parse({
+          bindingId: 'binding-1', expectedRevision: harness.rows.get('binding-1')!.revision, enabled,
+        }), harness.context);
+      if (change === 'sender removed') {
+        const row = harness.rows.get('binding-1')!;
+        const payload = record(row.value.payload);
+        harness.rows.set(row.rowId, stateRow({ ...row.value, payload: { ...payload,
+          authorityEpoch: Number(payload.authorityEpoch) + 1, allowedPrincipalIds: ['telegram:user:99'],
+        } }, row.revision + 1));
+      } else {
+        await setBindingEnabled(false);
+        expect(harness.rows.get(held.rowId)?.value.terminal).toBe(false);
+        if (change === 'temporarily disabled') await setBindingEnabled(true);
+      }
+      botPausedAt = null;
+      await runConversationIngressDueWorkForInvocation({ heldBotIds: ['session-1'] }, harness.context);
+      await ingestConversationProviderObservationForInvocation(input, harness.context);
+      const expectedRefusal = change === 'sender removed' ? 'actorNotAllowed'
+        : change === 'resumed while disabled' ? 'targetUnavailable' : null;
+      expect(harness.send).toHaveBeenCalledTimes(expectedRefusal === null ? 1 : 0);
+      const value = harness.rows.get(held.rowId)?.value;
+      expect(value).toMatchObject({ terminal: true, payload: { normalizedIngress: null,
+        lifecycle: { phase: 'terminal', dueAt: null },
+        ...(expectedRefusal ? { nonAdmission: { reason: expectedRefusal } } : {}),
+      } });
+      expect(value).not.toHaveProperty('due-at');
+      expect(value).not.toHaveProperty('held-bot-id');
+    });
+
   it.each(['mixed', 'filesOnly'] as const)('visibly refuses %s Workflow file input instead of admitting only its text', async kind => {
     const harness = createIngressHarness({ execute: async id => {
       if (id === 'automation.conversation.admit') return { kind: 'admitted', runId: 'run-1', checkpointSafe: true };

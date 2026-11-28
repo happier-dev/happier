@@ -15,6 +15,7 @@ import {
 } from './outwardDelivery.js';
 import {
   SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME,
+  SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME,
   SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME,
   SESSION_CONVERSATIONS_RESOURCE_RUNTIME,
 } from './sessionConversationsResource.js';
@@ -203,6 +204,15 @@ describe('Channels Session conversations Composer control state', () => {
     });
     if (failed.kind !== 'updated') throw new Error('Expected a canonical custody state update.');
 
+    const readTabCount = async (sessionId: string) => JSON.parse(resourceText(
+      await SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+        signal: new AbortController().signal,
+        context: { kind: 'session', sessionId },
+        accountStorage: accountStorageFor(state, deliveries),
+      })),
+    ));
+    expect(await readTabCount('session-b')).toEqual({ count: 1 });
+    expect(await readTabCount('session-a')).toEqual({ count: 0 });
     // The failed delivery belongs to `session-b`; `session-a` must stay healthy.
     expect(await readControlStates(state, deliveries, 'session-b')).toEqual({
       chip: { visible: false, count: 1 },

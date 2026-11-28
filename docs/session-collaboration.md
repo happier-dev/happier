@@ -861,10 +861,12 @@ including the publishing node, without awaiting a cluster-wide socket census.
 An unrelated late peer therefore cannot suppress delivery on responsive nodes.
 The envelope carries routing intent; each receiver rechecks current per-credential
 access, applies client projection and excludes the sender before delivery.
-The local notification owner then applies the recipient's Follow level and shared delivery,
-privacy and quiet-hours policy. A committed event is candidacy, not permission to display an
-alert. This adds no durable notification feed or reconnect replay, and does not turn a
-share/assignment notice into an OS alert.
+Home selects recipients for Finished after checking settled readiness and the manager's
+committed report state. Each selected Account receives the exact committed occurrence over
+the Session socket or on its best-effort mobile background wake. The device applies its
+presentation, privacy and quiet-hours policy. For other activity, the local notification
+owner also applies the recipient's Follow level. These events are transient, and share and
+assignment notices stay in-app.
 
 In the 0.3 development source, receiver Mute is a private routing preference,
 not Unfollow or an access change. The Follow service stores exact scopes on the

@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 import { parseSessionChangedWakeV1, type SessionChangedWakeV1 } from '@happier-dev/protocol/push/sessionChangedWake';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
-import { withMutedActivityLocalNotifications } from '../runtime/activityLocalNotificationBus';
+import { notifyActivityReady, withMutedActivityLocalNotifications } from '../runtime/activityLocalNotificationBus';
 import { resolveIncomingMachineRemoteAlert } from '../remoteAlerts/machineRemoteAlertRouting';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { readExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
@@ -131,7 +131,7 @@ async function reconcileExactHomeSession(wake: SessionChangedWakeV1): Promise<bo
     const result = await getSyncSingleton().ensureSessionVisibleForMessageRoute(wake.sessionId, {
         forceRefresh: true,
         hydrateMessages: true,
-        ...(wake.alert === 'muted' ? { awaitMessageHydration: true } : {}),
+        ...(wake.alert === 'muted' || wake.finished ? { awaitMessageHydration: true } : {}),
         ...(wake.serverId ? { serverId: wake.serverId } : {}),
     });
     return result.kind === 'available';
@@ -182,6 +182,13 @@ export async function applySessionChangedBackgroundWakePayload(params: Readonly<
         }, () => reconcile(wake))
         : await reconcile(wake);
     if (!reconciled) return { action: 'ignore', reason: 'session_unavailable' };
+    if (wake.serverId && wake.finished && wake.alert !== 'muted') {
+        const scope = await resolveServerCredentialAccountScope(wake.serverId);
+        if (scope.kind === 'bound' && scope.scope.accountId === wake.finished.accountId) {
+            notifyActivityReady({ serverId: wake.serverId, sessionId: wake.sessionId }, undefined,
+                { sequenceDomain: 'session_transcript', sequence: wake.finished.occurrence.messageSeq }, wake.finished.occurrence.localId);
+        }
+    }
     if (wake.serverId) await reconcileGuardStopWarningNotifications({ notifications: params.notifications,
         session: { serverId: wake.serverId, sessionId: wake.sessionId } });
     return {

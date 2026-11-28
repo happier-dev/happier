@@ -78,7 +78,7 @@ import { deliverHiddenSessionScmMutationSignal } from '@/sync/engine/sessions/hi
 import { voiceHooks } from '@/voice/context/voiceHooks';
 import { reportNewAgentRequestsFromSessionTransition } from '@/voice/context/reportNewAgentRequestsFromSessionTransition';
 import { deriveNewAgentRequests } from '@/sync/domains/permissions/deriveNewAgentRequests';
-import { notifyActivityAgentRequest, notifyActivitySessionUpdate } from '@/activity/notifications/runtime/activityLocalNotificationBus';
+import { notifyActivityAgentRequest, notifyActivityReady, notifyActivitySessionUpdate } from '@/activity/notifications/runtime/activityLocalNotificationBus';
 import { compareSessionMetadataRevisions } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { SESSION_LIST_DOCUMENT_ADMISSION, observeSessionListDocumentVersions } from '@/sync/domains/session/sessionDocumentAdmission';
 import { presentSessionPersonalEvent } from '@/activity/notifications/presentSessionPersonalEvent';
@@ -2696,7 +2696,10 @@ export function handleEphemeralSocketUpdate(params: {
     if (updateData.type === 'session-personal-event') {
         const address = normalizeSessionAddress(sourceServerId, updateData.sessionId);
         if (address) {
-            if (updateData.event === 'source_unavailable') {
+            if (updateData.event === 'ready') {
+                notifyActivityReady(address, undefined, { sequenceDomain: 'session_transcript',
+                    sequence: updateData.occurrence.messageSeq }, updateData.occurrence.localId);
+            } else if (updateData.event === 'source_unavailable') {
                 notifyActivitySessionUpdate({ address, event: updateData.event,
                     ...(updateData.stalledOccurrence ? { stalledOccurrence: updateData.stalledOccurrence } : {}) });
             } else if (updateData.event === 'failed' || updateData.event === 'cancelled') {

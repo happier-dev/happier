@@ -91,7 +91,6 @@ describe('live Follow socket notifications', () => {
         const managed = { total: 1, working: 1, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null };
         await act(async () => {
             applySessions([{ ...completed, managedSessions: managed }]);
-            notifyActivityReady(address, [], { sequenceDomain: 'session_transcript', sequence: 21 });
         });
         expect(boundary.expo).toHaveBeenCalledTimes(0);
         await act(async () => {
@@ -101,7 +100,7 @@ describe('live Follow socket notifications', () => {
         await vi.waitFor(() => expect(boundary.expo).toHaveBeenCalledTimes(1));
     });
 
-    it('passes Finished up to the owner only when the observed manager is offline', async () => {
+    it('delivers the Home’s settled Finished once with a cold manager cache', async () => {
         screen = await renderScreen(<ActivityLocalNotificationRuntime />);
         const address = { serverId: 'srv_home_a', sessionId: 'session-1' };
         const manager = createSessionFixture({ id: 'lead', serverId: address.serverId, active: true });
@@ -109,14 +108,23 @@ describe('live Follow socket notifications', () => {
             latestReadyEventSeq: 21, latestReadyEventAt: Date.now() };
         await act(async () => {
             applySessions([manager, worker]);
-            notifyActivityReady(address, [], { sequenceDomain: 'session_transcript', sequence: 21 });
         });
         expect(boundary.expo).toHaveBeenCalledTimes(0);
         await act(async () => {
-            applySessions([{ ...manager, active: false }, { ...worker, latestReadyEventSeq: 22 }]);
-            notifyActivityReady(address, [], { sequenceDomain: 'session_transcript', sequence: 22 });
+            // The device still sees its last cached manager state. Home has
+            // settled the pass-up and sent the recipient's exact occurrence.
+            applySessions([{ ...worker, manager: { sessionId: 'unloaded-lead' }, latestReadyEventSeq: 22 }]);
         });
+        const deliver = () => handleEphemeralSocketUpdate({ sourceServerId: address.serverId,
+            update: { type: 'session-personal-event', sessionId: address.sessionId, eventId: 'ready-22', event: 'ready',
+                occurrence: { messageSeq: 22, localId: 'worker-finished' } },
+            addActivityUpdate: () => undefined, addMachineActivityUpdate: () => undefined,
+            getSessionEncryption: () => null, getSession, applyMessages: () => undefined,
+        });
+        await act(async () => { await deliver(); });
         await vi.waitFor(() => expect(boundary.expo).toHaveBeenCalledTimes(1));
+        await act(async () => { await deliver(); });
+        expect(boundary.expo).toHaveBeenCalledTimes(1);
     });
 
     it('selects a stalled presence original once while current, and withdraws recovered or replaced turns', async () => {

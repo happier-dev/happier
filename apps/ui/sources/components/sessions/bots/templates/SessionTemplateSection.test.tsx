@@ -43,6 +43,24 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 describe('Template Info slot', () => {
+    it.each([false, true])('opens an instantiated bundled copy in Info (update available: %s)', async update => {
+        const home = await createPlainArtifactHomeFixture('https://bundled-template-info.test', { currentAccount: true });
+        try {
+            const bundled = listBundledBotTemplates()[0]!;
+            const acceptedVersion = update ? '0.9.0' : bundled.source.registryItem.version;
+            const original = createSessionFixture();
+            const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
+                work: { templateInstance: { v: 1, source: { ...bundled.source,
+                    registryItem: { ...bundled.source.registryItem, version: acceptedVersion } }, acceptedVersion,
+                    acceptedBase: { serverId: home.home.id, artifactId: 'accepted-bundled-template' },
+                    skillIds: {}, mcpServerIds: {}, follow: true } } } });
+            const screen = await renderScreen(<SessionTemplateSection session={session} serverId={home.home.id} />);
+            await screen.pressByTestIdAsync('bot-template-recipient-row');
+            expect(screen.findByTestId('bot-template-source')).not.toBeNull();
+            expect(screen.findByTestId('bot-template-review-updates') !== null).toBe(update);
+            await screen.unmount();
+        } finally { await home.dispose(); }
+    });
     it('defers optional setup, keeps required setup visible, and follows applied Account and MCP bindings', async () => {
         const home = await createPlainArtifactHomeFixture('https://template-finish-setup.test', { currentAccount: true });
         try {

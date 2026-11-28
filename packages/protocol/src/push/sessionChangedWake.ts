@@ -18,6 +18,11 @@ import { z } from '../zodRuntimePolicy.js';
  */
 export const SESSION_CHANGED_WAKE_TYPE = 'session_changed';
 
+export const SettledSessionFinishedOccurrenceV1Schema = z.strictObject({
+  messageSeq: z.number().check(z.int(), z.minimum(1)),
+  localId: z.optional(z.string().check(z.minLength(1))),
+});
+
 export const SessionChangedWakeV1Schema = z.strictObject({
   type: z.literal(SESSION_CHANGED_WAKE_TYPE),
   /** Originating Home, when this Home knows its own identity. */
@@ -25,6 +30,10 @@ export const SessionChangedWakeV1Schema = z.strictObject({
   sessionId: z.string().check(z.trim(), z.minLength(1)),
   /** Reconcile this wake without presenting a local alert. */
   alert: z.optional(z.literal('muted')),
+  finished: z.optional(z.strictObject({
+    accountId: z.string().check(z.minLength(1)),
+    occurrence: SettledSessionFinishedOccurrenceV1Schema,
+  })),
 });
 export type SessionChangedWakeV1 = z.infer<typeof SessionChangedWakeV1Schema>;
 

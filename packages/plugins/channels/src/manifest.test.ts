@@ -746,6 +746,14 @@ describe('Channels core manifest', () => {
         maxBytes: 65_536,
         hostAccess: ['account-storage'],
       },
+      {
+        id: 'session-conversations-attention-count-v1',
+        source: 'dynamic',
+        kind: 'config',
+        scope: 'session',
+        contentType: 'application/json',
+        hostAccess: ['account-storage'],
+      },
     ]);
     expect(manifest.contributes?.transcriptActivities).toEqual([
       {
@@ -1932,6 +1940,7 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
       container: 'rightSidebarTab',
       target: { kind: 'session' },
       renderer: 'channels-renderer',
+      countResourceId: 'session-conversations-attention-count-v1',
       title: {
         key: 'plugins.channels.session.title',
         fallback: 'External conversations',

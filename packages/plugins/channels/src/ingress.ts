@@ -2263,7 +2263,7 @@ function prepareConversationIngressObligationForDeletion(input: Readonly<{
       }),
     };
   }
-  if (!['ready', 'debounceDue', 'retryDue'].includes(obligation.value.payload.lifecycle.phase)) {
+  if (!isIngressPhaseAwaitingDispatch(obligation.value.payload.lifecycle.phase)) {
     return { kind: 'blocked', connectionId, bindingId };
   }
   return {
@@ -3915,16 +3915,16 @@ async function acknowledgeHeldBotIngress(input: Readonly<{
   });
 }
 
-/**
- * This is deliberately a second, obligation-only CAS. A failed first-attempt
- * authority fence must never turn a concurrently claimed attempting row
- * back into a terminal state.
- */
+function isIngressPhaseAwaitingDispatch(phase: IngressObligationRecord['payload']['lifecycle']['phase']): boolean {
+  return phase === 'ready' || phase === 'debounceDue' || phase === 'retryDue' || phase === 'heldForBotPause';
+}
+
+/** A failed first-dispatch authority fence must not settle a concurrently claimed attempt. */
 async function terminalizeUnadmittedIngress(input: Readonly<{
   context: PluginInvocationContext;
   obligation: Readonly<{ row: StateRow; value: IngressObligationRecord }>;
 }>): Promise<IngressCheckpointOutcome> {
-  if (!['ready', 'debounceDue', 'retryDue'].includes(input.obligation.value.payload.lifecycle.phase)) {
+  if (!isIngressPhaseAwaitingDispatch(input.obligation.value.payload.lifecycle.phase)) {
     return input.obligation.value.payload.lifecycle.phase === 'terminal'
       ? 'checkpointSafe'
       : 'unsettled';
@@ -4084,7 +4084,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
     });
   }
   let sessionTarget: Awaited<ReturnType<typeof readSessionIngressTarget>> | undefined;
-  if (held || ['ready', 'debounceDue', 'retryDue'].includes(obligation.value.payload.lifecycle.phase)) {
+  if (isIngressPhaseAwaitingDispatch(obligation.value.payload.lifecycle.phase)) {
     authority = input.admittedAuthority ?? await revalidateFirstDispatchAuthority({
       context: input.context,
       source: input.source,
@@ -4097,7 +4097,12 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       return terminalizeUnadmittedIngress({ context: input.context, obligation });
     }
     currentBinding = authority.bindings[0];
-    if (!held && currentBinding !== undefined && input.admittedAuthority === undefined) {
+    if (held && frozenTarget?.kind === 'session') {
+      sessionTarget = input.heldSessionTarget === undefined
+        ? await readSessionIngressTarget(input.context, frozenTarget.sessionId) : input.heldSessionTarget;
+    }
+    if (currentBinding !== undefined && input.admittedAuthority === undefined
+      && (!held || sessionTarget?.summary.botPausedAt == null)) {
       const decision = ingressAdmissionDecision({ binding: currentBinding.value, ingress,
         ...(input.threadBirthAdmitted ? { threadBirthAdmitted: true } : {}) });
       if (decision.terminalOutcome !== undefined) {
@@ -4122,8 +4127,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
     if (obligation.value.payload.lifecycle.attemptCount === 0 && target?.kind === 'session'
       && !target.stop && !target.resume && target.approval === null && target.userActionAnswer === null
       && obligation.value.payload.userActionAnswerRequestId === undefined) {
-      sessionTarget = input.heldSessionTarget === undefined
-        ? await readSessionIngressTarget(input.context, target.sessionId) : input.heldSessionTarget;
+      if (!held) sessionTarget = await readSessionIngressTarget(input.context, target.sessionId);
       const pausedAt = sessionTarget?.summary.botPausedAt;
       if (pausedAt != null) {
         if (!held) {

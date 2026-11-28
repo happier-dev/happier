@@ -344,7 +344,6 @@ import { scmStatusSync } from '@/scm/scmStatusSync';
 import { ingestWorkspaceMutationMessages } from '@/scm/refresh/workspaceMutationIngestionRuntime';
 import { projectManager } from './runtime/orchestration/projectManager';
 import { voiceHooks } from '@/voice/context/voiceHooks';
-import { notifyActivityReady } from '@/activity/notifications/runtime/activityLocalNotificationBus';
 import type { Message, TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
 import { isRecoveredHistoryTranscriptObservation, type TranscriptMessageMetadataUpdate } from '@happier-dev/session-core/messages';
 import { EncryptionCache } from './encryption/encryptionCache';
@@ -6471,7 +6470,6 @@ class Sync {
         if (normalizedMessages.length > 0) {
             this.applyMessages(sessionId, normalizedMessages, {
                 notifyVoice: false,
-                notifyActivity: true,
             });
         }
 
@@ -6524,8 +6522,6 @@ class Sync {
         if (normalizedMessages.length > 0 || options?.replaceExisting === true) {
             changedMessageIds = this.applyMessages(sessionId, normalizedMessages, {
                 notifyVoice: false,
-                notifyActivity: true,
-                activitySource: 'reconciliation',
                 replaceExisting: options?.replaceExisting === true,
             }).changed;
         }
@@ -11220,7 +11216,7 @@ class Sync {
                 { allowHasMoreInference: true, deferHistoryStartCoverage: true },
             );
         }
-        this.applyMessages(session.id, boundedMessages, { replaceExisting: true, activitySource: 'reconciliation' });
+        this.applyMessages(session.id, boundedMessages, { replaceExisting: true });
         this.publishSessionMessagesHistoryStartCoverage(session.id);
         this.transcriptAuthorityKeyBySessionId.set(session.id, authorityKey);
         this.externalSessionTranscriptFenceAuthorityKeyBySessionId.delete(session.id);
@@ -11439,7 +11435,7 @@ class Sync {
                   isSessionKnown: read.isSessionKnown,
                   request: requestMessages,
                   sessionReceivedMessages: this.sessionReceivedMessages,
-                  applyMessages: (sid, messages) => this.applyMessages(sid, messages, { activitySource: 'reconciliation' }),
+                  applyMessages: (sid, messages) => this.applyMessages(sid, messages),
                   onTaskLifecycleEvent: (event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
                   markMessagesLoaded: (sid) => {
                       this.publishSessionMessagesHistoryStartCoverage(sid);
@@ -11514,7 +11510,7 @@ class Sync {
                       request: requestMessages,
                       sessionReceivedMessages: this.sessionReceivedMessages,
                       applyMessages: (sid, messages) => {
-                          if (isCatchUpSessionCurrent()) this.applyMessages(sid, messages, { activitySource: 'reconciliation' });
+                          if (isCatchUpSessionCurrent()) this.applyMessages(sid, messages);
                       },
                       onNormalizedMessages: (messages) => {
                           if (isCatchUpSessionCurrent()) ingestWorkspaceMutationMessages(sessionId, messages, pageServerId);
@@ -11558,7 +11554,7 @@ class Sync {
                       request: requestMessages,
                       sessionReceivedMessages: this.sessionReceivedMessages,
                       applyMessages: (sid, messages) => {
-                          if (isCatchUpSessionCurrent()) this.applyMessages(sid, messages, { activitySource: 'reconciliation' });
+                          if (isCatchUpSessionCurrent()) this.applyMessages(sid, messages);
                       },
                       onTaskLifecycleEvent: (event) => {
                           if (isCatchUpSessionCurrent()) this.applySessionThinkingFromTaskLifecycle(sessionId, event);
@@ -14414,7 +14410,7 @@ class Sync {
               markSessionTranscriptDeferred: (sessionId, marker) => { if (hasCurrentCarrier(sessionId)) this.markSessionTranscriptDeferred(sessionId, marker); },
               markSessionTranscriptStale: (sessionId, marker) => { if (hasCurrentCarrier(sessionId)) this.markSessionTranscriptStale(sessionId, marker); },
               markSessionStateHydrationDeferred: (sessionId) => { if (hasCurrentCarrier(sessionId)) this.markSessionStateHydrationDeferred(sessionId); },
-              onReadyProjectionAdvance: (sessionId, seq, localId) => this.notifyReadyProjectionAdvance(sessionId, seq, sourceServerId, localId),
+              onReadyProjectionAdvance: (sessionId, seq) => this.notifyReadyProjectionAdvance(sessionId, seq, sourceServerId),
               onMessageGapDetected: (sessionId, info) => { if (hasCurrentCarrier(sessionId)) this.recoverSessionMessageGap(sessionId, info); },
               assumeUsers: (userIds) => this.assumeUsers(userIds),
               applyTodoSocketUpdates: (changes) => this.applyTodoSocketUpdates(changes),
@@ -14697,7 +14693,7 @@ class Sync {
             getSessionEncryption: (sessionId: string) => context.encryption?.getSessionEncryption(sessionId) ?? null,
             applyMessages: (sessionId: string, messages: NormalizedMessage[]) => {
                 if (context.shouldContinue() && getSession(sessionId)) {
-                    this.applyMessages(sessionId, messages, { notifyVoice: false, notifyActivity: true });
+                    this.applyMessages(sessionId, messages, { notifyVoice: false });
                 }
             },
         };
@@ -14895,7 +14891,7 @@ class Sync {
     private applyMessages = (
         sessionId: string,
         messages: NormalizedMessage[],
-        options?: { notifyVoice?: boolean; notifyActivity?: boolean; replaceExisting?: boolean; activitySource?: 'reconciliation' }
+        options?: { notifyVoice?: boolean; replaceExisting?: boolean }
     ) => {
         const session = storage.getState().sessions[sessionId] ?? null;
         const notificationAddress = normalizeSessionAddress(session?.serverId, sessionId);
@@ -14962,9 +14958,7 @@ class Sync {
                 });
             }
         }
-        const notifyVoice = options?.notifyVoice !== false;
-        const notifyActivity = options?.notifyActivity ?? notifyVoice;
-        if (notifyVoice || notifyActivity) {
+        if (options?.notifyVoice !== false) {
             let m: Message[] = [];
             for (let messageId of result.changed) {
                 const message = storage.getState().sessionMessages[sessionId].messagesMap[messageId];
@@ -14972,28 +14966,12 @@ class Sync {
                     m.push(message);
                 }
             }
-            if (notifyVoice && notificationAddress && m.length > 0) {
+            if (notificationAddress && m.length > 0) {
                 voiceHooks.onMessages(notificationAddress, m);
             }
             const latestReadyEventSeq = (result as { latestReadyEventSeq?: number }).latestReadyEventSeq;
             if (notificationAddress && result.hasReadyEvent && this.shouldNotifyReadySeq(notificationAddress.serverId, sessionId, latestReadyEventSeq)) {
-                const committedSequence = typeof latestReadyEventSeq === 'number'
-                    && Number.isInteger(latestReadyEventSeq)
-                    && latestReadyEventSeq > 0
-                    ? {
-                        sequenceDomain: 'session_transcript' as const,
-                        sequence: latestReadyEventSeq,
-                    }
-                    : undefined;
-                if (notifyVoice) {
-                    voiceHooks.onReady(notificationAddress, m);
-                }
-                if (notifyActivity) {
-                    notifyActivityReady({
-                        serverId: notificationAddress.serverId,
-                        sessionId,
-                    }, m, committedSequence, m.find((message) => message.seq === latestReadyEventSeq)?.localId ?? undefined, options?.activitySource);
-                }
+                voiceHooks.onReady(notificationAddress, m);
             }
         }
         return result;
@@ -15489,17 +15467,10 @@ class Sync {
         return true;
     }
 
-    private notifyReadyProjectionAdvance(sessionId: string, seq: number, serverId: string | null, localId?: string): void {
+    private notifyReadyProjectionAdvance(sessionId: string, seq: number, serverId: string | null): void {
         const address = normalizeSessionAddress(serverId, sessionId);
         if (!address || !this.shouldNotifyReadySeq(address.serverId, address.sessionId, seq)) return;
         voiceHooks.onReady(address, []);
-        notifyActivityReady({
-            serverId: address.serverId,
-            sessionId: address.sessionId,
-        }, [], {
-            sequenceDomain: 'session_transcript',
-            sequence: seq,
-        }, localId);
     }
 
     private scheduleSessionMaterializedMaxSeqFlush(): void {

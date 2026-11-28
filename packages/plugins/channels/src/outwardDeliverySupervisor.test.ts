@@ -3706,6 +3706,51 @@ describe('Channels outward-delivery supervisor', () => {
     });
   });
 
+  it.each(['binding', 'connection'] as const)('settles held ingress and clears its custody before deleting the %s', async scope => {
+    const state = new MemoryCollection({ enforceUniqueBatchRows: true });
+    const deliveries = new MemoryCollection();
+    const template = bindingDeleteIngressObligationRow();
+    const connection = scope === 'connection' ? finalizingConnectionRow() : bindingDeleteConnectionRow();
+    const binding = scope === 'connection' ? finalizingBindingRow() : finalizingBindingDeleteRow();
+    const obligation = {
+      ...template,
+      'connection-id': connection.id,
+      'binding-id': binding.id,
+      'held-bot-id': 'session-1',
+      payload: {
+        ...template.payload,
+        target: { kind: 'session', sessionId: 'session-1', idempotencyKey: 'held-input',
+          requestedPermissionCeiling: 'read-only', remoteApprovalMaxScope: 'off',
+          newSession: null, approval: null, userActionAnswer: null },
+        lifecycle: { phase: 'heldForBotPause', attemptCount: 0, dueAt: 0, pausedAt: 0 },
+      },
+    };
+    await state.put(connection, { expectedRevision: 'absent' });
+    await state.put(binding, { expectedRevision: 'absent' });
+    if (scope === 'connection') {
+      await state.put({ id: 'connection-identity-key', 'record-kind': 'connection-identity-key', v: 1,
+        'created-at': 0, 'updated-at': 0,
+        payload: { connectionIdentityKey: FINALIZING_CONNECTION_IDENTITY_KEY } }, { expectedRevision: 'absent' });
+      await state.put(await finalizingReservationRow(), { expectedRevision: 'absent' });
+    }
+    await state.put(obligation, { expectedRevision: 'absent' });
+    const execute = vi.fn();
+    const context = backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() });
+
+    await finalizeConversationConnectionDeletesForInvocation(context as never);
+
+    const settled = state.rows.get(obligation.id)?.value;
+    expect(settled).toMatchObject({ terminal: true, payload: {
+      normalizedIngress: null, lifecycle: { phase: 'terminal', attemptCount: 0, dueAt: null },
+      disposition: scope === 'connection' ? 'connectionDeleted' : 'rejected',
+      nonAdmission: scope === 'connection' ? null : { reason: 'targetUnavailable', senderFeedbackEligible: false },
+    } });
+    expect(settled).not.toHaveProperty('due-at');
+    expect(settled).not.toHaveProperty('held-bot-id');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('terminalizes direct-delete ingress as target unavailable before removing the finalizing binding', async () => {
     const state = new MemoryCollection({ enforceUniqueBatchRows: true });
     const deliveries = new MemoryCollection();

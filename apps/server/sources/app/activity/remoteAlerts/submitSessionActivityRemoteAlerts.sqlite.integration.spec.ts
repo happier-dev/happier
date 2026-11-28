@@ -33,6 +33,7 @@ vi.mock("expo-server-sdk", () => {
 
 const { resolveSessionActivityRemoteAlertDisposition, submitSessionActivityRemoteAlerts } = await import("./submitSessionActivityRemoteAlerts");
 const { updateSessionAgentState } = await import("@/app/session/sessionWriteService");
+const { publishSessionReadyProjectionUpdate } = await import("@/app/session/ready/publishSessionReadyProjectionUpdate");
 
 const DEVICE_POLICY: DeviceRemoteAlertPolicyV1 = {
     v: 1,
@@ -237,6 +238,43 @@ describe("Home remote alert submission (SQLite)", () => {
             sendPushNotificationsAsyncSpy.mockClear();
             expect(await submit()).toEqual([]);
             expect(submittedAlertPayloads()).toEqual([]);
+        }
+    });
+
+    it('pushes the recipient’s exact Finished occurrence after an assigned report settles, without device enrollment', async () => {
+        const { owner, follower, session } = await fixture('important');
+        await db.accountSessionFollow.delete({ where: { accountId_sessionId: { accountId: follower.id, sessionId: session.id } } });
+        const stamp = BigInt(Date.now());
+        const idle = { latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: stamp,
+            runtimeActivityState: 'idle', runtimeActivityRevision: 1n, runtimeActivityObservedAt: stamp,
+            runtimeActivityActiveCount: 0, active: true };
+        const worker = await db.session.create({ data: { ...idle, accountId: owner.id, tag: randomUUID(),
+            metadata: '{}', originKind: 'session', originSessionId: session.id, latestTurnId: 'worker-turn' } });
+        await db.session.update({ where: { id: session.id }, data: { ...idle, latestTurnId: 'manager-turn' } });
+        await db.sessionFollowEdge.create({ data: {
+            sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: worker.id }),
+            sourceSessionId: worker.id, destinationSessionId: session.id,
+            managerSourceSessionId: worker.id, relation: 'manager', policyJson: '{"preset":"important"}',
+        } });
+        const realtime = vi.spyOn(eventRouter, 'emitEphemeral');
+        const ready = (seq: number, localId: string) => publishSessionReadyProjectionUpdate({
+            sessionId: session.id, readyProjection: { latestReadyEventSeq: seq,
+                latestReadyEventAt: Number(stamp), latestReadyEventLocalId: localId },
+        });
+        try {
+            await ready(1, 'unresolved');
+            expect(realtime).not.toHaveBeenCalled();
+            await db.sessionFollowEdge.update({ where: { managerSourceSessionId: worker.id },
+                data: { deliveredTurnId: 'worker-turn', deliveredTurnStatus: 'completed' } });
+            await ready(2, 'settled');
+            const occurrences = () => realtime.mock.calls.map(([event]) => event)
+                .filter(event => event.payload.type === 'session-personal-event' && event.payload.event === 'ready');
+            await vi.waitFor(() => expect(occurrences()).toEqual([expect.objectContaining({
+                userId: owner.id, payload: { type: 'session-personal-event', sessionId: session.id, event: 'ready',
+                    eventId: '2', occurrence: { messageSeq: 2, localId: 'settled' } },
+            })]));
+        } finally {
+            realtime.mockRestore();
         }
     });
 

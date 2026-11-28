@@ -103,6 +103,7 @@ import {
 } from './transcriptActivitiesResource.js';
 import {
   SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME,
+  SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME,
   SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME,
   SESSION_CONVERSATIONS_RESOURCE_RUNTIME,
 } from './sessionConversationsResource.js';
@@ -117,6 +118,7 @@ import {
   CHANNELS_SESSION_COMPOSER_CONTROL_ID,
   CHANNELS_SESSION_COMPOSER_STATE_RESOURCE_ID,
   CHANNELS_SESSION_CONVERSATIONS_HEADER_ACTION_ID,
+  CHANNELS_SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_ID,
   CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID,
   CHANNELS_SESSION_CONVERSATIONS_VIEW_ID,
   CHANNELS_SESSION_CONVERSATIONS_WIDGET_ID,
@@ -187,6 +189,7 @@ export const CHANNELS_UI = {
       fallback: 'External conversations',
     },
     icon: 'send' as const,
+    countResourceId: CHANNELS_SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_ID,
   }, {
     // The Board/Companion host owns placement and geometry. Channels reuses
     // the same read-only Session projection and renderer as its destination;
@@ -574,6 +577,14 @@ function createChannelsPlugin(): ChannelsPlugin {
         maxBytes: MAX_COMPOSER_CONTROL_STATE_RESOURCE_BYTES_V1,
         hostAccess: ['account-storage'],
         runtime: SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME,
+      },
+      [CHANNELS_SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_ID]: {
+        source: 'dynamic',
+        kind: 'config',
+        scope: 'session',
+        contentType: 'application/json',
+        hostAccess: ['account-storage'],
+        runtime: SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME,
       },
     },
     sessionHeaderActions: {

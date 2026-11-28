@@ -92,7 +92,9 @@ export async function publishSessionReadyProjectionUpdate(params: Readonly<{
         sessionId: params.sessionId,
         event: "ready",
         committedMessage: { domain: "session_transcript", seq: readyProjection.latestReadyEventSeq },
-        ...(finished === undefined ? {} : { settledFinished: true, committedTurnId: finished }),
+        ...(finished === undefined ? {} : { settledFinished: true, committedTurnId: finished,
+            finishedOccurrence: { messageSeq: readyProjection.latestReadyEventSeq,
+                ...(readyProjection.latestReadyEventLocalId ? { localId: readyProjection.latestReadyEventLocalId } : {}) } }),
         ...(params.runtimeComposition ? { runtimeComposition: params.runtimeComposition } : {}),
     });
 

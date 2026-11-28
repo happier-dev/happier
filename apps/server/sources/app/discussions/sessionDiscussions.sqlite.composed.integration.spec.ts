@@ -445,6 +445,11 @@ describe('First-class Discussions service (SQLite)', () => {
         for (const session of sessions) expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id,
             discussionId, request: { participant: { kind: 'session', sessionId: session.id } } })).toMatchObject({ ok: true });
         const [asker, answerer, reviewer] = sessions;
+        const initialAnswerPolicy = explicitNewAsk ? 'watches_and_speaks_up' : 'when_mentioned';
+        const currentAnswerPolicy = explicitNewAsk ? 'when_mentioned' : 'watches_and_speaks_up';
+        expect(await setDiscussionParticipantPolicy({ authentication, actorAccountId: owner.id, discussionId,
+            request: { participant: { kind: 'session', sessionId: answerer.id }, answerPolicy: initialAnswerPolicy } }))
+            .toMatchObject({ ok: true });
         const question = await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId,
             producer: { v: 1, kind: 'agent', sessionId: asker.id }, request: { ...postRequest('Question'),
                 content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: answerer.id } }] } },
@@ -468,6 +473,9 @@ describe('First-class Discussions service (SQLite)', () => {
         await db.sessionMessage.create({ data: { sessionId: answerer.id, localId: requestLocalId, seq: 1,
             messageRole: 'user', content: { t: 'plain', v: {} }, replyDisposition: 'return_pending',
             replyProgress: { ...progress!, acceptedTurnId } } });
+        expect(await setDiscussionParticipantPolicy({ authentication, actorAccountId: owner.id, discussionId,
+            request: { participant: { kind: 'session', sessionId: answerer.id }, answerPolicy: currentAnswerPolicy } }))
+            .toMatchObject({ ok: true });
         const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: answerer.id, localId: requestLocalId, acceptedTurnId });
         const input = { authentication, actorAccountId: owner.id, discussionId,
             producer: { v: 1 as const, kind: 'agent' as const, sessionId: answerer.id },

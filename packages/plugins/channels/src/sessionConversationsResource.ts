@@ -256,3 +256,11 @@ export const SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME: Plu
   ),
   observe: observeChannelsSessionConversations,
 };
+
+export const SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME: PluginDynamicResourceRuntime = {
+  read: async (options) => {
+    const { attentionCount } = await readChannelsSessionConversationsFacts(options);
+    return JSON.stringify({ count: attentionCount });
+  },
+  observe: observeChannelsSessionConversations,
+};

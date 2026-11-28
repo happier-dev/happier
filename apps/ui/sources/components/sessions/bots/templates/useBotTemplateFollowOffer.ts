@@ -49,7 +49,7 @@ export function useBotTemplateReleasedHeader(source: Readonly<{ serverId: string
 export function useBotTemplateFollowOffer(instance: BotTemplateInstanceV1): BotTemplateFollowOffer | null {
     const source = instance.source.kind === 'artifact' && instance.follow ? instance.source : null;
     const released = useBotTemplateReleasedHeader(source);
-    const bundled = instance.source.kind === 'plugin' ? readBundledBotTemplate(instance.source, 'update') : null;
+    const bundled = instance.source.kind === 'plugin' ? readBundledBotTemplate(instance.source, 'update')?.release : null;
     if (bundled) return { offer: readBotTemplateUpdateOfferV1(instance, bundled.version),
         name: bundled.content.identity.name, author: t('botTemplates.fromHappier'), version: bundled.version };
     return released ? { offer: readBotTemplateUpdateOfferV1(instance, released.version), name: released.title,
