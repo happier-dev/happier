@@ -10074,6 +10074,7 @@ describe('Channels Session tab (round 2)', () => {
   async function mountSessionTab(input: Readonly<{
     conversations: ResourceContent;
     executeAction?: (input: PluginUiTestkitExecuteActionInput) => JsonValue | Promise<JsonValue>;
+    presentActionFailure?: NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>;
     opened?: (readonly [string, string])[];
     readConversations?: () => ResourceContent | Promise<ResourceContent>;
   }>) {
@@ -10085,6 +10086,7 @@ describe('Channels Session tab (round 2)', () => {
       adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { paneHeader: true, overlays: true }),
       handlers: {
         ...(input.executeAction === undefined ? {} : { executeAction: input.executeAction }),
+        ...(input.presentActionFailure === undefined ? {} : { presentActionFailure: input.presentActionFailure }),
         openSurface: ({ view, subPath }) => {
           input.opened?.push([typeof view === 'string' ? view : view.localId, subPath ?? '']);
         },
@@ -10154,6 +10156,40 @@ describe('Channels Session tab (round 2)', () => {
       expect(document.querySelector('[data-testid="channels-session-conversations-resource-refreshing"]')).toBeNull();
     } finally {
       finishRead?.(threeConversations);
+      await fixture.dispose();
+    }
+  });
+
+  it.each([
+    ['Pause', 'channels_binding_set_enabled_conflict'],
+    ['Unlink happier-dev', 'channels_binding_delete_conflict'],
+  ])('passes the typed %s refusal to the Action presenter and refreshes without repeating the write', async (button, code) => {
+    const requestId = 'channels-binding-conflict';
+    const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null } as const;
+    const executeAction = vi.fn(async () => {
+      throw new PluginError({ code, failureCause, details: { requestId, effectAttempted: false } });
+    });
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => ({
+      reason: 'The conversation changed.', nextStep: null, technicalDetails: [
+        { key: 'requestId', label: 'Request ID', value: requestId },
+      ],
+    }));
+    const readConversations = vi.fn(() => threeConversations);
+    const fixture = await mountSessionTab({ conversations: threeConversations, executeAction, presentActionFailure, readConversations });
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: 'happier-dev' }));
+      await fixture.press(await fixture.getByRole('button', { name: button }));
+      await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+        failure: expect.objectContaining({ errorCode: code, requestId, effectAttempted: false, failureCause }),
+      })));
+      await vi.waitFor(async () => {
+        await expect(fixture.getByText('The conversation changed.')).resolves.toBeDefined();
+      });
+      const reads = readConversations.mock.calls.length;
+      await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
+      await vi.waitFor(() => expect(readConversations.mock.calls.length).toBeGreaterThan(reads));
+      expect(executeAction).toHaveBeenCalledOnce();
+    } finally {
       await fixture.dispose();
     }
   });

@@ -14344,13 +14344,8 @@ function SessionConversationActions(props: Readonly<{
         />
       </Row>
       {failed ? (
-        <Status
-          tone="warning"
-          label={t(
-            'plugins.channels.session.actionFailed',
-            'That didn’t go through. Refresh and try again, or change it in Channels.',
-          )}
-          action={<Action.Refresh title={t('plugins.channels.surface.refresh', 'Refresh')} onRefresh={props.onRefresh} />}
+        <Action.Failure execution={remove.execution}
+          onRetry={props.onRefresh} retryLabel={t('plugins.channels.surface.refresh', 'Refresh')}
         />
       ) : null}
     </Stack>
@@ -14379,9 +14374,8 @@ function SessionConversationEnabledAction(props: Readonly<{
         if (settled.status === 'success') onRefresh();
       }}
     />
-    {failed ? <Status tone="warning" label={t('plugins.channels.session.actionFailed',
-      'That didn’t go through. Refresh and try again, or change it in Channels.')}
-      action={<Action.Refresh title={t('plugins.channels.surface.refresh', 'Refresh')} onRefresh={onRefresh} />} /> : null}
+    {failed ? <Action.Failure execution={action.execution}
+      onRetry={onRefresh} retryLabel={t('plugins.channels.surface.refresh', 'Refresh')} /> : null}
   </Stack>;
 }
 
