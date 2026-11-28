@@ -1564,9 +1564,14 @@ obtain a fresh admission, including recipients unaffected by the withdrawn grant
 
 Home and custodian refresh together under the unpublished 0.3 direct cut.
 Earlier development admissions fail the new fingerprint comparison and require
-a fresh Start. There is no new wire field, persisted format or migration. The
-inspected `../0.2` frontier `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf`
-has no Team broker admission or route-grant contract at the corresponding paths.
+a fresh Start. A cold private endpoint request sends `includeRequestPolicy: true`
+to the existing model-catalog authorization route. The authenticated custodian
+receives the admitted revision, source binding and request policy from the same
+active-job read. Requests that supply `expectedResourceRevision` keep the
+existing authorization response. The signed grant and persisted formats keep
+their fields. The inspected `../0.2` frontier
+`dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has no Team broker admission or
+route-grant contract at the corresponding paths.
 
 ## Machine-service usage history (unreleased 0.3)
 

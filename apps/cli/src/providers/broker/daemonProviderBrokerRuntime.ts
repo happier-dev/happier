@@ -34,7 +34,6 @@ import {
   createProviderBrokerRequestHandler,
   type ProviderBrokerApplicationStreamLifetime,
   type ProviderBrokerExternalRequestPolicySnapshot,
-  type ProviderBrokerModelCatalogAuthorization,
   type ProviderBrokerRequestAdmission,
   type ProviderBrokerRequestHandlerResult,
   type TeamCredentialRequestModelCatalog,
@@ -429,30 +428,13 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
     /** Only stream admission asks; application requests never do. */
     enforceExpiry?: boolean;
   }>) => ProviderBrokerRouteGrantVerificationResultV1;
-  resolveRequestPolicy(input: Readonly<{
-    authority: SignedProviderBrokerModelRouteGrantV1['payload'];
-    request: ManagedServiceRequest;
-  }>): Promise<Readonly<{
-    resourceRevision: number;
-    sourceRevision: string;
-    application: ProviderBrokerApplicationBindingV1;
-    policy: TeamCredentialRequestPolicyV1 | null;
-    modelCatalog: TeamCredentialRequestModelCatalog;
-    source: import('@happier-dev/protocol/teams').TeamCredentialSourceBindingV1;
-  }> | null>;
+  resolveRequestPolicy: Parameters<typeof createProviderBrokerRequestHandler>[0]['resolveRequestPolicy'];
   admitRequest(input: SelectedProviderBrokerRequestAdmission): Promise<ProviderBrokerRequestAdmissionResponseV1>;
   revalidateOperationCurrentness?(input: Readonly<{
     operation: TeamCredentialBrokerOperation;
     application: ProviderBrokerApplicationBindingV1;
   }>, signal?: AbortSignal): Promise<void>;
-  authorizeModelCatalog(input: Readonly<{
-    authorization: ProviderBrokerModelCatalogAuthorization;
-    expectedResourceRevision: number;
-    request: ManagedServiceRequest;
-  }>): Promise<Readonly<{ ok: true }> | Readonly<{
-    ok: false;
-    reasonCode: ProviderBrokerAdmissionFailureCodeV1;
-  }>>;
+  authorizeModelCatalog: NonNullable<Parameters<typeof createProviderBrokerRequestHandler>[0]['authorizeModelCatalog']>;
   resolveExternalRequestPolicy?(input: Readonly<{
     binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
     request: ManagedServiceRequest;

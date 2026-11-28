@@ -2,7 +2,7 @@ import { brokerFailureForBindingRejection } from './brokerBindingFailure';
 export { openTeamCredentialActionBroker, admitTeamCredentialActionBrokerRequest } from './actionBrokerAdmission';
 import { z } from 'zod/mini';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerTeamPolicyRefusalV1Schema, PROVIDER_BROKER_ROUTE_AUDIENCE_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerRequestAdmissionV1Schema, SignedProviderBrokerModelRouteGrantV1Schema, type ProviderBrokerAdmissionFailureCodeV1, type ProviderBrokerOpenRequestV1, type ProviderBrokerOpenResponseV1, type ProviderBrokerRequestAdmissionV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerTeamPolicyRefusalV1Schema, PROVIDER_BROKER_ROUTE_AUDIENCE_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerRequestAdmissionV1Schema, SignedProviderBrokerModelRouteGrantV1Schema, type ProviderBrokerAdmissionFailureCodeV1, type ProviderBrokerOpenRequestV1, type ProviderBrokerOpenResponseV1, type ProviderBrokerRequestAdmissionV1, type ProviderBrokerRequestPolicyProjectionV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { IrohEndpointDescriptorV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -259,15 +259,19 @@ function brokerOperationConsumer(
 }
 
 
+type ModelCatalogAuthorization = Readonly<{
+    ok: true;
+    requestPolicySnapshot?: ProviderBrokerRequestPolicyProjectionV1;
+}>;
+
 /**
  * Metadata-only authorization for the current source-owned model projection.
- * It intentionally returns no source binding or operation handle: callers can
- * prove current authority, but cannot use this leaf to acquire credentials or
- * commit request usage.
+ * For private endpoint resolution the authenticated custodian can request the
+ * source and policy at the signed job revision in this same read.
  */
 export async function authorizeTeamCredentialProviderModelCatalog(
     input: Parameters<typeof authorizeTeamCredentialProviderModelCatalogUnreported>[0],
-): Promise<Readonly<{ ok: true }> | PublicFailure> {
+): Promise<ModelCatalogAuthorization | PublicFailure> {
     const result = await authorizeTeamCredentialProviderModelCatalogUnreported(input);
     return result.ok ? result : reportBrokerAdmissionFailure('catalog', result);
 }
@@ -276,11 +280,10 @@ async function authorizeTeamCredentialProviderModelCatalogUnreported(
     input: Readonly<{
         authenticatedBrokerAccountId: string;
         authority: SignedProviderBrokerModelRouteGrantV1;
-        expectedResourceRevision: number;
         verifyAuthority: (authority: SignedProviderBrokerModelRouteGrantV1) => boolean;
         resolveExecutionRunCurrentness?: TeamCredentialExecutionRunCurrentnessResolver;
-    }>,
-): Promise<Readonly<{ ok: true }> | Failure> {
+    }> & (Readonly<{ expectedResourceRevision: number }> | Readonly<{ includeRequestPolicy: true }>),
+): Promise<ModelCatalogAuthorization | Failure> {
     const authority = SignedProviderBrokerModelRouteGrantV1Schema.safeParse(input.authority);
     if (!authority.success || !input.verifyAuthority(authority.data)) return failure('invalid_request');
     let executionRun: CurrentExecutionRun | undefined;
@@ -306,11 +309,14 @@ async function authorizeTeamCredentialProviderModelCatalogUnreported(
         }
         const job = await readActiveBrokerJobInTx(tx, {
             grant,
-            expectedResourceRevision: input.expectedResourceRevision,
+            ...('expectedResourceRevision' in input
+                ? { expectedResourceRevision: input.expectedResourceRevision }
+                : { includeRequestPolicy: input.includeRequestPolicy }),
             generation: false,
             executionRun: executionRun ?? null,
         });
-        return job.ok ? { ok: true } : job;
+        return job.ok ? { ok: true, ...(job.requestPolicySnapshot
+            ? { requestPolicySnapshot: job.requestPolicySnapshot } : {}) } : job;
     }, { isolationLevel: "ReadCommitted" /* Signed admitted-job currentness is one indexed read. */ });
 }
 
@@ -593,15 +599,9 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
     // presence/projection work or strict route signing; co-hosted daemons with
     // distinct Account/Machine/endpoint identities still use the normal path.
     if (resource.custodianAccountId === input.actorAccountId) return failure('resource_unavailable');
-    let rawPolicy: unknown = null;
-    try {
-        rawPolicy = resource.requestPolicyJson === null ? null : JSON.parse(resource.requestPolicyJson);
-    } catch {
-        return failure('resource_unavailable');
-    }
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
-    const policy = z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(rawPolicy);
-    if (!source.success || !policy.success) return failure('resource_unavailable');
+    const policy = readBrokerRequestPolicy(resource.requestPolicyJson);
+    if (!source.success || !policy) return failure('resource_unavailable');
     // A fresh Runner open remains bound to its reviewed selection and revision.
     if (runnerSelection !== null) {
         if (runnerSelection.resourceId !== request.resourceId) return resourceChanged('runner_selection_resource_mismatch');
@@ -1123,12 +1123,24 @@ async function admitTeamCredentialProviderBrokerRequestUnreported(
     ), { isolationLevel: "ReadCommitted" /* Recorded period spend is read from the accounting counter; in-flight overshoot is accepted. */ });
 }
 
+const brokerRequestPolicySchema = z.nullable(TeamCredentialRequestPolicyV1Schema);
+
+function readBrokerRequestPolicy(value: string | null) {
+    try {
+        const parsed = brokerRequestPolicySchema.safeParse(value === null ? null : JSON.parse(value));
+        return parsed.success ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
 type ActiveBrokerJob = Readonly<{
     ok: true;
     sessionId: string | null;
     storageAccountId: string;
     turnId: string | null;
     source: TeamCredentialSourceBindingV1;
+    requestPolicySnapshot?: ProviderBrokerRequestPolicyProjectionV1;
 }>;
 
 /**
@@ -1143,10 +1155,9 @@ async function readActiveBrokerJobInTx(
     tx: Tx,
     input: Readonly<{
         grant: SignedProviderBrokerModelRouteGrantV1['payload'];
-        expectedResourceRevision: number;
         generation: boolean;
         executionRun: CurrentExecutionRun | null;
-    }>,
+    }> & (Readonly<{ expectedResourceRevision: number }> | Readonly<{ includeRequestPolicy: true }>),
 ): Promise<ActiveBrokerJob | Failure> {
     const { grant } = input;
     let sessionId: string | null;
@@ -1170,6 +1181,7 @@ async function readActiveBrokerJobInTx(
     }
     const row = await readActiveBrokerJobRowsInTx(tx, {
         accountId: grant.initiator.accountId, resourceId: grant.resourceId, sessionId,
+        ...('includeRequestPolicy' in input ? { includeRequestPolicy: input.includeRequestPolicy } : {}),
     });
     if (!auth.isSignedCredentialAccountCurrent(row && { tokenEpoch: Number(row.tokenEpoch), status: row.status }, grant.initiatorTokenEpoch)) {
         return failure('operation_not_current');
@@ -1192,7 +1204,7 @@ async function readActiveBrokerJobInTx(
         !== grant.brokerPlacementFingerprint) return closedFailure('operation_not_current', 'broker_job_resource_moved');
     // The broker evaluates this request's model against the revision it sends;
     // Home checks that the policy read still names this current resource.
-    if (resource.revision !== input.expectedResourceRevision) {
+    if ('expectedResourceRevision' in input && resource.revision !== input.expectedResourceRevision) {
         return resourceChanged('request_catalog_resource_revision_mismatch',
             { expectedRevision: input.expectedResourceRevision, observedRevision: resource.revision });
     }
@@ -1226,13 +1238,19 @@ async function readActiveBrokerJobInTx(
             || turn.credentialDeliveryMode !== 'brokered') return closedFailure('operation_not_current', 'session_turn_binding_mismatch');
         turnId = session.latestTurnId;
     }
-    return {
-        ok: true,
+    const activeJob = {
+        ok: true as const,
         sessionId,
         storageAccountId: session?.accountId ?? grant.initiator.accountId,
         turnId,
         source: sourceBinding.data,
     };
+    if (!('includeRequestPolicy' in input)) return activeJob;
+    const policy = row?.requestPolicyJson === undefined ? null : readBrokerRequestPolicy(row.requestPolicyJson);
+    if (!policy) return bindingFailure('resource_unavailable', 'resource_corrupt');
+    return { ...activeJob, requestPolicySnapshot: {
+        resourceRevision: resource.revision, source: sourceBinding.data, policy: policy.data,
+    } };
 }
 
 async function admitTeamCredentialProviderBrokerRequestInTx(

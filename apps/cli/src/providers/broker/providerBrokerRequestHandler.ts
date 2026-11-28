@@ -28,7 +28,7 @@ import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_PRIVATE_ENDPOINT_PA
     PROVIDER_BROKER_MODEL_ID_HEADER, PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER, projectProviderBrokerEndpointMetadata } from './providerBrokerPrivateProtocol';
 import type { SignedProviderBrokerModelRouteGrantV1, ProviderBrokerModelRouteGrantPayloadV1,
     SignedProviderBrokerRouteGrantV2, SignedProviderBrokerWatcherRouteGrantV1,
-    ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+    ProviderBrokerRequestPolicyProjectionV1, ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { REASONING_EFFORT_NOT_ALLOWED, ReasoningEffortValuesV1Schema } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialBrokerSourceOpenFailureReason } from './teamCredentialBrokerSourceOwner';
@@ -298,6 +298,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
     resolveRequestPolicy: (input: Readonly<{
         authority: ProviderBrokerModelRouteGrantPayloadV1;
         request: ManagedServiceRequest;
+        authorizedResource?: ProviderBrokerRequestPolicyProjectionV1;
     }>) => Promise<ProviderBrokerRequestPolicySnapshot | null>;
     /**
      * Checks Home job activity for private metadata-only catalog reads. This is
@@ -306,9 +307,10 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
      */
     authorizeModelCatalog?: (input: Readonly<{
         authorization: ProviderBrokerModelCatalogAuthorization;
-        expectedResourceRevision: number;
+        /** Undefined requests the revision and policy of the signed private job. */
+        expectedResourceRevision: number | undefined;
         request: ManagedServiceRequest;
-    }>) => Promise<Readonly<{ ok: true }> | Readonly<{
+    }>) => Promise<Readonly<{ ok: true; requestPolicySnapshot?: ProviderBrokerRequestPolicyProjectionV1 }> | Readonly<{
         ok: false;
         reasonCode: ProviderBrokerAdmissionFailureCodeV1;
     }>>;
@@ -590,10 +592,27 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
         if (context.releaseOnly) return { ok: false, reasonCode: 'grant_expired' };
 
         const admittedPolicy = input.readAdmittedRequestPolicy?.(authority.payload);
+        const resolvingEndpoint = request.method === 'GET' && request.pathAndQuery === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH;
+        if (resolvingEndpoint && (!authorizeModelCatalog || !streamLifetime)) {
+            return { ok: false, reasonCode: 'resource_unavailable' };
+        }
+        let authorizedResource: ProviderBrokerRequestPolicyProjectionV1 | undefined;
+        if (resolvingEndpoint && authorizeModelCatalog) {
+            const authorized = await runProviderBrokerApplicationPhase('model_catalog_authorization', requestId, () =>
+                authorizeModelCatalog({
+                    authorization: { kind: 'private', authority },
+                    expectedResourceRevision: admittedPolicy?.resourceRevision, request,
+                }), phaseDiagnostic);
+            if (!authorized.ok) return authorized;
+            authorizedResource = authorized.requestPolicySnapshot;
+            if (!admittedPolicy && !authorizedResource) return { ok: false, reasonCode: 'resource_unavailable' };
+            request.signal?.throwIfAborted();
+        }
         const policySnapshot = admittedPolicy ?? await runProviderBrokerApplicationPhase('request_policy', requestId, () =>
             input.resolveRequestPolicy({
                 authority: authority.payload,
                 request,
+                ...(authorizedResource ? { authorizedResource } : {}),
             }), phaseDiagnostic);
         if (!policySnapshot) return { ok: false, reasonCode: 'resource_unavailable' };
         // The admitted policy is retained across streams of the same signed
@@ -606,20 +625,13 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 authority.payload.application,
             )
         )) return { ok: false, reasonCode: 'resource_changed' };
-        if (request.method === 'GET' && request.pathAndQuery === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
-            if (!authorizeModelCatalog || !streamLifetime) return { ok: false, reasonCode: 'resource_unavailable' };
+        if (resolvingEndpoint && streamLifetime) {
             const requestedModel = Object.entries(request.headers ?? {})
                 .find(([name]) => name.toLowerCase() === PROVIDER_BROKER_MODEL_ID_HEADER)?.[1];
             const modelId = requestedModel ? policySnapshot.modelCatalog.resolveCanonicalModelId(requestedModel) : null;
             if (!modelId || !policySnapshot.modelCatalog.models.some(model => model.id === modelId)) {
                 return { ok: false, reasonCode: 'model_not_allowed' };
             }
-            const authorized = await runProviderBrokerApplicationPhase('model_catalog_authorization', requestId, () =>
-                authorizeModelCatalog({
-                    authorization: { kind: 'private', authority },
-                    expectedResourceRevision: policySnapshot.resourceRevision, request,
-                }), phaseDiagnostic);
-            if (!authorized.ok) return authorized;
             request.signal?.throwIfAborted();
             const runnableEffortsHeader = Object.entries(request.headers ?? {})
                 .find(([name]) => name.toLowerCase() === PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER)?.[1];

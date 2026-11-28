@@ -4140,8 +4140,9 @@ export async function startDaemon(
                         await resolveEligibility(request, currentnessSignal),
                     });
                   },
-                  resolveRequestPolicy: async ({ authority, request }) => await resolveTeamCredentialBrokerRequestPolicy({
+                  resolveRequestPolicy: async ({ authority, request, authorizedResource }) => await resolveTeamCredentialBrokerRequestPolicy({
                     machineId: registeredMachineId, authority, readResource,
+                    ...(authorizedResource ? { authorizedResource } : {}),
                     signal: request.signal ?? new AbortController().signal,
                     readSourceModelCatalogs: async (input, signal) => {
                       const producer = providerOperationsProducer;
@@ -4158,21 +4159,23 @@ export async function startDaemon(
                     requestFacts: request.requestFacts,
                   }, { signal: request.request.signal }),
                   authorizeModelCatalog: async ({ authorization, expectedResourceRevision, request }) => {
-                    if (authorization.kind === 'resource_test') {
+                    if (authorization.kind === 'private') {
+                      return await api.authorizeTeamCredentialProviderModelCatalog({
+                        v: 1,
+                        authority: authorization.authority,
+                        ...(expectedResourceRevision === undefined
+                          ? { includeRequestPolicy: true } : { expectedResourceRevision }),
+                      }, { signal: request.signal });
+                    }
+                    if (authorization.kind === 'resource_test' || expectedResourceRevision === undefined) {
                       return { ok: false as const, reasonCode: 'resource_unavailable' as const };
                     }
-                    return authorization.kind === 'private'
-                      ? await api.authorizeTeamCredentialProviderModelCatalog({
-                            v: 1,
-                            authority: authorization.authority,
-                            expectedResourceRevision,
-                          }, { signal: request.signal })
-                      : await authorizeExternalAuthorization({
-                          binding: authorization.binding,
-                          expectedResourceRevision,
-                          application: authorization.application,
-                          ...(request.signal ? { signal: request.signal } : {}),
-                        });
+                    return await authorizeExternalAuthorization({
+                      binding: authorization.binding,
+                      expectedResourceRevision,
+                      application: authorization.application,
+                      ...(request.signal ? { signal: request.signal } : {}),
+                    });
                   },
                   resolveExternalRequestPolicy: async ({ binding, request }) => {
                     const producer = providerOperationsProducer;

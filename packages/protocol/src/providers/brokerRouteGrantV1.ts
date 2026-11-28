@@ -16,7 +16,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { TeamCredentialActionOperationConsumerV1Schema } from '../teams/credentials/actionOperationV1.js';
 import { PluginUiArtifactDigestV1Schema } from '../plugins/ui/artifactIntegrity.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { TeamCredentialSessionUsePolicyV1Schema } from '../teams/credentials/resourceV1.js';
+import { TeamCredentialRequestPolicyV1Schema, TeamCredentialSessionUsePolicyV1Schema } from '../teams/credentials/resourceV1.js';
 import { TeamCredentialSourceBindingV1Schema } from '../teams/credentials/sourceBindingV1.js';
 import { TeamCredentialUsageLimitDenialV1Schema } from '../teams/credentials/usageV1.js';
 import { ProviderWireProtocolSchema } from './capabilities/v1.js';
@@ -238,11 +238,18 @@ export const ProviderBrokerRequestAdmissionV1Schema = lazyZodSchema(() => z.stri
 
 /** Metadata authorization has no request id or inference facts because it
  * cannot reserve allowance, record usage, or acquire Provider credentials. */
-export const ProviderBrokerModelCatalogAuthorizationV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  authority: SignedProviderBrokerModelRouteGrantV1Schema,
-  expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
-}));
+export const ProviderBrokerModelCatalogAuthorizationV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    v: z.literal(1),
+    authority: SignedProviderBrokerModelRouteGrantV1Schema,
+    expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
+  }),
+  z.strictObject({
+    v: z.literal(1),
+    authority: SignedProviderBrokerModelRouteGrantV1Schema,
+    includeRequestPolicy: z.literal(true),
+  }),
+]));
 
 /** Closed source prerequisites safe for requester diagnostics; never raw exception text. */
 export const ProviderBrokerSourceOpenFailureReasonV1Schema = lazyZodSchema(() => z.enum([
@@ -350,8 +357,19 @@ export const ProviderBrokerRequestAdmissionResponseV1Schema = lazyZodSchema(() =
   ProviderBrokerAdmissionFailureV1Schema,
 ]));
 
+const ProviderBrokerRequestPolicyProjectionV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceRevision: z.number().check(z.int(), z.nonnegative()),
+  source: TeamCredentialSourceBindingV1Schema,
+  policy: z.nullable(TeamCredentialRequestPolicyV1Schema),
+}));
+
+export type ProviderBrokerRequestPolicyProjectionV1 = z.infer<typeof ProviderBrokerRequestPolicyProjectionV1Schema>;
+
 export const ProviderBrokerModelCatalogAuthorizationResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
-  z.strictObject({ ok: z.literal(true) }),
+  z.strictObject({
+    ok: z.literal(true),
+    requestPolicySnapshot: z.optional(ProviderBrokerRequestPolicyProjectionV1Schema),
+  }),
   ProviderBrokerAdmissionFailureV1Schema,
 ]));
 

@@ -152,7 +152,9 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
         const result = await authorizeTeamCredentialProviderModelCatalog({
             authenticatedBrokerAccountId: request.userId,
             authority: broker.authority,
-            expectedResourceRevision: broker.expectedResourceRevision,
+            ...('expectedResourceRevision' in broker
+                ? { expectedResourceRevision: broker.expectedResourceRevision }
+                : { includeRequestPolicy: broker.includeRequestPolicy }),
             verifyAuthority: authority => verifyProviderBrokerRouteGrantSignatureV1({
                 authority,
                 signingCapability: signing.capability,

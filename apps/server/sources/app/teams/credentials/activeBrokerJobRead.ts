@@ -13,6 +13,7 @@ type ActiveBrokerJobRow = Readonly<{
     sessionPublisherFenceCurrent: number | bigint;
     latestTurnId: string | null;
     latestTurnStatus: string | null;
+    requestPolicyJson?: string | null;
     turnId: string | null;
     usageActorAccountId: string | null;
     teamCredentialResourceId: string | null;
@@ -37,12 +38,14 @@ export async function readActiveBrokerJobRowsInTx(tx: Tx, input: Readonly<{
     accountId: string;
     resourceId: string;
     sessionId: string | null;
+    includeRequestPolicy?: true;
 }>): Promise<ActiveBrokerJobRow | null> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const query = `SELECT a."tokenEpoch", a."status",
         r."id" AS "resourceId", r."teamId", r."custodianAccountId",
         CASE WHEN r."enabled" THEN 1 ELSE 0 END AS "enabled",
         r."revision", r."sourceBindingJson", r."brokerMachineId", r."brokerPoolId",
+        ${input.includeRequestPolicy ? 'r."requestPolicyJson",' : ''}
         s."accountId" AS "sessionAccountId",
         CASE WHEN s."active" THEN 1 ELSE 0 END AS "sessionActive",
         CASE WHEN s."archivedAt" IS NOT NULL THEN 1 ELSE 0 END AS "sessionArchived",

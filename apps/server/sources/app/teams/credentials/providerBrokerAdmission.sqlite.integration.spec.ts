@@ -44,6 +44,9 @@ import { deleteTeamCredentialResourceInTx } from './resourceDelete';
 import { upsertTeamCredentialUsageLimitInTx } from './resourceLimits';
 import { readTeamCredentialCatalogInTx, readTeamCredentialResourceAdministrationInTx } from './resourceRead';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
+import { PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { deleteMachinePool } from '@/app/machines/pools/machinePoolService';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc';
@@ -67,7 +70,7 @@ import * as privacyKit from 'privacy-kit';
 import { openAccountConnectionProviderBroker, admitAccountConnectionProviderBroker } from '@/app/providers/providerBrokerAdmission';
 import { admitProviderBrokerConsumerInTx } from '@/app/providers/brokerConsumerAdmission';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
-import { verifyProviderBrokerRouteGrantSignatureV1, verifyProviderBrokerRouteGrantSignatureV2 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
+import { signProviderBrokerRouteGrantV1, verifyProviderBrokerRouteGrantSignatureV1, verifyProviderBrokerRouteGrantSignatureV2 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { resolveTeamCredentialSourceMemberCurrentnessInTx } from './resourceSourceResolver';
 import { setMachineAccessGrantInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
@@ -4645,7 +4648,11 @@ describe('Team credential Provider broker admission', () => {
         // The custodian (a Team owner) offers its source to the requester only
         // and never grants itself recipient rights.
         const fixture = await createBrokerFixture('source-only-bob');
-        const resource = await fixture.createResource('connection-source-only-bob');
+        const policy = { allowedProtocolKinds: ['openai_responses'], allowedModelIds: ['model-1'], reasoningEffort: null };
+        const createdResource = await fixture.createResource('connection-source-only-bob');
+        const resource = await db.teamCredentialResource.update({
+            where: { id: createdResource.id }, data: { requestPolicyJson: JSON.stringify(policy) },
+        });
         const session = await fixture.createSession();
         const custodianAuthentication = { authenticationAuthority: 'present_user', authenticationEvidence: [] } as const;
 
@@ -4688,5 +4695,37 @@ describe('Team credential Provider broker admission', () => {
         await expect(fixture.catalog({ authority: opened.authority, resource })).resolves.toEqual({ ok: true });
         await expect(fixture.admit({ authority: opened.authority, resource, requestId: 'bob-1' }))
             .resolves.toMatchObject({ ok: true, resourceId: resource.id });
+
+        const issuedAt = Date.now();
+        const signingKey = resolvePeerMediationGrantSigningConfig(process.env, issuedAt);
+        if (!signingKey.ok) throw new Error(signingKey.reasonCode);
+        const routeAuthority = signProviderBrokerRouteGrantV1({
+            signingKey,
+            payload: { ...opened.authority.payload, issuedAt, expiresAt: issuedAt + PROVIDER_BROKER_ROUTE_GRANT_TTL_MS },
+        });
+        const brokerToken = await auth.createToken(fixture.custodian.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const requesterToken = await auth.createToken(fixture.requester.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        await withAuthenticatedTestApp(registerTeamCredentialProviderBrokerRoutes, async (app) => {
+            const authorize = (token: string, selection: { expectedResourceRevision: number } | { includeRequestPolicy: true }) => app.inject({
+                method: 'POST',
+                url: PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, authority: routeAuthority, ...selection },
+            });
+            const control = await authorize(brokerToken, { expectedResourceRevision: resource.revision });
+            expect({ status: control.statusCode, body: control.json() }).toEqual({ status: 200, body: { ok: true } });
+            const projection = await authorize(brokerToken, { includeRequestPolicy: true });
+            expect({ status: projection.statusCode, body: projection.json() }).toEqual({
+                status: 200,
+                body: { ok: true, requestPolicySnapshot: {
+                    resourceRevision: resource.revision, source: JSON.parse(resource.sourceBindingJson), policy,
+                } },
+            });
+            expect((await authorize(requesterToken, { includeRequestPolicy: true })).json())
+                .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+            await fixture.suspendRequester();
+            expect((await authorize(brokerToken, { includeRequestPolicy: true })).json())
+                .toMatchObject({ ok: false, reasonCode: 'operation_not_current' });
+        }, { authentication: 'real' });
     });
 });

@@ -1,3 +1,4 @@
+import type { ProviderBrokerRequestPolicyProjectionV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 
@@ -221,17 +222,23 @@ describe('createProviderBrokerRequestHandler', () => {
         { allowed: 'low', authorized: true, modelAllowed: true, expected: 'opened', requestRefusal: 'route_not_allowed' },
     ])('returns $expected on a private Session endpoint request', async ({ allowed, authorized, modelAllowed, expected, requestRefusal }) => {
         const acquireSource = vi.fn(async () => ({ access: access(), sourceMemberKey: 'member' }));
+        const requestPolicySnapshot = {
+            resourceRevision: 7,
+            source: providerSource,
+            policy: {
+                allowedProtocolKinds: [requestRefusal === 'route_not_allowed' ? 'openai_responses' : 'openai_chat_completions'],
+                allowedModelIds: [modelAllowed ? 'gpt-5' : 'another-model'],
+                reasoningEffort: { allowedValues: [allowed], defaultValue: allowed },
+            },
+        } satisfies ProviderBrokerRequestPolicyProjectionV1;
         const handle = createProviderBrokerRequestHandler({
             ...handlerSecurity,
             admit: vi.fn(),
-            authorizeModelCatalog: async () => authorized ? { ok: true } : { ok: false, reasonCode: 'session_not_active' },
-            resolveRequestPolicy: async () => ({
+            authorizeModelCatalog: async () => authorized
+                ? { ok: true, requestPolicySnapshot } : { ok: false, reasonCode: 'session_not_active' },
+            resolveRequestPolicy: async ({ authorizedResource }) => ({
                 ...await handlerSecurity.resolveRequestPolicy(),
-                policy: {
-                    allowedProtocolKinds: [requestRefusal === 'route_not_allowed' ? 'openai_responses' : 'openai_chat_completions'],
-                    allowedModelIds: [modelAllowed ? 'gpt-5' : 'another-model'],
-                    reasoningEffort: { allowedValues: [allowed], defaultValue: allowed },
-                },
+                ...(authorizedResource ?? requestPolicySnapshot),
             }),
         });
         const result = await handle({

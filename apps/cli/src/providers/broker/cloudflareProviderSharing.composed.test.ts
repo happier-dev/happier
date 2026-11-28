@@ -488,7 +488,9 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
         observedAt: new Date(),
         verifyAuthority: candidate => candidate.signature.valueBase64Url === opened.authority.signature.valueBase64Url }),
       authorizeModelCatalog: async request => authorizeTeamCredentialProviderModelCatalog({ authenticatedBrokerAccountId: home.custodian.id,
-        authority: opened.authority, expectedResourceRevision: request.expectedResourceRevision,
+        authority: opened.authority,
+        ...(request.expectedResourceRevision === undefined
+          ? { includeRequestPolicy: true } : { expectedResourceRevision: request.expectedResourceRevision }),
         verifyAuthority: () => true }),
     });
     onTestFinished(runtime.close);

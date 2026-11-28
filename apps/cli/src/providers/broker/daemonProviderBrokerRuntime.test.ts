@@ -766,7 +766,10 @@ describe('startDaemonProviderBrokerRuntime', () => {
         }));
         return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source, operation: authority.payload.consumer, usageEventId: 'usage-1' };
       },
-      authorizeModelCatalog: async () => { dispatchOrder.push('metadata-admission'); return { ok: true as const }; },
+      authorizeModelCatalog: async () => {
+        dispatchOrder.push('metadata-admission');
+        return { ok: true as const, requestPolicySnapshot: { resourceRevision: 7, source, policy: null } };
+      },
       sourceOwner,
       createRequestId: () => 'request-1',
     });
@@ -786,7 +789,7 @@ describe('startDaemonProviderBrokerRuntime', () => {
       path: PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH, headers: { [PROVIDER_BROKER_MODEL_ID_HEADER]: modelId } });
     expect(metadata).toContain('HTTP/1.1 204 No Content');
     expect(metadata).toContain(`${PROVIDER_BROKER_ENDPOINT_PATH_HEADER}: ${protocol === 'anthropic' ? '/' : '/v1'}`);
-    expect(dispatchOrder).toEqual(['policy', 'metadata-admission', 'source-selection']);
+    expect(dispatchOrder).toEqual(['metadata-admission', 'policy', 'source-selection']);
     const phases = phaseLog.mock.calls.flatMap(([label, value]) => label === '[provider-broker-application]'
       && value && typeof value === 'object' && 'phase' in value ? [value as Record<string, unknown>] : []);
     expect(phases).toHaveLength(6);
@@ -1539,7 +1542,8 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
       createRequestId: () => 'source-refusal', resolveRequestPolicy: async () => ({ resourceRevision: 7,
         sourceRevision: authority.payload.sourceRevision, application: binding.application, source, policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
-      admitRequest: unused, authorizeModelCatalog: async () => ({ ok: true }),
+      admitRequest: unused, authorizeModelCatalog: async () => ({ ok: true,
+        requestPolicySnapshot: { resourceRevision: 7, source, policy: null } }),
       resolveResourceTestRequestPolicy: async () => ({ resourceRevision: 7, application: binding.application, policy: null,
         modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
       admitResourceTestRequest: async () => ({ ok: true, resourceId: binding.resourceId, resourceRevision: 7,
@@ -1856,6 +1860,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     let sourceProjectionReads = 0;
     let homeAdmissions = 0;
     let catalogAuthorizations = 0;
+    let resourceReads = 0;
     let trustRootsAvailable = true;
     let trustRootReads = 0;
     // The provider's raw catalog is the effect boundary. Both the request
@@ -2037,9 +2042,10 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       machineId: 'broker-machine', resolveTrustRoots: () => { trustRootReads++; return trustRootsAvailable ? homeTrustRoots : []; }, nowMs: () => 150,
       createRequestId: () => 'retained-request',
       ...(personalConnection ? { accountConnection: personalConnection } : {}),
-      resolveRequestPolicy: async ({ authority: signed, request }) => await resolveTeamCredentialBrokerRequestPolicy({
+      resolveRequestPolicy: async ({ authority: signed, request, authorizedResource }: Parameters<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['resolveRequestPolicy']>[0]) => await resolveTeamCredentialBrokerRequestPolicy({
         machineId: 'broker-machine', authority: signed, signal: request.signal ?? new AbortController().signal,
-        readResource: async () => ({ ...brokerResource, revision: resourceRevision }),
+        ...(authorizedResource ? { authorizedResource } : {}),
+        readResource: async () => { resourceReads++; return { ...brokerResource, revision: resourceRevision }; },
         readSourceModelCatalogs: async () => { catalogReads++; return readRawCatalog(); },
       }),
       admitRequest: async (request: Parameters<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['admitRequest']>[0]) => {
@@ -2051,7 +2057,15 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         return { ok: true as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', source,
           operation: request.authority.payload.consumer, usageEventId: 'usage-1' };
       },
-      authorizeModelCatalog: async () => { catalogAuthorizations++; return { ok: true as const }; }, sourceOwner,
+      authorizeModelCatalog: async (request: Parameters<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['authorizeModelCatalog']>[0]) => {
+        catalogAuthorizations++;
+        if (request.authorization.kind !== 'private'
+          || request.authorization.authority.payload.brokerPlacementFingerprint !== activeJobFingerprint) {
+          return { ok: false as const, reasonCode: 'operation_not_current' as const };
+        }
+        return { ok: true as const, ...(request.expectedResourceRevision === undefined
+          ? { requestPolicySnapshot: { resourceRevision, source, policy: brokerResource.requestPolicy } } : {}) };
+      }, sourceOwner,
       revalidateOperationCurrentness: async (input: { operation: TeamCredentialBrokerOperation; application: ProviderBrokerApplicationBindingV1 }, signal?: AbortSignal) => {
         await custody.revalidateRetainedClaims(signal, {
           identity: input.application.implementationIdentity,
@@ -2160,6 +2174,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       sourceProjectionReads: () => sourceProjectionReads,
       homeAdmissions: () => homeAdmissions,
       catalogAuthorizations: () => catalogAuthorizations,
+      resourceReads: () => resourceReads,
       trustRootReads: () => trustRootReads,
       withdrawTrustRoots: () => { trustRootsAvailable = false; },
       requestsOnOneStream,
@@ -2234,6 +2249,18 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       await target.infer();
       expect(target.catalogReads()).toBe(2);
       expect(target.child()).toMatchObject({ starts: 1, current: true });
+    });
+
+    it('resolves the signed private endpoint in one Home round trip on a cold Start', async () => {
+      const target = await startRetainedTarget();
+      const stream = await target.admitStream();
+      expect(stream.statusCode).toBe(204);
+      const response = await rawRequestThroughApplicationTarget({ ...stream, method: 'GET',
+        path: PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH, headers: { [PROVIDER_BROKER_MODEL_ID_HEADER]: 'gpt-5' } });
+      expect(response).toContain('HTTP/1.1 204');
+      expect(target.catalogAuthorizations()).toBe(1);
+      expect(target.resourceReads()).toBe(0);
+      expect(target.homeAdmissions()).toBe(0);
     });
 
     it('lists only admitted Codex models in the Responses envelope after source publication changes', async () => {

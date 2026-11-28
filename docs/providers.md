@@ -3464,6 +3464,12 @@ by `SPAWN_VALIDATION_FAILED`, so retained operation results and the Session erro
 presenter can explain broker recovery using the credential owner's guidance.
 These are development-source behaviors; loaded-runtime validation is separate.
 
+In 0.3 development, a cold private endpoint request from an admitted Team
+Session reads the source binding and request policy in the same Home call that
+checks the signed broker job's activity. The custodian checks the exact
+application and model against its local catalog before opening the source and
+projecting the endpoint path.
+
 For a placed Session, the Team broker projects its controller endpoint through
 the Session's existing guest loopback and preserves the discovered application
 path. The holder passes the admitted late credential overlay to the native
