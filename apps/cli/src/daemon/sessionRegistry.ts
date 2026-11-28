@@ -198,6 +198,21 @@ function daemonSessionMarkerDirs(scope: SessionMarkerReadScope = configuration):
 const sessionMarkerMutationLocks = new Map<SessionTrackingKey, Promise<void>>();
 const SESSION_MARKER_LOCK_TIMEOUT_MS = 5_000;
 const SESSION_MARKER_LOCK_STALE_MS = 30_000;
+let sessionMarkerLockProcessStartTimeMs: number | undefined;
+
+async function readSessionMarkerLockOwnerStartTimeMs(ownerPid: number): Promise<number | null> {
+  // This process cannot change generation while it is running. A different
+  // lock owner's PID can be reused, and still requires a fresh observation.
+  if (ownerPid === process.pid && sessionMarkerLockProcessStartTimeMs !== undefined) {
+    return sessionMarkerLockProcessStartTimeMs;
+  }
+  const observed = (await readProcessIdentityByPid(ownerPid))?.processStartTimeMs ?? null;
+  if (ownerPid === process.pid && observed !== null && Number.isSafeInteger(observed) && observed >= 0) {
+    sessionMarkerLockProcessStartTimeMs = observed;
+  }
+  return observed;
+}
+
 
 async function runWithSessionMarkerMutationLock<T>(trackingKey: SessionTrackingKey, task: () => Promise<T>): Promise<T> {
   const previous = sessionMarkerMutationLocks.get(trackingKey) ?? Promise.resolve();
@@ -214,8 +229,7 @@ async function runWithSessionMarkerMutationLock<T>(trackingKey: SessionTrackingK
       timeoutMs: SESSION_MARKER_LOCK_TIMEOUT_MS,
       staleAfterMs: SESSION_MARKER_LOCK_STALE_MS,
       errorCode: 'SESSION_MARKER_MUTATION_LOCK_TIMEOUT',
-      readProcessStartedAtMs: async (ownerPid) =>
-        (await readProcessIdentityByPid(ownerPid))?.processStartTimeMs ?? null,
+      readProcessStartedAtMs: readSessionMarkerLockOwnerStartTimeMs,
     }, task);
   } finally {
     release();

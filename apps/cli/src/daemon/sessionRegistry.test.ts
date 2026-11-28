@@ -1119,6 +1119,30 @@ describe('sessionRegistry', () => {
     });
   });
 
+  it.skipIf(process.platform !== 'linux')('observes this process generation once across durable turn writes', async () => {
+    let currentProcessStatReads = 0;
+    vi.doMock('node:fs/promises', async () => {
+      const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+      return { ...fs, open: (...args: Parameters<typeof fs.open>) => {
+        if (args[0] === `/proc/${process.pid}/stat`) currentProcessStatReads++;
+        return fs.open(...args);
+      } };
+    });
+    const { readSessionMarker, updateSessionMarkerActiveTurn, writeSessionMarker } = await import('./sessionRegistry');
+    const trackingKey = legacyPidSessionTrackingKey(12348);
+    const sessionId = 'sess-lock-owner-generation';
+    await writeSessionMarker({ trackingKey, pid: 12348, happySessionId: sessionId, startedBy: 'daemon' });
+    expect(currentProcessStatReads).toBe(1);
+
+    const admission = { turnId: 'turn-a', inputId: 'input-a', userMessageSeq: 8, userMessageSeqs: [8] };
+    await expect(updateSessionMarkerActiveTurn({ trackingKey, sessionId, activeTurnId: admission.turnId,
+      agentRuntimeDaemonServiceActiveAdmission: admission })).resolves.toBe(true);
+    await expect(readSessionMarker(trackingKey)).resolves.toMatchObject({
+      activeTurnId: admission.turnId, agentRuntimeDaemonServiceActiveAdmission: admission,
+    });
+    expect(currentProcessStatReads).toBe(1);
+  });
+
   it('persists and clears only the exact active turn and causal input custody for the matching session marker', async () => {
     const {
       listSessionMarkers,
