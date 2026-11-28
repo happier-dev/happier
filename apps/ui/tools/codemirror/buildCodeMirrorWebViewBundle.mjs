@@ -152,6 +152,7 @@ export async function buildCodeMirrorWebViewBundle({ expoAppDir, repoRootDir, ch
         write: false,
         format: 'iife',
         platform: 'browser',
+        conditions: ['browser', 'happier-source'],
         target: ['es2020'],
         minify: true,
         legalComments: 'eof',
