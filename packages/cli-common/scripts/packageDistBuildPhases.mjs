@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import { verifyPackageExportTargets } from './verifyExports.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 import { resolveRemoteCommandPolicy } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { resolveWorkspaceTypeScriptCompilerArgs } from '../workspaceChildBuildEnv.mjs';
+import { createDistTypeScriptProjectConfig } from '../../../scripts/workspaces/distTypeScriptProjectConfig.mjs';
 
 async function removeDir(path) {
     await rm(path, { recursive: true, force: true });
@@ -84,12 +85,22 @@ export function resolveTypeScriptBuildInvocation({
     };
 }
 
-async function runTscBuild({ packageDir, stagingDistDir, env }) {
-    const invocation = resolveTypeScriptBuildInvocation({
+export async function prepareTypeScriptBuildInvocation({ packageDir, stagingDistDir, env }) {
+    const tsconfigPath = join(dirname(stagingDistDir), 'tsconfig.dist.json');
+    await writeFile(tsconfigPath, JSON.stringify(createDistTypeScriptProjectConfig({
+        projectPath: join(packageDir, 'tsconfig.json'),
+    })));
+    return resolveTypeScriptBuildInvocation({
         packageDir,
         outDir: stagingDistDir,
+        tsconfigPath,
         env,
     });
+}
+
+async function runTscBuild(params) {
+    const { packageDir, env } = params;
+    const invocation = await prepareTypeScriptBuildInvocation(params);
     const result = spawnSync(invocation.command, invocation.args, {
         cwd: packageDir,
         env: { ...env, ...invocation.compilerThreadEnv },

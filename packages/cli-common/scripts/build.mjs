@@ -12,6 +12,7 @@ import { resolveRemoteCommandPolicy } from '../../../apps/stack/scripts/utils/de
 import { createPackageDistBuildPlan } from './packageDistBuildPlan.mjs';
 import {
   cleanupPackageDistBuildArtifacts,
+  prepareTypeScriptBuildInvocation,
   resolveTypeScriptBuildInvocation,
   restorePackageDistFromBackup,
   stagePackageDistBuild,
@@ -120,9 +121,9 @@ async function runTscBuild({
   stdio = 'inherit',
   runCommandImpl = spawnSync,
 }) {
-  const invocation = resolveTypeScriptBuildInvocation({
+  const invocation = await prepareTypeScriptBuildInvocation({
     packageDir,
-    outDir: stagingDistDir,
+    stagingDistDir,
     env,
   });
   runChecked(invocation.command, invocation.args, {

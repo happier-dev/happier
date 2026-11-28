@@ -32,14 +32,14 @@ describe('cli-common atomic build contract', () => {
           'packages/cli-common/scripts/packageDistBuildPlan.mjs',
           'packages/cli-common/scripts/packageDistBuildPhases.mjs',
           'packages/cli-common/scripts/verifyExports.mjs',
+          'packages/cli-common/scripts/bakeBuildDefaultProfile.mjs',
           'packages/cli-common/workspaceChildBuildEnv.mjs',
           'scripts/workspaces/copyDirectoryContents.mjs',
-          'scripts/workspaces/resolveTypeScriptCliInvocation.mjs',
         ]) {
           mkdirSync(dirname(join(repoDir, path)), { recursive: true });
           cpSync(join(sourceRoot, path), join(repoDir, path));
         }
-        for (const path of ['workspaceBundleLock.mjs', 'workspacePackageBuildLock.mjs']) {
+        for (const path of ['workspaceBundleLock.mjs', 'workspacePackageBuildLock.mjs', 'distTypeScriptProjectConfig.mjs', 'resolveTypeScriptCliInvocation.mjs']) {
           writeFileSync(join(repoDir, 'scripts/workspaces', path),
             `export * from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'scripts/workspaces', path)).href)};\n`);
         }
@@ -52,7 +52,9 @@ describe('cli-common atomic build contract', () => {
         ({ buildPackageDistAtomically: build } = await import(pathToFileURL(join(repoDir, 'packages/cli-common/scripts/build.mjs')).href));
       }
       mkdirSync(join(packageDir, 'src'), { recursive: true });
-      symlinkSync(resolve(import.meta.dirname, '../../../node_modules'), join(repoDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      if (!existsSync(join(repoDir, 'node_modules'))) {
+        symlinkSync(resolve(import.meta.dirname, '../../../node_modules'), join(repoDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      }
       const packageJson = { name: '@fixture/cli-common', type: 'module', exports: { '.': './dist/index.js' } };
       writeFileSync(join(packageDir, 'package.json'), JSON.stringify(packageJson));
       writeFileSync(join(packageDir, 'tsconfig.json'), JSON.stringify({
