@@ -271,6 +271,9 @@ describe('native Claude AskUserQuestion (2.1.304 captures)', () => {
     const scrolledState = parseClaudeScreenState(scrolled);
     expect(scrolledState.nativeQuestionPresentation).not.toBeNull();
     expect(matchesClaudeNativeQuestionScreen(scrolledState.nativeQuestionPresentation!, input.questions)).toBe(true);
+    const singleLine = parseClaudeNativeQuestionScreen(scrolled.replace('↑ 8 more lines', '↑ 1 more line'));
+    expect(singleLine).not.toBeNull();
+    expect(matchesClaudeNativeQuestionScreen(singleLine!, input.questions)).toBe(true);
     expect(parseClaudeNativeQuestionScreen(scrolled.replace('↑ 8 more lines', 'Unknown control'))).toBeNull();
     expect(matchesClaudeNativeQuestionScreen(parseClaudeNativeQuestionScreen(screen.split('\n').slice(1).join('\n'))!, input.questions)).toBe(true);
     const width = screen.split('\n').find((line) => /^─+$/u.test(line))!.length;
