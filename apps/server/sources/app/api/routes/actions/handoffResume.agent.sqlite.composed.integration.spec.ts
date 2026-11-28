@@ -45,7 +45,7 @@ it('exposes same-job recovery and resumes its exact target through public Home a
             installationId: crypto.randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const handoffId = 'retained-handoff';
         const jobId = `prepare_${handoffId}`;
         const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });

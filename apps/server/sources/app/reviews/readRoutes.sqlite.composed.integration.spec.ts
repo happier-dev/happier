@@ -116,7 +116,7 @@ describe('Review read Actions through authenticated HTTP', () => {
 
     it('serves a full Review page and its continuation through authenticated HTTP', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const ids = Array.from({ length: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 + 1 }, () => randomUUID());
         await db.artifact.createMany({ data: ids.map(id => ({ id, accountId: owner.id,
             header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() })) });
@@ -139,7 +139,7 @@ describe('Review read Actions through authenticated HTTP', () => {
 
     it('consumes retained Account PR occurrences through production holds and actual Review HTTP starts', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null };
         const machineId = randomUUID();
         const installationId = randomUUID();
@@ -386,7 +386,7 @@ describe('Review read Actions through authenticated HTTP', () => {
     it.each(['completed', 'failed', 'cancelled'] as const)('reloads a direct %s empty Review after actual terminal settlement through authenticated HTTP', async outcome => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', seq: 7 } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const recordsFor = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
             createCredentialedAccountArtifactStore({ token, encryption: null })));
         await runWithServerHttpBaseUrl(origin, async () => {
@@ -463,7 +463,7 @@ describe('Review read Actions through authenticated HTTP', () => {
     it.each(['failed', 'cancelled'] as const)('reloads a Workflow %s empty Review after actual coordinator terminal settlement', async outcome => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const runId = randomUUID();
         const machineId = 'workflow-review-machine';
         const rootRecordId = randomUUID();
@@ -570,7 +570,7 @@ describe('Review read Actions through authenticated HTTP', () => {
                 serverId: origin, requestKey: randomUUID(), name: 'Action Project', owner: { kind: 'team', teamId: team.id }, audience: [],
             }));
             if (!source.ok) throw new Error(source.error);
-            const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const headers = { authorization: `Bearer ${token}` };
             const workspaceId = randomUUID();
             const machineId = randomUUID();
@@ -656,7 +656,7 @@ describe('Review read Actions through authenticated HTTP', () => {
             reviewMetadata: { create: { subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
                 currentRoundOrdinal: 1, startedAt: new Date(1000), finishedAt: new Date(2000) } } } });
         const executeFor = async (accountId: string) => {
-            const token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             return createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }))
                 .execute('review.get', { reviewId }, { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true });
         };
@@ -675,8 +675,8 @@ describe('Review read Actions through authenticated HTTP', () => {
             header: randomBytes(32), body: randomBytes(48), dataEncryptionKey: randomBytes(32),
             reviewMetadata: { create: { subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
                 currentRoundOrdinal: 1, startedAt: new Date(1000), finishedAt: new Date(2000) } } } });
-        const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-        const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user' });
+        const ownerToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const outsiderToken = await auth.createToken(outsider.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const read = (token: string, includeContentArtifact = false) => app.inject({
             method: 'POST',
             url: includeContentArtifact ? '/v1/reviews/get?includeContentArtifact=true' : '/v1/reviews/get',
@@ -728,7 +728,7 @@ describe('Review read Actions through authenticated HTTP', () => {
             principalKey: `account:${owner.id}`, principal: { kind: 'account', accountId: owner.id }, required: true,
             eligibleAccounts: { create: { accountId: owner.id } } } });
         await db.reviewVerdict.create({ data: { reviewId, roundOrdinal: 1, accountId: owner.id, verdict: 'approve' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
         const read = () => executor.execute('review.get', { reviewId },
             { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true });
@@ -762,7 +762,7 @@ describe('Review read Actions through authenticated HTTP', () => {
         const previous = await make(owner.id, 1);
         const current = await make(owner.id, 2);
         const hidden = await make(outsider.id, 3);
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
         const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true } as const;
         const first = await executor.execute('reviews.list', { limit: 1, workflowId }, context);

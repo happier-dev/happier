@@ -42,7 +42,7 @@ describe("Session consumption through authenticated Socket.IO registration and S
         const updates = new Map<ClientSocket, unknown[]>();
         const ticks = new Map<ClientSocket, unknown[]>();
         const open = async (accountId: string, clientPurpose: string) => {
-            const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const client = connect(`http://127.0.0.1:${address.port}`, {
                 path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
                 auth: {
@@ -141,7 +141,7 @@ describe("Session consumption through authenticated Socket.IO registration and S
         const ticks = new Map<ClientSocket, unknown[]>();
         const accountChangeFrames = new Map<ClientSocket, number>();
         const open = async (accountId: string, clientPurpose: string, runner = false) => {
-            const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const client = connect(`http://127.0.0.1:${address.port}`, {
                 path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
                 auth: { ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION), token, clientPurpose, clientType: runner ? "session-scoped" : "user-scoped",

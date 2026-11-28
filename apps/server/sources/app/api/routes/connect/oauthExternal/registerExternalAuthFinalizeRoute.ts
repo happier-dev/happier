@@ -364,7 +364,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     undefined,
                     // Canonical closed provenance: the restricted directory
                     // kind always travels with present_user authority.
-                    {
+                    { signIn: "new", signInMethod: providerId,
                         kind: "account_directory",
                         authority: "present_user",
                         authenticationEvidence,
@@ -547,7 +547,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         })
                         : undefined;
                     if (parsedValue.securityBinding && !authenticationEvidence) throw new Error("invalid-pending");
-                    const token = await auth.createTokenInTx(tx, replacementAccountId, undefined, {
+                    const token = await auth.createTokenInTx(tx, replacementAccountId, undefined, { signIn: "new", signInMethod: providerId,
                         kind: "account",
                         authority: "present_user",
                         authenticationEvidence,
@@ -694,7 +694,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                             })
                             : undefined;
                     if (parsedValue.securityBinding && !authenticationEvidence) throw new Error("invalid-pending");
-                    const token = await auth.createTokenInTx(tx, account.id, undefined, {
+                    const token = await auth.createTokenInTx(tx, account.id, undefined, { signIn: "new", signInMethod: providerId,
                         kind: isAccountDirectory ? "account_directory" : "account",
                         authority: "present_user",
                         authenticationEvidence,
@@ -897,7 +897,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         tx,
                         existingAccount.id,
                         undefined,
-                        {
+                        { signIn: "new", signInMethod: providerId,
                             kind: isAccountDirectory
                                 ? "account_directory"
                                 : "account",

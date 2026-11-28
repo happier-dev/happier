@@ -59,7 +59,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: 'pk_diagnostic_owner' } });
         const other = await db.account.create({ data: { publicKey: 'pk_diagnostic_other' } });
-        const credential = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${credential}` };
         const registration = await db.accountPushToken.create({ data: { accountId: account.id, token: 'ExponentPushToken[diagnostic]', clientServerUrl: 'https://diagnostic-home.test' } });
         const foreign = await db.accountPushToken.create({ data: { accountId: other.id, token: 'ExponentPushToken[foreign]' } });
@@ -78,7 +78,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         diagnosticSend.mockResolvedValueOnce([{ status: 'error', details: { error } }]);
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: `pk_diagnostic_${error}` } });
-        const credential = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const registration = await db.accountPushToken.create({ data: { accountId: account.id, token: 'ExponentPushToken[diagnostic]' } });
         const result = await app.inject({ method: 'POST', url: `/v1/push-tokens/${registration.id}/test`, headers: { authorization: `Bearer ${credential}` }, payload: {} });
         expect(result.statusCode).toBe(200);
@@ -88,7 +88,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
     it('filters only opted-in focused-account alert requests and fails open on unavailable focus', async () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: 'pk_focus_push' } });
-        const credential = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${credential}` };
         const token = 'ExponentPushToken[focus]';
         await app.inject({ method: 'POST', url: '/v1/push-tokens', headers, payload: { token } });
@@ -113,7 +113,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
     it("stores and returns clientServerUrl for each push token", async () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: "pk_push_1" } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const post = await app.inject({
             method: "POST",
@@ -142,7 +142,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED = "true";
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: "pk_push_remote" } });
-        const credential = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const headers = { authorization: `Bearer ${credential}` };
         const token = "ExponentPushToken[remote]";
         const ordinary = () => app.inject({ method: "POST", url: "/v1/push-tokens", headers, payload: { token } });
@@ -168,7 +168,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         process.env.HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED = "false";
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: "pk_push_remote_off" } });
-        const credential = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const headers = { authorization: `Bearer ${credential}` };
         const token = "ExponentPushToken[remote-off]";
         expect((await app.inject({ method: "POST", url: "/v1/push-tokens", headers, payload: { token } })).statusCode).toBe(200);
@@ -193,7 +193,7 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
     it("returns clientServerUrl=null when the client hint is invalid", async () => {
         const app = createTestApp();
         const account = await db.account.create({ data: { publicKey: "pk_push_2" } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const post = await app.inject({
             method: "POST",

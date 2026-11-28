@@ -92,7 +92,7 @@ export async function loginWithNativePlainPassword(params: Readonly<{
                     env: params.env,
                 });
             }
-            const token = await auth.createTokenInTx(tx, candidate.account.id, undefined, {
+            const token = await auth.createTokenInTx(tx, candidate.account.id, undefined, { signIn: "new", signInMethod: "email_password",
                 kind: tokenKind, authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                 authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
             });

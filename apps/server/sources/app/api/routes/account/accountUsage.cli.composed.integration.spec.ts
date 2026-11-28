@@ -64,8 +64,8 @@ describe('usage.query CLI HTTP → Account routes → SQLite accounting', () => 
         const session = await db.session.create({ data: {
             accountId: account.id, tag: 'cli-usage', encryptionMode: 'plain', metadata: '{}',
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
-        const foreignToken = await auth.createToken(otherAccount.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const foreignToken = await auth.createToken(otherAccount.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const { buildUsageEventIngestRequest } = await importCliSource<{
             buildUsageEventIngestRequest: (input: unknown) => UsageEventIngestRequest | null;
         }>('../../../../../../cli/src/usage/buildUsageEventIngestRequest');

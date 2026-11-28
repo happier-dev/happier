@@ -655,7 +655,7 @@ describe('Runner activation and draft lifecycle', () => {
             entries: [{ path: 'happier-runner', kind: 'file' as const, sizeBytes: 100, mode: 0o755 }],
         } satisfies VerifiedRunnerArtifactV1;
         runnerArtifactPublicationSnapshots.write('happier-dev/happier\u0000publicdev\u00000.3.0', [artifact]);
-        const token = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp({
             ...process.env,
             HAPPIER_SERVER_IDENTITY_ID: fixture.options.homeServerIdentityId,
@@ -1430,7 +1430,7 @@ describe('Runner activation and draft lifecycle', () => {
     it('serializes creator cancellation against materialization without partial resources', async () => {
         const fixture = await materializationFixture();
         const request = materializationRequest(fixture);
-        const token = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp();
         try {
             const [canceled, materialized] = await Promise.all([
@@ -2125,7 +2125,7 @@ describe('Runner activation and draft lifecycle', () => {
         const payload = facts.payload;
         const app = await activationRouteApp({ ...process.env, HAPPIER_SERVER_IDENTITY_ID: options.homeServerIdentityId });
         const factsUrl = `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/facts`;
-        const creatorHeaders = { authorization: `Bearer ${await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' })}` };
+        const creatorHeaders = { authorization: `Bearer ${await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })}` };
         try {
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: facts })).statusCode).toBe(404);
             expect(await claimEphemeralRunnerActivation({ activationId: request.activationId, claim }, options)).toMatchObject({ status: 'claimed' });
@@ -2350,7 +2350,7 @@ describe('Runner activation and draft lifecycle', () => {
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: facts })).statusCode).toBe(409);
             expect((await app.inject({ method: 'GET', url: `/v1/ephemeral-runners/activations/${request.activationId}` })).statusCode).toBe(401);
             const other = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const otherToken = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user' });
+            const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect((await app.inject({ method: 'GET', url: `/v1/ephemeral-runners/activations/${request.activationId}`,
                 headers: { authorization: `Bearer ${otherToken}` } })).statusCode).toBe(404);
             if (mode === 'plain') {
@@ -2458,9 +2458,9 @@ describe('Runner activation and draft lifecycle', () => {
                 composer: { ...original.document.composer, text: { mutationId: randomUUID(), value: 'Keep these newer edits' } },
             } } } });
         expect(currentDraft.status).toBe('updated');
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const otherToken = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user' });
+        const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp();
         const gatedApp = await activationRouteApp({ ...process.env, HAPPIER_FEATURE_SESSIONS_EPHEMERAL_RUNNER__ENABLED: '0' });
         const url = `/v1/ephemeral-runners/activations/${request.activationId}`;
@@ -2511,7 +2511,7 @@ describe('Runner activation and draft lifecycle', () => {
         // A newly authenticated creator may close an old package after epoch revocation.
         // Inspection/cancellation also remain available to existing terminal authority.
         await db.account.update({ where: { id: account.id }, data: { tokenEpoch: { increment: 1 } } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = await activationRouteApp();
         const headers = { authorization: `Bearer ${token}` };
         const url = `/v1/ephemeral-runners/activations/${request.activationId}`;
@@ -2598,7 +2598,7 @@ describe('Runner activation and draft lifecycle', () => {
         const created = await createEphemeralRunnerActivation({ creatorAccountId: account.id, request }, options);
         if (created.status !== 'created') throw new Error('Activation setup failed');
         const claim = signRunnerClaimV1({ payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation)), activationSecretKey: activationKey.secretKey });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp();
         try {
             const [canceled] = await Promise.all([
@@ -2626,7 +2626,7 @@ describe('Runner activation and draft lifecycle', () => {
             // Persisted pre-Session lifecycle fixture; consent verification belongs to its producer.
             await db.ephemeralRunnerActivation.update({ where: { id: request.activationId }, data: { state } });
         }
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp();
         try {
             const response = await app.inject({ method: 'DELETE', url: `/v1/ephemeral-runners/activations/${request.activationId}`, headers: { authorization: `Bearer ${token}` } });
@@ -2652,7 +2652,7 @@ describe('Runner activation and draft lifecycle', () => {
         })).toEqual({ status: 'materialized', result: {
             v: 1, activationId: request.activationId, sessionId: binding.sessionId, machineId: binding.machineId,
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = await activationRouteApp();
         const headers = { authorization: `Bearer ${token}` };
         try {

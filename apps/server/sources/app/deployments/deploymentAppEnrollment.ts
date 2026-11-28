@@ -67,7 +67,7 @@ export async function admitDeploymentAppEnrollmentInTx(tx: Tx, input: Deployment
 }
 
 /** Approval and registration consume only the admitted request's Account and active-job fact. */
-export async function deploymentAppTerminalEnrollmentIsActiveInTx(tx: Tx, input: unknown, accountId: string): Promise<boolean> {
+export async function deploymentAppTerminalEnrollmentIsActiveInTx(tx: Pick<Tx, "deployment">, input: unknown, accountId: string): Promise<boolean> {
     const parsed = DeploymentAppEnrollmentCorrelationV1Schema.safeParse(input);
     if (!parsed.success) return false;
     const row = await tx.deployment.findUnique({ where: { id: parsed.data.deploymentId },
@@ -77,42 +77,42 @@ export async function deploymentAppTerminalEnrollmentIsActiveInTx(tx: Tx, input:
 }
 
 export type CurrentTerminalCredential = Readonly<{
-    terminalAuthRequestId?: string;
+    signInId?: string;
     pendingDeploymentAppEnrollment: boolean;
 }>;
 
 /** The signed pairing selector survives pairing retention; Machine remains the revocation owner. */
-export async function readCurrentDeploymentAppTerminalCredentialInTx(tx: Tx, extras: unknown,
+export async function readCurrentDeploymentAppTerminalCredentialInTx(tx: Pick<Tx, "machine" | "deployment">, extras: unknown,
     accountId: string): Promise<CurrentTerminalCredential | null> {
     const data = extras !== null && typeof extras === 'object' && !Array.isArray(extras) ? extras : {};
     const marked = Object.hasOwn(data, 'deploymentAppEnrollment');
     const session = 'session' in data && typeof data.session === 'string' ? data.session : null;
     if (!session) return marked ? null : { pendingDeploymentAppEnrollment: false };
-    const machine = await tx.machine.findUnique({ where: { terminalAuthRequestId: session },
+    const machine = await tx.machine.findUnique({ where: { signInId: session },
         select: { accountId: true, revokedAt: true, replacedByMachineId: true } });
     if (machine) return machine.accountId === accountId && classifyMachineAvailabilityState(machine) === 'available'
-        ? { terminalAuthRequestId: session, pendingDeploymentAppEnrollment: false } : null;
+        ? { signInId: session, pendingDeploymentAppEnrollment: false } : null;
     // An issued App credential may not have reached ordinary registration yet.
     // Its admitted job supplies currentness until registration durably binds it.
     return !marked || await deploymentAppTerminalEnrollmentIsActiveInTx(tx,
         'deploymentAppEnrollment' in data ? data.deploymentAppEnrollment : undefined, accountId)
-        ? { terminalAuthRequestId: session, pendingDeploymentAppEnrollment: marked } : null;
+        ? { signInId: session, pendingDeploymentAppEnrollment: marked } : null;
 }
 
 /** The installed child's ordinary registration is the sole producer of its completed association. */
 export async function linkDeploymentAppEnrollmentInTx(tx: Tx, input: DeploymentAppEnrollmentCorrelationV1,
-    accountId: string, machineId: string, terminalAuthRequestId?: string): Promise<void> {
+    accountId: string, machineId: string, signInId?: string): Promise<void> {
     const machine = await tx.machine.findUnique({ where: { id: machineId } });
     if (!machine || machine.accountId !== accountId || classifyMachineAvailabilityState(machine) !== 'available'
         || !machine.installationId || machine.id === input.controller.machineId
         || machine.installationId === input.controller.installationId) throw new ManagedMachineError('resource_mismatch');
     if (machine.deploymentAppDeploymentId === input.deploymentId
-        && (!terminalAuthRequestId || machine.terminalAuthRequestId === terminalAuthRequestId)) return;
-    if (machine.terminalAuthRequestId || machine.deploymentAppDeploymentId && machine.deploymentAppDeploymentId !== input.deploymentId
-        || !terminalAuthRequestId) throw new ManagedMachineError('enrollment_retired');
-    const bound = await tx.machine.findUnique({ where: { terminalAuthRequestId }, select: { id: true } });
+        && (!signInId || machine.signInId === signInId)) return;
+    if (machine.signInId || machine.deploymentAppDeploymentId && machine.deploymentAppDeploymentId !== input.deploymentId
+        || !signInId) throw new ManagedMachineError('enrollment_retired');
+    const bound = await tx.machine.findUnique({ where: { signInId }, select: { id: true } });
     if (bound && bound.id !== machineId) throw new ManagedMachineError('enrollment_retired');
-    const request = await tx.terminalAuthRequest.findUnique({ where: { id: terminalAuthRequestId },
+    const request = await tx.terminalAuthRequest.findUnique({ where: { id: signInId },
         select: { deploymentAppEnrollment: true, responseAccountId: true } });
     if (!request || request.responseAccountId !== accountId || !isDeepStrictEqual(request.deploymentAppEnrollment, input)
         || !await deploymentAppTerminalEnrollmentIsActiveInTx(tx, request.deploymentAppEnrollment, accountId)) {
@@ -122,7 +122,7 @@ export async function linkDeploymentAppEnrollmentInTx(tx: Tx, input: DeploymentA
         throw new ManagedMachineError('enrollment_retired');
     }
     await tx.machine.update({ where: { id: machineId }, data: {
-        deploymentAppDeploymentId: input.deploymentId, terminalAuthRequestId,
+        deploymentAppDeploymentId: input.deploymentId, signInId,
     } });
 }
 

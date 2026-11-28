@@ -4,8 +4,11 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAuth } from '@/auth/context/AuthContext';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
-import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { ACCOUNT_SECURITY_SETTINGS } from './accountSecuritySettings';
+import { ACCOUNT_SETTINGS } from './accountSettings';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -76,10 +79,15 @@ export const AccountSignOutEverywhereButton = React.memo(function AccountSignOut
 
 /** Closes the security page: its own section, so the button belongs to something; its consequence reads above it. Render it last. */
 export const AccountSessionSecuritySection = React.memo(function AccountSessionSecuritySection() {
+    const router = useRouter();
     return (
         <SettingAnchor setting={ACCOUNT_SECURITY_SETTINGS.settings.signOutEverywhere}>
             <ItemGroup surface="none" title={t('settingsAccount.sessionsSectionTitle')}
                 description={t('settingsApiTokens.signOutEverywhere.subtitle')}>
+                <SettingRow
+                    setting={ACCOUNT_SECURITY_SETTINGS.settings.signedInDevices}
+                    onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.account, ACCOUNT_SETTINGS.settings.devices))}
+                />
                 <SectionButtonRow>
                     <AccountSignOutEverywhereButton />
                 </SectionButtonRow>

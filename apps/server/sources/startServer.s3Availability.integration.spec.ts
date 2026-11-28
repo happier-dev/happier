@@ -92,7 +92,7 @@ describe.each(targets)('Home starts with unavailable public S3 (%s)', dbProvider
             ]);
             const baseUrl = `http://${host}:${port}`;
             const { id } = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const token = await auth.createToken(id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect((await fetch(`${baseUrl}/v2/sessions`)).status).toBe(401);
             const sessions = await fetch(`${baseUrl}/v2/sessions`, { headers: { authorization: `Bearer ${token}` } });
             expect(sessions.status).toBe(200);

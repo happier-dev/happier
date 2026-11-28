@@ -55,7 +55,7 @@ describe("startSocket connect convergence", () => {
         const machine = machineScoped ? await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, metadata: '{}', active: false,
         } }) : null;
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const sockets = new Map<string, { connected: boolean }>();
         const adapter = Object.assign(new EventEmitter(), { rooms: new Map<string, Set<string>>() });
         const server = { ...createSocketRoomDiscoveryHarness(async () => []),

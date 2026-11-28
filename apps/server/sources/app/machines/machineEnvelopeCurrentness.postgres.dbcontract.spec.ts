@@ -70,7 +70,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientKeys.publicKey) }],
         };
         expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, input))).toMatchObject({ appliedRecipientAccountIds: [recipient.id] });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createFakeSocket({ data: {
             clientType: 'machine-scoped', machineId: machine.id,
             [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId,

@@ -185,7 +185,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
         await db.accessKey.create({ data: { accountId: owner.id, sessionId: session.id, machineId: machine.id, data: 'before' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'user-scoped', userId: owner.id,
             authTokenKind: 'account' } }), { handshake: { auth: { token } }, disconnect: vi.fn() });
         const transport = socket as unknown as Socket;

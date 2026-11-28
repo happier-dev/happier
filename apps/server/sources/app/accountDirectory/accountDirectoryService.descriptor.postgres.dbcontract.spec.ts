@@ -100,7 +100,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
             redemption = redeemHomeLoginAssertion({ assertion, env, homeApprovalGate: createHomeApprovalGate(env),
                 issueHomeToken: async (tx, accountId) => {
                     issued = true;
-                    return auth.createTokenInTx(tx, accountId, undefined, { kind: "account", authority: "present_user" });
+                    return auth.createTokenInTx(tx, accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
                 } });
             const outcome = Promise.allSettled([redemption]);
             if (changeDuringAdmission) {

@@ -45,7 +45,7 @@ export async function createConnectedAccountSocketHome({ encryptionMode = 'plain
         const contentKeys = encryptionMode === 'e2ee' ? nacl.box.keyPair() : null;
         const account = await db.account.create({ data: { encryptionMode,
             ...(contentKeys ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const keys = nacl.sign.keyPair();
         const installationId = randomUUID();
         const machineEncryptionKey = contentKeys ? nacl.randomBytes(32) : null;

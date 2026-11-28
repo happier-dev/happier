@@ -1145,7 +1145,7 @@ async function injectMigration(
     accountId: string,
     payload: Record<string, unknown>,
 ) {
-    const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+    const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
     return await app.inject({
         method: "POST",
         url: "/v1/account/encryption/migrate",
@@ -1342,7 +1342,7 @@ describe(
             try {
                 const transport = { trackAccount: (accountId: string) => { createdAccountIds.add(accountId); },
                     request: async (accountId: string, input: Readonly<{ method: "GET" | "POST"; url: string; payload?: object }>) => {
-                        const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+                        const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
                         return historyApp.inject({ ...input, headers: { authorization: `Bearer ${token}`,
                             ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
                     } };

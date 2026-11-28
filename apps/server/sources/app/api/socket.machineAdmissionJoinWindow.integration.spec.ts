@@ -59,17 +59,17 @@ describe("machine-scoped socket admission across the room-join window", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const key = tweetnacl.sign.keyPair();
         const installationId = `installation-${account.id}`;
-        const terminalAuthRequestId = `terminal-auth-${account.id}`;
+        const signInId = `terminal-auth-${account.id}`;
         const machine = await db.machine.create({ data: {
             id: `join-window-${account.id}`, accountId: account.id, installationId,
             installationPublicKey: new Uint8Array(key.publicKey),
-            ...(appCredential ? { terminalAuthRequestId } : {}),
+            ...(appCredential ? { signInId } : {}),
             metadata: encodePlainMachineStoredContent({ host: "join-window" }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
         } });
         const token = appCredential
-            ? await auth.createToken(account.id, { session: terminalAuthRequestId }, { kind: 'terminal', authority: 'account_automation' })
-            : await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+            ? await auth.createToken(account.id, { session: signInId }, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' })
+            : await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         let revoked = false;
         let handshakeChecked = false;
         // The handshake's last Machine check is the capability withdrawal read (inside its own transaction).
@@ -79,7 +79,7 @@ describe("machine-scoped socket admission across the room-join window", () => {
                 const select = (request.args as { select?: Record<string, unknown> } | undefined)?.select;
                 if (request.model === "Machine" && select?.operationProtocolCapabilities === true) handshakeChecked = true;
                 const where = (request.args as { where?: Record<string, unknown> } | undefined)?.where;
-                if (appCredential && request.model === 'Machine' && where?.terminalAuthRequestId === terminalAuthRequestId) handshakeChecked = true;
+                if (appCredential && request.model === 'Machine' && where?.signInId === signInId) handshakeChecked = true;
             },
             before: async request => {
                 if (!revokeInWindow || revoked || !handshakeChecked || request.transactionId !== undefined) return;

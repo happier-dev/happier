@@ -5,6 +5,7 @@ import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -148,6 +149,7 @@ import {
   MachineIdConflictError,
   MachineReplacedError,
   MachineRevokedError,
+  MachineSignInRePairUnavailableError,
 } from './machine/machineRegistrationErrors';
 import {
   readMachineOperationProtocolCapabilitiesProjectionV1,
@@ -1433,6 +1435,7 @@ export class ApiClient {
     timeoutMs?: number,
     registrationIdentity?: MachineRegistrationIdentity,
     managedEnrollment?: MachineEnrollmentCorrelationV1,
+    rePairInstallation?: MachineInstallationIdentityV1,
   }): Promise<Machine> {
     const managedEnrollment = opts.managedEnrollment
       ? MachineEnrollmentCorrelationV1Schema.parse(opts.managedEnrollment) : undefined;
@@ -1471,9 +1474,9 @@ export class ApiClient {
         value,
       ));
     };
-    const registrationIdentity = opts.registrationIdentity
+    const registrationIdentity = opts.registrationIdentity && !opts.rePairInstallation
       ? MachineRegistrationIdentitySchema.parse(opts.registrationIdentity)
-      : await this.resolveMachineRegistrationIdentity(opts.machineId, machineStorageMode);
+      : await this.resolveMachineRegistrationIdentity(opts.machineId, machineStorageMode, opts.rePairInstallation);
     const initialMetadata = devcontainerChild ? { ...(incumbent?.metadata ?? opts.metadata), devcontainerChild } : opts.metadata;
     const metadata = parseMachinePublishedMetadataV1({
       ...initialMetadata,
@@ -1494,6 +1497,7 @@ export class ApiClient {
         {
           id: opts.machineId,
           ...(managedEnrollment ? { managedEnrollment } : {}),
+          ...(opts.rePairInstallation ? { rePairSignIn: true } : {}),
           metadata: incumbentRow
             ? incumbentRow.metadata ?? createMachineContentCodec(incumbent!).encodeStored(metadata)
             : encodeMachineContent(metadata),
@@ -1530,6 +1534,9 @@ export class ApiClient {
       );
 
 
+      if (opts.rePairInstallation && response.data.machineSignInRePair !== true) {
+        throw new MachineSignInRePairUnavailableError('The Home did not confirm re-pairing this Machine.');
+      }
       const raw = response.data.machine;
       const replacementMachineId = readReplacementMachineId(raw);
       if (replacementMachineId) {
@@ -1564,6 +1571,10 @@ export class ApiClient {
       // Registration may return an incumbent/winning row, never the proposed context.
       return this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode);
     } catch (error) {
+      if (axios.isAxiosError<Record<string, unknown>>(error) && error.response?.status === 409
+        && error.response.data?.error === 'invalid-params' && error.response.data.reason === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE) {
+        throw new MachineSignInRePairUnavailableError('The Home could not re-pair this sign-in to the existing Machine.');
+      }
       if (
         axios.isAxiosError(error)
         && error.response?.status === 409
@@ -1632,11 +1643,16 @@ export class ApiClient {
     }
   }
 
-  private async resolveMachineRegistrationIdentity(machineId: string, storageMode: 'plain' | 'e2ee'): Promise<MachineRegistrationIdentity | undefined> {
-    if (!configuration.installationIdentityFile) return undefined;
+  private async resolveMachineRegistrationIdentity(
+    machineId: string,
+    storageMode: 'plain' | 'e2ee',
+    rePairInstallation?: MachineInstallationIdentityV1,
+  ): Promise<MachineRegistrationIdentity | undefined> {
+    if (!rePairInstallation && !configuration.installationIdentityFile) return undefined;
     const identity = await resolveMachineRegistrationIdentity({
       machineId,
       token: this.credential.token,
+      rePairInstallation,
       contentPublicKey: storageMode === 'e2ee' && this.credential.encryption?.type === 'dataKey'
         ? this.credential.encryption.publicKey
         : undefined,

@@ -140,7 +140,7 @@ describe('Discussion Follow suppression custody (SQLite composition)', () => {
                 (input: { observation: SessionFollowDiscussionPendingObservationV1; signal: AbortSignal }) => Promise<boolean>;
         }>('../../../../../cli/src/agent/runtime/session/follow/discussionFollowInput');
         const intake = createDiscussionFollowInputIntake({ session, credentials: { token: await auth.createToken(f.account.id, undefined,
-            { kind: 'account', authority: 'present_user' }), encryption: null } });
+            { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null } });
         try {
             expect(await f.mute('set')).toMatchObject({ ok: true });
             const old = await f.post();

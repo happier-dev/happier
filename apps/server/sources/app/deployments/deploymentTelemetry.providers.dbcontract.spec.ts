@@ -106,7 +106,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
 
     it('writes placement through one bindings CAS and publishes only actual changes to both collector Accounts', async () => {
         const f = await fixture();
-        const ownerBearer = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const ownerBearer = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const write = (expectedRevision: number, telemetryMachineId: string | null) => app.inject({ method: 'POST',
                 url: `/v1/deployments/environments/${f.environment.id}/bindings`, headers: { authorization: `Bearer ${ownerBearer}` },
@@ -169,7 +169,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             name: 'OTEL_EXPORTER_OTLP_HEADERS', managedBy: 'telemetry', valueFormat: 'otelAuthorizationHeader',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } }]);
         if (!artifact.ok) throw new Error(artifact.error);
-        const ownerBearer = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const ownerBearer = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${f.environment.id}/bindings`,
                 headers: { authorization: `Bearer ${ownerBearer}` }, payload: {
@@ -228,7 +228,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
         const admitted = await prepare(explicit);
         const defaultSelection = await prepare(discoveredDefault);
         await db.machineGrant.deleteMany({ where: { machineId: f.oldCollector.id } });
-        const bearer = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const bearer = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const direct = await app.inject({ method: 'POST', url: admitted.path,
                 headers: { authorization: `Bearer ${bearer}` }, payload: { ...admitted.body, ...f.reference } });
@@ -244,9 +244,9 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
 
     it('returns only the authenticated Machine assignments and replaces the token only at signed deploy settlement', async () => {
         const f = await fixture();
-        const ownerBearer = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user' });
-        const collectorBearer = await auth.createToken(f.custodian.id, undefined, { kind: 'account', authority: 'present_user' });
-        const nextCollectorBearer = await auth.createToken(f.newCollector.accountId, undefined, { kind: 'account', authority: 'present_user' });
+        const ownerBearer = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const collectorBearer = await auth.createToken(f.custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const nextCollectorBearer = await auth.createToken(f.newCollector.accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             let reference = f.reference;
             let previousCapabilities: string | undefined;

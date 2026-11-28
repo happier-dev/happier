@@ -40,7 +40,7 @@ it('admits signed exact managed birth lookups without granting other workflow st
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
         installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
     } });
-    const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const homeId = await getOrCreateServerIdentityId();
     const actionId = 'machines.managed.birth.get';
     const target = { homeId, managedId: 'retained-managed' };

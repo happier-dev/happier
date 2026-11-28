@@ -268,7 +268,7 @@ describe('original Session input reply custody', () => {
             // admission below must read its acknowledged durable projection.
             const machineSocket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped',
                 machineId: machine.id, verifiedMachineInstallationId: machine.installationId } }), {
-                handshake: { auth: { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }) } },
+                handshake: { auth: { token: await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) } },
             });
             machineUpdateHandler(account.id, machineSocket as never, {
                 operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524288 } },
@@ -1083,7 +1083,7 @@ describe('original Session input reply custody', () => {
             requestedAction: { v: 1, kind: 'enqueue' }, position: 0, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' } } });
         const machineSocket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
             verifiedMachineInstallationId: 'superseded-installation' } }), { handshake: { auth: { token: await auth.createToken(account.id, undefined,
-                { kind: 'account', authority: 'present_user' }) } } });
+                { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) } } });
         machineUpdateHandler(account.id, machineSocket as never, { operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524288 } } });
         const machineMutate = async (operation: unknown, requestLocalId = admission.localId) => {
             let response: unknown;

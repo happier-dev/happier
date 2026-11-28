@@ -109,7 +109,7 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
             reviewId: row.id, commentId: rootId, roundOrdinal: 1, runId: 'same-run', reviewerId, sourceKey: reviewerId,
         })) });
     }
-    const token = await auth.createToken(reader.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(reader.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
     const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true } as const;
     const selection = { limit: 2, projectSourceId, subjectKind: 'comparison', sourceKind: 'direct' } as const;
@@ -223,7 +223,7 @@ it('filters public Review pages by the shared Updated bounds before every grant-
                     : { principalKind: 'group', teamGroupId: group.id }),
         }]) });
     }
-    const token = await auth.createToken(reader.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(reader.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
     const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true } as const;
     const base = { limit: 2, projectSourceId };

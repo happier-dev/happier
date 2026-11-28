@@ -131,7 +131,7 @@ describe('admitted requester Event publisher', () => {
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         registerAutomationEventRoutes(app);
         try {
-            const custodianBearer = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' });
+            const custodianBearer = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const caller = { pluginId, materialization: { machineId, materializationId, pluginId },
                 occurrenceId: 'installed-occurrence', sourceCustody: { kind: 'bundled_first_party',
                     packagedRuntime: { kind: 'cli_version_root', versionRootId: 'fixture-cli' } }, requesterOperation };

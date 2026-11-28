@@ -76,7 +76,7 @@ export async function startBrowserMachineActionServer(input: Readonly<{
             principal: { kind: 'account', accountId: member.id }, level: 'view' }));
         if (grant.kind !== 'saved') throw new Error('Browser Machine member grant unavailable');
         const token = (accountId: string, authority: 'present_user' | 'account_automation') => auth.createToken(accountId,
-            undefined, { kind: authority === 'present_user' ? 'account' : 'terminal', authority });
+            undefined, { signIn: { none: "readiness" }, kind: authority === 'present_user' ? 'account' : 'terminal', authority });
         const ownerToken = await token(owner.id, 'present_user');
         const installedToken = await token(owner.id, 'account_automation');
         const memberToken = await token(member.id, 'present_user');
@@ -134,7 +134,7 @@ export async function startBrowserMachineActionServer(input: Readonly<{
                     select: { accountId: true, installationId: true } });
                 return { credentialVerified: credential !== null,
                     credentialKind: credential?.authTokenKind, credentialAuthority: credential?.authority,
-                    signedEpochCurrent: credential !== null && await auth.isSignedCredentialCurrent(db, owner.id, credential.tokenEpoch),
+                    signedEpochCurrent: credential !== null && await auth.isSignedCredentialCurrent(db, { accountId: owner.id, tokenEpoch: credential.tokenEpoch, signInId: credential.signIn?.id }),
                     physicalMachineCurrent: currentMachine?.accountId === owner.id
                         && currentMachine.installationId === input.installation.installationId };
             },

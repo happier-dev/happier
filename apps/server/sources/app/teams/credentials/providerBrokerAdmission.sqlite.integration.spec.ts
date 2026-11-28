@@ -1064,7 +1064,7 @@ describe('Team credential Provider broker admission', () => {
             providerBrokerIngress: { protocolVersions: [1, 2] },
             irohMachineEndpoint: { protocolVersions: [1], endpointId: '2'.repeat(64) },
         } } });
-        const token = await auth.createToken(fixture.requester.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -1368,7 +1368,7 @@ describe('Team credential Provider broker admission', () => {
         const resource = await fixture.createResource('connection-self-broker');
         const session = await fixture.createSession();
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
-        const token = await auth.createToken(fixture.requester.id, undefined, {
+        const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" },
             kind: 'terminal', authority: 'account_automation',
         });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
@@ -1419,7 +1419,7 @@ describe('Team credential Provider broker admission', () => {
             principal: { kind: 'account', accountId: fixture.requester.id }, level: 'view',
         }))).resolves.toMatchObject({ kind: 'saved', readiness: 'ready', grant: { level: 'view' } });
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
-        const token = await auth.createToken(fixture.requester.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -1604,7 +1604,7 @@ describe('Team credential Provider broker admission', () => {
             } } });
         }
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
-        const token = await auth.createToken(fixture.requester.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -1688,10 +1688,10 @@ describe('Team credential Provider broker admission', () => {
         const resource = await fixture.createResource(`connection-credential-${kind}`);
         const session = await fixture.createSession();
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
-        const token = await auth.createToken(fixture.requester.id, undefined, {
+        const token = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" },
             kind, authority: kind === 'account' ? 'present_user' : 'account_automation',
         });
-        const custodianToken = await auth.createToken(fixture.custodian.id, undefined, {
+        const custodianToken = await auth.createToken(fixture.custodian.id, undefined, { signIn: { none: "readiness" },
             kind: 'terminal', authority: 'account_automation',
         });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
@@ -3727,7 +3727,7 @@ describe('Team credential Provider broker admission', () => {
         } } });
         // The requester's password-authenticated credential, and the evidence
         // the Home verified on it.
-        const requesterToken = await auth.createToken(fixture.requester.id, undefined, {
+        const requesterToken = await auth.createToken(fixture.requester.id, undefined, { signIn: { none: "readiness" },
             kind: 'account',
             authority: 'present_user',
             authenticationEvidence: [...passwordEvidence],

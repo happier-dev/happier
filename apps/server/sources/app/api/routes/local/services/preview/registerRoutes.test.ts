@@ -484,7 +484,7 @@ describe('local service preview routes', () => {
                 vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
                 try {
                     await auth.init();
-                    const bearer = await auth.createToken('viewer_1', undefined, { kind: 'account', authority: 'present_user' });
+                    const bearer = await auth.createToken('viewer_1', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                     for (const mode of ['public', 'secret_link'] as const) {
                         const created = runtimes.public.createExposure({ preview: resource as LocalServicePreviewResourceV1,
                             requestedMode: mode, requestedTtlMs: 60_000, actorId: 'viewer_1', sessionAuthorized: true,

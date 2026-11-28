@@ -12,6 +12,7 @@ import {
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import {
@@ -45,7 +46,7 @@ const { Encryption } = await import('@/sync/encryption/encryption');
 const { parseToken, parseTokenPayload } =
   await import('@/utils/auth/parseToken');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-const { disconnectActiveServerConnection, switchConnectionToActiveServer } =
+const { disconnectActiveServerConnection, restoreConnectionToActiveServer, switchConnectionToActiveServer } =
   await import('@/sync/runtime/orchestration/connectionManager');
 const { exchangeLegacyHomeCredentialOnce } =
   await import('./legacyHomeCredentialExchange');
@@ -310,6 +311,14 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         status: 200,
         error: null,
       });
+
+      const request = createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: home.id, credentials: stored! });
+      const list = await request(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      }, { retry: 'none' });
+      expect(list.status).toBe(200);
+      expect(AccountSignInsListOutputSchema.parse(await list.json()).signIns.filter(signIn => signIn.current))
+        .toEqual([expect.objectContaining({ method: 'upgraded', kind: 'account' })]);
 
       // The attempt is remembered; the exchanged credential is not legacy.
       requests.length = 0;
@@ -610,7 +619,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
   );
 
   it(
-    'upgrades the live Auth and Sync runtime once on restore, and the next restore makes no exchange',
+    'upgrades the live runtime once and restores a current credential without minting or creating rows or feed items',
     async () => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
@@ -658,18 +667,27 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       await screen.unmount();
       screen = undefined;
       await disconnectActiveServerConnection();
+      const readSignInIds = async () => (await homeDb.accountSignIn.findMany({
+        where: { accountId: released.accountId }, select: { id: true }, orderBy: { id: 'asc' },
+      })).map(row => row.id);
+      const readFeedCount = () => homeDb.userFeedItem.count({ where: { userId: released.accountId } });
+      const signInIds = await readSignInIds();
+      const feedCount = await readFeedCount();
       requests.length = 0;
+      const current = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+      if (!current) throw new Error('Exchanged credential missing from device storage');
+      await restoreConnectionToActiveServer(current);
       screen = await renderScreen(
-        <AuthProvider initialCredentials={exchanged}>
+        <AuthProvider initialCredentials={current}>
           <></>
         </AuthProvider>,
       );
-      await vi.waitFor(() => expect(requests.length).toBeGreaterThan(0), {
-        timeout: integrationTimeout,
-      });
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await getCurrentAuth()?.refreshFromActiveServer();
+      expect(requests.length).toBeGreaterThan(0);
       expect(authPaths()).toEqual([]);
       expect(getCurrentAuth()?.credentials).toEqual(exchanged);
+      expect(await readSignInIds()).toEqual(signInIds);
+      expect(await readFeedCount()).toBe(feedCount);
     },
     integrationTimeout,
   );

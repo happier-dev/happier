@@ -265,7 +265,7 @@ describe("startSocket account revocation with the configured Redis adapter", () 
                 data: { publicKey: `pk-redis-revocation-${admission.name}-${Date.now()}` },
                 select: { id: true },
             });
-            const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const socketAuth = await admission.configure(account.id);
             const socket = await connectClient({
                 port: replicaB.port,
@@ -353,16 +353,16 @@ describe("startSocket account revocation with the configured Redis adapter", () 
             accessLevel: "view",
         } });
 
-        const qualifiedToken = await auth.createToken(actor.id, undefined, {
+        const qualifiedToken = await auth.createToken(actor.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         });
-        const unqualifiedToken = await auth.createToken(actor.id, undefined, {
+        const unqualifiedToken = await auth.createToken(actor.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
-        const directToken = await auth.createToken(directActor.id, undefined, {
+        const directToken = await auth.createToken(directActor.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });

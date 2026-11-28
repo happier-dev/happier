@@ -152,7 +152,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain',
         })) });
         const sessions = await db.session.findMany({ where: { accountId: owner.id }, select: { id: true }, take: 3 });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const principal = vi.spyOn(requestPrincipalOwner, 'verifyRequestPrincipal');
         const scalarAccess = vi.spyOn(sessionAccessOwner, 'resolveSessionAccessForOperation');
         const batchAccess = vi.spyOn(sessionAccessOwner, 'resolveSessionAccessForRowsInTx');
@@ -458,7 +458,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
                 v: 1, enabled: true, filter: normalizeSessionListFilterV1({ show: 'sessions' }), policy: { preset: 'important' },
             } } } });
         expect(rule.ok).toBe(true);
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerSessionReadRoutes, async app => {
             const headers = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' };
             const scalar = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}?accessProjectionVersion=1`, headers });
@@ -501,7 +501,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             ownerMetadata: metadataEnvelope, agentState: null, displayProjectionV1,
             dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: sessionKey,
                 recipientPublicKey: new Uint8Array(owner.contentPublicKey), randomBytes: random }), 'base64') };
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(app => { registerSessionReadRoutes(app); registerSessionCreateOrLoadRoute(app); }, async app => {
             const headers = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' };
             expect(body).not.toHaveProperty('id');
@@ -547,11 +547,11 @@ describe('Session id-batched reads (SQLite integration)', () => {
         if (!shared.ok || !privateDisplay.ok) throw new Error('Canonical plain display producer failed');
         const displayProjectionV1 = { v: 1, sourceMetadataVersion: 1, metadataLayoutVersion: 1,
             shared: shared.envelope, owner: privateDisplay.envelope };
-        const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const ownerToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const editor = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
             accountId: editor.id, accessLevel: 'edit' } });
-        const editorToken = await auth.createToken(editor.id, undefined, { kind: 'account', authority: 'present_user' });
+        const editorToken = await auth.createToken(editor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(app => { registerSessionReadRoutes(app); registerSessionPatchRoute(app); }, async app => {
             const headers = { authorization: `Bearer ${ownerToken}`, 'x-happier-account-stored-content-protocol': '4' };
             const payload = { mode: 'owner', metadataLayoutVersion: 1, expectedOwnerMetadata: previousOwner,
@@ -975,7 +975,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
                 const url = '/v2/sessions/read-batch?initialTranscript=main';
                 const payload = { sessionIds: [sessionId], accessProjectionVersion: 1 };
                 for (const account of [owner, guest]) {
-                    const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+                    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                     const headers = { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders };
                     const baseline = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers, payload });
                     expect(baseline.statusCode, baseline.body).toBe(200);
@@ -995,7 +995,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
                     expect(bundles.mock.calls.map(([, , rows, requests]) => [rows.length, requests.length])).toEqual([[1, 2]]);
                 }
                 await db.sessionGrant.delete({ where: { id: grant.id } });
-                const guestToken = await auth.createToken(guest.id, undefined, { kind: 'account', authority: 'present_user' });
+                const guestToken = await auth.createToken(guest.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const revoked = await app.inject({ method: 'POST', url, payload,
                     headers: { authorization: `Bearer ${guestToken}`, ...currentAccountStoredContentCompatibilityHeaders } });
                 expect(revoked.statusCode, revoked.body).toBe(200);

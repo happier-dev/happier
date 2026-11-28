@@ -480,7 +480,7 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
     } else {
         await acquireAccountChangePublicationLocksInTx(tx, admissionAudience.accountIds, { includeSingleAccount: true });
     }
-    if (!await auth.isSignedCredentialCurrent(tx, input.actorAccountId, input.authentication.tokenEpoch)) {
+    if (!await auth.isSignedCredentialCurrent(tx, { accountId: input.actorAccountId, tokenEpoch: input.authentication.tokenEpoch })) {
         return failure('operation_not_current');
     }
     let sessionId: string | null;

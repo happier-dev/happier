@@ -57,7 +57,7 @@ describe('log redaction', () => {
             enableAuthentication(app as any);
 
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-            token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
 
             const reply = {
                 code: vi.fn(() => reply),

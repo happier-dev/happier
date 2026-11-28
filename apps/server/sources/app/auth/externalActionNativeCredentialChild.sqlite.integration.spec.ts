@@ -175,7 +175,7 @@ describe('spawn-owned native credential child', () => {
                 ? { available: true, nativeCredentialDelivery: { status: 'supported' } }
                 : sourceCompatible ? f.sourceResponse : incompatibleResponse }));
         registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Issuance cannot dispatch an effect'); } });
-        const token = await auth.createToken(f.creator.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.creator.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await app.ready();
         try {
             const childTarget = { kind: 'machine' as const, machineId: f.controller.id };

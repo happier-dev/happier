@@ -140,9 +140,9 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 ? machineContent.c : encodePlainMachineStoredContent({}),
             dataEncryptionKey: machineKey ? new Uint8Array(machineKey.dataEncryptionKey) : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } } } });
-        const personToken = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const personToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials: StoredCredentials = { token: e2eeMcp
-            ? await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' }) : personToken,
+            ? await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }) : personToken,
             encryption: e2eeMcp ? { type: 'dataKey', publicKey: contentKeys.publicKey, machineKey: contentKeys.secretKey } : null };
         const sessionKey = await createResourceDataKey({ credentials, mode: accountMode });
         const sessionCrypto = sessionKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
@@ -639,7 +639,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 // installed daemon; the daemon keeps its own captured credential.
                 const postAsPerson = async () => {
                     const reviewerToken = revocation === 'account-credential'
-                        ? await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' })
+                        ? await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })
                         : personToken;
                     const actionId = 'approval.request.decide';
                     const input = { artifactId, decision: 'approve', serverIdentityId: homeId };
@@ -789,7 +789,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                             label: await prepareE2eeAccountApiTokenLabel(account.id, tokenId, 'Discussion publisher negative') });
                         expect((await probe(sign(fresh()), scopedCredential.token)).statusCode).toBe(403);
                         const differentAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
-                        const differentTerminal = await auth.createToken(differentAccount.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+                        const differentTerminal = await auth.createToken(differentAccount.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
                         expect((await probe(admitted, differentTerminal)).statusCode).toBe(403);
                         expect((await probe(sign(fresh(), differentAccount.id))).statusCode).toBe(403);
                         const wrongKey = sign(fresh());
@@ -855,7 +855,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                             expect(rows[0]!.content).toMatchObject({ t: 'encrypted' });
                         }
                         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-                        const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user' });
+                        const outsiderToken = await auth.createToken(outsider.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                         expect((await app.inject({ method: 'GET', url: path,
                             headers: { authorization: `Bearer ${outsiderToken}` } })).statusCode).toBe(404);
                     }

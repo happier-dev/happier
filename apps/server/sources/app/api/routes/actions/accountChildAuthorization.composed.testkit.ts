@@ -244,7 +244,7 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                     runtime, partition: `environment:${environmentId}`,
                     source: { kind: 'environment', serverId, environmentId } })] as const));
                 const daemon = async (host: Fixture) => {
-                    const token = await auth.createToken(host.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+                    const token = await auth.createToken(host.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
                     const installationId = host.machine.installationId!;
                     const privateKey = host.keyPair.secretKey;
                     const executor = createCliActionExecutorFromCredentials({

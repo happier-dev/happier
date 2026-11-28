@@ -73,7 +73,7 @@ describe('signed Account Session Run RPC admission', () => {
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         }));
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
-            credentials: { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }) },
+            credentials: { token: await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) },
             invocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
             purpose: { kind: 'machine_rpc', method: methodSuffix, params }, installationPublicKey: new Uint8Array(keys.publicKey), randomBytes: nacl.randomBytes });
         const effectActionId = actionId === 'scm.diffSummary.generate' || actionId === 'review.start' ? 'execution.run.start' : actionId;
@@ -173,7 +173,7 @@ describe('signed Account Session Run RPC admission', () => {
         try {
             const f = await relayFixture(false, actionId, async (issued, packet) => {
                 const credentials = { token: await auth.createToken(issued.account.id, undefined,
-                    { kind: 'account', authority: 'present_user' }), encryption: null };
+                    { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null };
                 const settings = prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: 'plain' });
                 // HTTP and socket transport are the only substituted boundaries. Keep custody opening,
                 // Account identity/settings admission and the executor factory real beneath them.

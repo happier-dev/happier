@@ -709,7 +709,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
     ])("treats the public token as the only per-viewer authority for $label", async ({ kind, expectedLoggedUserId }) => {
         await dbMocks.db.account.create({ data: { id: "viewer-1", encryptionMode: "plain" } });
         const token = kind === "account"
-            ? await auth.createToken("viewer-1", undefined, { kind: "account", authority: "present_user" })
+            ? await auth.createToken("viewer-1", undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" })
             : (await auth.createApiToken({ accountId: "viewer-1", tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel("viewer-1", "public-viewer") })).token;
         expect(await auth.verifyTokenDisposition(token, { allowLegacyHome: true })).toMatchObject({
             status: "verified", credential: { userId: "viewer-1", authTokenKind: kind },

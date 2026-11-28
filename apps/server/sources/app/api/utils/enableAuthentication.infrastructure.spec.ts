@@ -51,7 +51,7 @@ describe("authentication infrastructure failures", () => {
         const { readOptionalPublicAuthDisposition } = await import("./optionalPublicAuth");
         const { readRequestHomeEnv } = await import("@/app/home/settings/requestHomeEnv");
         await auth.init();
-        const token = await auth.createToken("u1", undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken("u1", undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         enableErrorHandlers(app);
         enableAuthentication(app);

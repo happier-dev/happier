@@ -76,7 +76,7 @@ describe('Pending recovery Actions through registered CLI wiring, HTTP and SQLit
         const encryption = { type: 'dataKey' as const, machineKey,
             publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey };
         const owner = await db.account.create({ data: createSignedAccountContentBinding(encryption.publicKey) });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}' } });
         const localId = randomUUID();
         expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId,
@@ -126,7 +126,7 @@ describe('Pending recovery Actions through registered CLI wiring, HTTP and SQLit
         const encryption = { type: 'dataKey' as const, machineKey,
             publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey };
         const owner = await db.account.create({ data: createSignedAccountContentBinding(encryption.publicKey) });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}' } });
         const localId = `historical-${randomUUID()}`;
         const request = { actorUserId: owner.id, sessionId: session.id, localId,

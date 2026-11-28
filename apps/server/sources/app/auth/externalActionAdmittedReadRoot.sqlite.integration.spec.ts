@@ -98,7 +98,7 @@ describe('admitted read-root requester reads', () => {
         await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: host.id, sessionId: session.id, data: 'hosted-session-key' } });
         const app = createApp(async () => host.id);
         try {
-            const token = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const verifyAs = async (actionId: string, input: unknown, method: string, path: string, body?: unknown,
                 credential = token, bound: Readonly<{ machineId: string; installationId: string; privateKey: Uint8Array }> = {
                     machineId: fixture.machine.id, installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey }) => {
@@ -183,8 +183,8 @@ describe('admitted read-root requester reads', () => {
             sessionId: session.id, data: 'own-session-key' } });
         const app = createApp(async () => fixture.machine.id);
         const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
-        const accountToken = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user' });
-        const terminalToken = await auth.createToken(fixture.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const accountToken = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const terminalToken = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         try {
             const mintAndVerify = async (
                 opts: Readonly<{ actionId: string; input: ExternalActionRequestEnvelopeV1['input']; credential: string; withSessionOrigin: boolean }>,
@@ -340,8 +340,8 @@ describe('admitted read-root requester reads', () => {
         featuresRoutes(app);
         const ownBound = { machineId: fixture.machine.id, installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey };
         const foreignBound = { machineId: host.id, installationId: host.installationId!, privateKey: hostKeys.secretKey };
-        const accountToken = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user' });
-        const terminalToken = await auth.createToken(fixture.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const accountToken = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const terminalToken = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         try {
             const mintAndGetHttp = async (
                 opts: Readonly<{

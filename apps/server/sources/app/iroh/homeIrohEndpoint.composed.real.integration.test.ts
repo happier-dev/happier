@@ -490,7 +490,7 @@ describe("composed Home Iroh application bytes", () => {
                 data: { publicKey: "composed-home-iroh-account" },
                 select: { id: true },
             });
-            const token = await auth.createToken(account.id, undefined, {
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -680,7 +680,7 @@ describe("composed Home Iroh application bytes", () => {
                 data: { publicKey: "composed-home-standard-account" },
                 select: { id: true },
             });
-            const token = await auth.createToken(account.id, undefined, {
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],

@@ -82,7 +82,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
     it('uses one Home data read per real authenticated request, retaining fresh capture and epoch revocation', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         accounts.push(account.id);
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         apps.push(app);
         // Inject uses Fastify's own async resources, just like a real HTTP request.
@@ -146,7 +146,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
     it('keeps credential revocation fresher than the earlier Home capture', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         accounts.push(account.id);
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await inReadSnapshot(async tx => {
             await readHomeConfigEnvInTx(tx, {});
             await db.account.update({ where: { id: account.id }, data: { tokenEpoch: { increment: 1 } } });

@@ -119,7 +119,7 @@ it('lets an installed Team Session read its requester’s accepted operation on 
     });
     const connect = async (person: typeof member, kind: 'account' | 'terminal') => {
         const authority = kind === 'account' ? 'present_user' : 'account_automation';
-        const token = await auth.createToken(person.account.id, undefined, { kind, authority });
+        const token = await auth.createToken(person.account.id, undefined, { signIn: { none: "readiness" }, kind, authority });
         const caller = Object.assign(createAuthenticatedFakeSocket({ id: `operation-reader-${person.account.id}`, data: {
             clientType: 'user-scoped', userId: person.account.id, authTokenKind: kind,
             authAuthority: authority, tokenEpoch: person.account.tokenEpoch, accountStoredContentCompatibility: compatibility,

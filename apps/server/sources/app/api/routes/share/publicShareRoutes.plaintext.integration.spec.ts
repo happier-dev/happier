@@ -242,7 +242,7 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
             encryptedDataKey: null, isConsentRequired: false,
         } });
         await auth.init();
-        const ownerToken = await auth.createToken(owner.id, undefined, { kind: "account", authority: "present_user" });
+        const ownerToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createCurrentClientTestApp({ authentication: "real" });
         publicShareRoutes(app);
         await app.ready();
@@ -1351,8 +1351,8 @@ describe("publicShareRoutes plaintext sessions (integration)", () => {
             select: { id: true },
         });
         const [ordinaryToken, directoryToken] = await Promise.all([
-            auth.createToken(viewer.id, undefined, { kind: "account", authority: "present_user" }),
-            auth.createToken(viewer.id, undefined, { kind: "account_directory", authority: "present_user" }),
+            auth.createToken(viewer.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
+            auth.createToken(viewer.id, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" }),
         ]);
         const [viewerSession, anonymousSession] = await Promise.all([
             db.session.create({

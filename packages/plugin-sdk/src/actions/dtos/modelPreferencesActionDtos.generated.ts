@@ -13,7 +13,19 @@ export type ModelPreferencesActionInputById = {
                 ref: ActionDtoShape_0bb05bd5352e18b4;
                 v: 2;
                 updatedAt: number;
-            } | ActionDtoShape_07520d0073550047;
+            } | ActionDtoShape_07520d0073550047 | {
+                v: 2;
+                updatedAt: number;
+                ref: {
+                    deliveryMode: 'brokered';
+                    source: 'team_resource';
+                    resourceId: string;
+                    teamId: string;
+                    expectedResourceRevision: number;
+                    agentTargetKey: string;
+                    modelId: string;
+                };
+            };
             catalogAgentId?: string | undefined;
             builtInAgentId?: null | string | undefined;
             configuredBackendId?: null | string | undefined;

@@ -60,8 +60,8 @@ describe("enableAuthentication API-token admission (integration)", () => {
             select: { id: true },
         });
         const [signedToken, terminalToken, pat] = await Promise.all([
-            auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" }),
-            auth.createToken(account.id, { session: "terminal-auth-request" }, { kind: "terminal", authority: "account_automation" }),
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
+            auth.createToken(account.id, { session: "terminal-auth-request" }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" }),
             auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "PAT admission") }),
         ]);
         const app = createApp();

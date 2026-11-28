@@ -1,0 +1,290 @@
+import Fastify from "fastify";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { io as ioClient } from "socket.io-client";
+import { Server as SocketServer } from "socket.io";
+import { box } from "tweetnacl";
+import { encodeBase64 } from "privacy-kit";
+
+import { startSocket } from "@/app/api/socket";
+import { getSignInRevocationSocketRoom } from "@/app/api/socketRooms";
+import type { Fastify as AppFastify } from "@/app/api/types";
+import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import { auth } from "@/app/auth/auth";
+import { listAccountSignIns } from "@/app/auth/accountSignIns";
+import { db } from "@/storage/db";
+import { createDbMaintenanceClient, createDefaultPrismaClient, onDbClientQuery } from "@/storage/prismaClientConstruction";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { AccountSignInsListOutputSchema } from "@happier-dev/protocol/auth/accountSignIns";
+import { sealTerminalProvisioningV3TokenOnlyPayload } from "@happier-dev/protocol/crypto/terminalProvisioningV2";
+
+import { authRoutes } from "./authRoutes";
+
+let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+
+beforeAll(async () => {
+    harness = await createDatabaseIntegrationHarness({
+        tempDirPrefix: "happier-account-sign-ins-",
+        initAuth: true,
+        initEncrypt: true,
+    });
+}, 120_000);
+
+afterAll(async () => {
+    await harness?.close();
+});
+
+it("lists and signs out only the caller's devices, closes their live access, and refuses terminal re-poll", async () => {
+    async function createAccount() {
+        return await db.account.create({ data: { publicKey: randomBytes(32).toString("hex"), encryptionMode: "plain" } });
+    }
+    const own = await createAccount();
+    const other = await createAccount();
+    const mint = (id: string) => auth.createToken(id, undefined, {
+        kind: "account",
+        authority: "present_user",
+        ...{ signIn: "new" as const },
+    });
+    const current = await mint(own.id);
+    const target = await mint(own.id);
+    const outsider = await mint(other.id);
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    startSocket(app);
+    authRoutes(app);
+    const request = (token: string, action: "list" | "revoke" | "logout", payload: object) =>
+        app.inject({
+            method: "POST",
+            url: `/v1/account/sign-ins/${action}`,
+            headers: { authorization: `Bearer ${token}` },
+            payload,
+        });
+    const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+    const socket = ioClient(baseUrl, {
+        path: "/v1/updates",
+        transports: ["websocket"],
+        reconnection: false,
+        autoConnect: false,
+        auth: { token: target, clientType: "user-scoped", clientPurpose: "sync", deviceLabel: "Spare phone" },
+    });
+    let activityWrites = 0;
+    const stopObserving = observePrismaRequests(db, { before: event => {
+        if (event.model === "AccountSignIn" && event.action === "updateMany") activityWrites++;
+    } });
+    async function connectAndConfirmAdmission() {
+        const connected = new Promise<void>((resolve, reject) => {
+            socket.once("connect", resolve);
+            socket.once("connect_error", reject);
+        });
+        socket.connect();
+        await connected;
+        await socket.timeout(5_000).emitWithAck("ping");
+    }
+    try {
+        await connectAndConfirmAdmission();
+        const result = await request(current, "list", {});
+        expect(result.statusCode, result.body).toBe(200);
+        const { signIns } = AccountSignInsListOutputSchema.parse(result.json());
+        expect(signIns).toEqual([
+            expect.objectContaining({ id: expect.any(String), current: true }),
+            expect.objectContaining({ id: expect.any(String), current: false }),
+        ]);
+        const signInId = signIns[1].id;
+        const forbidden = await request(outsider, "revoke", { signInId });
+        expect(forbidden.statusCode).toBe(404);
+        expect(forbidden.json()).toEqual({ error: "sign_in_not_found" });
+        expect((await request(target, "list", {})).statusCode).toBe(200);
+
+        await expect.poll(async () => {
+            const response = await request(current, "list", {});
+            const { signIns: rows } = AccountSignInsListOutputSchema.parse(response.json());
+            return rows.find(row => row.id === signInId);
+        }).toMatchObject({ label: "Spare phone", lastSeenAt: expect.any(Number) });
+
+        for (let index = 0; index < 10; index++) expect((await request(target, "list", {})).statusCode).toBe(200);
+        for (let index = 0; index < 2; index++) {
+            socket.disconnect();
+            await connectAndConfirmAdmission();
+        }
+        expect(activityWrites).toBe(1);
+
+        const disconnected = new Promise<void>(resolve => { socket.once("disconnect", () => resolve()); });
+        expect((await request(current, "revoke", { signInId })).statusCode).toBe(200);
+        await disconnected;
+        const refused = new Promise<void>((resolve, reject) => {
+            socket.once("connect", () => reject(new Error("The revoked sign-in reconnected")));
+            socket.once("connect_error", () => resolve());
+        });
+        socket.connect();
+        await refused;
+        expect((await request(target, "list", {})).statusCode).toBe(401);
+        expect((await request(current, "list", {})).json().signIns).toEqual([signIns[0]]);
+        const { publicKey } = box.keyPair();
+        const publicKeyBase64 = encodeBase64(publicKey);
+        const poll = () => app.inject({ method: "POST", url: "/v1/auth/request",
+            payload: { publicKey: publicKeyBase64, supportsV2: true } });
+        expect((await poll()).json()).toMatchObject({ state: "requested" });
+        const approved = await app.inject({
+            method: "POST",
+            url: "/v1/auth/response",
+            headers: { authorization: `Bearer ${current}` },
+            payload: {
+                publicKey: publicKeyBase64,
+                response: encodeBase64(new Uint8Array(sealTerminalProvisioningV3TokenOnlyPayload({
+                    terminalEphemeralPublicKey: publicKey,
+                    pairingSecret: new Uint8Array(randomBytes(32)),
+                    createdAtMs: Date.now(),
+                    expiresAtMs: Date.now() + 60_000,
+                    randomBytes: length => new Uint8Array(randomBytes(length)),
+                }))),
+                responseKind: "tokenOnly",
+            },
+        });
+        expect(approved.statusCode, approved.body).toBe(200);
+        const terminal = (await poll()).json();
+        expect(terminal).toMatchObject({ state: "authorized", token: expect.any(String) });
+        const terminalList = await request(terminal.token, "list", {});
+        expect(terminalList.statusCode).toBe(200);
+        expect(terminalList.json().signIns[0]).toMatchObject({ kind: "terminal", current: true });
+        expect((await request(terminal.token, "logout", {})).statusCode).toBe(200);
+        const rePoll = await poll();
+        expect(rePoll.statusCode).toBe(410);
+        expect(rePoll.json()).toEqual({ error: "consumed" });
+        expect((await request(terminal.token, "list", {})).statusCode).toBe(401);
+
+        expect((await request(current, "logout", {})).statusCode).toBe(200);
+        expect((await request(current, "list", {})).statusCode).toBe(401);
+        expect((await request(outsider, "list", {})).statusCode).toBe(200);
+    } finally {
+        stopObserving();
+        socket.disconnect();
+        await app.close();
+    }
+});
+
+it("does not admit handlers when the sign-in is revoked before its socket joins the eviction room", async () => {
+    const account = await db.account.create({ data: { encryptionMode: "plain" } });
+    const mint = () => auth.createToken(account.id, undefined, {
+        kind: "account", authority: "present_user", signIn: "new",
+    });
+    const current = await mint();
+    const target = await mint();
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    startSocket(app);
+    authRoutes(app);
+    const list = await app.inject({
+        method: "POST", url: "/v1/account/sign-ins/list",
+        headers: { authorization: `Bearer ${target}` }, payload: {},
+    });
+    expect(list.statusCode, list.body).toBe(200);
+    const signIn = AccountSignInsListOutputSchema.parse(list.json()).signIns.find(device => device.current);
+    if (!signIn) throw new Error("The target needs an individual sign-in");
+    const signInId = signIn.id;
+    const io = app.machineDaemonPresence;
+    if (!(io instanceof SocketServer)) throw new Error("Expected the live Socket.IO server");
+    const adapter = io.sockets.adapter;
+    const addAll = adapter.addAll;
+    const joining = Promise.withResolvers<void>();
+    const releaseJoin = Promise.withResolvers<void>();
+    const room = getSignInRevocationSocketRoom(account.id, signInId);
+    adapter.addAll = function (socketId, rooms) {
+        if (!rooms.has(room)) return addAll.call(this, socketId, rooms);
+        joining.resolve();
+        return releaseJoin.promise.then(() => addAll.call(this, socketId, rooms));
+    };
+
+    const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+    const socket = ioClient(serverUrl, {
+        path: "/v1/updates", transports: ["websocket"], autoConnect: false, reconnection: false,
+        auth: { token: target, clientType: "user-scoped", clientPurpose: "sync" },
+    });
+    try {
+        const disconnected = new Promise<"disconnected">(resolve => {
+            socket.once("disconnect", () => resolve("disconnected"));
+        });
+        socket.connect();
+        await joining.promise;
+        expect(adapter.rooms.has(room)).toBe(false);
+        const response = await app.inject({
+            method: "POST", url: "/v1/account/sign-ins/revoke",
+            headers: { authorization: `Bearer ${current}` }, payload: { signInId },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        const acknowledged = socket.timeout(5_000).emitWithAck("ping").then(
+            () => "handler_usable" as const,
+            () => disconnected,
+        );
+        releaseJoin.resolve();
+        expect(await Promise.race([disconnected, acknowledged])).toBe("disconnected");
+    } finally {
+        releaseJoin.resolve();
+        adapter.addAll = addAll;
+        socket.disconnect();
+        await app.close();
+        await db.account.delete({ where: { id: account.id } });
+    }
+});
+
+it("reads a bounded device inventory at 3 and 60 rows", async () => {
+    const account = await db.account.create({ data: { encryptionMode: "plain" } });
+    try {
+        let inserted = 0;
+        for (const count of [3, 60]) {
+            await db.accountSignIn.createMany({ data: Array.from({ length: count - inserted }, () => ({
+                accountId: account.id, kind: "account",
+            })) });
+            inserted = count;
+            const reads: string[] = [];
+            const stopObserving = observePrismaRequests(db, { before: request => {
+                if (request.action === "findMany" && request.model) reads.push(request.model);
+            } });
+            try {
+                expect(await listAccountSignIns(account.id, undefined)).toHaveLength(count);
+                expect(reads).toEqual(["AccountSignIn", "Machine"]);
+            } finally {
+                stopObserving();
+            }
+        }
+    } finally {
+        await db.account.delete({ where: { id: account.id } });
+    }
+});
+
+const credentialCostProvider = process.env.HAPPIER_DB_PROVIDER ?? "sqlite";
+const isCredentialCostPostgres = credentialCostProvider === "postgres" && Boolean(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID);
+
+it.skipIf(!isCredentialCostPostgres && credentialCostProvider !== "sqlite")(
+    "joins the signed credential projection once on PostgreSQL and reads it in two statements on SQLite",
+    async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const statements: string[] = [];
+        const observeSelect = (query: string) => {
+            if (/^select /iu.test(query.trimStart())) statements.push(query);
+        };
+        const client = isCredentialCostPostgres
+            ? createDefaultPrismaClient(undefined, "postgres", { onDriverStatement: ({ query }) => observeSelect(query) }).client
+            : await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
+        if (!isCredentialCostPostgres) onDbClientQuery(client, ({ query }) => observeSelect(query));
+        try {
+            for (const kind of ["account", "terminal"] as const) {
+                const signIn = await db.accountSignIn.create({ data: { kind, accountId: account.id } });
+                const terminal = kind === "terminal" ? { extras: { session: signIn.id } } : undefined;
+                statements.length = 0;
+                await expect(auth.isSignedCredentialCurrent(client, {
+                    accountId: account.id, tokenEpoch: 0, signInId: signIn.id, terminal,
+                })).resolves.toMatchObject({ signIn: { id: signIn.id } });
+                expect(statements).toHaveLength(isCredentialCostPostgres ? 1 : 2);
+            }
+        } finally {
+            await client.$disconnect();
+            await db.account.delete({ where: { id: account.id } });
+        }
+    },
+);

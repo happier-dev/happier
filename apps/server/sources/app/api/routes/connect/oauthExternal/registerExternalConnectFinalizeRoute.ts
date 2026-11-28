@@ -30,7 +30,7 @@ import {
     mergeCurrentAuthenticationEvidenceInTx,
     readOAuthAuthenticationEvidenceInTx,
 } from "@/app/auth/authenticationEvidence";
-import { auth } from "@/app/auth/auth";
+import { AccountSignInMissingError, auth } from "@/app/auth/auth";
 import { acquireTeamOAuthAdmissionAccountsInTx, requireTeamOAuthAdmissionInTx } from "@/app/teams/memberships/teamOAuthAdmission";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "../../../utils/requirePresentUser";
@@ -45,6 +45,7 @@ export function registerExternalConnectFinalizeRoute(app: Fastify) {
             response: {
                 200: ExternalOAuthFinalizeConnectSuccessResponseSchema,
                 400: z.object({ error: z.enum(["invalid-pending", "invalid-username"]) }),
+                401: z.object({ error: z.literal("Invalid token") }),
                 // A Team-admission connect is refused by `oauthExternalFinalizeErrorHandler`
                 // with the same typed Team outcome the authentication finalizers declare.
                 403: z.union([
@@ -200,7 +201,7 @@ export function registerExternalConnectFinalizeRoute(app: Fastify) {
                     initiating: request.authTokenAuthenticationEvidence,
                     newlyVerified,
                 });
-                return await auth.createTokenInTx(tx, request.userId, undefined, {
+                return await auth.createTokenInTx(tx, request.userId, undefined, { signIn: { replaces: { signInId: request.authSignInId, tokenEpoch: request.authTokenEpoch } },
                     kind: "account",
                     authority: "present_user",
                     ...(authenticationEvidence.length > 0 ? { authenticationEvidence } : {}),
@@ -211,6 +212,7 @@ export function registerExternalConnectFinalizeRoute(app: Fastify) {
             }
             return reply.send({ success: true, token });
         } catch (error) {
+            if (error instanceof AccountSignInMissingError) return reply.code(401).send({ error: "Invalid token" });
             if (error instanceof Error && error.message === "invalid-pending") {
                 await deleteOAuthPendingBestEffort(pendingKey);
                 return reply.code(400).send({ error: "invalid-pending" });

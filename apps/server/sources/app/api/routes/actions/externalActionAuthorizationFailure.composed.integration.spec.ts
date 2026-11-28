@@ -41,7 +41,7 @@ it.each([
         installationId: 'daemon-refusal-installation', installationPublicKey: tweetnacl.sign.keyPair().publicKey,
         active: true, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
-    const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const instance = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     instance.setValidatorCompiler(validatorCompiler);
     instance.setSerializerCompiler(serializerCompiler);
@@ -80,7 +80,7 @@ it('retains an execution authorization exception as an unadmitted failure withou
         installationId: 'authorization-exception-installation', installationPublicKey: tweetnacl.sign.keyPair().publicKey,
         active: true, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
-    const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const instance = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     instance.setValidatorCompiler(validatorCompiler);
     instance.setSerializerCompiler(serializerCompiler);

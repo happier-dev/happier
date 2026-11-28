@@ -32,7 +32,7 @@ const PUBLISHED_METADATA = {
 
 async function createSocketMachine(owner?: { accountId: string; token: string }) {
     const accountId = owner?.accountId ?? (await db.account.create({ data: { encryptionMode: "plain" } })).id;
-    const token = owner?.token ?? await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+    const token = owner?.token ?? await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
     const keys = tweetnacl.sign.keyPair();
     const installationId = randomUUID();
     const machine = await db.machine.create({ data: {

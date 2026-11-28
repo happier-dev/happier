@@ -87,11 +87,11 @@ describe("Account Directory Home trust route admission (integration)", () => {
             select: { id: true },
         });
         const credentials = [
-            await auth.createToken(account.id, undefined, {
+            await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account_directory",
                 authority: "present_user",
             }),
-            await auth.createToken(account.id, { session: "trust-route-terminal" }, {
+            await auth.createToken(account.id, { session: "trust-route-terminal" }, { signIn: { none: "readiness" },
                 kind: "terminal",
                 authority: "account_automation",
             }),
@@ -161,7 +161,7 @@ describe("Account Directory Home trust route admission (integration)", () => {
             data: { publicKey: "account-directory-trust-route-current" },
             select: { id: true },
         });
-        const currentToken = await auth.createToken(account.id, undefined, {
+        const currentToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });

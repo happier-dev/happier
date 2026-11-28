@@ -1,3 +1,7 @@
+import type {
+  AccountSignInsListInputSchema, AccountSignInsListOutputSchema,
+  AccountSignInsRevokeInputSchema, AccountSignInsRevokeOutputSchema,
+} from '../../auth/accountSignIns.js';
 import type { ReviewRecordPortV1 } from '../../reviews/reviewArtifactV1.js';
 import type { SessionSpaceMembershipSetInputV1 } from '../sessionSpaceMembership.js';
 import type { SessionAgentReadinessActionIdV1 } from '../../machines/managed/actionIdsV1.js';
@@ -3373,6 +3377,18 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<AccountSessionsSignOutEverywhereActionOutputV1>;
+
+  accountSignInsListAction?: (args: Readonly<{
+    input: z.infer<typeof AccountSignInsListInputSchema>;
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<z.infer<typeof AccountSignInsListOutputSchema> | ActionExecuteFailure>;
+
+  accountSignInsRevokeAction?: (args: Readonly<{
+    input: z.infer<typeof AccountSignInsRevokeInputSchema>;
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<z.infer<typeof AccountSignInsRevokeOutputSchema> | ActionExecuteFailure>;
 
   /** Local effect captured by the device approval screen after the person's press. */
   accountDevicesApproveAction?: () => Promise<boolean>;

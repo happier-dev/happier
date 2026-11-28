@@ -1384,7 +1384,7 @@ describe("plugin Account data erasure", () => {
         });
         const terminalToken = await auth.createToken(accountId, {
             session: "terminal-auth-request",
-        }, {
+        }, { signIn: { none: "readiness" },
             kind: "terminal",
             authority: "account_automation",
         });

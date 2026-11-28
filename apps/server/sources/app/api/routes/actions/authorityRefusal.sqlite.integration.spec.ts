@@ -27,8 +27,8 @@ describe('external Action authority refusals through real authentication', () =>
             metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
-        const terminal = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
-        const person = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const terminal = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const person = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         enableAuthentication(app);
         // Only the daemon transport is replaced; credential and Action admission remain real.

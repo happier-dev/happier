@@ -131,7 +131,7 @@ describe("authenticated human presence over real memory-adapter sockets", () => 
         const clients: Socket[] = [];
         const observations = new Map<Socket, SessionHumanPresenceSnapshotV1[]>();
         const connect = async (accountId: string, observer = false) => {
-            const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const client = ioClient(`http://127.0.0.1:${address.port}`, {
                 path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
                 auth: { token, ...(observer ? { clientType: "session-scoped", sessionId: session.id } : {}) },
@@ -259,7 +259,7 @@ describe("authenticated human presence over real memory-adapter sockets", () => 
         const sessions = await Promise.all([...Array.from({ length: 20 }, () => owner.id), other.id].map(accountId => db.session.create({
             data: { accountId, tag: crypto.randomUUID(), metadata: "{}" },
         })));
-        const token = await auth.createToken(owner.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: "127.0.0.1" });
@@ -370,7 +370,7 @@ describe("authenticated human presence over real memory-adapter sockets", () => 
         const clients: Socket[] = [];
         const observations = new Map<Socket, SessionHumanPresenceSnapshotV1[]>();
         const connect = async (accountId: string) => {
-            const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const client = ioClient(`http://127.0.0.1:${address.port}`, {
                 path: "/v1/updates",
                 transports: ["websocket"],
@@ -541,7 +541,7 @@ describe("authenticated human presence over real memory-adapter sockets", () => 
         await app.listen({ port: 0, host: "127.0.0.1" });
         const address = app.server.address();
         if (!address || typeof address === "string") throw new Error("Expected TCP listener");
-        const token = await auth.createToken(owner.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const client = ioClient(`http://127.0.0.1:${address.port}`, {
             path: "/v1/updates",
             transports: ["websocket"],
@@ -660,7 +660,7 @@ describe("authenticated human presence over real memory-adapter sockets", () => 
         const clients: Socket[] = [];
         const observations = new Map<Socket, SessionHumanPresenceSnapshotV1[]>();
         const connect = async (accountId: string, scope?: "session-scoped") => {
-            const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const client = ioClient(`http://127.0.0.1:${address.port}`, {
                 path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
                 auth: { token, ...(scope ? { clientType: scope, sessionId: session.id } : {}) },

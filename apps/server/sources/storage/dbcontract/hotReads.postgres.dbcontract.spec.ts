@@ -56,7 +56,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("a
         await db.$connect();
         await auth.init();
         accountId = (await db.account.create({ data: { encryptionMode: "plain" } })).id;
-        token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+        token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         sessionId = (await db.session.create({ data: {
             accountId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain", active: false,
         } })).id;
@@ -240,7 +240,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("a
     });
 
     it("keeps query statement work independent of returned page size", async () => {
-        const currentToken = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+        const currentToken = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const headers = { authorization: `Bearer ${currentToken}`, "x-happier-account-stored-content-protocol": "4" };
         await db.session.createMany({ data: Array.from({ length: 1_000 }, () => ({
             accountId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain", active: false,
@@ -293,7 +293,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("a
     it("rejects a page when retention commits after its rows but before the fresh floor read", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain", seq: 2 } });
         await db.accountChange.create({ data: { accountId: owner.id, cursor: 2, kind: "automation", entityId: "retained" } });
-        const currentToken = await auth.createToken(owner.id, undefined, { kind: "account", authority: "present_user" });
+        const currentToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const transaction = db.$transaction;
         let advanced = false;
         db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {

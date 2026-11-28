@@ -82,7 +82,7 @@ async function createFixture() {
       installationPublicKey: new Uint8Array(keys.publicKey),
     },
   });
-  const token = await auth.createToken(account.id, undefined, {
+  const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
     kind: 'account',
     authority: 'present_user',
   });

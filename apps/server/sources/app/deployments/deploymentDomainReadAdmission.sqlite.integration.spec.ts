@@ -220,7 +220,7 @@ describe('Home-signed Environment metadata reads', () => {
                         expect(JSON.parse(mismatchedReceipt.error)).toMatchObject({ ok: false, error: 'deployment_unavailable' });
                     }
                 }
-                const bearer = await auth.createToken(own.account.id, undefined, { kind: 'account', authority: 'present_user' });
+                const bearer = await auth.createToken(own.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const sameAccountPreparation = environmentRead(sameAccount.environment.id);
                 const sameAccountRead = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
                     inputSchema: spec.inputSchema, input: readInput(sameAccount) });
@@ -280,7 +280,7 @@ describe('Home-signed Environment metadata reads', () => {
                     kind: 'environment', environmentId: own.environment.id,
                 } });
                 const siblingRead = read(sibling.environment.id);
-                const bearer = await auth.createToken(own.account.id, undefined, { kind: 'account', authority: 'present_user' });
+                const bearer = await auth.createToken(own.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const ordinary = await app.inject({ method: 'GET', url: siblingRead.path, headers: { authorization: `Bearer ${bearer}` } });
                 expect(ordinary.statusCode, ordinary.body).toBe(200);
                 const refused = await app.inject({ method: 'GET', url: siblingRead.path, headers: headers(siblingRead.path) });

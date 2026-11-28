@@ -530,7 +530,7 @@ describe('private installed Environment secret launch transport', () => {
         const body = { kind: 'clientBindings', serverId, environmentId: row.id,
             expectedRevision: linked.revision, dataRoleTargetLinkIds: [linked.targetLinkId] };
         const url = `/v1/deployments/environments/${row.id}/secret-launch-admission`;
-        const token = await auth.createToken(f.owner.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const signedPreparation = async (signer = f.controller) => {
             const target = { kind: 'machine' as const, machineId: signer.machineId };
             const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
@@ -746,7 +746,7 @@ describe('private installed Environment secret launch transport', () => {
                     actionId: 'action.invoke', machineId: f.controller.machineId, target, requestId: envelope.requestId,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', envelope.input) });
-                const token = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+                const token = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 requester = await admitRequesterAccountActionContext({ authorization, credentials: { token, encryption: null },
                     serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin,
                     isCurrent: async () => !lifetime.signal.aborted, isCustodyCurrent: async () => !lifetime.signal.aborted,
@@ -882,7 +882,7 @@ describe('private installed Environment secret launch transport', () => {
                     actionId, machineId, target, requestId: envelope.requestId,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, input) });
-                const token = await auth.createToken(fixture.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+                const token = await auth.createToken(fixture.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 requester = await admitRequesterAccountActionContext({ authorization, credentials: { token, encryption: null },
                     serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin,
                     isCurrent: async () => !lifetime.signal.aborted, isCustodyCurrent: async () => !lifetime.signal.aborted,
@@ -894,7 +894,7 @@ describe('private installed Environment secret launch transport', () => {
                 if (!projected) throw new Error('Expected signed requester HTTP projection');
                 const machine = await db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { accountId: true } });
                 expect(machine.accountId).not.toBe(fixture.owner.id);
-                const custodian = await auth.createToken(machine.accountId, undefined, { kind: 'account', authority: 'present_user' });
+                const custodian = await auth.createToken(machine.accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const admitted = await readEnvironmentDataRoleLaunchAdmissionForHost({
                     credentials: { token: custodian, encryption: null }, serverId, serverHttpBaseUrl: origin, machineId, installationId,
                     environmentId, targetLinkId, deploymentId, service: serviceId, expectedRevision: bound.revision, signal: lifetime.signal,
@@ -1073,7 +1073,7 @@ describe('private installed Environment secret launch transport', () => {
                         } }),
                 }).admit(operation === 'read' ? { operation: 'describe', target: readAccessInput.input.target } : writeInput.input, operation);
             };
-            const token = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const publicRead = await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${token}` } });
             expect(publicRead.json()).toMatchObject({ ok: true, environment: {
                 capabilities: { editData: true }, dataEditorMode: 'managers' } });
@@ -1303,7 +1303,7 @@ describe('private installed Environment secret launch transport', () => {
                 expect(manager.json()).toMatchObject({ ok: true });
             }
             const url = artifactPath(active.contentArtifactId);
-            const token = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const bearer = await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${token}` } });
             expect(bearer.statusCode, bearer.body).toBe(200);
             const signed = await app.inject(await read(f.owner.id, f.owner.tokenEpoch, url));
@@ -1462,7 +1462,7 @@ describe('private installed Environment secret launch transport', () => {
             forwarded.push(request);
             return { ok: false, error: 'daemon_boundary', errorCode: 'daemon_boundary' };
         }) as unknown as ExternalActionForwardRpcCall;
-        const token = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({
             io: { to: () => ({ emit: () => undefined }) } as unknown as Server, forwardRpc }) }), async app => {
             const execute = () => app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
@@ -1505,7 +1505,7 @@ describe('private installed Environment secret launch transport', () => {
                 forwarded.push(request);
                 return { ok: false, error: 'daemon_boundary', errorCode: 'daemon_boundary' };
             }) as unknown as ExternalActionForwardRpcCall;
-            const token = await auth.createToken(f.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(f.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({
                 io: { to: () => ({ emit: () => undefined }) } as unknown as Server, forwardRpc }) }), async app => {
                 const execute = () => app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
@@ -2190,7 +2190,7 @@ describe('private installed Environment secret launch transport', () => {
             // Valid actor-bound proofs prevent these controls from passing only
             // because a different Account's installation signature was reused.
             for (const account of [user, foreign]) {
-                const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+                const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 for (const operation of ['set', 'read', 'remove'] as const) {
                     const body = operation === 'set' ? { ...common, operation, grant } : { ...common, operation };
                     const denied = await app.inject({ method: 'POST', url, payload: signed(body, account.id),
@@ -2199,7 +2199,7 @@ describe('private installed Environment secret launch transport', () => {
                     expect(denied.body).not.toContain(grant.sealedContent);
                 }
             }
-            const managerToken = await auth.createToken(manager.id, undefined, { kind: 'account', authority: 'present_user' });
+            const managerToken = await auth.createToken(manager.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const controller = { ...common, hostMachineId: controllerMachineId, hostInstallationId: controllerInstallationId };
             // The manager can control the subject, but cannot borrow a separate
             // custodian Machine as its signer without Manage on that host.

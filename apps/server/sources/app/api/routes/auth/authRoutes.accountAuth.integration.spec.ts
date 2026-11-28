@@ -230,7 +230,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: `pk-${Date.now()}`, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const app = createTestApp();
         authRoutes(app as any);
@@ -369,7 +369,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         const presentUserToken = await auth.createToken(
             account.id,
             undefined,
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
         const app = createTestApp();
         authRoutes(app as any);
@@ -426,7 +426,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: `pk-${Date.now()}`, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const unpadded = publicKeyBase64.replace(/=+$/u, "");
         expect(unpadded).not.toBe(publicKeyBase64);
 
@@ -462,7 +462,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: `pk-${Date.now()}`, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const app = createTestApp();
         authRoutes(app as any);
@@ -515,7 +515,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: `pk-${Date.now()}`, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -625,12 +625,12 @@ describe("authRoutes (account auth request) (integration)", () => {
             select: { id: true },
         });
         const [presentUserToken, terminalAutomationToken] = await Promise.all([
-            auth.createToken(account.id, undefined, {
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
             }),
-            auth.createToken(account.id, { session: "terminal-automation" }, {
+            auth.createToken(account.id, { session: "terminal-automation" }, { signIn: { none: "readiness" },
                 kind: "terminal",
                 authority: "account_automation",
             }),
@@ -704,7 +704,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pairId = await createDirectQrContext({
             accountId: account.id,
             publicKeyBase64: requester.publicKeyBase64,
@@ -845,7 +845,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pairId = await createDirectQrContext({
             accountId: account.id,
             publicKeyBase64: requester.publicKeyBase64,
@@ -915,12 +915,12 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         });
-        const otherToken = await auth.createToken(otherAccount.id, undefined, {
+        const otherToken = await auth.createToken(otherAccount.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -1010,7 +1010,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pairIdA = await createDirectQrContext({
             accountId: account.id,
             publicKeyBase64: requester.publicKeyBase64,
@@ -1083,7 +1083,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pairId = await createDirectQrContext({
             accountId: account.id,
             publicKeyBase64: requester.publicKeyBase64,
@@ -1157,7 +1157,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -1222,7 +1222,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pairId = await createDirectQrContext({
             accountId: account.id,
             publicKeyBase64: requester.publicKeyBase64,
@@ -1337,7 +1337,7 @@ describe("authRoutes (account auth request) (integration)", () => {
     it("accepts data-key terminal-v3 material for a current E2EE Home account and rejects mismatched kinds", async () => {
         const requester = createAccountKeypair();
         const account = await createCurrentE2eeAccount();
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pairId = await createDirectQrContext({
             accountId: account.id,
             publicKeyBase64: requester.publicKeyBase64,
@@ -1390,7 +1390,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pairId = await createDirectQrContext({
             accountId: account.id,
             publicKeyBase64: requester.publicKeyBase64,
@@ -1467,7 +1467,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         await db.accountAuthRequest.create({
             data: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
         });

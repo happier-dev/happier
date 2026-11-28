@@ -1,3 +1,4 @@
+import { recordAccountSignInLastSeen } from "@/app/auth/accountSignIns";
 import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
 import { SOCKET_PING_INTERVAL_MS, SOCKET_PING_TIMEOUT_MS } from '@happier-dev/protocol/actions/externalActionLimits';
 import { onShutdown } from "@/utils/process/shutdown";
@@ -83,7 +84,7 @@ import {
     getAccountRevocationSocketRoom,
     getAccountChangeRowsSocketRoom,
     getApiTokenRevocationSocketRoom,
-    getTerminalCredentialRevocationSocketRoom,
+    getSignInRevocationSocketRoom,
     getMachineInstallationSocketRoom,
     getProtectedSocketRooms,
     type SocketClientType,
@@ -741,7 +742,14 @@ export function startSocket(app: Fastify): () => Promise<void> {
             socket.data.userId = verified.userId;
             socket.data.tokenEpoch = verified.tokenEpoch;
             socket.data.authTokenKind = verified.authTokenKind;
-            socket.data.terminalAuthRequestId = verified.terminalCredential?.terminalAuthRequestId;
+            socket.data.signInId = verified.signIn?.id ?? verified.terminalCredential?.signInId;
+            socket.data.signedCredential = {
+                accountId: verified.userId,
+                tokenEpoch: verified.tokenEpoch,
+                signInId: verified.signIn?.id,
+                ...(verified.terminalCredential ? { terminal: { extras: verified.extras } } : {}),
+            };
+            socket.data.signIn = verified.signIn;
             socket.data.authTokenLegacy = verified.legacy;
             socket.data.authAuthority = narrowCredentialAuthority(verified.authority, socket.handshake.auth.authorityCeiling);
             socket.data.authTokenAuthenticationEvidence = verified.authenticationEvidence;
@@ -968,8 +976,8 @@ export function startSocket(app: Fastify): () => Promise<void> {
         socket.once("disconnect", releaseSessionScopedMachineAccessWatch);
         try {
             await socket.join(getAccountRevocationSocketRoom(userId));
-            if (socket.data.terminalAuthRequestId) {
-                await socket.join(getTerminalCredentialRevocationSocketRoom(userId, socket.data.terminalAuthRequestId));
+            if (socket.data.signInId) {
+                await socket.join(getSignInRevocationSocketRoom(userId, socket.data.signInId));
             }
             if (handshakeEphemeralRunnerAdmission?.kind === "api-token-session-viewer") {
                 const principal = handshakeEphemeralRunnerAdmission.principal;
@@ -997,7 +1005,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 }
                 socket.data.apiTokenPrincipal = principal;
                 socket.data.ephemeralRunnerAdmission = { ...admission, principal };
-            } else if (!socket.connected || !await auth.isSignedCredentialCurrent(db, userId, socket.data.tokenEpoch)) {
+            } else if (!socket.connected || !await auth.isSignedCredentialCurrent(db, socket.data.signedCredential)) {
                 await rejectPostConnectAdmission(); return;
             }
             if (admission && admission.kind !== 'api-token-session-viewer'
@@ -1016,6 +1024,13 @@ export function startSocket(app: Fastify): () => Promise<void> {
             // ordinary path. Until this point it could not acknowledge, authorize,
             // join a presence room, or emit a snapshot.
             releaseSessionHumanPresenceHoldAfterFinalCurrentness(socket);
+            if (socket.data.signIn) {
+                void recordAccountSignInLastSeen({
+                    accountId: userId,
+                    signIn: socket.data.signIn,
+                    label: socket.data.rpcDeviceLabel,
+                }).catch(() => log({ module: "auth", level: "warn" }, "Device last-seen update failed"));
+            }
         } catch (error) {
             await rejectPostConnectAdmission();
             const schemaMismatch = readSharedQaSchemaMismatchDiagnostic(error);

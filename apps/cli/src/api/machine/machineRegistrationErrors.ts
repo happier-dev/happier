@@ -1,3 +1,14 @@
+import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '@happier-dev/protocol/machines/identity/installationIdentity';
+
+export class MachineSignInRePairUnavailableError extends Error {
+    readonly code = MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE;
+
+    constructor(detail: string) {
+        super(`${MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE}: ${detail}`);
+        this.name = 'MachineSignInRePairUnavailableError';
+    }
+}
+
 export class MachineIdConflictError extends Error {
     readonly machineId: string;
 

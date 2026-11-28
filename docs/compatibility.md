@@ -16047,3 +16047,26 @@ A match returns a bodyless 204. A Home that rejects the field with
 `invalid-params` is retried with the same selection and the validator omitted.
 Requests that omit a validator get the existing full response on either route.
 Cold starts and retired Account scopes take full censuses.
+
+## Individual device sign-ins (unreleased 0.3)
+
+Same-ID terminal re-pair is explicit. The existing Machine installation signs the
+fresh credential's `sid` in the registration proof. The Home retires the
+incumbent sign-in row and moves the Machine binding in one transaction, then
+closes the retired sign-in's sockets. If the retained binding has no sign-in
+row, the Home leaves it attached so Remove can still retire the legacy token.
+The CLI requires the Home's positive re-pair acknowledgement before publishing
+its new credential. Routine registration preserves the incumbent binding.
+
+A 0.3 Home adds the `sid` claim to newly issued Account, terminal and Account
+Directory sign-ins. The claim identifies the Account's server-side sign-in
+record. Requests still compare the Account's token epoch. Signing out a device
+removes its record and closes its live connections. Sign out everywhere also
+advances the Account epoch.
+
+The 0.2 issuer at `4df6e9e1a1c` has no device claim in its Account or terminal
+tokens. A 0.3 Home accepts those credentials under the existing Account and
+Machine rules. The 0.3 app can exchange its valid old bearer for a recorded
+sign-in through key-challenge redemption. A CLI that still has an older
+credential can sign in again to appear in Devices. Sign out everywhere also
+revokes legacy bearer access.

@@ -133,7 +133,7 @@ describe('protected deployment pending storage', () => {
         registerDeploymentRoutes(admittedApp);
         onTestFinished(() => admittedApp.close());
         await admittedApp.ready();
-        const accountToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const accountToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         type RequestSigner = Readonly<{ accountId: string; tokenEpoch: number; token: string; machineKey: Uint8Array; machineId?: string;
             installation?: Readonly<{ id: string; privateKey: Uint8Array }> }>;
         const signedRequest = async (actionId: 'action.operations.cancel' | 'deployments.deploy', input: unknown, path: string, body: unknown,
@@ -302,7 +302,7 @@ describe('protected deployment pending storage', () => {
                 expect(replay.json()).toEqual(pending.json());
                 expect(await read()).toMatchObject({ pendingAdmission: admission });
                 if (replayActor) {
-                    const replayToken = await auth.createToken(replayActor.id, undefined, { kind: 'account', authority: 'present_user' });
+                    const replayToken = await auth.createToken(replayActor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                     const sharedReplay = await signedDeploy(next, { accountId: replayActor.id,
                         tokenEpoch: replayActor.tokenEpoch, token: replayToken, machineKey: replayKey.secretKey });
                     expect(sharedReplay.statusCode, sharedReplay.body).toBe(403);
@@ -385,7 +385,7 @@ describe('protected deployment pending storage', () => {
             expect(missingColdCancel.statusCode, missingColdCancel.body).toBe(200);
             expect(missingColdCancel.json()).toEqual({ kind: 'not_found' });
             if (replayActor) {
-                const replayToken = await auth.createToken(replayActor.id, undefined, { kind: 'account', authority: 'present_user' });
+                const replayToken = await auth.createToken(replayActor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const foreignColdCancel = await signedColdCancel(latest.actionOperationId, { accountId: replayActor.id,
                     tokenEpoch: replayActor.tokenEpoch, token: replayToken, machineKey: replayKey.secretKey });
                 expect(foreignColdCancel.statusCode, foreignColdCancel.body).toBe(200);

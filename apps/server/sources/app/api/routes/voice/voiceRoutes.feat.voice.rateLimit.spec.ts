@@ -13,7 +13,7 @@ const dbMocks = createDbMocks({
 } as const);
 const dbTransaction = createDbTransactionMock(() => dbMocks.db);
 installDbModuleMock(() => ({
-    db: dbMocks.db,
+    db: dbTransaction.wrapDb(dbMocks.db),
 }));
 // Registration uses the database fixture, so loading generated Prisma metadata is unnecessary.
 installPrismaModuleMock({
@@ -48,7 +48,7 @@ describe("voiceRoutes (rate limit)", () => {
         dbMocks.db.voiceSessionLease.findMany.mockResolvedValue([{ id: "lease_1" }]);
         dbMocks.db.voiceSessionLease.delete.mockResolvedValue({});
         await auth.init();
-        accountToken = await auth.createToken("user-1", undefined, { kind: "account", authority: "present_user" });
+        accountToken = await auth.createToken("user-1", undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
     });
 
     afterEach(() => {

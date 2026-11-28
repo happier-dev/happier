@@ -20,6 +20,7 @@ datasource db {
 //
 
 model Account {
+    signIns AccountSignIn[]
     usageAccountingProjections UsageAccountingProjection[]
     pluginCollectionRows BigInt @default(0)
     pluginCollectionEncodedBytes BigInt @default(0)
@@ -1087,6 +1088,19 @@ model AccountSettingsSnapshot {
 
     @@unique([accountId, version])
     @@index([createdAt])
+}
+
+model AccountSignIn {
+    id         String @id @default(cuid())
+    accountId  String
+    kind       String
+    method     String?
+    label      String?
+    createdAt  DateTime @default(now())
+    lastSeenAt DateTime?
+    account    Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+    @@index([accountId, createdAt])
 }
 
 /// An Account-owned API token. The bearer secret is never persisted: only its
@@ -2688,8 +2702,8 @@ enum MachineKind {
 
 model Machine {
     deploymentAppDeploymentId String?
-    /// Stable issued terminal credential selector; deliberately survives pairing-request retention and App redeploy.
-    terminalAuthRequestId String? @unique
+    /// Bound interactive sign-in selector. Pairing-request retention and App redeploy leave the binding intact.
+    signInId String? @unique
     environmentSecretGrants MachineSecretGrant[]
     controlledDeploymentEnvironments DeploymentEnvironment[] @relation("DeploymentController")
     builtDeploymentEnvironments DeploymentEnvironment[] @relation("DeploymentBuilder")

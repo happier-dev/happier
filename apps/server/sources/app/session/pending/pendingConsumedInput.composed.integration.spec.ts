@@ -111,7 +111,7 @@ describe('consumed ACP input → host turn → Pending', () => {
         const accountSecret = new Uint8Array(32).fill(7);
         const metadata = createTestMetadata({ path: harness.baseDir });
         const owner = await db.account.create({ data: createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)).publicKey) });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: { type: 'legacy' as const, secret: accountSecret } };
         const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
         if (resource.mode !== 'e2ee') throw new Error('Expected fixture E2EE resource');
@@ -318,7 +318,7 @@ describe('consumed ACP input → host turn → Pending', () => {
             } } : {}) });
         const owner = await db.account.create({ data: createSignedAccountContentBinding(
             tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)).publicKey) });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: { type: 'legacy' as const, secret: accountSecret } };
         const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
         if (resource.mode !== 'e2ee') throw new Error('Expected fixture E2EE resource');
@@ -663,7 +663,7 @@ describe('consumed ACP input → host turn → Pending', () => {
             metadata: encodeBase64(encrypt(sessionKey, 'dataKey', metadata)) } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
         await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: { type: 'legacy' as const, secret: accountSecret } };
         const client = new ApiSessionClient(token, {
             id: session.id, seq: 0, encryptionMode: 'e2ee', encryptionKey: sessionKey, encryptionVariant: 'dataKey',

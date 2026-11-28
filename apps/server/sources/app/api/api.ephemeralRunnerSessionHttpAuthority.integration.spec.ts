@@ -704,7 +704,7 @@ describe("ephemeral Runner Session HTTP authority (integration)", () => {
                         creatorTokenEpoch: 0,
                     },
                 },
-                { kind: "ephemeral_session_runner", authority: "session_runtime" },
+                { signIn: { none: "readiness" }, kind: "ephemeral_session_runner", authority: "session_runtime" },
             ),
         },
         {
@@ -724,7 +724,7 @@ describe("ephemeral Runner Session HTTP authority (integration)", () => {
                         creatorTokenEpoch: 0,
                     },
                 },
-                { kind: "ephemeral_session_runner", authority: "session_runtime" },
+                { signIn: { none: "readiness" }, kind: "ephemeral_session_runner", authority: "session_runtime" },
             ),
         },
     ])("rejects the Runner feature read after $boundary", async ({ invalidate }) => {

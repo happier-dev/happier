@@ -26,7 +26,7 @@ describe('client disconnect drops queued socket delivery', () => {
     it.each(['websocket', 'upgrade'] as const)('sends zero queued bytes after the disconnect packet (%s)', async transportName => {
         harness.resetEnv();
         const account = await db.account.create({ data: { publicKey: `disconnect-${transportName}` } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         const io = app.machineDaemonPresence;
@@ -102,7 +102,7 @@ describe('client disconnect drops queued socket delivery', () => {
     it('sends zero queued bytes to a polling GET after the disconnect packet', async () => {
         harness.resetEnv();
         const account = await db.account.create({ data: { publicKey: 'disconnect-raw-polling' } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         const io = app.machineDaemonPresence;

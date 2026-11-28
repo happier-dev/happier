@@ -25,7 +25,7 @@ describe('Task resource deletion', () => {
         const outsider = await createAccount();
         await makeShareEligibleForTest(owner.id, grantee.id);
         const accountHeaders = async (accountId: string) => ({
-            authorization: `Bearer ${await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' })}`,
+            authorization: `Bearer ${await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })}`,
             'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
         });
         const [ownerHeaders, granteeHeaders, outsiderHeaders] = await Promise.all([owner.id, grantee.id, outsider.id].map(accountHeaders));

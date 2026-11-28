@@ -919,6 +919,7 @@ export type WorkflowsActionResultById = {
                 logicalInvocationRecordId: string;
                 frame?: ActionDtoShape_040dfd5c1ae1db7f;
                 stepProgress?: ActionDtoShape_474727b0bdb0faca;
+                destinationSnapshotDigest?: string | undefined;
                 resultProvenance?: ActionDtoShape_3fb95fa13dec5af5;
                 container?: ActionDtoShape_7e18e88b56664f77;
                 timing?: ActionDtoShape_c2fc2f600fb1b58d;
@@ -958,6 +959,7 @@ export type WorkflowsActionResultById = {
                 logicalInvocationRecordId: string;
                 frame?: ActionDtoShape_040dfd5c1ae1db7f;
                 stepProgress?: ActionDtoShape_474727b0bdb0faca;
+                destinationSnapshotDigest?: string | undefined;
                 resultProvenance?: ActionDtoShape_3fb95fa13dec5af5;
                 container?: ActionDtoShape_7e18e88b56664f77;
                 timing?: ActionDtoShape_c2fc2f600fb1b58d;
@@ -1007,6 +1009,7 @@ export type WorkflowsActionResultById = {
                 logicalInvocationRecordId: string;
                 frame?: ActionDtoShape_040dfd5c1ae1db7f;
                 stepProgress?: ActionDtoShape_474727b0bdb0faca;
+                destinationSnapshotDigest?: string | undefined;
                 resultProvenance?: ActionDtoShape_3fb95fa13dec5af5;
                 container?: ActionDtoShape_7e18e88b56664f77;
                 timing?: ActionDtoShape_c2fc2f600fb1b58d;

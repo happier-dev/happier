@@ -70,7 +70,7 @@ async function createEstablishedMachineFixture(label: string) {
         },
         select: { id: true },
     });
-    const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
     // The socket is already admitted: the handshake token it presented at
     // connect is the only credential an established socket carries.

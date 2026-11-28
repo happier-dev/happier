@@ -50,7 +50,7 @@ async function startSessionChildServer() {
         const currentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({ where: { id: account.id },
             select: automationAccountCurrentnessSelect }));
         if (!currentness) throw new Error('workflow_test_account_currentness_unavailable');
-        return { accountId: account.id, token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }),
+        return { accountId: account.id, token: await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }),
             machines: [{ id: machine.id, installationId: machine.installationId!, keys }],
             currentness, homeId: await getOrCreateServerIdentityId(),
             baseUrl: await app.listen({ host: '127.0.0.1', port: 0 }),
@@ -60,7 +60,7 @@ async function startSessionChildServer() {
             },
             createForeignAccount: async () => {
                 const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
-                return { accountId: foreign.id, token: await auth.createToken(foreign.id, undefined, { kind: 'account', authority: 'present_user' }) };
+                return { accountId: foreign.id, token: await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) };
             },
             close: async () => { try { await app.close(); } finally { await harness.close(); } } };
     } catch (error) {

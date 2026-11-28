@@ -42,7 +42,7 @@ describe('startSocket transfer relay v2 registration', () => {
     vi.stubEnv('HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__ENABLED', '0');
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     accountId = account.id;
-    token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+    token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
   });
 
   afterEach(async () => {

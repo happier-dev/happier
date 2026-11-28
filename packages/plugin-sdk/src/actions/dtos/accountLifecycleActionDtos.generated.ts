@@ -19,7 +19,10 @@ export type AccountLifecycleActionInputById = {
 };
 export type AccountLifecycleActionResultById = {
     readonly "account.signOut": {
-        status: 'cancelled' | 'signed_out';
+        status: 'cancelled';
+    } | {
+        status: 'signed_out';
+        homeSignOut?: 'unconfirmed' | undefined;
     };
     readonly "account.credentials.forgetAll": {
         status: 'cancelled' | 'forgotten';

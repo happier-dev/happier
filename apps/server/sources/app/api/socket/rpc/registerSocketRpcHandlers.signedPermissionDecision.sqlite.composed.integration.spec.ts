@@ -101,8 +101,8 @@ describe('signed Session permission decision RPC admission', () => {
       account.id,
       undefined,
       terminal
-        ? { kind: 'terminal', authority: 'account_automation' }
-        : { kind: 'account', authority: 'present_user' },
+        ? { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }
+        : { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' },
     );
     const target = { kind: 'session' as const, sessionId: session.id };
     const actionInput = effectActionId === 'session.message.send' ? {

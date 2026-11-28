@@ -391,6 +391,8 @@ export const pl = {
     account_name_set: "Ustaw swoją nazwę",
     account_username_set: "Ustaw swoją nazwę użytkownika",
     account_signOut: "Wyloguj się z tego Home",
+    account_signIns_list: "Zalogowane urządzenia",
+    account_signIns_revoke: "Wyloguj",
     account_credentials_forgetAll: "Zapomnij wszystkie poświadczenia na tym urządzeniu",
     account_delete: "Usuń swoje konto w tym Home",
     home_identity_connections_list: "Wyświetl połączenia tożsamości Home",

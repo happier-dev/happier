@@ -54,7 +54,7 @@ describe("auth (oauth state fallback)", { timeout: 120_000 }, () => {
         const token = await auth.createToken(
             "user-oauth-backend-down",
             { role: "admin" },
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
         await expect(auth.verifyToken(token)).resolves.toEqual({
             userId: "user-oauth-backend-down",

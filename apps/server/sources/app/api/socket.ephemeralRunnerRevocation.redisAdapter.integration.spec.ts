@@ -178,7 +178,7 @@ describe("ephemeral Runner revocation with the configured Redis adapter", () => 
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}', active: false } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', active: false } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const reader = createClient({ port: replicaA.port, auth: { token, clientType: 'user-scoped' } });
         clients.push(reader);
         expect(await waitForConnection(reader)).toBe('connected');

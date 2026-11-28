@@ -62,7 +62,7 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
         const doc = { ref: { kind: 'doc' as const, artifactId: artifact.artifact.id, serverId: 'home' },
             revision: { headerVersion: artifact.artifact.headerVersion, bodyVersion: artifact.artifact.bodyVersion } };
         const tokens = new Map(await Promise.all([owner, writer].map(async account => [account.id,
-            await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' })] as const)));
+            await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })] as const)));
         const headers = (accountId: string) => ({ authorization: `Bearer ${tokens.get(accountId)}`,
             'x-happier-account-stored-content-protocol': '2' });
         await withAuthenticatedTestApp(app => { registerDiscussionRoutes(app); registerSessionCreateOrLoadRoute(app); }, async app => {

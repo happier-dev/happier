@@ -87,8 +87,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("s
     it("verifies a credential on the Account row with no transaction frame and still applies revocation", async () => {
         const account = await createAccount("verify");
         const other = await createAccount("verify-other");
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
-        const otherToken = await auth.createToken(other.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         statements.length = 0;
         await expect(auth.verifyToken(token)).resolves.toMatchObject({ userId: account.id });

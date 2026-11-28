@@ -1,6 +1,8 @@
 import { inTx } from "@/storage/inTx";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
+import { io as ioClient } from "socket.io-client";
+import { startSocket } from "@/app/api/socket";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMachineInstallationProof,
     computeContentPublicKeyFingerprint, serializeAutomationStoredWorkflowDefinitionRecipeV2,
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol";
@@ -14,7 +16,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { createSocketRoomDiscoveryHarness } from '../../testkit/socketHarness';
-import { getMachineSocketRoom, getTerminalCredentialRevocationSocketRoom } from '@/app/api/socketRooms';
+import { getMachineSocketRoom, getSignInRevocationSocketRoom } from '@/app/api/socketRooms';
 import { machinesRoutes } from "./machinesRoutes";
 import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.testkit';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
@@ -84,8 +86,8 @@ describe("machinesRoutes machine replacement", () => {
 
     it("carries the registering terminal credential across automatic replacement and signs it out on removal", async () => {
         const session = randomUUID();
-        const terminal = await auth.createToken(accountId, { session }, { kind: "terminal", authority: "account_automation" });
-        const person = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+        const terminal = await auth.createToken(accountId, { session }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
+        const person = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const disconnected: string[] = [];
         eventRouter.setIo({ to: rooms => ({
             emit: () => undefined,
@@ -97,19 +99,19 @@ describe("machinesRoutes machine replacement", () => {
             });
             const rejoin = await request("POST", "/v1/machines", terminal, { id: "m1", metadata: "opaque" });
             expect(rejoin.statusCode).toBe(200);
-            expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { terminalAuthRequestId: true } }))
-                .toEqual({ terminalAuthRequestId: session });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { signInId: true } }))
+                .toEqual({ signInId: session });
             const sibling = await request("POST", "/v1/machines", terminal, proposal());
             expect(sibling.statusCode).toBe(200);
-            expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" }, select: { terminalAuthRequestId: true } }))
-                .toEqual({ terminalAuthRequestId: null });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" }, select: { signInId: true } }))
+                .toEqual({ signInId: null });
             const replacement = await request("POST", "/v1/machines", terminal, proposal("m1"));
             expect(replacement.statusCode).toBe(200);
             expect(replacement.json()).toMatchObject({ machine: { id: "m2" }, machineReplacement: { status: "applied" } });
             expect(disconnected).toEqual([getMachineSocketRoom(accountId, "m1")]);
             expect((await request("GET", "/v1/machines", terminal)).statusCode).toBe(200);
             expect((await request("POST", "/v1/machines/m2/revoke", person)).statusCode).toBe(200);
-            expect(disconnected).toContain(getTerminalCredentialRevocationSocketRoom(accountId, session));
+            expect(disconnected).toContain(getSignInRevocationSocketRoom(accountId, session));
             expect((await request("GET", "/v1/machines", terminal)).statusCode).toBe(401);
             const refused = await request("POST", "/v1/machines", person, proposal());
             expect(refused.statusCode).toBe(410);
@@ -118,9 +120,9 @@ describe("machinesRoutes machine replacement", () => {
     });
 
     it("keeps the incumbent terminal credential bound through ordinary registration with another credential", async () => {
-        const incumbent = await auth.createToken(accountId, { session: randomUUID() }, { kind: "terminal", authority: "account_automation" });
-        const other = await auth.createToken(accountId, { session: randomUUID() }, { kind: "terminal", authority: "account_automation" });
-        const person = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+        const incumbent = await auth.createToken(accountId, { session: randomUUID() }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
+        const other = await auth.createToken(accountId, { session: randomUUID() }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
+        const person = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         await withAuthenticatedTestApp(machinesRoutes, async app => {
             const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
@@ -135,17 +137,116 @@ describe("machinesRoutes machine replacement", () => {
         }, { authentication: "real" });
     });
 
+    function sameMachineProposal(rePairSignInId?: string, key = installation) {
+        const payload = {
+            version: 1 as const, machineId: "m1", installationId: "install-1", accountId,
+            contentPublicKeyFingerprint: fingerprint, ...(rePairSignInId ? { rePairSignInId } : {}),
+        };
+        return { id: "m1", metadata: "opaque", installationId: payload.installationId,
+            installationPublicKey: Buffer.from(key.publicKey).toString("base64url"), contentPublicKeyFingerprint: fingerprint,
+            installationProof: signMachineInstallationProof({ payload, privateKey: key.secretKey }),
+            ...(rePairSignInId ? { rePairSignIn: true } : {}),
+        };
+    }
+
+    const createPairedCredential = (signIn: "new" | { none: "readiness" }) =>
+        auth.createToken(accountId, { session: randomUUID() }, { signIn, kind: "terminal", authority: "account_automation" });
+
+    it("retires the incumbent credential and socket on explicit same-Machine re-pair, then Remove retires the new credential", async () => {
+        const incumbent = await createPairedCredential("new");
+        const fresh = await createPairedCredential("new");
+        const third = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const freshSignInId = (await auth.verifyToken(fresh))?.signIn?.id;
+        if (!freshSignInId) throw new Error("Fresh terminal credential has no sign-in row");
+
+        await withAuthenticatedTestApp(app => { startSocket(app); machinesRoutes(app); }, async app => {
+            const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
+                method, url, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect((await request("POST", "/v1/machines", incumbent, sameMachineProposal())).statusCode).toBe(200);
+            const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+            const socket = ioClient(origin, { path: "/v1/updates", transports: ["websocket"], reconnection: false,
+                autoConnect: false, auth: { token: incumbent, clientType: "user-scoped" } });
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    socket.once("connect", resolve);
+                    socket.once("connect_error", reject);
+                    socket.connect();
+                });
+                await socket.timeout(5000).emitWithAck("ping");
+                const incumbentSignInId = (await auth.verifyToken(incumbent))?.signIn?.id;
+                expect(incumbentSignInId).toBeTruthy();
+                const ordinary = await request("POST", "/v1/machines", fresh, sameMachineProposal());
+                expect(ordinary.statusCode).toBe(200);
+                expect(await db.machine.findUnique({ where: { id: "m1" }, select: { signInId: true } }))
+                    .toEqual({ signInId: incumbentSignInId });
+
+                const unsignedIntent = await request("POST", "/v1/machines", fresh, { ...sameMachineProposal(), rePairSignIn: true });
+                const wrongCredential = await request("POST", "/v1/machines", third, sameMachineProposal(freshSignInId));
+                const wrongInstallation = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId, tweetnacl.sign.keyPair()));
+                expect.soft(unsignedIntent.statusCode).toBe(400);
+                expect.soft(wrongCredential.statusCode).toBe(400);
+                expect.soft(wrongInstallation.statusCode).toBe(409);
+                expect.soft(socket.connected).toBe(true);
+
+                const disconnected = new Promise<void>(resolve => { socket.once("disconnect", () => resolve()); });
+                const repaired = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId));
+                expect(repaired.statusCode, repaired.body).toBe(200);
+                expect(repaired.json()).toMatchObject({ machine: { id: "m1" }, machineSignInRePair: true });
+                await disconnected;
+                const reconnectRefused = new Promise<void>((resolve, reject) => {
+                    socket.once("connect_error", () => resolve());
+                    socket.once("connect", () => reject(new Error("Retired credential reconnected")));
+                });
+                socket.connect();
+                await reconnectRefused;
+                expect((await request("GET", "/v1/machines", incumbent)).statusCode).toBe(401);
+                expect((await request("GET", "/v1/machines", fresh)).statusCode).toBe(200);
+                expect((await request("POST", "/v1/machines/m1/revoke", third)).statusCode).toBe(200);
+                expect((await request("GET", "/v1/machines", fresh)).statusCode).toBe(401);
+                expect((await request("GET", "/v1/machines", third)).statusCode).toBe(200);
+            } finally {
+                socket.disconnect();
+            }
+        }, { authentication: "real" });
+    });
+
+    it("leaves a legacy incumbent bound when it has no sign-in row to retire", async () => {
+        const legacy = await createPairedCredential({ none: "readiness" });
+        const fresh = await createPairedCredential("new");
+        const third = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const freshSignInId = (await auth.verifyToken(fresh))?.signIn?.id;
+        if (!freshSignInId) throw new Error("Fresh terminal credential has no sign-in row");
+
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
+                method, url, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect((await request("POST", "/v1/machines", legacy, sameMachineProposal())).statusCode).toBe(200);
+            const before = await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { signInId: true } });
+            expect(before.signInId).toBeTruthy();
+            const refused = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId));
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toEqual({ error: "invalid-params", reason: "machine_sign_in_re_pair_unavailable" });
+            expect(await db.machine.findUnique({ where: { id: "m1" }, select: { signInId: true } })).toEqual(before);
+            expect((await request("GET", "/v1/machines", legacy)).statusCode).toBe(200);
+            expect((await request("POST", "/v1/machines/m1/revoke", third)).statusCode).toBe(200);
+            expect((await request("GET", "/v1/machines", legacy)).statusCode).toBe(401);
+            expect((await request("GET", "/v1/machines", fresh)).statusCode).toBe(200);
+        }, { authentication: "real" });
+    });
+
     it("preserves sign-out when an admitted registration replaces a Machine already removed", async () => {
         const session = randomUUID();
         await readyReplacement(false, false);
-        await db.machine.update({ where: { id: "m1" }, data: { revokedAt: new Date(), terminalAuthRequestId: session } });
+        await db.machine.update({ where: { id: "m1" }, data: { revokedAt: new Date(), signInId: session } });
 
         const replaced = await inTx(tx => applyVerifiedMachineRegistrationReplacement({
             tx, accountId, replacesMachineId: "m1", replacementMachineId: "m2",
-            terminalAuthRequestId: session, reason: "credentials_moved",
+            signInId: session, reason: "credentials_moved",
         }));
         expect(replaced).toMatchObject({ status: "applied" });
-        expect(await db.machine.findUniqueOrThrow({ where: { terminalAuthRequestId: session }, select: { id: true } }))
+        expect(await db.machine.findUniqueOrThrow({ where: { signInId: session }, select: { id: true } }))
             .toEqual({ id: "m1" });
     });
 

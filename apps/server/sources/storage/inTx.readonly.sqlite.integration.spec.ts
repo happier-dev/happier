@@ -114,7 +114,7 @@ describe("SQLite read snapshots", () => {
         const account = await db.account.create({ data: {
             ...createSignedAccountContentBinding(), encryptionMode: "e2ee", settings: "ciphertext", settingsVersion: 7, seq: 1,
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         await db.accountSettingsSnapshot.create({ data: {
             accountId: account.id, version: 7, encryptionMode: "e2ee", contentKind: "encrypted", settingsDbValue: "history-ciphertext",
         } });

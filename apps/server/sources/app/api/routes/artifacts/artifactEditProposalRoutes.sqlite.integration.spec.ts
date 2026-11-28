@@ -70,7 +70,7 @@ describe('Doc proposal HTTP decisions with verified credentials and SQLite', () 
         const proposalRef = createDiscussionMessageRefV1({ serverId: 'home', discussionId }, proposal.value.message);
         const accept = DocEditAcceptTransportInputV1Schema.parse({ proposalRef, expectedRevision: revision,
             preparation: { doc: { ref: target.ref, revision }, body: encoded({ body: '**Passage** follows' }) } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -201,7 +201,7 @@ describe('Doc proposal HTTP decisions with verified credentials and SQLite', () 
     it('refuses view-only or revoked source access and a stale revision without partial mutation', async () => {
         const f = await fixture();
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const token = await auth.createToken(reader.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(reader.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: f.artifactId, accountId: reader.id, accessLevel: 'view', createdByAccountId: f.owner.id } });
         await db.discussionGrant.create({ data: { principalKind: 'account', discussionId: f.proposalRef.discussion.discussionId, accountId: reader.id,
             accessLevel: 'view', createdByAccountId: f.owner.id } });

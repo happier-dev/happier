@@ -74,7 +74,7 @@ it.each([
     } } });
     const { app } = await createApp(async () => machine.id);
     try {
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/archive`,
             payload: {}, headers: { authorization: `Bearer ${token}` } });
         if (machineOnline) {
@@ -105,7 +105,7 @@ it('publishes only real archive edges and preserves receipts and Account cursors
     const admissions = vi.spyOn(archiveAccessPolicy, 'resolveSessionAccessForOperation');
     const phaseRechecks = vi.spyOn(archiveAccessPolicy, 'assertSessionCapabilityInTx');
     try {
-        const token = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         for (const operation of ['archive', 'unarchive'] as const) {
             const invoke = () => app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/${operation}`,
                 payload: {}, headers: { authorization: `Bearer ${token}` } });
@@ -169,7 +169,7 @@ it.each([
     let publisherReads = 0;
     const { app } = await createApp(async () => publisher);
     try {
-        const token = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const homeId = await getOrCreateServerIdentityId();
         const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
             caller: { kind: 'session', sessionId: caller.id, starterDepth: 0, turnDepth: 0 },
@@ -331,7 +331,7 @@ it.each([
     let publisher: string | null = fixture.machine.id;
     const { app } = await createApp(async () => publisher);
     try {
-        const token = await auth.createToken(fixture.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const homeId = await getOrCreateServerIdentityId();
         const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
             caller: { kind: 'session', sessionId: caller.id, starterDepth: 0, turnDepth: 0 },
@@ -419,7 +419,7 @@ it.each(['plain', 'e2ee'] as const)('settles hostless waiting Turns on Archive w
     const { app } = await createApp(async () => null);
     try {
         const invoke = async (accountId: string, operation = 'archive') => {
-            const token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             return app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/${operation}`, payload: {},
                 headers: { authorization: `Bearer ${token}` } });
         };

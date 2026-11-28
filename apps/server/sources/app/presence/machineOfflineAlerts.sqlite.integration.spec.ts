@@ -122,7 +122,7 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         const row = await machine(owner.id);
         await enroll(owner.id, [row.id]);
         await db.machine.update({ where: { id: row.id }, data: { active: false } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: row.id,
             [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: row.installationId } }), { handshake: { auth: { token } }, disconnect: vi.fn() });
         machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: {
@@ -186,7 +186,7 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
             expect(await write(2, disabled)).toMatchObject({ status: 'success', version: 3 });
         }
         await db.machine.update({ where: { id: row.id }, data: { active: false } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: row.id,
             [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: row.installationId } }), { handshake: { auth: { token } }, disconnect: vi.fn() });
         machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: {

@@ -48,7 +48,7 @@ describe('Prepare original admission through preset HTTP and storage', () => {
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
-        token = await auth.createToken(accountId, undefined, { kind: 'terminal', authority: 'account_automation' });
+        token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         app = createAuthenticatedTestApp({ authentication: 'real' });
         registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Mint must not execute Prepare'); } });
         machinesRoutes(app);
@@ -102,7 +102,7 @@ describe('Prepare original admission through preset HTTP and storage', () => {
         expect(conflict.statusCode, conflict.body).toBe(409);
         expect(conflict.json()).toEqual({ kind: 'conflict', currentRevision: 2 });
         expect((await mint('prepared', { expectedRevision: 2 })).statusCode).toBe(401);
-        token = await auth.createToken(accountId, undefined, { kind: 'terminal', authority: 'account_automation' });
+        token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
     });
 
     it('retains one Archive admission through exact cleanup CAS and the final revision', async () => {

@@ -20,6 +20,7 @@ export function buildInstallationProofForMachine(params: Readonly<{
     token: string;
     contentPublicKey?: Uint8Array;
     replacementIntent?: MachineReplacementRegistrationIntent | null;
+    rePairSignInId?: string;
 }>): InstallationMachineProofBundle {
     const contentPublicKeyFingerprint = params.contentPublicKey
         ? computeContentPublicKeyFingerprint(params.contentPublicKey)
@@ -37,6 +38,7 @@ export function buildInstallationProofForMachine(params: Readonly<{
             : null),
         ...(contentPublicKeyFingerprint ? { contentPublicKeyFingerprint } : null),
         ...(accountId ? { accountId } : null),
+        ...(params.rePairSignInId ? { rePairSignInId: params.rePairSignInId } : null),
     };
 
     return {

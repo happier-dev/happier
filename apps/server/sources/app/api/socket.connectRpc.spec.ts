@@ -37,7 +37,7 @@ describe('connect-time RPC delivery', () => {
         vi.stubEnv('HANDY_MASTER_SECRET', 'connect-rpc-test-only-master-secret');
         vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
         await auth.init();
-        const token = await auth.createToken(persistence.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(persistence.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -71,7 +71,7 @@ describe('connect-time RPC delivery', () => {
         vi.stubEnv('HANDY_MASTER_SECRET', 'connect-rpc-test-only-master-secret');
         vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
         await auth.init();
-        const token = await auth.createToken(persistence.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(persistence.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         const server = app.machineDaemonPresence;

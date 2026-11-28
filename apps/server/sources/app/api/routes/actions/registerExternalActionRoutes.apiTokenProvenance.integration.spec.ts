@@ -565,7 +565,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
 
     it('distinguishes an authenticated Account Action refusal from a rejected bearer', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const dispatch = vi.fn<ExternalActionDaemonDispatcher>();
         const app = createTestApp(dispatch, registerAccountProfileRoute);
         const headers = { authorization: `Bearer ${token}` };
@@ -592,7 +592,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
 
     it.each(['account', 'terminal'] as const)('refuses unexposed client-only placement for an authenticated original Widget Refresh (%s)', async kind => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const token = await auth.createToken(account.id, undefined, { kind,
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind,
             authority: kind === 'account' ? 'present_user' : 'account_automation' });
         const input = WidgetInstanceActionInputSchemasV1['widgets.item.refresh'].parse({ ref: {
             surface: { serverId: await getOrCreateServerIdentityId(), accountId: account.id, owner: { kind: 'home' } },
@@ -640,9 +640,9 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
     ] as const).map(row => ({ encryptionMode, ...row }))))('admits an original Account root after real bearer authentication ($actionId, $encryptionMode)', async ({ encryptionMode, actionId, kind, input }) => {
         const account = await db.account.create({ data: { encryptionMode } });
         const authority = kind === 'terminal' ? 'account_automation' : 'present_user';
-        const token = await auth.createToken(account.id, undefined, { kind, authority });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind, authority });
         const accountToken = kind === 'account' ? token
-            : await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            : await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         // The daemon hop is the only substituted boundary: auth, provenance,
         // epoch and original-root admission use the actual HTTP owners and SQLite.
         const dispatch = vi.fn<ExternalActionDaemonDispatcher>(async request => dispatchedResponse({
@@ -722,7 +722,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
         await app.ready();
         try {
             const token = (accountId: string, kind: 'account' | 'terminal') => auth.createToken(accountId, undefined,
-                { kind, authority: kind === 'account' ? 'present_user' : 'account_automation' });
+                { signIn: { none: "readiness" }, kind, authority: kind === 'account' ? 'present_user' : 'account_automation' });
             const send = async (actionId: keyof typeof inputs, bearer: string) => {
                 const before = forwarded.length;
                 const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,

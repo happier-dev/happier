@@ -46,7 +46,7 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
         const metadata = encodeBase64(new Uint8Array(encrypt(dataKey, encryptionVariant, { host: 'paired-host', platform: 'linux', happyCliVersion: '0.3.0',
             homeDir: '/home/test', happyHomeDir: '/home/test/.happier' })));
         const daemonState = encodeBase64(new Uint8Array(encrypt(dataKey, encryptionVariant, { status: 'running', pid: 1000, httpPort: 4000 })));
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' };
         const payload = { id: machineId, metadata, daemonState,
             dataEncryptionKey: envelope ? encodeBase64(new Uint8Array(envelope)) : null,

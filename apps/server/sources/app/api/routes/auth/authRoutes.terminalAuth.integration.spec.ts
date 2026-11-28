@@ -97,7 +97,7 @@ async function createPlainApproverToken(): Promise<string> {
         data: { publicKey: randomBytes(32).toString("hex"), encryptionMode: "plain" },
         select: { id: true },
     });
-    return await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+    return await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 }
 
 describe("authRoutes (terminal auth request) (integration)", () => {
@@ -476,11 +476,11 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             select: { id: true },
         });
         const [terminalApproverToken, directoryToken] = await Promise.all([
-            auth.createToken(account.id, { session: "terminal-automation" }, {
+            auth.createToken(account.id, { session: "terminal-automation" }, { signIn: { none: "readiness" },
                 kind: "terminal",
                 authority: "account_automation",
             }),
-            auth.createToken(account.id, undefined, { kind: "account_directory", authority: "present_user" }),
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" }),
         ]);
         const { publicKeyRaw, publicKeyBase64 } = createTerminalKeypair();
 
@@ -540,7 +540,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
 
     it("copies approved credential evidence to the exact terminal request and revalidates it at claim", async () => {
         const account = await createE2eeAccountWithCurrentContentKey();
-        const approvingToken = await auth.createToken(account.id, undefined, {
+        const approvingToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -592,7 +592,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             data: { publicKey: `pk-terminal-no-evidence-${Date.now()}`, encryptionMode: "plain" },
             select: { id: true },
         });
-        const approvingToken = await auth.createToken(account.id, undefined, {
+        const approvingToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -662,7 +662,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
 
     it("keeps an explicitly unattended approval pending when its evidence or approval epoch is no longer current", async () => {
         const account = await createE2eeAccountWithCurrentContentKey();
-        const approvingToken = await auth.createToken(account.id, undefined, {
+        const approvingToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -737,7 +737,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const terminal = createTerminalKeypair();
         const app = createTestApp();
         authRoutes(app as any);

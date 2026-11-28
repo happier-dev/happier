@@ -65,7 +65,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
             { id: "persistent", accountId: account.id, metadata: "encrypted" },
             { id: "temporary", accountId: account.id, metadata: "encrypted", kind: "ephemeral_session_runner" },
         ] });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createTestApp();
         await app.ready();
         try {
@@ -90,7 +90,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
             { id: "batch-revoked", accountId: account.id, metadata: "encrypted", revokedAt: new Date(1234) },
             { id: "batch-foreign", accountId: other.id, metadata: "private" },
         ] });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createTestApp();
         await app.ready();
         try {
@@ -362,7 +362,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
         const token = await auth.createToken(
             account.id,
             undefined,
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
         const app = createTestApp();
         await app.ready();

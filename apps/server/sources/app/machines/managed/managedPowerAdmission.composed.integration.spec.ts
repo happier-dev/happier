@@ -76,7 +76,7 @@ describe('managed power admission across the signed Home route and controller', 
             desired: 'stop', desiredWhen: 'now', intentRevision: 1,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: 10 } } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app as Parameters<typeof enableAuthentication>[0]);
@@ -192,10 +192,10 @@ describe('managed power admission across the signed Home route and controller', 
             desired: intent === 'start' ? 'stop' : 'start', desiredWhen: 'now', intentRevision: 1,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: 1 } } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const requester = reviewedWake ? await db.account.create({ data: { encryptionMode: 'plain' } }) : account;
         const requesterToken = reviewedWake
-            ? await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' }) : token;
+            ? await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) : token;
         const guest = reviewedWake
             ? await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: false,
                 installationId: randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
@@ -212,7 +212,7 @@ describe('managed power admission across the signed Home route and controller', 
                 await setEligibleMachineAccessGrantInTx(tx, { actorAccountId: account.id, machineId: guest.id,
                     principal: { kind: 'account', accountId: use.id }, level: 'view' });
             });
-            useToken = await auth.createToken(use.id, undefined, { kind: 'account', authority: 'present_user' });
+            useToken = await auth.createToken(use.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         }
         const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);

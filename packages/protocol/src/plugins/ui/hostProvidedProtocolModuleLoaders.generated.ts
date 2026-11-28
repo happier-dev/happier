@@ -737,6 +737,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/auth/accountSecurity': () => require('@happier-dev/protocol/auth/accountSecurity'),
     '@happier-dev/protocol/auth/accountSecurityCrypto': () => require('@happier-dev/protocol/auth/accountSecurityCrypto'),
     '@happier-dev/protocol/auth/accountSessions': () => require('@happier-dev/protocol/auth/accountSessions'),
+    '@happier-dev/protocol/auth/accountSignIns': () => require('@happier-dev/protocol/auth/accountSignIns'),
     '@happier-dev/protocol/auth/apiTokenActionIdsV1': () => require('@happier-dev/protocol/auth/apiTokenActionIdsV1'),
     '@happier-dev/protocol/auth/apiTokenGrant': () => require('@happier-dev/protocol/auth/apiTokenGrant'),
     '@happier-dev/protocol/auth/apiTokenGrantDenialReasonV1': () => require('@happier-dev/protocol/auth/apiTokenGrantDenialReasonV1'),

@@ -161,7 +161,7 @@ describe('Usage-owned Session evidence demand', () => {
                 type: 'codex', data: { type: 'tool-call', callId: 'read', name: 'Read', input: { path: '/private' } },
             } } } } });
         const query = normalizeUsageQuery({ period: { startMs: 200, endMs: 400 }, includeWorkEvidence: false });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
             const bodyRows: string[] = [];
             const stopObserving = observeSqliteRequests({ after(request, rows) {
@@ -290,7 +290,7 @@ describe('Usage-owned Session evidence demand', () => {
         const inside = await make(250);
         const hidden = await make(150);
         const query = normalizeUsageQuery({ period: { startMs: 200, endMs: 400 }, includeWorkEvidence: false });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
                 headers: { authorization: `Bearer ${token}`, 'x-test-user-id': owner.id,

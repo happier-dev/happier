@@ -7,9 +7,30 @@ export type AccountSessionsActionInputById = {
     readonly "account.sessions.signOutEverywhere": {
         revokeApiTokens?: boolean | undefined;
     };
+    readonly "account.signIns.list": {
+        [x: string]: never;
+    };
+    readonly "account.signIns.revoke": {
+        signInId: string;
+    };
 };
 export type AccountSessionsActionResultById = {
     readonly "account.sessions.signOutEverywhere": {
+        status: 'signed_out';
+    };
+    readonly "account.signIns.list": {
+        signIns: {
+            id: string;
+            kind: 'account' | 'account_directory' | 'terminal';
+            method: null | string;
+            label: null | string;
+            createdAt: number;
+            lastSeenAt: null | number;
+            machineId: null | string;
+            current: boolean;
+        }[];
+    };
+    readonly "account.signIns.revoke": {
         status: 'signed_out';
     };
 };

@@ -232,7 +232,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         // A fresh owner after the lost delivery bootstraps committed state;
         // reconnect reads do not depend on the former process's timer memory.
         await startLocalMachinePresenceTimeout();
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(machinesRoutes, async app => {
             const response = await app.inject({ method: 'GET', url: '/v1/machines', headers: {
                 authorization: `Bearer ${token}`,
@@ -246,7 +246,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
     it.each([50_000, 60_000, 120_000])('keeps current authenticated socket heartbeats online with %i ms daemon clock lag', async lag => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await createMachine(owner.id);
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const publisher = Object.assign(createFakeSocket({ data: {
             clientType: 'machine-scoped', machineId: machine.id,
             [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId,
@@ -556,7 +556,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         if (redis) { redisClient = redisBoundary.client = new Redis(redis.redisUrl); await redisClient.ping(); }
         const owner = await db.account.create({ data: { publicKey: `presence-deadline-${randomUUID()}`, encryptionMode: 'plain' } });
         const machine = await createMachine(owner.id);
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const base = Date.now();
         const contentAt = new Date('2025-01-01T00:00:00.000Z');
         await db.machine.update({ where: { id: machine.id }, data: {
@@ -649,7 +649,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         const machine = await createMachine(owner.id);
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', active: false } });
         await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'fixture' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const publisher = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
             [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } }),
             { handshake: { auth: { token } }, disconnect: vi.fn() });
@@ -691,7 +691,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
     it('bootstraps a stored future observation without repair, then recovers only from a fresh admitted beat', async () => {
         const owner = await db.account.create({ data: { publicKey: `presence-future-${randomUUID()}`, encryptionMode: 'plain' } });
         const machine = await createMachine(owner.id);
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const base = Date.now();
         const future = base + 3_600_000;
         const contentAt = new Date('2025-01-01T00:00:00.000Z');
@@ -764,7 +764,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             await db.machine.create({ data: { id: machine.id, accountId: owner.id, installationId: 'next-installation',
                 metadata: machine.metadata, daemonState: machine.daemonState, dataEncryptionKey: machine.dataEncryptionKey,
                 active: false, lastActiveAt: new Date(base) } });
-            const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const publisher = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
                 [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: 'next-installation' } }),
                 { handshake: { auth: { token } }, disconnect: vi.fn() });
@@ -834,7 +834,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
     it.each(['current', 'future'] as const)('admits a genuine daemon state publication through the same presence deadline (%s)', async observation => {
         const owner = await db.account.create({ data: { publicKey: `presence-state-${randomUUID()}`, encryptionMode: 'plain' } });
         const machine = await createMachine(owner.id);
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const base = Date.now();
         const priorObservation = observation === 'future' ? base + 3_600_000 : base - 70_000;
         await db.machine.update({ where: { id: machine.id }, data: { active: observation === 'future',
@@ -882,7 +882,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
     ] as const)('keeps $event storage failures structural (deadline: $deadline) after actual current-protocol admission', async ({ event, deadline }) => {
         const owner = await db.account.create({ data: { publicKey: `presence-error-${randomUUID()}`, encryptionMode: 'plain' } });
         const machine = await createMachine(owner.id);
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const publisher = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
             [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } }),
             { handshake: { auth: { token } }, disconnect: vi.fn() });
@@ -978,7 +978,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         'admits content-free usage source settlement only while publisher authority is current (%s)', async loss => {
             const owner = await db.account.create({ data: { publicKey: `usage-${randomUUID()}`, encryptionMode: 'plain' } });
             const machine = await createMachine(owner.id);
-            const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const reader = Object.assign(createFakeSocket({ id: `usage-reader-${randomUUID()}`, data: { clientType: 'user-scoped' } }),
                 { disconnect: vi.fn() });
             const connection: ClientConnection = { userId: owner.id, connectionType: 'user-scoped', socket: reader as unknown as Socket };
@@ -1029,7 +1029,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             eventRouter.addConnection(account.id, connection);
             return { accountId: account.id, socket, connection };
         });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const publisher = Object.assign(createFakeSocket({ data: {
             clientType: 'machine-scoped', machineId: machine.id,
             [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId,
@@ -1270,7 +1270,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
                 .filter(([event, payload]) => event === 'ephemeral' && payload?.type === 'machine-activity')
                 .map(([, payload]) => payload) };
         });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const publisher = Object.assign(createFakeSocket({ id: `publisher-${machine.id}`, data: {
             clientType: 'machine-scoped', machineId: machine.id,
             [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId,
@@ -1315,7 +1315,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
     it.each(['installation', 'replacement'] as const)('keeps the stale installed publisher fence when the Machine loses its %s', async loss => {
         const owner = await db.account.create({ data: { publicKey: `publisher-${randomUUID()}`, encryptionMode: 'plain' } });
         const machine = await createMachine(owner.id);
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const reader = Object.assign(createFakeSocket({ id: `reader-${randomUUID()}`, data: { clientType: 'user-scoped' } }),
             { disconnect: vi.fn() });
         const connection: ClientConnection = { userId: owner.id, connectionType: 'user-scoped', socket: reader as unknown as Socket };
@@ -1356,7 +1356,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         const owner = await db.account.create({ data: { publicKey: `legacy-presence-${randomUUID()}`, encryptionMode: 'plain' } });
         const machine = await createMachine(owner.id);
         await db.machine.update({ where: { id: machine.id }, data: { installationId: null } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const reader = Object.assign(createFakeSocket({ id: `legacy-reader-${randomUUID()}`, data: { clientType: 'user-scoped' } }),
             { disconnect: vi.fn() });
         const connection: ClientConnection = { userId: owner.id, connectionType: 'user-scoped', socket: reader as unknown as Socket };

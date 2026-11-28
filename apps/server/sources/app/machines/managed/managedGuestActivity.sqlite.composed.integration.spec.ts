@@ -233,7 +233,7 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app); registerExternalActionRoutes(app); await app.ready();
         try {
-            const token = await auth.createToken(test.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(test.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const envelope = { v: version, requestId: test.authorization.binding.requestId, target: test.authorization.binding.target,
                 ...(version === 1 ? { input: admission.request.input } : { payload: { t: 'encrypted', c: 'opaque-fixture-content' },
                     managedAdmission: { actionId: test.actionId, input: admission.request.input } }) };
@@ -267,7 +267,7 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
             } }) });
         await app.ready();
         try {
-            const token = await auth.createToken(test.owner.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(test.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             await app.inject({ method: 'POST', url: `/v1/actions/${test.actionId}`,
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
                 payload: { v: version, requestId: test.authorization.binding.requestId, target: test.authorization.binding.target,
@@ -305,7 +305,7 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
             machineId: test.guest.id, verifiedMachineInstallationId: test.guest.installationId }, timeout: () => ({ emitWithAck: effect }) };
         qualifyCurrentAccountStoredContentSocket(target);
         const io = createSocketRoomDiscoveryHarness(async room => room === target.id || room.startsWith(`rpc:${test.requester.id}:${test.guest.id}:`) ? [target] : []);
-        const token = await auth.createToken(test.owner.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(test.owner.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const caller = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'user-scoped', authTokenKind: 'terminal' } }),
             { handshake: { auth: { token } } });
         qualifyCurrentAccountStoredContentSocket(caller);
@@ -351,7 +351,7 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
     it('wakes native retention only on a machine-alive activity hint, never on an ordinary beat or Machine state write', async () => {
         const test = await setup('account', 'machines.managed.power.set', 'plain', false, true);
         await db.managedMachine.update({ where: { id: test.row.id }, data: { admittedInput: { enrollmentAccountId: test.requester.id } } });
-        const token = await auth.createToken(test.requester.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(test.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const publisher = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped',
             machineId: test.guest.id, verifiedMachineInstallationId: test.guest.installationId } }), {
             handshake: { auth: { token } }, disconnect: vi.fn(),
@@ -432,7 +432,7 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
                 });
             }
             // Controller Manage also grants ordinary guest access.
-            const requesterToken = await auth.createToken(test.requester.id, undefined, { kind: 'account', authority: 'present_user' });
+            const requesterToken = await auth.createToken(test.requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect((await app.inject({ method: 'GET', url: path, headers: {
                 ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${requesterToken}`,
             } })).statusCode).toBe(200);

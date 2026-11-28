@@ -820,7 +820,7 @@ describe('deployment children retain their controller Action authority', () => {
             const initialRows = ProjectAccountRowMutationRequestV1Schema.parse({ ...workspaceMutation, topologyChange: true,
                 mutations: [...workspaceMutation.mutations, { key: graphKey, expectedRevision: 'absent',
                     content: rowCipher.seal({ key: graphKey, value: { relationships: [] } }) }] });
-            const accountToken = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const accountToken = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const seed = await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate', payload: initialRows,
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${accountToken}` } });
             expect(seed.statusCode, seed.body).toBe(200);
@@ -1173,7 +1173,7 @@ describe('deployment children retain their controller Action authority', () => {
                 if (!admitted.ok || !admitted.domain.placements?.[0]) throw new Error('Expected admitted membership capture');
 
                 const origin = await app.listen({ host: '127.0.0.1', port: 0 });
-                const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+                const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const writer = createOwnServerDomainContentWriter({ serverId, serverHttpBaseUrl: origin,
                     artifacts: createAccountArtifactStore({ credentials: { token, encryption: null }, getAccountEncryptionMode: async () => 'plain' }),
                     headers: async (_context, effectActionId, request) => ({ ...signedHeaders(effectActionId, request),
@@ -1352,7 +1352,7 @@ describe('deployment children retain their controller Action authority', () => {
             input: { serverId, environmentId: f.environment.id, targetLinkId: f.link.id,
                 requestKey: 'qa-domain-1104-r76-retained-g-teardown', reason: 'decommission' } };
         await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
-            const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const response = await app.inject({ method: 'POST',
                 url: '/v1/actions/deployments.teardown/execution-authorization',
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: f.outsider.id, envelope: teardown } });
@@ -1444,7 +1444,7 @@ describe('deployment children retain their controller Action authority', () => {
                 expect(response.statusCode, response.body).toBe(nativeChild ? 401 : 200);
             }
             const siblingPath = `/v1/deployments/environments/${sibling.id}?serverId=${serverId}`;
-            const bearer = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const bearer = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect((await app.inject({ method: 'GET', url: siblingPath,
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}` } })).statusCode).toBe(200);
             const unrelated = await app.inject({ method: 'GET', url: siblingPath, headers: {
@@ -1884,7 +1884,7 @@ describe('deployment children retain their controller Action authority', () => {
             deploymentChildAdmission: { routing: projectDeploymentChildRoutingV1(job) },
         });
         const target = f.authorization.binding.target;
-        const credentials = { token: await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+        const credentials = { token: await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null };
         const holderPath = `/v1/machines/${f.controller.id}`;
         const holderReads: Array<{ effect: unknown; status: number }> = [];
         const action = 'deployments.environments.get';
@@ -2324,7 +2324,7 @@ describe('deployment children retain their controller Action authority', () => {
             authentication, actionId, machineId: f.controller.id, installationId: f.controller.installationId,
             custodianAccountId: f.account.id, admittedMachineRole: 'manage', target, requestId: envelope.requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
-        const credentials = { token: await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+        const credentials = { token: await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null };
         const exchanges: Array<{ route: string; status: number; effect?: unknown; forwarded?: boolean }> = [];
         await withAuthenticatedTestApp(app => {
             registerDeploymentRoutes(app); projectSourceRoutes(app); artifactsRoutes(app); machinesRoutes(app);
@@ -2525,7 +2525,7 @@ describe('deployment children retain their controller Action authority', () => {
             authentication, actionId, machineId: f.controller.id, installationId: f.controller.installationId,
             custodianAccountId: f.account.id, admittedMachineRole: 'manage', target, requestId: envelope.requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
-        const credentials = { token: await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+        const credentials = { token: await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null };
         const exchanges: Array<{ route: string; status: number; effect?: unknown; forwarded?: boolean }> = [];
         await withAuthenticatedTestApp(app => {
             registerDeploymentRoutes(app); projectSourceRoutes(app); artifactsRoutes(app); machinesRoutes(app);
@@ -3010,7 +3010,7 @@ describe('deployment children retain their controller Action authority', () => {
     ])('retains the admitted workspace census inside $pluginId Upload', async ({ platformTarget, pluginId, localId }) => {
         const f = await fixture('account', 'account', { platformTarget });
         const target = f.authorization.binding.target;
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null };
         const action = { pluginId, localId };
         const effectActionId = `${pluginId}/actions/${localId}`;
@@ -3123,7 +3123,7 @@ describe('deployment children retain their controller Action authority', () => {
             { actionId: 'deployments.receipts.list', path: `/v1/deployments/environments/${f.environment.id}/deployments?serverId=${serverId}` },
         ];
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
-            const bearer = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const bearer = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const verify = vi.spyOn(machineHttpProof, 'verifyExternalActionMachineRequestV1');
             const parseEnvironment = vi.spyOn(getActionSpec('deployments.environments.get').inputSchema, 'safeParse');
             try {
@@ -3262,7 +3262,7 @@ describe('deployment children retain their controller Action authority', () => {
             expect(settled.statusCode, settled.body).toBe(404);
             expect(settled.json()).toEqual({ ok: false, error: 'deployment_unavailable' });
 
-            const bearer = await auth.createToken(f.member.accountId, undefined, { kind: 'account', authority: 'present_user' });
+            const bearer = await auth.createToken(f.member.accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const member = await app.inject({ method: 'GET', url: path, headers: { authorization: `Bearer ${bearer}` } });
             expect(member.statusCode, member.body).toBe(200);
             expect(member.json().items.map((item: { id: string }) => item.id)).toContain(f.receipt.id);
@@ -3328,7 +3328,7 @@ describe('deployment children retain their controller Action authority', () => {
             environment: { kind: 'create', requestKey: crypto.randomUUID(), name: 'Agent Store app',
                 protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: f.controller.id },
             target: { kind: 'new', installationId: f.controller.id }, destination: { kind: 'stored' } };
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
             const mint = (installationId: string) => {
                 const requestId = crypto.randomUUID();
@@ -3465,7 +3465,7 @@ describe('deployment children retain their controller Action authority', () => {
             qualifyCurrentAccountStoredContentSocket(receiver);
             const io = createSocketRoomDiscoveryHarness(async room =>
                 room === `rpc:${f.member.accountId}:${request.method}` || room === receiver.id ? [receiver] : []);
-            const token = await auth.createToken(f.controller.accountId, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(f.controller.accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const socket = Object.assign(createAuthenticatedFakeSocket({ id: 'withdrawal-deployment-controller', data: {
                 userId: f.controller.accountId, clientType: 'machine-scoped', machineId: f.controller.id,
                 verifiedMachineInstallationId: f.controller.installationId, authTokenKind: 'account' } }),
@@ -4428,7 +4428,7 @@ describe('deployment children retain their controller Action authority', () => {
         await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'succeeded' } });
         await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: f.receipt.id } });
         const actionId = 'deployments.backups.run';
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const currentInstallationId = crypto.randomUUID();
         const backup = (installationId: string, machine = f.member, deploymentId = f.receipt.id) =>
             buildDeploymentBackupActionInputV1(actionId, { serverId, environmentId: f.environment.id, deploymentId,
@@ -4467,7 +4467,7 @@ describe('deployment children retain their controller Action authority', () => {
     it('refuses Deploy before the reinstalled runtime Machine is relinked, naming its reinstall Actions', async () => {
         const f = await fixture();
         await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'succeeded' } });
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const input = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id };
         await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
             const mint = () => {
@@ -5338,7 +5338,7 @@ describe('deployment children retain their controller Action authority', () => {
                 deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(strangerBody) } },
                 privateKey: other.member.keys.secretKey }) };
             const deniedQueries: string[] = [];
-            const strangerToken = await auth.createToken(other.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const strangerToken = await auth.createToken(other.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const stopDenied = observeSqliteRequests({ before: query => { if (query.model) deniedQueries.push(query.model); } });
             const denied = await app.inject({ method: 'POST', url: secretPath, payload: strangerInput,
                 headers: { authorization: `Bearer ${strangerToken}` } }).finally(stopDenied);
@@ -5433,7 +5433,7 @@ describe('deployment children retain their controller Action authority', () => {
                 target, requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 ...(boundEnvironmentId ? { environmentId: boundEnvironmentId } : {}) }, { input });
         };
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const response = await app.inject({ method: 'GET',
                 url: `/v1/deployments/environments/${f.environment.id}?serverId=${serverId}&projection=approvalScope`,
@@ -5603,7 +5603,7 @@ describe('deployment children retain their controller Action authority', () => {
         });
         await db.teamMembership.update({ where: { teamId_accountId: { teamId: f.team!.id, accountId: f.account.id } },
             data: { status: 'suspended' } });
-        const bearer = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const bearer = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(app => { registerExternalActionRoutes(app, { dispatch }); }, async app => {
             // The revoked member presenting the old root starts new work: full admission refuses it.
             const replay = await app.inject({ method: 'POST', url: relayPath, payload: relayBody,
@@ -5729,7 +5729,7 @@ describe('deployment children retain their controller Action authority', () => {
             const actionId = 'deployments.health.current';
             const input = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id, machineId: f.controller.id };
             const token = await auth.createToken(f.account.id, undefined, kind === 'terminal'
-                ? { kind: 'terminal', authority: 'account_automation' } : { kind: 'account', authority: 'present_user' });
+                ? { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' } : { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
                 const requestId = crypto.randomUUID();
                 const target = { kind: 'machine' as const, machineId: f.controller.id };
@@ -6030,7 +6030,7 @@ describe('deployment children retain their controller Action authority', () => {
     it.each(['plain', 'e2ee'] as const)('previews Environment alert defaults from an admitted %s health setup Action', async contentMode => {
         const f = await fixture('account', 'account', { readableEnvironment: true, contentMode });
         const foreign = await fixture('account', 'account', { readableEnvironment: true, contentMode });
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: contentMode === 'plain' ? null : {
             type: 'dataKey' as const, machineKey: f.accountKeys.secretKey, publicKey: f.accountKeys.publicKey,
         } };
@@ -6289,7 +6289,7 @@ describe('deployment children retain their controller Action authority', () => {
             .map(artifactId => ({ ...grant, artifactId })) });
         const source = await db.projectSource.findUniqueOrThrow({ where: { id: f.environment.projectSourceId } });
         const teamOwner = { kind: 'team', teamId: team.id };
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(projectSourceRoutes, async app => {
             const transfer = () => app.inject({ method: 'PATCH', url: `/v1/projects/sources/${source.id}`,
                 headers: { authorization: `Bearer ${token}` }, payload: { serverId, sourceId: source.id,
@@ -6470,7 +6470,7 @@ describe('deployment children retain their controller Action authority', () => {
 
     it.each(['plain', 'e2ee'] as const)('prepares a template addition to an existing %s Environment through signed Home HTTP', async contentMode => {
         const f = await fixture('account', 'account', { readableEnvironment: true, contentMode });
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: contentMode === 'plain' ? null : {
             type: 'dataKey' as const, machineKey: f.accountKeys.secretKey, publicKey: f.accountKeys.publicKey,
         } };
@@ -6555,7 +6555,7 @@ describe('deployment children retain their controller Action authority', () => {
                 installationId: identity.installationId,
                 installationPublicKey: privacyKit.decodeBase64(identity.publicKey, 'base64url'),
             } });
-            const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const credentials = { token, encryption: null };
             const target = { kind: 'machine' as const, machineId: f.controller.id };
             const binding = { purpose: 'variable', name: 'PUBLIC_LABEL', phase: 'runtime', source: { kind: 'value', value: 'authored' } } as const;
@@ -7511,7 +7511,7 @@ describe('deployment children retain their controller Action authority', () => {
                         actionId: ACTION_INVOKE_ACTION_ID_V1, requestId, target },
                     input, material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes });
                 const token = await auth.createToken(f.account.id, undefined, kind === 'terminal'
-                    ? { kind: 'terminal', authority: 'account_automation' } : { kind: 'account', authority: 'present_user' });
+                    ? { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' } : { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 let minted: unknown;
                 await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
                     const response = await app.inject({ method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`,
@@ -7712,7 +7712,7 @@ describe('deployment children retain their controller Action authority', () => {
             await db.machineGrant.create({ data: collectorGrant });
             const root = await mint(f.account, f.controller);
             const target = { kind: 'machine' as const, machineId: f.controller.id };
-            const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const credentials = { token, encryption: contentMode === 'plain' ? null : {
                 type: 'dataKey' as const, machineKey: f.accountKeys.secretKey, publicKey: f.accountKeys.publicKey,
             } };
@@ -8093,7 +8093,7 @@ describe('deployment children retain their controller Action authority', () => {
     it.each(['plain', 'e2ee'] as const)(
         'keeps the serving own-server bearer after Rotate until redeploy in a %s Account', async contentMode => {
             const f = await fixture('account', 'account', { contentMode, readableEnvironment: true });
-            const ownerToken = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const ownerToken = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const actionId = DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
             const effectActionId = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
             const target = { kind: 'machine' as const, machineId: f.controller.id };
@@ -8281,7 +8281,7 @@ describe('deployment children retain their controller Action authority', () => {
             }
             expect(await admit(selected)).toMatchObject({ accepted: false, status: 401 });
             const first = await preparedWrite(f.environmentRevision, f.link.revision);
-            const session = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const session = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const unsigned = await app.inject({ method: 'POST', url: path,
                 payload: { ...first.body, telemetrySyncAcknowledgement: acknowledgement },
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${session}` } });
@@ -8430,7 +8430,7 @@ describe('deployment children retain their controller Action authority', () => {
                 await db.deploymentTargetLink.update({ where: { id: other.link.id }, data: { targetKind: 'vercel' } });
                 await db.deploymentEnvironment.update({ where: { id: other.environment.id }, data: { telemetryMachineId: selected } });
                 await db.teamMembership.create({ data: { teamId: f.team.id, accountId: other.account.id, role: 'member' } });
-                const reader = await auth.createToken(other.account.id, undefined, { kind: 'account', authority: 'present_user' });
+                const reader = await auth.createToken(other.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const headers = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${reader}` };
                 const summary = await app.inject({ method: 'GET', url: `${path.slice(0, -'/bindings'.length)}?serverId=${serverId}`, headers });
                 expect(summary.statusCode, summary.body).toBe(200);
@@ -8819,7 +8819,7 @@ describe('deployment children retain their controller Action authority', () => {
         let forwarded = 0;
         const dispatch = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
             forwardRpc: async () => { forwarded += 1; return { ok: false, error: 'daemon_boundary', errorCode: 'daemon_boundary' }; } });
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, { dispatch }), async app => {
             const execute = () => app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
                 headers: { authorization: `Bearer ${token}` },
@@ -8864,7 +8864,7 @@ describe('deployment children retain their controller Action authority', () => {
             authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch }, authority: 'present_user' } })).toMatchObject({ kind: 'response' });
         const dispatchedRoot = dispatched.authorization;
         if (!dispatchedRoot) throw new Error('Expected public dispatch authorization');
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null };
         const channel = await createRequesterCurrentnessSocketHarness();
         const exchanges: Array<{ method: string; path: string; status: number }> = [];
@@ -9492,7 +9492,7 @@ describe('deployment children retain their controller Action authority', () => {
             expect(staleRevision.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
             expect((await send(payload, f.outsider.keys.secretKey)).statusCode).toBe(401);
             expect((await send({ ...payload, contentUpdate: { ...payload.contentUpdate, header: payload.contentUpdate.body } })).statusCode).toBe(401);
-            const bearer = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const bearer = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect((await app.inject({ method: 'POST', url: path, payload, headers: { authorization: `Bearer ${bearer}` } })).statusCode).toBe(403);
             expect((await send({ ...payload, contentUpdate: { ...payload.contentUpdate, expectedBodyVersion: 999 } })).statusCode).toBe(409);
             const staleShared = await send({ ...payload,
@@ -10500,7 +10500,7 @@ describe('deployment children retain their controller Action authority', () => {
         const input = { serverId, id: sourceOwner.environment.projectSourceId };
         const target = { kind: 'machine' as const, machineId: requester.controller.id };
         const requestId = crypto.randomUUID();
-        const bearer = await auth.createToken(requester.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const bearer = await auth.createToken(requester.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(app => { registerExternalActionRoutes(app); projectSourceRoutes(app); }, async app => {
             const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                 headers: { authorization: `Bearer ${bearer}` },
@@ -10556,7 +10556,7 @@ describe('deployment children retain their controller Action authority', () => {
             deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
         const tokens = await Promise.all([owner, f.account, outsider].map(account =>
-            auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' })));
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })));
         await withAuthenticatedTestApp(app => { projectSourceRoutes(app); artifactsRoutes(app); }, async app => {
             const defaultsPath = `/v1/projects/${source.id}/deployment-defaults?serverId=${serverId}`;
             const artifactPath = `/v1/artifacts/${artifact.id}`;
@@ -10696,7 +10696,7 @@ describe('deployment children retain their controller Action authority', () => {
                 await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact',
                     descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: origin,
                         revision: 1, endpoints: [{ kind: 'https', url: origin }] } });
-                const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+                const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const channel = await createRequesterCurrentnessSocketHarness();
                 let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
                 try {
@@ -11370,7 +11370,7 @@ describe('deployment children retain their controller Action authority', () => {
         });
         const path = `/v1/artifacts/${contentArtifactId}`;
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
-            const bearer = await auth.createToken(f.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+            const bearer = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             const owner = await app.inject({ method: 'GET', url: path, headers: {
                 ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}`,
             } });
@@ -11500,7 +11500,7 @@ describe('deployment children retain their controller Action authority', () => {
                 context, method: source.method, callerInputAuthorization: f.authorization, workspaceSyncSourceExecution: packet,
             } }, privateKey: f.member.keys.secretKey });
         await withAuthenticatedTestApp(registerMachineAdmissionRoutes, async app => {
-            const token = await auth.createToken(f.member.accountId, undefined, { kind: 'terminal', authority: 'account_automation' });
+            const token = await auth.createToken(f.member.accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             const response = await app.inject({ method: 'POST', url: `/v1/machines/${f.member.id}/admission/verify`,
                 headers: { authorization: `Bearer ${token}` }, payload: { ...currentnessBody, proof: currentnessProof } });
             expect.soft(response.statusCode, response.body).toBe(200);
@@ -11897,7 +11897,7 @@ describe('deployment children retain their controller Action authority', () => {
             const key = { kind: 'workspace-ref', serverId, id: 'checkout' } as const;
             const graphKey = { kind: 'relationship-graph' } as const;
             for (const account of [f.account, other]) {
-                const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+                const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const written = await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate',
                     headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` }, payload: {
                         mutations: [{ key, expectedRevision: 'absent', content: { t: 'plain', v: { key, value: {
@@ -12374,7 +12374,7 @@ describe('deployment children retain their controller Action authority', () => {
             expect(tampered.statusCode).toBe(401);
             expect(await db.deployment.findUniqueOrThrow({ where: { id: f.receipt.id } })).toEqual(before);
             await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'failed' } });
-            const bearer = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const bearer = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const unsignedInput = { ...f.admissionInput, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID() };
             const unsigned = await app.inject({ method: 'POST', url: f.admissionPath,
                 headers: { authorization: `Bearer ${bearer}` }, payload: { ...unsignedInput,
@@ -12736,7 +12736,7 @@ describe('deployment children retain their controller Action authority', () => {
             } }) };
         qualifyCurrentAccountStoredContentSocket(target);
         const io = createSocketRoomDiscoveryHarness(async room => room === `rpc:${f.account.id}:${request.method}` || room === target.id ? [target] : []);
-        const token = await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createAuthenticatedFakeSocket({ id: 'deployment-controller', data: {
             userId: f.account.id,
             ...(sender === 'machine' ? { clientType: 'machine-scoped', machineId: f.controller.id,
@@ -12790,7 +12790,7 @@ describe('deployment children retain their controller Action authority', () => {
         expect(forwarded).toHaveLength(1);
         if (sender === 'scoped-account') {
             const other = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const otherToken = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user' });
+            const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const otherSocket = Object.assign(createAuthenticatedFakeSocket({ id: 'another-account', data: {
                 userId: other.id,
                 clientType: 'user-scoped', clientPurpose: 'scoped-rpc', authTokenKind: 'account',
@@ -12852,7 +12852,7 @@ describe('deployment children retain their controller Action authority', () => {
             } }) };
         qualifyCurrentAccountStoredContentSocket(target);
         const io = createSocketRoomDiscoveryHarness(async room => room === `rpc:${f.account.id}:${request.method}` || room === target.id ? [target] : []);
-        const token = await auth.createToken(custodian.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const socket = Object.assign(createAuthenticatedFakeSocket({ id: 'archive-receiver', data: {
             userId: custodian.id,
             clientType: 'machine-scoped', machineId: f.member.id, verifiedMachineInstallationId: f.member.installationId,
@@ -12928,7 +12928,7 @@ describe('deployment children retain their controller Action authority', () => {
         const call = async (userId: string, privateKey: Uint8Array) => {
             const requestId = crypto.randomUUID();
             const io = createSocketRoomDiscoveryHarness(async room => room === `rpc:${userId}:${method}` || room === target.id ? [target] : []);
-            const token = await auth.createToken(userId, undefined, { kind: 'terminal', authority: 'account_automation' });
+            const token = await auth.createToken(userId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             const socket = Object.assign(createAuthenticatedFakeSocket({ id: `archive-receiver-${requestId}`, data: clientType === 'machine-scoped'
                 ? { userId, clientType, machineId: f.member.id, verifiedMachineInstallationId: f.member.installationId,
                     authTokenKind: 'terminal', authAuthority: 'account_automation' }
@@ -13109,7 +13109,7 @@ describe('deployment children retain their controller Action authority', () => {
                 return payload;
             });
         }, async app => {
-            const token = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const ordinary = await app.inject({ method: 'POST', url: path, headers: { authorization: `Bearer ${token}` }, payload: body });
             expect(ordinary.json()).not.toMatchObject({ ok: true });
             const mixed = await app.inject({ method: 'POST', url: path, headers: { ...headers, authorization: `Bearer ${token}` }, payload: body });
@@ -13179,7 +13179,7 @@ describe('deployment children retain their controller Action authority', () => {
                 return payload;
             });
         }, async app => {
-            const token = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect((await app.inject({ method: 'GET', url: `/v1/machines/${f.builder.id}`, headers: {
                 ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` } })).statusCode).toBe(404);
             expect((await send(app, f.builder.id)).statusCode).toBe(200);

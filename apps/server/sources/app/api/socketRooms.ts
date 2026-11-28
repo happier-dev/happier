@@ -11,9 +11,9 @@ export function getAccountRevocationSocketRoom(userId: string): string {
 }
 
 /** Credential withdrawal only; joining this room grants no resource delivery. */
-export function getTerminalCredentialRevocationSocketRoom(userId: string, terminalAuthRequestId: string): string {
-    if (!userId || !terminalAuthRequestId) throw new Error('getTerminalCredentialRevocationSocketRoom: Account and selector are required');
-    return `terminal-credential-revocation:${userId}:${terminalAuthRequestId}`;
+export function getSignInRevocationSocketRoom(userId: string, signInId: string): string {
+    if (!userId || !signInId) throw new Error('getSignInRevocationSocketRoom: Account and selector are required');
+    return `sign-in-revocation:${userId}:${signInId}`;
 }
 
 export function getMachineSocketRoom(userId: string, machineId: string): string {

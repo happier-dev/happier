@@ -82,8 +82,8 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
         const sharedMachine = origin === 'shared_session' || origin === 'shared_workflow_session';
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
-        const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const outsiderToken = await auth.createToken(outsider.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const machineId = randomUUID(), installationId = randomUUID();
         const keyPair = tweetnacl.sign.keyPair();
         await createTrustedMachineInstallation({ accountId: sharedMachine ? outsider.id : account.id, machineId, installationId, keyPair });
@@ -416,7 +416,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
         // does not turn this user admission into an autonomous Session grant.
         const address = { serverId: 'home', sessionId: targetId };
         const siblingAddress = { serverId: 'home', sessionId: siblingId };
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(app => {
             registerReviewCommentRoutes(app);
             registerWorkflowRunStorageRoutes(app);

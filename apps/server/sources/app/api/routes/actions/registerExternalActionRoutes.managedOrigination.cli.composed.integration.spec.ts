@@ -180,7 +180,7 @@ describe('ordinary Account managed Action origination', () => {
             version: manifest.version, sourceClass: 'bundledFirstParty', portableRelease: false,
             archiveDigestSha256: declaration.manifestDigestSha256, uiArtifacts: [], enabled: true,
             trustState: 'trusted', observedAt: new Date() } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const input = { enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const }, selection: { kind: 'one-off' as const, homeId, controller,
             launch: { provider: { pluginId: manifest.id, localId: 'compute' }, schemaVersion: 1, name: 'Reviewed', choices: { image: 'linux' } },
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false } };
@@ -444,7 +444,7 @@ describe('ordinary Account managed Action origination', () => {
             expect(ownPlugin.statusCode, ownPlugin.body).toBe(200);
             expect(ExternalActionExecutionAuthorizationV1Schema.parse(ownPlugin.json()).binding).toMatchObject({
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(pluginEnvelope) });
-            const terminal = await auth.createToken(selected.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+            const terminal = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             expect((await post(body, terminal)).statusCode).not.toBe(200);
             // Use the existing Home-token issuer, as the compatibility auth tests do.
             const seed = process.env.HANDY_MASTER_SECRET;
@@ -475,7 +475,7 @@ describe('ordinary Account managed Action origination', () => {
         const binding = (actionId: string, requestId: string) => ({ serverIdentityId: homeId,
             accountId: selected.account.id, authentication: { kind, tokenEpoch: selected.account.tokenEpoch },
             actionId, requestId, target });
-        const token = await auth.createToken(selected.account.id, undefined, {
+        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" },
             kind, authority: kind === 'account' ? 'present_user' : 'account_automation',
         });
         expect((await source.presence.closePublisher({ socket: source.publisher })).status).toBe('closed');
@@ -533,7 +533,7 @@ describe('ordinary Account managed Action origination', () => {
         ['terminal', 'account_automation'], ['account', 'account_automation'], ['account', 'present_user'],
     ] as const)('relays an original %s catalog root with %s authority only while its installation is current', async (kind, authority) => {
         const selected = await fixture(true);
-        const token = await auth.createToken(selected.account.id, undefined, {
+        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" },
             kind, authority: kind === 'account' ? 'present_user' : 'account_automation',
         });
         const envelope = { v: 1 as const, requestId: selected.requestId,
@@ -652,7 +652,7 @@ describe('ordinary Account managed Action origination', () => {
         'admits the original %s session fork root without inventing Session requester provenance', async kind => {
         const selected = await fixture(true);
         const { session, presence, io } = await sourceFixture(selected);
-        const token = await auth.createToken(selected.account.id, undefined, {
+        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" },
             kind, authority: kind === 'terminal' ? 'account_automation' : 'present_user',
         });
         const actionId = 'session.fork';
@@ -715,7 +715,7 @@ describe('ordinary Account managed Action origination', () => {
         const selected = await fixture(true);
         const foreign = await fixture(true);
         const { session, presence, io } = await sourceFixture(foreign);
-        const token = await auth.createToken(selected.account.id, undefined, {
+        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" },
             kind, authority: kind === 'terminal' ? 'account_automation' : 'present_user',
         });
         const envelope = { v: 1 as const, requestId: selected.requestId,
@@ -740,7 +740,7 @@ describe('ordinary Account managed Action origination', () => {
         'refuses unexposed client placement for an original %s automation root', async kind => {
         const selected = await fixture(true);
         const { session, presence, io } = await sourceFixture(selected);
-        const token = await auth.createToken(selected.account.id, undefined, {
+        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" },
             kind, authority: kind === 'terminal' ? 'account_automation' : 'present_user',
         });
         const instance = await app(async () => { throw new Error('A refused root must never dispatch'); }, undefined, { io, presence });
@@ -767,7 +767,7 @@ describe('ordinary Account managed Action origination', () => {
     it.each(['machines.work.summary.get', 'machines.terminal.list'] as const)(
         'relays the original terminal %s root with automation authority and exact installed custody', async actionId => {
         const selected = await fixture(true);
-        const token = await auth.createToken(selected.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const envelope = { v: 1 as const, requestId: selected.requestId,
             target: { kind: 'machine' as const, machineId: selected.controller.machineId },
             input: { serverId: homeId, machineId: selected.controller.machineId } };
@@ -850,7 +850,7 @@ describe('ordinary Account managed Action origination', () => {
     it.each(['ui.current_context.read'] as const)(
         'refuses the unadmitted %s root for an original terminal credential before delivery', async actionId => {
         const selected = await fixture(true);
-        const token = await auth.createToken(selected.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const envelope = { v: 1 as const, requestId: selected.requestId,
             target: { kind: 'machine' as const, machineId: selected.controller.machineId },
             input: {} };
@@ -882,7 +882,7 @@ describe('ordinary Account managed Action origination', () => {
         const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
             caller: { kind: 'session', sessionId: source.session.id, starterDepth: 0, turnDepth: 1 },
             sourceTurnId: 'captured-setup-turn', callerPermissionMode: 'default', requestId: selected.requestId });
-        const token = await auth.createToken(selected.account.id, undefined, { kind,
+        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" }, kind,
             authority: kind === 'account' ? 'present_user' : 'account_automation',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'email_password' }] });
         const installationProof = signMachineInstallationProof({ privateKey: selected.keys.secretKey,
@@ -1162,7 +1162,7 @@ describe('ordinary Account managed Action origination', () => {
         }, undefined, undefined, undefined, async call => ({ ok: true, result:
             call.method.endsWith(':machines.provisioners.check')
                 ? { available: true, nativeCredentialDelivery: { status: 'supported' } } : f.sourceResponse }));
-        const token = await auth.createToken(f.creator.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.creator.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         try {
             const result = await instance.inject({ method: 'POST', url: '/v1/actions/machines.managed.credentials.install',
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 1, requestId: crypto.randomUUID(),
@@ -1207,7 +1207,7 @@ describe('ordinary Account managed Action origination', () => {
                 expect(call.method).toBe(`${f.controller.id}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`);
                 return { ok: true, result: f.sourceResponse };
             });
-        const token = await auth.createToken(f.creator.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.creator.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const issue = (value = input) => instance.inject({ method: 'POST',
             url: bindExternalActionExecutionAuthorizationHttpPathV1('machines.managed.credentials.install'),
             headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: f.controller.id,
@@ -1469,7 +1469,7 @@ describe('ordinary Account managed Action origination', () => {
         await db.teamMembership.update({ where: { id: f.membership.id }, data: { status: 'suspended' } });
         const instance = await app(async () => { throw new Error('Release issuance must not dispatch'); }, undefined, undefined, undefined,
             async () => { throw new Error('Release must not qualify or prepare withdrawn source'); });
-        const token = await auth.createToken(f.creator.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(f.creator.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const issue = (value: typeof input & { executionRunId?: string } = input, source = { machineId: f.guest.id,
             installationId: f.guest.installationId! }) => {
             const requestId = crypto.randomUUID();
@@ -1919,7 +1919,7 @@ describe('ordinary Account managed Action origination', () => {
         const created = await admitManagedAcquire({ custodianAccountId: custodian.account.id, requesterAccountId: creator.account.id,
             authentication: { authenticationAuthority: 'present_user' }, requestEnvelopeDigest: 'sponsored-admission',
             input: { input: custodian.input, requestId: crypto.randomUUID(), continuationPresent: false } });
-        const token = await auth.createToken(custodian.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(custodian.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const headers = { authorization: `Bearer ${token}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' };
         const envelope = { v: 1 as const, requestId: crypto.randomUUID(),
             target: { kind: 'machine' as const, machineId: custodian.controller.machineId },
@@ -2494,7 +2494,7 @@ describe('ordinary Account managed Action origination', () => {
         const viewer = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         await db.machineGrant.create({ data: { principalKind: 'account', machineId: selected.controller.machineId,
             accountId: viewer.id, accessLevel: 'view', createdByAccountId: selected.account.id } });
-        const viewerToken = await auth.createToken(viewer.id, undefined, { kind: 'account', authority: 'present_user' });
+        const viewerToken = await auth.createToken(viewer.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const instance = await app(async () => { throw new Error('Refused admission must not reach socket delivery'); });
         const acquire = (token: string) => instance.inject({ method: 'POST', url: '/v1/actions/machines.managed.acquire',
             headers: { authorization: `Bearer ${token}` },
@@ -4049,7 +4049,7 @@ describe('ordinary Account managed Action origination', () => {
             expect(ownerDispatch.executionAuthorization?.binding).not.toHaveProperty('managedContinuation');
 
             const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const strangerToken = await auth.createToken(stranger.id, undefined, { kind: 'account', authority: 'present_user' });
+            const strangerToken = await auth.createToken(stranger.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect(await resolveMachineAccess({ actorAccountId: stranger.id, machineId: guest.id })).toBeNull();
             const strangerEnvelope = { ...sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
                 accountId: stranger.id, authentication: { kind: 'account', tokenEpoch: stranger.tokenEpoch },

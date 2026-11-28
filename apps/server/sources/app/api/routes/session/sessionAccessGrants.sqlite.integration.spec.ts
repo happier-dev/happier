@@ -764,7 +764,7 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
     });
 
     async function signedHeaders(accountId: string, kind: "account" | "terminal", keyChallenge = false) {
-        const token = await auth.createToken(accountId, undefined, {
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
             kind,
             authority: kind === "account" ? "present_user" : "account_automation",
             ...(keyChallenge ? { authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }] } : {}),

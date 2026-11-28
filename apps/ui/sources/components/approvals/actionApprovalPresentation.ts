@@ -3,7 +3,7 @@ import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier
 import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/specs/homeHub';
 import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/contributedActionReviewV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
-import { ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { buildApprovalPreviewSummary, readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/actionExecutor';
@@ -27,6 +27,8 @@ import { DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/a
 import { isDiscussionPostActionIdV1, type DiscussionExternalSourceV1 } from '@happier-dev/protocol/discussions';
 import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getNewSessionDraftActionIdentity } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 
@@ -180,6 +182,7 @@ export function readActionApprovalConfirmLabel(actionId: string): string | null 
     if (parsed.data === 'scm.diffSummary.result.clear') return t('walkthroughSettings.clear');
     if (parsed.data === REGISTRY_SOURCE_DELETE_ACTION_ID_V1) return t('capabilities.registries.detail.remove');
     if (parsed.data === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1) return t('common.remove');
+    if (parsed.data === ACCOUNT_SIGN_OUT_ACTION_ID_V1) return t('settingsAccount.deviceSignIns.logOut');
     const verb = getActionSpec(parsed.data).confirmVerb;
     return verb === undefined ? null : resolveActionConfirmVerb(verb);
 }
@@ -337,6 +340,8 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(input.preview).accountErasure);
     const shareLoss = erasure.success ? erasure.data.sharedEnvironments.map(row => t('homeGovernance.erasureSharedEnvironment', row)) : [];
     const visibleSummary = spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
+        : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.logoutConsequence')
+        : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')
         : teamMember && !distinctAuthoredSummary ? null
         : !distinctAuthoredSummary && summarySource === `${spec.title}.`
         && (summary === titleSource || summary === `${titleSource}.`) ? null : summary;
@@ -351,9 +356,12 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         ? draftSubject : null;
     const subjectInReview = input.kind === 'confirmation' && input.preview !== undefined
         && readActionApprovalSubject(input) !== undefined;
-    const title = t('actionPresentation.title', { actionId: spec.id, source: homeLayoutTitle ?? titleSource,
-        subject: subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
-            : subject ?? (confirmationDraftSubject ? null : draftSubject ?? null) });
+    const logoutHomeId = spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 && input.kind === 'confirmation' ? readRecord(input.actionArgs).serverId : null;
+    const title = typeof logoutHomeId === 'string'
+        ? t('settingsAccount.logoutHome', { home: resolveHomeDisplayLabel(getServerProfileById(logoutHomeId), logoutHomeId) })
+        : t('actionPresentation.title', { actionId: spec.id, source: homeLayoutTitle ?? titleSource,
+            subject: subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
+                : subject ?? (confirmationDraftSubject ? null : draftSubject ?? null) });
     return {
         confirmLabel,
         title,

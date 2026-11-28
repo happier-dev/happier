@@ -117,6 +117,35 @@ describe('explicit endpoint authentication foundations', () => {
         expect(authBody).not.toHaveProperty(serverIdentityId ? 'challenge' : 'challengeId');
     });
 
+    it('sends an upgrade bearer only when redeeming the existing Account proof', async () => {
+        const { authGetTokenAtEndpoint } = await import('./getToken');
+        const authorizations = new Map<string, string | null>();
+        runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            authorizations.set(path, new Headers(init?.headers).get('Authorization'));
+            if (path === '/v1/features') return jsonResponse(
+                createRootLayoutFeaturesResponse({ capabilities: keyChallengeV2Capabilities('srv_upgrade') }),
+            );
+            if (path === '/v1/auth/challenge') return jsonResponse({
+                challengeId: 'upgrade-challenge', nonce: 'nonce',
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                audience: { origin: 'https://upgrade.example.test', serverIdentityId: 'srv_upgrade' },
+            });
+            if (path === '/v1/auth') return jsonResponse({ token: 'upgraded-token' });
+            throw new Error(`Unexpected test request: ${path}`);
+        });
+        await expect(authGetTokenAtEndpoint({
+            endpointUrl: 'https://upgrade.example.test', serverIdentityId: 'srv_upgrade',
+            secret: new Uint8Array(32).fill(7), requireKeyChallengeV2: true,
+            expectedAccountId: 'account-a', requireExistingAccount: true, replacesBearer: 'released-token',
+        })).resolves.toEqual({ token: 'upgraded-token' });
+        expect(authorizations).toEqual(new Map([
+            ['/v1/features', null],
+            ['/v1/auth/challenge', null],
+            ['/v1/auth', 'Bearer released-token'],
+        ]));
+    });
+
     it('repairs retained 0.2 secret credentials during focused Account currentness without a restore action', async () => {
         const token = 'header.eyJzdWIiOiJhY2NvdW50LTEifQ.signature';
         const credentials = { token, secret: encodeBase64(new Uint8Array(32).fill(7)) };

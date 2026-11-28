@@ -399,6 +399,8 @@ const en = {
         account_name_set: "Set your name",
         account_username_set: "Set your username",
         account_signOut: "Sign out of this Home",
+        account_signIns_list: "Signed-in devices",
+        account_signIns_revoke: "Sign out",
         account_credentials_forgetAll: "Forget all credentials on this device",
         account_delete: "Delete your Account on this Home",
         home_identity_connections_list: "List Home identity connections",

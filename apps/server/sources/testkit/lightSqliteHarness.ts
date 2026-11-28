@@ -27,9 +27,9 @@ export async function createAccountTokenForTests(accountId: string, options: Rea
     // The loaded server module is the real token issuer at this testkit boundary.
     const { vi } = await import('vitest');
     const { auth } = await vi.importActual<{ auth: {
-        createToken(accountId: string, extras: undefined, provenance: typeof options): Promise<string>;
+        createToken(accountId: string, extras: undefined, provenance: typeof options & { signIn: { none: "readiness" } }): Promise<string>;
     } }>(authSource);
-    return auth.createToken(accountId, undefined, options);
+    return auth.createToken(accountId, undefined, { ...options, signIn: { none: "readiness" } });
 }
 
 export type LightSqliteHarness = {

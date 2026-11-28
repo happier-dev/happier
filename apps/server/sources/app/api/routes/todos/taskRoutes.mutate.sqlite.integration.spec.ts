@@ -22,7 +22,7 @@ describe('Task resource mutation', () => {
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' },
             select: { id: true } });
         const headers = {
-            authorization: `Bearer ${await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' })}`,
+            authorization: `Bearer ${await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })}`,
             'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
         };
         const taskId = `task-${representation}`;

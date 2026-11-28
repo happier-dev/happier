@@ -33,7 +33,7 @@ async function createEstablishedAccountFixture(label: string) {
     await db.accessKey.create({
         data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: "encrypted-envelope" },
     });
-    const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
     const verified = await auth.verifyTokenForRoute(token);
     if (!verified) throw new Error("expected connect-time Account identity");

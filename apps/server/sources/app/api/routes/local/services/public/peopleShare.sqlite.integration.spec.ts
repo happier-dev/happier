@@ -53,7 +53,7 @@ describe('people Service preview share through real routes (SQLite)', () => {
       const row = await db.account.create({
         data: { encryptionMode: 'plain' },
       });
-      const token = await auth.createToken(row.id, undefined, {
+      const token = await auth.createToken(row.id, undefined, { signIn: { none: "readiness" },
         kind: 'account',
         authority: 'present_user',
       });

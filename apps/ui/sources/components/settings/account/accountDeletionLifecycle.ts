@@ -26,7 +26,7 @@ export class AccountDeletedLocalCleanupError extends Error {
 export async function completeAccountDeletion(params: Readonly<{
     target: ServerAccountScopeLifetime;
     deleteCurrentAccount(options?: DeleteCurrentAccountOptions): Promise<AccountErasureResponseV1>;
-    logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void> }>): Promise<AuthCredentialLifecycleResult>;
+    logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void>; localOnly?: true }>): Promise<AuthCredentialLifecycleResult>;
     replace(path: '/'): void | Promise<void>;
     confirmManagedResourceRemoval?: boolean;
 }>): Promise<AccountDeletionLifecycleResult> {
@@ -40,6 +40,7 @@ export async function completeAccountDeletion(params: Readonly<{
         try {
             if (deleteRemotely && !params.target.isCurrent()) throw abortError();
             const lifecycle = await params.logout({
+                localOnly: true,
                 beforeMutation: async () => {
                     if (deleteRemotely) {
                         let managedResourceDispositions: DeleteCurrentAccountOptions['managedResourceDispositions'];

@@ -367,7 +367,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
       git('-c', 'user.name=CI fixture', '-c', 'user.email=ci@example.test', 'commit', '-m', 'Deploy fixture');
       const sha = git('rev-parse', 'HEAD');
       const credentials = {
-        token: await auth.createToken(f.account.id, undefined, { kind: 'account', authority: 'present_user' }),
+        token: await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }),
         encryption: mode === 'e2ee' ? { type: 'dataKey' as const, machineKey: f.contentKeys.secretKey,
           publicKey: f.contentKeys.publicKey } : null,
       };

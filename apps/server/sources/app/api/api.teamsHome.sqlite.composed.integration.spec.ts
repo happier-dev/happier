@@ -70,7 +70,7 @@ describe('Teams/Home journeys through the production API root', () => {
 
     async function account(homeRole: 'owner' | 'member' = 'member') {
         const row = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain', homeRole } });
-        const token = await auth.createToken(row.id, undefined, {
+        const token = await auth.createToken(row.id, undefined, { signIn: { none: "readiness" },
             kind: 'account', authority: 'present_user', authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
         });
         return { id: row.id, token };

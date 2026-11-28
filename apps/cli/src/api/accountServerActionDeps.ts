@@ -28,7 +28,8 @@ import { createAccountServerMachineFinitePolicyClient } from '@/api/machine/acco
 import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, AccountEmailChangeRequestResponseV1Schema, AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordMutationResponseV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, AccountSessionsSignOutEverywhereActionInputV1Schema, AccountSessionsSignOutEverywhereServerOutputV1Schema } from '@happier-dev/protocol/auth/accountSessions';
-import { isReviewHumanActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, isReviewHumanActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { AccountSignInNotFoundSchema, AccountSignInsListOutputSchema, AccountSignInsRevokeOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { executeCliReviewHumanAction } from '@/api/reviewHumanAction';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -50,7 +51,7 @@ import { openCliMachinePresetsForRequester } from '@/machines/managed/presetRequ
 import { isManagedControlAdmissionActionIdV1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { MachinePoolErrorV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionPublicLinkCreateActionInputV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
@@ -63,6 +64,7 @@ import {
   createHttpStatusError,
   isAuthenticationError,
   isAuthenticationStatus,
+  readServerRefusalCode,
 } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyActionTransportFailure, classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -111,6 +113,8 @@ import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/acti
 export type AccountServerActionDeps = Pick<
   ActionExecutorDeps,
   | 'accountSessionsSignOutEverywhereAction'
+  | 'accountSignInsListAction'
+  | 'accountSignInsRevokeAction'
   | 'accountApiTokensCreateAction'
   | 'accountApiTokensUpdateAction'
   | 'accountApiTokensListAction'
@@ -421,6 +425,46 @@ export function createAccountServerActionDeps(input: Readonly<{
       // a Home mutation settled without committing its effect.
       return accountHttpOutcomeUnknown('acknowledgement_schema');
     }
+  };
+  const executeAccountSignInsAction = async <TOutputSchema extends z.ZodMiniType>(params: Readonly<{
+    actionId: typeof ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 | typeof ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1;
+    actionInput: unknown;
+    outputSchema: TOutputSchema;
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>): Promise<z.output<TOutputSchema> | ActionExecuteFailure> => {
+    const mismatch = await accountServerTargetMismatch(params.context);
+    if (mismatch) return mismatch;
+    const spec = getActionSpec(params.actionId);
+    const { method, path, body } = bindHomeDomainHttpRequestV1({
+      transport: spec.serverTransport!,
+      inputSchema: spec.inputSchema,
+      input: params.actionInput,
+    });
+    const access = resolveRequestHeaders({ context: params.context, effectActionId: params.actionId, method, path, body });
+    if (!access.ok) return externalActionHeaderRefusalFailure(access);
+    const dispatch = await dispatchAccountServerActionHttpRequest({
+      headers: access.headers, method, path, body, signal: params.signal, sideEffectClass: spec.sideEffectClass,
+    });
+    if (!dispatch.ok) return dispatch;
+    const { response } = dispatch;
+    if (response.status === 401) return projectUnsignedHomeAuthorizationHttpFailure(response.status);
+    if (response.status === 403) {
+      const code = readServerRefusalCode(response.data);
+      return code ? { ok: false, errorCode: code, error: code } : projectUnsignedHomeAuthorizationHttpFailure(response.status);
+    }
+    if (response.status === 404) {
+      const notFound = AccountSignInNotFoundSchema.safeParse(response.data);
+      if (notFound.success) return { ok: false, errorCode: notFound.data.error, error: notFound.data.error };
+    }
+    if ([404, 405, 501].includes(response.status)) return { ok: false, errorCode: 'unsupported', error: 'unsupported' };
+    if (response.status === 429) return { ok: false, errorCode: 'rate_limited', error: 'rate_limited' };
+    if (response.status < 200 || response.status >= 300) {
+      throw createHttpStatusError(response.status, 'Account device request failed', readServerRefusalCode(response.data) ?? undefined);
+    }
+    return settleAccountServerActionHttpOutput({
+      data: response.data, outputSchema: params.outputSchema, sideEffectClass: spec.sideEffectClass,
+    });
   };
   const readAccountApiTokenHttpFailure = (response: AxiosResponse<unknown>): ActionExecuteFailure | null => {
     if (response.status < 400) return null;
@@ -1749,6 +1793,12 @@ export function createAccountServerActionDeps(input: Readonly<{
         return accountHttpOutcomeUnknown('acknowledgement_schema');
       }
     },
+    accountSignInsListAction: ({ input: actionInput, context, signal }) => executeAccountSignInsAction({
+      actionId: ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, actionInput, context, signal, outputSchema: AccountSignInsListOutputSchema,
+    }),
+    accountSignInsRevokeAction: ({ input: actionInput, context, signal }) => executeAccountSignInsAction({
+      actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, actionInput, context, signal, outputSchema: AccountSignInsRevokeOutputSchema,
+    }),
     accountSessionsSignOutEverywhereAction: async ({ input: actionInput, context: actionContext, signal }) => {
       const targetMismatch = await accountServerTargetMismatch(actionContext);
       if (targetMismatch) {

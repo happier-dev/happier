@@ -42,6 +42,7 @@ export function validateMachineInstallationProof(params: Readonly<{
     installationProof: unknown;
     replacesMachineId: string | null | undefined;
     replacementReason: string | null | undefined;
+    rePairSignInId?: string;
     contentPublicKeyFingerprint: string | null;
 }>): { ok: true; identity: VerifiedMachineInstallationIdentity | null } | { ok: false; reason: string } {
     const hasInstallationInput = Boolean(params.installationId || params.installationPublicKey || params.installationProof);
@@ -95,6 +96,7 @@ export function validateMachineInstallationProof(params: Readonly<{
         ...(replacesMachineId && replacementReason ? { replacementReason } : null),
         ...(contentPublicKeyFingerprint ? { contentPublicKeyFingerprint } : null),
         accountId: params.accountId,
+        ...(params.rePairSignInId ? { rePairSignInId: params.rePairSignInId } : {}),
     };
 
     const verified = verifyMachineInstallationProof({

@@ -17,7 +17,7 @@ describe('Account mode private-label inventory authentication', () => {
 
     it('lets a fresh Home Account enumerate its migration inventory without Directory authority', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'e2ee' } });
-        const token = await auth.createToken(account.id, { session: 'label-inventory' }, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, { session: 'label-inventory' }, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(app => {
             registerAccountDirectoryRoutes(app);
             registerAccountEncryptionMigrateRoutes(app);
@@ -31,7 +31,7 @@ describe('Account mode private-label inventory authentication', () => {
             const inventory = await app.inject({ method: 'GET', url: '/v1/account/encryption/migrate/private-labels/inventory', headers });
             expect(inventory.statusCode, inventory.body).toBe(200);
             expect(inventory.json()).toEqual({ items: [] });
-            const directoryToken = await auth.createToken(account.id, undefined, { kind: 'account_directory', authority: 'present_user' });
+            const directoryToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account_directory', authority: 'present_user' });
             const denied = await app.inject({ method: 'GET', url: '/v1/account/encryption/migrate/private-labels/inventory',
                 headers: { authorization: `Bearer ${directoryToken}` } });
             expect(denied.statusCode).toBe(403);
@@ -51,7 +51,7 @@ describe('Account mode private-label inventory authentication', () => {
             { accountId: account.id, homeServerIdentityId: randomUUID(), canonicalServerUrl: 'https://bootstrap.test', label: '', connectionDescriptor: {} },
         ] });
         const pool = await db.machinePool.create({ data: { id: randomUUID(), accountId: account.id, name: 'Personal Pool', description: 'Personal details' } });
-        const bearer = await auth.createToken(account.id, { session: 'label-inventory-populated' }, { kind: 'account', authority: 'present_user' });
+        const bearer = await auth.createToken(account.id, { session: 'label-inventory-populated' }, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerAccountEncryptionMigrateRoutes, async app => {
             const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/migrate/private-labels/inventory',
                 headers: { authorization: `Bearer ${bearer}` } });
@@ -68,7 +68,7 @@ describe('Account mode private-label inventory authentication', () => {
     it('refuses the whole census when a stored label conflicts with the persisted Account mode', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'e2ee' } });
         await db.machinePool.create({ data: { id: randomUUID(), accountId: account.id, name: storedPlainPrivateLabel('Wrong mode') } });
-        const bearer = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const bearer = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerAccountEncryptionMigrateRoutes, async app => {
             const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/migrate/private-labels/inventory',
                 headers: { authorization: `Bearer ${bearer}` } });

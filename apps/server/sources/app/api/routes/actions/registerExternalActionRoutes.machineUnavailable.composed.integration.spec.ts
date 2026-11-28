@@ -57,7 +57,7 @@ async function createActionRelayFixture(options: Readonly<{
         admittedActionRequestId: crypto.randomUUID(), admittedInput: {}, launch: {}, retention: { kind: 'until-delete' },
         observation: { observedAt: 1, availability: 'present', power: options.power }, wakeOnAcceptedMessage: false,
     } });
-    const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const app: AppFastify = createAuthenticatedTestApp({ authentication: 'real' });
     const sockets = startTeamCredentialActionSocketPresence(app);
     registerExternalActionRoutes(app);

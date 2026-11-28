@@ -31,7 +31,7 @@ describe('Team guests at real resource routes (SQLite, real bearer authenticatio
             const row = await db.account.create({ data: encrypted
                 ? { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() }
                 : { encryptionMode: 'plain' } });
-            const token = await auth.createToken(row.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(row.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             return { ...row, headers: { authorization: `Bearer ${token}`,
                 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) } };
         };

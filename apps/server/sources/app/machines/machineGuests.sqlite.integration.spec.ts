@@ -39,8 +39,8 @@ describe('Machine Team-principal guest exclusion (real Accounts and HTTP)', () =
                 : scenario === 'account-guest' ? { kind: 'account', accountId: peer.id }
                     : { kind: 'team', teamId: team.id };
             const allowed = scenario !== 'team-guest';
-            const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-            const peerToken = await auth.createToken(peer.id, undefined, { kind: 'account', authority: 'present_user' });
+            const ownerToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const peerToken = await auth.createToken(peer.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const headers = (token: string) => ({ authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' });
             await withAuthenticatedTestApp(machinesRoutes, async app => {
                 const grant = await app.inject({ method: 'PUT', url: `/v1/machines/${machine.id}/access`,

@@ -140,7 +140,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             } });
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         accountId = account.id;
-        token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+        token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         app = Fastify().withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
         enableErrorHandlers(app);
@@ -331,7 +331,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
 
     it('admits one-time legacy skill consumption through the strict server row schema and real SQLite CAS', async () => {
         const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const viewerToken = await auth.createToken(viewer.id, undefined, { kind: 'account', authority: 'present_user' });
+        const viewerToken = await auth.createToken(viewer.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${viewerToken}`, 'content-type': 'application/json',
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
         const readRows = async () => {

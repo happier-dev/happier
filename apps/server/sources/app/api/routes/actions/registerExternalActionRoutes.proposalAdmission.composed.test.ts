@@ -310,7 +310,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             result: { errorCode: 'RPC_FORBIDDEN', error: 'private-error-marker' } }));
         registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc }) });
         try {
-            const token = await auth.createToken('account', undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken('account', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const response = await app.inject({ method: 'POST', url: '/v1/actions/action.spec.get',
                 headers: { authorization: `Bearer ${token}` },
                 payload: { v: 2, requestId: 'protected-refused', target: { kind: 'machine', machineId: 'machine' },
@@ -381,7 +381,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: sessionOrigin ? 'session-scoped' : 'user-scoped',
                 authAuthority, authTokenKind: kind, accountStoredContentCompatibility: compatibility,
                 ...(sessionOrigin ? { sessionId: target.data.sessionId, sessionScopedBinding: target.data.sessionScopedBinding } : {}) } }),
-            { handshake: { auth: { token: await auth.createToken(accountId, undefined, { kind, authority: authAuthority }) } } });
+            { handshake: { auth: { token: await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind, authority: authAuthority }) } } });
             rpcHandler(accountId, socket as unknown as Socket, { io });
             const reply = vi.fn();
             await getSocketHandler(socket, SOCKET_RPC_EVENTS.CALL)({ method: `${target.data.sessionId}:${rpcMethod}`, params: {} }, reply);
@@ -463,7 +463,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             const kind = authAuthority === 'present_user' ? 'account' : 'terminal';
             const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'user-scoped',
                 accountStoredContentCompatibility: compatibility, authAuthority, authTokenKind: kind } }),
-            { handshake: { auth: { token: await auth.createToken(accountId, undefined, { kind, authority: authAuthority }) } } });
+            { handshake: { auth: { token: await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind, authority: authAuthority }) } } });
             rpcHandler(accountId, socket as unknown as Socket, { io });
             const reply = vi.fn();
             await getSocketHandler(socket, SOCKET_RPC_EVENTS.CALL)({ method: `machine:${method}`, params: {} }, reply);
@@ -550,7 +550,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId: 'machine',
                 verifiedMachineInstallationId: 'installation', authAuthority: 'account_automation', authTokenKind: 'account',
                 authTokenEpoch: 1, accountStoredContentCompatibility: compatibility } }),
-            { handshake: { auth: { token: await auth.createToken('account', undefined, { kind: 'account', authority: 'present_user' }) } } });
+            { handshake: { auth: { token: await auth.createToken('account', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) } } });
             rpcHandler('account', socket as unknown as Socket, { io, sessionPublisherPresence: createSessionPublisherPresence() });
             const requestId = 'owner-session-file-deputy';
             const execution = { v: 1 as const, authorization, effectActionId: actionId,
@@ -611,7 +611,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId: 'machine',
                 verifiedMachineInstallationId: 'installation', authAuthority: 'account_automation', authTokenKind: 'account',
                 authTokenEpoch: 1, accountStoredContentCompatibility: compatibility } }),
-            { handshake: { auth: { token: await auth.createToken('account', undefined, { kind: 'account', authority: 'present_user' }) } } });
+            { handshake: { auth: { token: await auth.createToken('account', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) } } });
             rpcHandler('account', socket as unknown as Socket, { io, sessionPublisherPresence: createSessionPublisherPresence() });
             const requestId = 'owner-session-typed-spawn';
             const execution = { v: 1 as const, authorization, effectActionId: actionId, target: authorization.binding.target,
@@ -655,7 +655,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId: 'machine',
                 verifiedMachineInstallationId: 'installation', authAuthority: 'account_automation', authTokenKind: 'account',
                 authTokenEpoch: 1, accountStoredContentCompatibility: compatibility } }),
-            { handshake: { auth: { token: await auth.createToken('account', undefined, { kind: 'account', authority: 'present_user' }) } } });
+            { handshake: { auth: { token: await auth.createToken('account', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) } } });
             rpcHandler('account', socket as unknown as Socket, { io, sessionPublisherPresence: createSessionPublisherPresence() });
             const requestId = 'exact-machine-catalog';
             const params = { v: 1, machineId: 'machine', command: buildConnectedAccountListDescriptionCommand(service) };
@@ -893,7 +893,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             return { ok: true, result: createExternalActionDaemonDispatchResponse(prepared) };
         } }) });
         try {
-            const token = await auth.createToken('account', undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken('account', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const response = await app.inject({ method: 'POST', url: `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`,
                 headers: { authorization: `Bearer ${token}` }, payload: envelope });
             expect(response.statusCode, response.body).toBe(200);
@@ -2504,7 +2504,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
                     effects += 1;
                     return output;
                 });
-                const humanCredential = await auth.createToken('account', undefined, {
+                const humanCredential = await auth.createToken('account', undefined, { signIn: { none: "readiness" },
                     kind: 'account', authority: 'present_user',
                 });
                 // Signed native host automation reaches the ordinary approval policy;

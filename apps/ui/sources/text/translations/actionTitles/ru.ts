@@ -391,6 +391,8 @@ export const ru = {
     account_name_set: "Задать своё имя",
     account_username_set: "Задать своё имя пользователя",
     account_signOut: "Выйти из этого Home",
+    account_signIns_list: "Устройства со входом в аккаунт",
+    account_signIns_revoke: "Выйти на устройстве",
     account_credentials_forgetAll: "Забыть все учётные данные на этом устройстве",
     account_delete: "Удалить свой аккаунт в этом Home",
     home_identity_connections_list: "Показать подключения идентификации Home",

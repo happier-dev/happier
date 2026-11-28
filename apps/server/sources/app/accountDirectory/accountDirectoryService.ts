@@ -843,7 +843,7 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
     const issueHomeToken = params.issueHomeToken;
     if (!issueHomeToken) throw new AccountDirectoryError("home_redemption_unavailable", "Home token issuer is unavailable");
     const issuedAtMs = params.nowMs ?? Date.now();
-    const token = await inReadSnapshot(async (tx) => {
+    const token = await inTx(async (tx) => {
         const currentLink: AccountDirectoryLinkRow | null = await tx.accountDirectoryLink.findUnique({
             where: { issuerServerIdentityId_issuerSubjectId: { issuerServerIdentityId: assertion.issuerServerIdentityId, issuerSubjectId: assertion.issuerSubjectId } },
             select: ACCOUNT_DIRECTORY_LINK_SELECT,
@@ -923,7 +923,7 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
             if (error instanceof InactiveAccountError) throw new AccountDirectoryError("account_disabled");
             throw error;
         }
-    });
+    }, { isolationLevel: "Serializable" });
     const credentialPayload = HomeLoginCredentialPayloadV1Schema.safeParse({ token });
     if (!credentialPayload.success) {
         throw new AccountDirectoryError("home_redemption_unavailable", "Home token issuer returned invalid credentials");

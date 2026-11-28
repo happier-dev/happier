@@ -48,7 +48,7 @@ describe("plugin webhook HTTP credential admission", () => {
         registerPluginWebhookEndpointRoutes(typed, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
         const url = PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.credential.configure"];
         try {
-            const directory = await auth.createToken(ACCOUNT_ID, undefined, { kind: "account_directory", authority: "present_user" });
+            const directory = await auth.createToken(ACCOUNT_ID, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" });
             const refused = await app.inject({ method: "POST", url, headers: { authorization: `Bearer ${directory}` },
                 payload: { webhookEndpointId: TERMINAL_ENDPOINT, expectedRevision: 1 } });
             expect(refused.statusCode).toBe(403);
@@ -60,7 +60,7 @@ describe("plugin webhook HTTP credential admission", () => {
             for (const [kind, endpointId, routeId] of [
                 ["terminal", TERMINAL_ENDPOINT, terminalRouteId], ["account", ACCOUNT_ENDPOINT, accountRouteId],
             ] as const) {
-                const token = await auth.createToken(ACCOUNT_ID, undefined, { kind, authority: kind === "terminal" ? "account_automation" : "present_user" });
+                const token = await auth.createToken(ACCOUNT_ID, undefined, { signIn: { none: "readiness" }, kind, authority: kind === "terminal" ? "account_automation" : "present_user" });
                 const response = await app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}`,
                     ...(kind === "terminal" ? { [AUTHORITY_CEILING_HEADER_V1]: "account_automation" } : {}) },
                     payload: { webhookEndpointId: endpointId, expectedRevision: 1 } });

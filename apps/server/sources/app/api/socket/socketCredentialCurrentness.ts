@@ -17,7 +17,7 @@ export async function readCurrentSocketCredential(userId: string, socket: Socket
     if (isRestrictedAuthTokenKind(data.authTokenKind) && !admission) return null;
     return {
         userId, authTokenKind: data.authTokenKind, authority: data.authAuthority,
-        tokenEpoch: data.tokenEpoch, authenticationEvidence: data.authTokenAuthenticationEvidence,
+        tokenEpoch: data.tokenEpoch, signIn: data.signIn, authenticationEvidence: data.authTokenAuthenticationEvidence,
         legacy: data.authTokenLegacy === true,
         ...(admission?.kind === 'api-token-session-viewer' ? { apiTokenPrincipal: admission.principal } : {}),
         ...(admission && admission.kind !== 'api-token-session-viewer' ? { ephemeralSessionRunnerPrincipal: admission.principal } : {}),

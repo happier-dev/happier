@@ -54,7 +54,7 @@ describe("Account Security real client proof → registered HTTP consumer", () =
         const initialCredential = { v: 1 as const, kind: "e2ee_password_envelope" as const, envelope,
             authVerifier: { v: 1 as const, hash: await hashPasswordMaterial(new Uint8Array(32).fill(4)) } };
         await db.accountPasswordCredential.create({ data: { accountId: account.id, credential: initialCredential } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app);

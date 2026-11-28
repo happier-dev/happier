@@ -27,13 +27,16 @@ const DesktopAdmittedAuthLogoutSchema = z.strictObject({
     archiveServerId: z.string(),
     forgetAll: z.boolean(),
     targeted: z.boolean(),
+    localOnly: z.optional(z.literal(true)),
     expectedCredentialScopeKey: z.optional(z.string()),
 });
 
 /** Admitted continuation: addresses and credential fingerprints, never bearer/key material. */
 export type DesktopAdmittedAuthLogout = z.infer<typeof DesktopAdmittedAuthLogoutSchema>;
+const DesktopAdmittedAuthLogoutResultSchema = z.strictObject({ homeSignOut: z.optional(z.literal('unconfirmed')) });
+type DesktopAdmittedAuthLogoutResult = z.infer<typeof DesktopAdmittedAuthLogoutResultSchema>;
 
-export async function requestAdmittedDesktopLogout(data: DesktopAdmittedAuthLogout): Promise<void> {
+export async function requestAdmittedDesktopLogout(data: DesktopAdmittedAuthLogout): Promise<DesktopAdmittedAuthLogoutResult> {
     const windowLabel = getDesktopHostWindowLabel();
     if (!windowLabel?.startsWith('destination_')) throw new Error('Desktop window identity unavailable');
     const outcome = await executeDesktopWindowActionWithResult({
@@ -42,6 +45,7 @@ export async function requestAdmittedDesktopLogout(data: DesktopAdmittedAuthLogo
         data,
     });
     if (!outcome.ok) throw new Error('Failed to remove desktop Account credentials');
+    return DesktopAdmittedAuthLogoutResultSchema.parse(outcome.result);
 }
 
 /** Restarts the existing sign-in in main; the envelope carries routing facts only. */
@@ -57,7 +61,7 @@ export async function requestDesktopCredentialJourney(data: DesktopCredentialJou
 }
 
 export function listenDesktopAccountAuthActions(handlers: Readonly<{
-    logout: (data: DesktopAdmittedAuthLogout) => Promise<void>;
+    logout: (data: DesktopAdmittedAuthLogout) => Promise<DesktopAdmittedAuthLogoutResult>;
     credentialJourney: (data: DesktopCredentialJourney) => Promise<void>;
 }>): Promise<() => void> {
     return listenDesktopWindowAction(request => {
@@ -67,11 +71,12 @@ export function listenDesktopAccountAuthActions(handlers: Readonly<{
         fireAndForget((async () => {
             try {
                 if (request.actionIdentifier === DESKTOP_ADMITTED_AUTH_LOGOUT) {
-                    await handlers.logout(DesktopAdmittedAuthLogoutSchema.parse(request.data));
+                    const result = await handlers.logout(DesktopAdmittedAuthLogoutSchema.parse(request.data));
+                    await emitDesktopWindowActionResult({ ...address, ok: true, phase: 'settled', result });
                 } else {
                     await handlers.credentialJourney(DesktopCredentialJourneySchema.parse(request.data));
+                    await emitDesktopWindowActionResult({ ...address, ok: true, phase: 'settled' });
                 }
-                await emitDesktopWindowActionResult({ ...address, ok: true, phase: 'settled' });
             } catch {
                 await emitDesktopWindowActionResult({ ...address, ok: false, phase: 'settled', errorCode: 'action_failed' });
             }

@@ -1469,7 +1469,7 @@ describe("Artifact document grants (real SQLite)", () => {
         const artifact = await plainArtifact(owner.id);
         await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id, accountId: editor.id,
             accessLevel: "edit", createdByAccountId: owner.id } });
-        const token = await auth.createToken(editor.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(editor.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const socket = Object.assign(createAuthenticatedFakeSocket({ data: {
             userId: editor.id, authTokenKind: "account", clientType: "user-scoped", accountStoredContentCompatibility: {
                 supportsCurrentProtocol: true, outcome: "accepted", declaration: null, upgradeRequired: null,

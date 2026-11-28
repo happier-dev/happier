@@ -41,7 +41,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
 
     it('keeps page-open reads constant as the Home grows from one Account to 201', async () => {
         const owner = await db.account.create({ data: { homeRole: 'owner', encryptionMode: 'plain', name: 'Owner' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const headers = { authorization: `Bearer ${token}` };
         const originalTransaction = db.$transaction;
         const tracedClient = client!;

@@ -52,9 +52,9 @@ describe("plugin permission grant HTTP credential admission", () => {
 
     async function tokens() {
         return {
-            account: await auth.createToken(ACCOUNT_ID, undefined, { kind: "account", authority: "present_user" }),
-            directory: await auth.createToken(ACCOUNT_ID, undefined, { kind: "account_directory", authority: "present_user" }),
-            terminal: await auth.createToken(ACCOUNT_ID, undefined, { kind: "terminal", authority: "account_automation" }),
+            account: await auth.createToken(ACCOUNT_ID, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
+            directory: await auth.createToken(ACCOUNT_ID, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" }),
+            terminal: await auth.createToken(ACCOUNT_ID, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" }),
         };
     }
 
@@ -104,7 +104,7 @@ describe("plugin permission grant HTTP credential admission", () => {
         const operations = createPluginPermissionGrantOperations();
         const store = createSqlPluginPermissionGrantStore();
         await db.account.create({ data: { id: "permission-other-account", publicKey: null, encryptionMode: "plain" } });
-        const otherAccountToken = await auth.createToken("permission-other-account", undefined, { kind: "account", authority: "present_user" });
+        const otherAccountToken = await auth.createToken("permission-other-account", undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         try {
             for (const credential of ["account", "terminal"] as const) {
                 const pending = await pendingRequest(`${credential}-revoke`);

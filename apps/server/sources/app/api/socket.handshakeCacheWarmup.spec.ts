@@ -50,7 +50,7 @@ describe("startSocket handshake cache warmup", () => {
 
     async function runHandshake(ids: { sessionId: string; machineId: string } = { sessionId: "warmup-session", machineId: "warmup-machine" }) {
         const account = await db.account.create({ data: { publicKey: `warmup-${randomUUID()}` } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const server = createHandshakeServer();
         startSocket(app);
         const middleware = server.use.mock.calls[0]?.[0] as

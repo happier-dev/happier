@@ -736,6 +736,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/auth/accountSecurity',
     '@happier-dev/protocol/auth/accountSecurityCrypto',
     '@happier-dev/protocol/auth/accountSessions',
+    '@happier-dev/protocol/auth/accountSignIns',
     '@happier-dev/protocol/auth/apiTokenActionIdsV1',
     '@happier-dev/protocol/auth/apiTokenGrant',
     '@happier-dev/protocol/auth/apiTokenGrantDenialReasonV1',

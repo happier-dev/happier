@@ -50,7 +50,7 @@ describe("auth (token cache)", () => {
         const firstToken = await auth.createToken(
             "user-1",
             undefined,
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
         await auth.verifyToken(firstToken);
         expect(auth.getCacheStats().size).toBe(1);
@@ -60,7 +60,7 @@ describe("auth (token cache)", () => {
         const secondToken = await auth.createToken(
             "user-2",
             undefined,
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
         await auth.verifyToken(secondToken);
         expect(auth.getCacheStats().size).toBe(1);
@@ -69,7 +69,7 @@ describe("auth (token cache)", () => {
     it("derives terminal person authority without any Account policy, including cache hits", async () => {
         await auth.init();
         dbAccountFindUniqueMock.mockResolvedValue({ tokenEpoch: 0, status: "active" });
-        const token = await auth.createToken("terminal-person-account", undefined, { kind: "terminal", authority: "account_automation" });
+        const token = await auth.createToken("terminal-person-account", undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
         await expect(auth.verifyToken(token)).resolves.toMatchObject({ authTokenKind: "terminal", authority: "present_user" });
         await expect(auth.verifyToken(token)).resolves.toMatchObject({ authTokenKind: "terminal", authority: "present_user" });
     });
@@ -85,17 +85,17 @@ describe("auth (token cache)", () => {
         const firstToken = await auth.createToken(
             "user-1",
             undefined,
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
         const secondToken = await auth.createToken(
             "user-2",
             undefined,
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
         const thirdToken = await auth.createToken(
             "user-3",
             undefined,
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
         await auth.verifyToken(firstToken);
         await auth.verifyToken(secondToken);
@@ -106,14 +106,14 @@ describe("auth (token cache)", () => {
 
     it.each(["suspended", "disabled"])("rejects %s Accounts at mint and on a warmed verification cache", async (status) => {
         await auth.init();
-        const token = await auth.createToken("user-1", undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken("user-1", undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         await expect(auth.verifyToken(token)).resolves.toMatchObject({ userId: "user-1" });
         expect(auth.getCacheStats().size).toBeGreaterThan(0);
 
         // The database boundary changes independently of the crypto cache/epoch.
         dbAccountFindUniqueMock.mockResolvedValue({ tokenEpoch: 0, status });
         await expect(auth.verifyToken(token)).resolves.toBeNull();
-        await expect(auth.createToken("user-1", undefined, { kind: "account", authority: "present_user" }))
+        await expect(auth.createToken("user-1", undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }))
             .rejects.toMatchObject({ code: "account-disabled" });
     });
 });

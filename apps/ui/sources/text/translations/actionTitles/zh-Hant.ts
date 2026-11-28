@@ -391,6 +391,8 @@ export const zhHant = {
     account_name_set: "設定姓名",
     account_username_set: "設定使用者名稱",
     account_signOut: "登出此 Home",
+    account_signIns_list: "已登入的裝置",
+    account_signIns_revoke: "登出裝置",
     account_credentials_forgetAll: "忘記此裝置上的所有憑證",
     account_delete: "刪除此 Home 上的個人帳號",
     home_identity_connections_list: "列出 Home 身分連線",

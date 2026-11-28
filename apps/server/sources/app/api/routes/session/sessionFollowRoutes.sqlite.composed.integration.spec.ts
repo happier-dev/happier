@@ -385,7 +385,7 @@ describe('Account Session Follow HTTP resource', () => {
         sessionRoutes(app);
         sessionRoutes(otherApp);
         const [ownerToken, otherToken] = await Promise.all([owner.id, other.id].map(accountId => auth.createToken(accountId,
-            undefined, { kind: 'account', authority: 'present_user' })));
+            undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })));
         const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
         const otherHomeUrl = await otherApp.listen({ host: '127.0.0.1', port: 0 });
         const scope = { kind: 'source', source: { kind: 'session', sessionId: 'overlapping-source-id' } };

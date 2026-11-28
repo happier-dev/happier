@@ -4,6 +4,9 @@ import { mkdtemp, rm, writeFile, readFile, symlink, stat } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mkdirSync, existsSync } from 'node:fs';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import axios, { AxiosError } from 'axios';
+import fastify from 'fastify';
 
 const terminal = vi.hoisted(() => ({ answer: 'y' }));
 // The terminal is a system boundary; logout and the SkillStore stay real.
@@ -18,7 +21,9 @@ vi.mock('node:readline', async () => {
 });
 
 import { reloadConfiguration } from '@/configuration';
-import { readAccountChangesCursors } from '@/persistence';
+import { readAccountChangesCursors, readStoredCredentials, writeCredentialsTokenOnly } from '@/persistence';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { spawnStoppableHttpDaemon, withConfiguredDaemonTestHome, writeDaemonStateFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { reserveEphemeralPort, waitForHttpReady } from '@/testkit/http/portUtils';
 import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
@@ -96,6 +101,15 @@ describe('happier auth logout', () => {
 
   it('logs out only from the active server by default', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-auth-logout-'));
+    const app = fastify();
+    let bearerAtHome: string | undefined;
+    let credentialPresentAtHome = false;
+    app.post(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, async request => {
+      bearerAtHome = request.headers.authorization;
+      credentialPresentAtHome = existsSync(join(home, 'servers', 'cloud', 'access.key'));
+      return { status: 'signed_out' };
+    });
+    const restoreTransport = installAxiosFastifyAdapter({ app, origin: 'https://api.happier.dev' });
     const prevHome = process.env.HAPPIER_HOME_DIR;
     const prevServerUrl = process.env.HAPPIER_SERVER_URL;
     const prevWebappUrl = process.env.HAPPIER_WEBAPP_URL;
@@ -154,6 +168,8 @@ describe('happier auth logout', () => {
       reloadConfiguration();
       await handleAuthCommand(['logout']);
 
+      expect(bearerAtHome).toBe('Bearer tok_cloud');
+      expect(credentialPresentAtHome).toBe(true);
       expect(existsSync(join(home, 'servers', 'cloud', 'access.key'))).toBe(false);
       expect(existsSync(join(home, 'servers', 'company', 'access.key'))).toBe(true);
 
@@ -167,6 +183,8 @@ describe('happier auth logout', () => {
       const companyRaw = JSON.parse(await readFile(join(home, 'servers', 'company', 'access.key'), 'utf-8'));
       expect(companyRaw.token).toBe('tok_company');
     } finally {
+      restoreTransport();
+      await app.close();
       if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
       else process.env.HAPPIER_HOME_DIR = prevHome;
       if (prevServerUrl === undefined) delete process.env.HAPPIER_SERVER_URL;
@@ -178,5 +196,26 @@ describe('happier auth logout', () => {
       reloadConfiguration();
       await rm(home, { recursive: true, force: true });
     }
+  });
+  it('clears the local sign-in and reports a partial result when the Home is unreachable', async () => {
+    await withConfiguredDaemonTestHome({
+      prefix: 'auth-logout-offline-',
+      env: { HAPPIER_SERVER_URL: 'https://offline.test', HAPPIER_WEBAPP_URL: 'https://offline.test' },
+    }, async () => {
+      await writeCredentialsTokenOnly({ token: 'offline-token' });
+      const originalAdapter = axios.defaults.adapter;
+      axios.defaults.adapter = async () => { throw new AxiosError('offline', 'ERR_NETWORK'); };
+      const output = captureConsoleText();
+      try {
+        await handleAuthCommand(['logout']);
+
+        await expect(readStoredCredentials()).resolves.toBeNull();
+        expect(output.text()).toMatch(/signed out locally/i);
+        expect(output.text()).toMatch(/could not confirm.*Home/i);
+      } finally {
+        output.restore();
+        axios.defaults.adapter = originalAdapter;
+      }
+    });
   });
 });

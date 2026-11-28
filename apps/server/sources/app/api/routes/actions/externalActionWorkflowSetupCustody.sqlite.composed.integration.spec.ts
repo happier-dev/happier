@@ -224,7 +224,7 @@ it.each([
                 .toMatchObject({ ok: true, result: { operationId } });
             if (!parent || !('authentication' in parent.binding)) throw new Error('setup_parent_authorization_unavailable');
             const parentAuthentication = parent.binding.authentication;
-            const publisherToken = await auth.createToken(server.accountId, undefined, { kind: 'terminal', authority: 'account_automation' });
+            const publisherToken = await auth.createToken(server.accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             let invocationCodec = false;
             let deliveries = 0;
             server.setReceiver(receiver.id, async packet => {
@@ -258,7 +258,7 @@ it.each([
                 requests: server.readRequestCosts().slice(-8) })).toMatchObject({ ok: true, result: { operationId } });
             expect(invocationCodec).toBe(true);
             const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const foreignToken = await auth.createToken(foreign.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+            const foreignToken = await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             expect(await dispatchOriginalAccountAction({ ...dispatchInput,
                 credentials: { ...dispatchInput.credentials, token: foreignToken } })).toMatchObject({
                     ok: false, errorCode: 'admission_unavailable',
@@ -402,7 +402,7 @@ it.each(['cold', 'retained'] as const)('routes the installed Workflow preview Cr
             execution: { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' },
         }));
     });
-    const token = await auth.createToken(server.accountId, undefined, { kind: 'terminal', authority: 'account_automation' });
+    const token = await auth.createToken(server.accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain', ctx: null,
         serverId: server.homeId, serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl,
         externalActionMachineRequestPrivateKey: publisher.keys.secretKey,

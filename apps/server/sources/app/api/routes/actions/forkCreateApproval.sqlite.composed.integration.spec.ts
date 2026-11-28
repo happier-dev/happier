@@ -494,7 +494,7 @@ it.each(['bare', 'retained-controller', 'planned-url', 'ordinary-planned-url'] a
                 if (!pending.ok || !pending.result || typeof pending.result !== 'object'
                     || !('artifactId' in pending.result) || typeof pending.result.artifactId !== 'string') throw new Error('Expected approval Artifact');
                 const other = await db.account.create({ data: { encryptionMode: 'plain' } });
-                const token = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user',
+                const token = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user',
                     authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
                 const beforeOtherDecision = httpActivity.length;
                 const refused = await executorFor({ token, encryption: null }).execute('approval.request.decide', {

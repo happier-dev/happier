@@ -63,7 +63,7 @@ async function createAccount(homeRole: "owner" | "admin" | "member"): Promise<Re
         data: { publicKey: `pk_home_settings_${sequence}`, encryptionMode: "plain", homeRole },
         select: { id: true },
     });
-    const token = await auth.createToken(account.id, undefined, {
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
         kind: "account",
         authority: "present_user",
         authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],

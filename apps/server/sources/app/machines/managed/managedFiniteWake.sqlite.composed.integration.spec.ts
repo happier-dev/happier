@@ -253,7 +253,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 return payload;
             });
             const origin = await app.listen({ host: '127.0.0.1', port: 0 });
-            const token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const credentials = { token, encryption: null };
             const callerResume = vi.fn(async () => { throw new Error('Home owns the accepted-input wake'); });
             const results = await runWithServerHttpBaseUrl(origin, () => Promise.all(inputs.map(input => sendSessionMessage({
@@ -819,7 +819,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(await updatePendingRequestedAction({ ...input, resumeWhenAvailable: true })).toMatchObject({ ok: true });
             const armed = await db.session.findUniqueOrThrow({ where: { id: session.id } });
             const queued = await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } });
-            const token = await auth.createToken(test.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(test.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const report = () => app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending/activation/fail`,
                 headers: { authorization: `Bearer ${token}` }, payload: { requestId: input.localId,
                     requestedAt: armed.pendingActivationRequestedAt!.getTime(), failureCode: 'runtime_start_failed' } });
@@ -874,7 +874,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             if (!authorization || !target) throw new Error('Missing admitted managed target');
             const body = ManagedPendingActivationFailureRequestV1Schema.parse({ target, failureCode });
             const path = '/v1/machines/managed/controller/activation-failed';
-            const token = await auth.createToken(test.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(test.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const invoke = (proofPath = path) => app.inject({ method: 'POST', url: path, payload: body, headers: {
                 ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}`,
                 [MANAGED_POLICY_PROOF_HEADER]: encodeManagedPolicyProofV1(createManagedPolicyProofV1({
@@ -1036,7 +1036,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             const { runWithServerHttpBaseUrl } = await importCli<{ runWithServerHttpBaseUrl: <T>(url: string, run: () => T) => T }>(
                 '../../../../../cli/src/api/client/serverHttpBaseUrl');
             const origin = await app.listen({ host: '127.0.0.1', port: 0 });
-            const token = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const actionId = ActionIdSchema.parse('session.pending.action.set');
             const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, mode: 'plain', ctx: null,
                 sessionId: session.id, serverId: origin, serverHttpBaseUrl: origin, serverIdentityId: homeId,
@@ -1146,7 +1146,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const input = ManagedPolicyAdmissionInputV1Schema.parse({ homeId, managedId: test.row.id,
             controller: test.target.controller, expectedIntentRevision: test.row.intentRevision,
             requestId: randomUUID(), purpose: { kind: 'accepted-input-start', target: test.target } });
-        const token = await auth.createToken(test.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(test.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app); registerManagedMachineRoutes(app); await app.ready();
@@ -1340,7 +1340,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         await app.ready();
         let restoreFetch: (() => void) | undefined;
         try {
-            const token = await auth.createToken(test.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(test.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const minted = await app.inject({ method: 'POST', url: '/v1/actions/projects.script.run/execution-authorization',
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
                 payload: { v: 1, machineId: test.guest.id, envelope, sessionActionOrigin: origin,
@@ -1523,7 +1523,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
 
     it('issues and dispatches the real terminal finite request without promoting its authority, then closes it on epoch retirement', async () => {
         const test = await setup();
-        const token = await auth.createToken(test.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(test.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const envelope = { v: 1 as const, requestId: test.requestId,
             target: { kind: 'machine' as const, machineId: test.guest.id }, input: { retained: 'original terminal request' } };
         const methods: string[] = [];
@@ -1581,7 +1581,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: machine.id,
                 principal: { kind: 'account', accountId: requester.id }, level: 'admin' }));
         }
-        const token = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const envelope = { v: 1 as const, requestId: test.requestId,
             target: { kind: 'machine' as const, machineId: test.guest.id }, input: { retained: 'Bob original finite request' } };
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
@@ -1681,7 +1681,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             methods.push(request.method);
             throw new Error('Passive discovery must not contact the stopped guest or its controller');
         } });
-        const token = await auth.createToken(test.account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(test.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app); registerExternalActionRoutes(app, { dispatch });
@@ -1753,7 +1753,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: machine.id,
                 principal: { kind: 'account', accountId: requester.id }, level: sessionInput ? 'view' : 'admin' }));
         }
-        const token = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const session = actionId === 'session.open' ? await db.session.create({ data: {
             accountId: requester.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: false,
         } }) : undefined;
@@ -1830,7 +1830,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: machine.id,
                 principal: { kind: 'account', accountId: requester.id }, level: sessionInput ? 'view' : 'admin' }));
         }
-        const token = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const session = actionId === 'session.open' ? await db.session.create({ data: {
             accountId: requester.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: false,
         } }) : undefined;
@@ -2225,7 +2225,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 payload: { version: 1, accountId: test.account.id, ...source, externalActionOrigin: { homeId,
                     actionId, requestId: test.requestId,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
-            const token = await auth.createToken(test.account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(test.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
                 headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
                 payload: { v: 1, machineId: test.guest.id, envelope, sessionActionOrigin: origin,

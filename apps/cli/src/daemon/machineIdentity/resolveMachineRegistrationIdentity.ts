@@ -1,8 +1,9 @@
-import type { MachineInstallationProofPayloadV1 } from '@happier-dev/protocol';
+import type { MachineInstallationIdentityV1, MachineInstallationProofPayloadV1 } from '@happier-dev/protocol';
 
 import type { MachineRegistrationIdentity } from '@/api/types';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
+import { MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 
 import { readMachineReplacementCandidateForActiveServer } from './machineReplacementCandidates';
@@ -15,15 +16,21 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
     machineId: string;
     token: string;
     contentPublicKey?: Uint8Array;
+    rePairInstallation?: MachineInstallationIdentityV1;
 }>): Promise<ResolvedMachineRegistrationIdentity> {
-    const identity = await readOrCreateInstallationIdentity();
     const accountId = readAccountIdFromToken(params.token);
-    const replacementCandidate = await readMachineReplacementCandidateForActiveServer({ accountId });
+    const rePairSignInId = params.rePairInstallation ? readAccountSignInIdFromToken(params.token) : null;
+    if (params.rePairInstallation && !rePairSignInId) {
+        throw new MachineSignInRePairUnavailableError('The new terminal sign-in has no Home device sign-in ID.');
+    }
+    const identity = params.rePairInstallation ?? await readOrCreateInstallationIdentity();
+    const replacementCandidate = params.rePairInstallation ? null : await readMachineReplacementCandidateForActiveServer({ accountId });
     const proof = buildInstallationProofForMachine({
         identity,
         machineId: params.machineId,
         token: params.token,
         contentPublicKey: params.contentPublicKey,
+        ...(rePairSignInId ? { rePairSignInId } : {}),
         replacementIntent: replacementCandidate
             ? {
                 replacesMachineId: replacementCandidate.machineId,

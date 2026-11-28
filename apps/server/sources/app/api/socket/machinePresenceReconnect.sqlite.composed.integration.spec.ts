@@ -45,7 +45,7 @@ describe('Machine presence and RPCs after reconnect (real SQLite)', () => {
                     happyCliVersion: 'test', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
                 dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
             } });
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const app = createAuthenticatedTestApp({ authentication: 'real' });
             let failNextSnapshot = false;
             let snapshotFailures = 0;

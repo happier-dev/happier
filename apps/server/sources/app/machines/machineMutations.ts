@@ -1,3 +1,4 @@
+import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
 import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
@@ -23,9 +24,11 @@ import { withManagedWakeAvailabilityInTx, invalidateManagedWakeControllerInTx,
 
 import {
     applyVerifiedMachineRegistrationReplacement,
+    MachineRegistrationReplacementError,
     type MachineRegistrationReplacementResult,
 } from "./applyVerifiedMachineRegistrationReplacement";
-import type { VerifiedMachineInstallationIdentity } from "./installationProof";
+import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { machineInstallationPublicKeysEqual, type VerifiedMachineInstallationIdentity } from "./installationProof";
 
 function copyToArrayBufferBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
     const copy = new Uint8Array(bytes.byteLength);
@@ -101,25 +104,29 @@ type MachineTerminalBinding = Readonly<{
     id: string;
     kind: MachineKind;
     accountId: string;
-    terminalAuthRequestId: string | null;
+    signInId: string | null;
     deploymentAppDeploymentId: string | null;
     replacedByMachineId: string | null;
+    installationId: string | null;
+    installationPublicKey: Uint8Array | null;
 }>;
 
 type MachineRegistrationCredential = Readonly<{
     managedEnrollment?: MachineEnrollmentCorrelationV1;
-    terminalAuthRequestId?: string;
+    signInId?: string;
+    rePairInstallation?: VerifiedMachineInstallationIdentity;
 }>;
+
+function supportsRegistrationCredentialBinding(machine: MachineTerminalBinding, { managedEnrollment }: MachineRegistrationCredential): boolean {
+    return !managedEnrollment && !machine.deploymentAppDeploymentId && !machine.replacedByMachineId && isPersistentMachine(machine);
+}
 
 export function readMachineRegistrationCredentialToBind(
     machine: MachineTerminalBinding,
-    { managedEnrollment, terminalAuthRequestId }: MachineRegistrationCredential,
+    credential: MachineRegistrationCredential,
 ): string | undefined {
-    if (managedEnrollment || machine.deploymentAppDeploymentId || machine.replacedByMachineId || !isPersistentMachine(machine)) {
-        return undefined;
-    }
-    // A bound legacy terminal credential stays revocable through its Machine.
-    return machine.terminalAuthRequestId === null ? terminalAuthRequestId : undefined;
+    // Ordinary registration preserves any incumbent, including a retained legacy credential.
+    return supportsRegistrationCredentialBinding(machine, credential) && machine.signInId === null ? credential.signInId : undefined;
 }
 
 /** The registration Account lock serializes writers for the signed, Account-owned terminal id. */
@@ -128,13 +135,32 @@ export async function bindMachineRegistrationCredentialInTx(
     machine: MachineTerminalBinding,
     credential: MachineRegistrationCredential,
 ): Promise<void> {
-    const terminalAuthRequestId = readMachineRegistrationCredentialToBind(machine, credential);
-    if (!terminalAuthRequestId) return;
-    const bound = await tx.machine.findUnique({ where: { terminalAuthRequestId }, select: { id: true } });
-    if (bound) return;
+    const explicitlyRePairing = credential.rePairInstallation;
+    const signInId = explicitlyRePairing ? credential.signInId : readMachineRegistrationCredentialToBind(machine, credential);
+    const previousSignInId = machine.signInId;
+    if (explicitlyRePairing && (
+        !supportsRegistrationCredentialBinding(machine, credential) || !previousSignInId || !signInId
+        || machine.installationId !== explicitlyRePairing.installationId
+        || !machineInstallationPublicKeysEqual(machine.installationPublicKey, explicitlyRePairing.installationPublicKey)
+    )) {
+        throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
+    }
+    if (!signInId || signInId === previousSignInId) return;
+    const bound = await tx.machine.findUnique({ where: { signInId }, select: { id: true } });
+    if (bound) {
+        if (explicitlyRePairing) throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
+        return;
+    }
+    if (previousSignInId) {
+        // A retained terminal binding has no row to delete. Leave it available to Remove.
+        if (!await revokeAccountSignInInTx(tx, machine.accountId, previousSignInId)) {
+            throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
+        }
+        afterTx(tx, () => eventRouter.disconnectSignInSockets(machine.accountId, previousSignInId));
+    }
     await tx.machine.update({
         where: { accountId_id: { accountId: machine.accountId, id: machine.id } },
-        data: { terminalAuthRequestId },
+        data: { signInId },
     });
 }
 
@@ -154,7 +180,7 @@ export async function createMachineWithInstallationIdentityInTx(
         replacementReason: string;
         managedEnrollment?: MachineEnrollmentCorrelationV1;
         declarationBodies?: ManagedDeclarationBodies;
-        terminalAuthRequestId?: string;
+        signInId?: string;
     }>,
 ): Promise<Readonly<{
     machine: Awaited<ReturnType<Tx["machine"]["create"]>>;
@@ -220,11 +246,11 @@ export async function createMachineWithInstallationIdentityInTx(
             replacementMachine: machine,
             replacesMachineId: params.installationIdentity.replacesMachineId,
             reason: params.replacementReason,
-            terminalAuthRequestId: readMachineRegistrationCredentialToBind(machine, params),
+            signInId: readMachineRegistrationCredentialToBind(machine, params),
         })
         : null;
 
-    if (params.managedEnrollment) await linkMachineEnrollmentInTx(tx, params.managedEnrollment, params.accountId, machine.id, declarationBodies, params.terminalAuthRequestId);
+    if (params.managedEnrollment) await linkMachineEnrollmentInTx(tx, params.managedEnrollment, params.accountId, machine.id, declarationBodies, params.signInId);
     const [enrolled] = await withManagedWakeAvailabilityInTx(tx, [await tx.machine.findUniqueOrThrow({ where: { id: machine.id }, select: {
         managedResource: true,
     } })]);
@@ -317,6 +343,7 @@ export async function revokeMachineInTx(
         },
     });
 
+    if (updated.signInId) await revokeAccountSignInInTx(tx, params.accountId, updated.signInId);
     await invalidateManagedWakeControllerInTx(tx, updated.id);
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,
@@ -328,7 +355,7 @@ export async function revokeMachineInTx(
         eventRouter.disconnectMachineAndSessionSockets({
             accountId: params.accountId,
             machineId: params.machineId,
-            terminalAuthRequestId: updated.terminalAuthRequestId,
+            signInId: updated.signInId,
             sessionBindings: invalidatedSessionBindings,
         });
         eventRouter.emitUpdate({

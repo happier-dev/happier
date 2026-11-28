@@ -152,10 +152,10 @@ describe("Account erasure ordering against Home ownership", () => {
         startSocket(typed);
         homeGovernanceRoutes(typed);
         registerAccountErasureRoute(typed);
-        const targetToken = await auth.createToken(accountId, undefined, {
+        const targetToken = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
             kind: "account", authority: "present_user",
         });
-        const token = route === "home" ? await auth.createToken(ownerId, undefined, {
+        const token = route === "home" ? await auth.createToken(ownerId, undefined, { signIn: { none: "readiness" },
             kind: "account", authority: "present_user",
         }) : targetToken;
         try {
@@ -203,8 +203,8 @@ describe("Account erasure ordering against Home ownership", () => {
         startSocket(typed);
         homeGovernanceRoutes(typed);
         registerAccountErasureRoute(typed);
-        const ownerToken = await auth.createToken(ownerId, undefined, { kind: "account", authority: "present_user" });
-        const selfToken = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+        const ownerToken = await auth.createToken(ownerId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const selfToken = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         // A real provider can report its paid resource while object storage is
         // deleting blobs. Persist that boundary update through the real DB.
         duringBlobDeletion = async () => {
@@ -261,8 +261,8 @@ describe("Account erasure ordering against Home ownership", () => {
         startSocket(typed);
         homeGovernanceRoutes(typed);
         registerAccountErasureRoute(typed);
-        const ownerToken = await auth.createToken(ownerId, undefined, { kind: "account", authority: "present_user" });
-        const selfToken = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+        const ownerToken = await auth.createToken(ownerId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const selfToken = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const transaction = db.$transaction;
         // The database driver is the failure boundary. Real Phase A commits,
         // then the real Phase C callback rolls back at its terminal DELETE.
@@ -380,7 +380,7 @@ describe("Account erasure ordering against Home ownership", () => {
         startSocket(typed);
         homeGovernanceRoutes(typed);
         registerAccountErasureRoute(typed);
-        const token = await auth.createToken(route === "home" ? ownerId : accountId, undefined, {
+        const token = await auth.createToken(route === "home" ? ownerId : accountId, undefined, { signIn: { none: "readiness" },
             kind: "account", authority: "present_user",
         });
         try {

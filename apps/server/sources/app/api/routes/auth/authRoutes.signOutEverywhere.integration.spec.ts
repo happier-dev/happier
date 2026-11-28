@@ -126,7 +126,7 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
             data: { publicKey: "sign-out-everywhere-owner" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pat = await auth.createApiToken({
             accountId: account.id,
             tokenId: crypto.randomUUID(),
@@ -180,7 +180,7 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
             select: { id: true },
         });
         const [signedToken, pat] = await Promise.all([
-            auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" }),
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
             auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Automation cannot sign out") }),
         ]);
         const app = createTestApp();
@@ -232,7 +232,7 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
             },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const session = await db.session.create({
             data: { accountId: account.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" },
         });

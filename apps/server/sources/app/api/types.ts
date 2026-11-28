@@ -143,6 +143,7 @@ declare module 'fastify' {
         authTokenLegacy?: boolean;
         /** Epoch of the exact verified signed bearer; never inferred from current Account state. */
         authTokenEpoch?: number;
+        authSignInId?: string;
         /** Verified terminal pairing and deployment enrollment facts. */
         authTerminalCredential?: VerifiedAuthToken["terminalCredential"];
         /** Server-produced method/provider facts carried by the verified credential. */

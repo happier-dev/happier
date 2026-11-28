@@ -32,7 +32,7 @@ const realAuth = { authentication: "real" } as const;
 
 async function createSupporterAccount() {
     const { id } = await db.account.create({ data: { publicKey: randomUUID() } });
-    const token = await auth.createToken(id, undefined, { kind: "account", authority: "present_user" });
+    const token = await auth.createToken(id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
     return { id, headers: { authorization: `Bearer ${token}` } };
 }
 

@@ -100,7 +100,7 @@ describe("Discord Linked Roles on SQLite", () => {
         const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
         const code = "b".repeat(32);
         const record = await db.supporterRecord.create({ data: { accountId, code, number: 12, kind: "supporter_once", grantedAt: new Date() } });
-        const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         await withAuthenticatedTestApp(registerCloudRoutes, async (app) => {
             expect((await app.inject({ method: "POST", url: startPath, payload: { code } })).statusCode).toBe(404);
             const start = await app.inject({ method: "POST", url: startPath, headers: { authorization: `Bearer ${token}` }, payload: {} });

@@ -61,7 +61,7 @@ describe("auth token provenance (integration)", () => {
 
     it("keeps the signed terminal floor while verifying a terminal as the person", async () => {
         const account = await db.account.create({ data: { publicKey: "terminal-person-currentness" } });
-        const token = await auth.createToken(account.id, undefined, { kind: "terminal", authority: "account_automation" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
         expect(decodeJwtPayload(token)).toMatchObject({ provenance: { kind: "terminal", authority: "account_automation" } });
         await expect(auth.verifyToken(token)).resolves.toMatchObject({ authTokenKind: "terminal",
             authTokenMintedAuthority: "account_automation", authority: "present_user" });
@@ -79,7 +79,7 @@ describe("auth token provenance (integration)", () => {
         ];
 
         for (const expected of cases) {
-            const token = await auth.createToken(account.id, { source: expected.kind }, expected);
+            const token = await auth.createToken(account.id, { source: expected.kind }, { ...expected, signIn: "new" });
             const payload = decodeJwtPayload(token);
             expect(payload).toMatchObject({
                 sub: account.id,
@@ -183,7 +183,7 @@ describe("auth token provenance (integration)", () => {
             installationPublicKey,
             creatorTokenEpoch: account.tokenEpoch,
         };
-        const token = await auth.createToken(account.id, { ephemeralSessionRunnerPrincipal: principal }, {
+        const token = await auth.createToken(account.id, { ephemeralSessionRunnerPrincipal: principal }, { signIn: { none: "readiness" },
             kind: "ephemeral_session_runner",
             authority: "session_runtime",
         });
@@ -237,7 +237,7 @@ describe("auth token provenance (integration)", () => {
             data: { publicKey: "auth-provenance-authentication-methods" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -248,7 +248,7 @@ describe("auth token provenance (integration)", () => {
         });
         expect((await auth.verifyToken(token))?.authenticationEvidence).toBeUndefined();
 
-        await expect(auth.createToken(account.id, undefined, {
+        await expect(auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [],
@@ -261,7 +261,7 @@ describe("auth token provenance (integration)", () => {
             select: { id: true },
         });
         const evidence = [{ kind: "home_method" as const, methodId: "key_challenge" }];
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: evidence,
@@ -278,7 +278,7 @@ describe("auth token provenance (integration)", () => {
             legacy: false,
         });
 
-        const sibling = await auth.createToken(account.id, undefined, {
+        const sibling = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
@@ -308,23 +308,23 @@ describe("auth token provenance (integration)", () => {
         await expect(mintWithoutRequiredDecision(account.id, undefined, undefined)).rejects.toThrow();
 
         // The canonical kind/authority mapping is enforced at mint time.
-        await expect(auth.createToken(account.id, undefined, {
+        await expect(auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "terminal",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         })).rejects.toThrow();
-        await expect(auth.createToken(account.id, undefined, {
+        await expect(auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "account_automation",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         })).rejects.toThrow();
-        await expect(auth.createToken(account.id, undefined, {
+        await expect(auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account_directory",
             authority: "account_automation",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         })).rejects.toThrow();
         // API tokens remain exclusively database-minted.
-        await expect(auth.createToken(account.id, undefined, {
+        await expect(auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "api_token",
             authority: "account_automation",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -412,12 +412,12 @@ describe("auth token provenance (integration)", () => {
             legacy: true,
         });
 
-        const directoryToken = await auth.createToken(account.id, undefined, {
+        const directoryToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account_directory",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         });
-        const currentHomeToken = await auth.createToken(account.id, undefined, {
+        const currentHomeToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -436,7 +436,7 @@ describe("auth token provenance (integration)", () => {
             data: { publicKey: "auth-provenance-directory-epoch" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account_directory",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -453,7 +453,7 @@ describe("auth token provenance (integration)", () => {
             data: { tokenEpoch: { increment: 1 } },
         });
 
-        const currentToken = await auth.createToken(account.id, undefined, {
+        const currentToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account_directory",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],

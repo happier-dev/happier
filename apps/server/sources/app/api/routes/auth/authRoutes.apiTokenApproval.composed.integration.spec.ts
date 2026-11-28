@@ -26,7 +26,7 @@ describe('API-token creation admission through CLI wiring and real Account stora
     it.each(['agent', 'mcp'] as const)('refuses %s token creation before approval or effect', async surface => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const credentials = { token: await auth.createToken(account.id, undefined,
-            { kind: 'account', authority: 'present_user' }), encryption: null, credentialProvenance: 'stored_session' as const };
+            { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null, credentialProvenance: 'stored_session' as const };
         const home = createAuthenticatedTestApp({ authentication: 'real' });
         const writes: string[] = [];
         home.addHook('onRequest', async request => { if (request.method === 'POST') writes.push(request.url); });

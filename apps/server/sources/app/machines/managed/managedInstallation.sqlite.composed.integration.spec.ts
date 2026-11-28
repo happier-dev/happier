@@ -281,7 +281,7 @@ describe('managed installation requester transport (real SQLite)', () => {
       authority: 'present_user' | 'account_automation' = 'present_user',
     ) => {
       const kind = authority === 'present_user' ? 'account' : 'terminal';
-      const token = await auth.createToken(actor.id, undefined, {
+      const token = await auth.createToken(actor.id, undefined, { signIn: { none: "readiness" },
         kind,
         authority,
       });

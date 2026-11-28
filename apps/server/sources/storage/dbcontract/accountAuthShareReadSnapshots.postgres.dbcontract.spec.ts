@@ -14,6 +14,7 @@ import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDoma
 import { registerTerminalAuthRequestRoutes } from '@/app/api/routes/auth/registerTerminalAuthRequestRoutes';
 import { registerKeyChallengeAuthRoute } from '@/app/api/routes/auth/registerKeyChallengeAuthRoute';
 import { auth } from '@/app/auth/auth';
+import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { HomeAccountListResultV1Schema } from '@happier-dev/protocol/home/governance';
 import { bindReviewCommentEventSensitiveEnvelopeV1, buildReviewCommentEventRequestBindingV1, sealReviewCommentEventSensitiveEnvelopeV1 } from '@happier-dev/protocol';
 import { createDiscussion } from '@/app/discussions/mutations';
@@ -366,9 +367,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         const owner = await account();
         await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
         const publicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
-        await db.terminalAuthRequest.create({ data: { publicKey: privacyKit.encodeHex(publicKey), response: 'fixture-response',
-            responseAccountId: owner.id, approvalTokenEpoch: 0,
-            authenticationEvidence: { v: 1, evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
+        await inTx(async tx => {
+            const approved = await tx.terminalAuthRequest.create({ data: { publicKey: privacyKit.encodeHex(publicKey), response: 'fixture-response',
+                responseAccountId: owner.id, approvalTokenEpoch: 0,
+                authenticationEvidence: { v: 1, evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
+            await createAccountSignInInTx(tx, { id: approved.id, accountId: owner.id, kind: 'terminal' });
+        });
         const http = app(value => registerTerminalAuthRequestRoutes(value, { terminalAuthPolicy: { ttlMs: 900_000 }, isTerminalAuthExpired: () => false }));
         await acrossCommit({
             lock: tx => tx.$executeRaw`LOCK TABLE "HomeGovernancePolicy" IN ACCESS EXCLUSIVE MODE`,
@@ -411,7 +415,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 return descriptor;
             },
             issueHomeToken: async (tx, accountId) => {
-                issuedToken = await auth.createTokenInTx(tx, accountId, undefined, { kind: 'account', authority: 'present_user' });
+                issuedToken = await auth.createTokenInTx(tx, accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const [{ count }] = await tx.$queryRaw<Array<{ count: number }>>`
                     SELECT count(*)::int AS count FROM pg_locks WHERE mode = 'SIReadLock' AND pid = pg_backend_pid()
                     AND virtualtransaction IN (SELECT virtualtransaction FROM pg_locks WHERE pid = pg_backend_pid()

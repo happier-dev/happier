@@ -76,7 +76,7 @@ describe("session appearances on SQLite", () => {
 
     it("negotiates snapshots and malformed-body errors through authenticated HTTP", async () => {
         const { accountId, sessionId } = await createAccountWithSession();
-        const headers = { authorization: `Bearer ${await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" })}`, "content-type": "application/json" };
+        const headers = { authorization: `Bearer ${await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" })}`, "content-type": "application/json" };
         const put = (body: unknown) => fetch(`${origin}/v2/session-organization/appearances/${sessionId}`, {
             method: "PUT", headers, body: JSON.stringify(body),
         });

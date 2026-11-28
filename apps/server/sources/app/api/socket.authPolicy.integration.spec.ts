@@ -292,7 +292,7 @@ describe("startSocket (auth policy enforcement)", () => {
             metadata: encodePlainMachineStoredContent({ host: 'rebound' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -352,7 +352,7 @@ describe("startSocket (auth policy enforcement)", () => {
         }));
         expect(await admission(member.id)).toMatchObject(retainedRequesterProtection
             ? { kind: 'admitted' } : { kind: 'denied', code: 'daemon_upgrade_required' });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -444,7 +444,7 @@ describe("startSocket (auth policy enforcement)", () => {
         const contentAt = new Date('2025-01-01T00:00:00.000Z');
         const machine = await db.machine.create({ data: { id: `presence-socket-${account.id}`, accountId: account.id,
             metadata: 'metadata', active: false, lastActiveAt: lastSeen, updatedAt: contentAt } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -502,7 +502,7 @@ describe("startSocket (auth policy enforcement)", () => {
             data: { publicKey: `pk-${Date.now()}` },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -543,7 +543,7 @@ describe("startSocket (auth policy enforcement)", () => {
     it("refuses an existing credential's socket under a sign-in provider the Home requires in its settings", async () => {
         await db.homeSettings.create({ data: { id: "home", revision: 1, values: { AUTH_REQUIRED_LOGIN_PROVIDERS: ["github"] } } });
         const account = await db.account.create({ data: { publicKey: `pk-home-required-${Date.now()}` }, select: { id: true } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: "127.0.0.1" });
@@ -635,7 +635,7 @@ describe("startSocket (auth policy enforcement)", () => {
         });
         // The restricted Directory kind is minted here only to prove the
         // negative admission contract; no production Home route mints it.
-        const directoryToken = await auth.createToken(account.id, undefined, {
+        const directoryToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account_directory",
             authority: "present_user",
         });
@@ -760,7 +760,7 @@ describe("startSocket (auth policy enforcement)", () => {
                 data: { publicKey: `pk-epoch-race-${admission.name}-${Date.now()}` },
                 select: { id: true },
             });
-            const token = await auth.createToken(account.id, undefined, {
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
             });
@@ -843,7 +843,7 @@ describe("startSocket (auth policy enforcement)", () => {
                 data: { publicKey: `pk-post-connect-epoch-${admission.name}-${Date.now()}` },
                 select: { id: true },
             });
-            const token = await auth.createToken(account.id, undefined, {
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
             });
@@ -934,7 +934,7 @@ describe("startSocket (auth policy enforcement)", () => {
                 data: { publicKey: `pk-room-currentness-${admission.name}-${crypto.randomUUID()}` },
                 select: { id: true },
             });
-            const token = await auth.createToken(account.id, undefined, {
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
             });
@@ -1012,7 +1012,7 @@ describe("startSocket (auth policy enforcement)", () => {
             },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -1077,7 +1077,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(otherAccount.id, undefined, {
+        const token = await auth.createToken(otherAccount.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -1136,7 +1136,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -1207,7 +1207,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -1265,7 +1265,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -1362,7 +1362,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -1422,7 +1422,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -1520,7 +1520,7 @@ describe("startSocket (auth policy enforcement)", () => {
             select: { id: true },
         });
 
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -1606,7 +1606,7 @@ describe("startSocket (auth policy enforcement)", () => {
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createAuthenticatedTestApp({ authentication: 'real' }) as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -1695,7 +1695,7 @@ describe("startSocket (auth policy enforcement)", () => {
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             active: false, lastActiveAt: lastSeen,
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createAuthenticatedTestApp({ authentication: 'real' }) as AppFastify;
         startSocket(app);
         registerAccountSessionsSignOutEverywhereRoute(app);
@@ -1714,7 +1714,7 @@ describe("startSocket (auth policy enforcement)", () => {
         const publisher = connect();
         // Observe the real verifier without replacing credential admission.
         const verification = vi.spyOn(auth, 'verifyTokenForRoute');
-        const epochReads = vi.spyOn(auth, 'isSignedCredentialCurrent');
+        const credentialReads = vi.spyOn(auth, 'isSignedCredentialCurrent');
         const readPresence = () => db.machine.findUniqueOrThrow({ where: { id: machine.id },
             select: { active: true, lastActiveAt: true } });
         try {
@@ -1725,9 +1725,10 @@ describe("startSocket (auth policy enforcement)", () => {
             expect(admitted.active).toBe(true);
             expect(admitted.lastActiveAt.getTime()).toBeGreaterThan(lastSeen.getTime());
             expect.soft(verification.mock.calls.length).toBe(1);
-            expect(epochReads.mock.calls.length).toBe(1);
+            // The initial bearer check and the eviction-room join each read currentness.
+            expect(credentialReads.mock.calls.length).toBe(2);
             verification.mockClear();
-            epochReads.mockClear();
+            credentialReads.mockClear();
 
             let lastActiveAt = admitted.lastActiveAt.getTime();
             for (let beat = 0; beat < 3; beat += 1) {
@@ -1741,7 +1742,7 @@ describe("startSocket (auth policy enforcement)", () => {
                 lastActiveAt = presence.lastActiveAt.getTime();
             }
             expect.soft(verification.mock.calls.length).toBe(0);
-            expect(epochReads.mock.calls.length).toBe(0);
+            expect(credentialReads.mock.calls.length).toBe(0);
 
             const disconnected = new Promise<void>(resolve => publisher.once('disconnect', () => resolve()));
             const signedOut = await app.inject({ method: 'POST', url: ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1,
@@ -1757,7 +1758,7 @@ describe("startSocket (auth policy enforcement)", () => {
             } finally { retry.close(); }
         } finally {
             verification.mockRestore();
-            epochReads.mockRestore();
+            credentialReads.mockRestore();
             publisher.close();
             await app.close();
         }
@@ -1770,7 +1771,7 @@ describe("startSocket (auth policy enforcement)", () => {
         await db.session.create({ data: { id: "s-publisher", tag: `t-publisher-${Date.now()}`, accountId: account.id,
             encryptionMode: "e2ee", metadata: "{}" } });
         await db.accessKey.create({ data: { accountId: account.id, machineId: "m-publisher", sessionId: "s-publisher", data: "envelope" } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: "127.0.0.1" });
@@ -1834,7 +1835,7 @@ describe("startSocket (auth policy enforcement)", () => {
             data: { id: "s-test", tag: `t-${Date.now()}`, accountId: account.id, encryptionMode: "e2ee", metadata: "{}" },
         });
 
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -1890,7 +1891,7 @@ describe("startSocket (auth policy enforcement)", () => {
             data: { id: "s-foreign", tag: `t-${Date.now()}`, accountId: owner.id, encryptionMode: "e2ee", metadata: "{}" },
         });
 
-        const token = await auth.createToken(otherAccount.id, undefined, {
+        const token = await auth.createToken(otherAccount.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });

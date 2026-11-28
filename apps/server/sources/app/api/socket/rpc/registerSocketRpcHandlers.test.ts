@@ -327,7 +327,7 @@ describe("registerSocketRpcHandlers", () => {
         const receiverData = { clientType: 'user-scoped', authTokenKind: 'account', authAuthority: 'present_user' };
 
         it('uses connect identity for repeated RPCs without re-verifying the bearer (B4)', async () => {
-            const token = await auth.createToken('user-1', undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken('user-1', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const admitted = await auth.verifyTokenForRoute(token);
             expect(admitted).not.toBeNull();
             const effect = vi.fn(async () => ({ ok: true }));
@@ -359,7 +359,7 @@ describe("registerSocketRpcHandlers", () => {
                     ...(scenario === 'api-token' ? { authTokenKind: 'api_token', apiTokenPrincipal: {} } : {}),
                     ...(scenario === 'session' ? { clientType: 'session-scoped', sessionId: 'sess_1' } : {}),
                     ...(scenario === 'machine' ? { clientType: 'machine-scoped', machineId: 'machine-1' } : {}),
-                }, handshake: { auth: { token: await auth.createToken('user-1', undefined, {
+                }, handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" },
                     kind: 'account', authority: 'present_user',
                 }) } } });
                 registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
@@ -383,7 +383,7 @@ describe("registerSocketRpcHandlers", () => {
             const room = [target];
             const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: room, [target.id]: room });
             const socket = createFakeSocket({ id: 'decider', data: receiverData,
-                handshake: { auth: { token: await auth.createToken('user-1', undefined, {
+                handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" },
                     kind: 'account', authority: 'present_user',
                 }) } } });
             registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
@@ -409,7 +409,7 @@ describe("registerSocketRpcHandlers", () => {
             io.sockets.sockets.set(targets[0]!.id, { ...targets[0], connected: true } as unknown as Socket);
             io.sockets.adapter.rooms.set(`rpc:user-1:${method}`, new Set([targets[0]!.id]));
             const socket = createFakeSocket({ id: 'decider', data: receiverData,
-                handshake: { auth: { token: await auth.createToken('user-1', undefined, {
+                handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" },
                     kind: 'account', authority: 'present_user',
                 }) } } });
             registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
@@ -431,7 +431,7 @@ describe("registerSocketRpcHandlers", () => {
             ].map((data, index) => ({ id: `unsuitable-${index}`, data, timeout: () => ({ emitWithAck: rejectedEffect }) }));
             const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target, target, ...unsuitable], [target.id]: [target] });
             const socket = createFakeSocket({ id: 'decider', data: receiverData,
-                handshake: { auth: { token: await auth.createToken('user-1', undefined, {
+                handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" },
                     kind: 'account', authority: 'present_user',
                 }) } } });
             registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
@@ -451,7 +451,7 @@ describe("registerSocketRpcHandlers", () => {
                 return room === target.id || room === `rpc:user-1:${method}` ? [target] : [];
             });
             const socket = createFakeSocket({ id: 'decider', data: receiverData,
-                handshake: { auth: { token: await auth.createToken('user-1', undefined, {
+                handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" },
                     kind: 'account', authority: 'present_user',
                 }) } } });
             registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
@@ -463,7 +463,7 @@ describe("registerSocketRpcHandlers", () => {
 
         it('uses admitted terminal identity until disconnect and preserves the socket ceiling (B4)', async () => {
             accountFindUniqueMock.mockResolvedValue({ status: 'active', tokenEpoch: 3 });
-            const token = await auth.createToken('user-1', undefined, { kind: 'terminal', authority: 'account_automation' });
+            const token = await auth.createToken('user-1', undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             const effect = vi.fn(async () => ({ ok: true }));
             const target = { id: 'live-cli-origin', data: receiverData, timeout: () => ({ emitWithAck: effect }) };
             const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target], [target.id]: [target] });
@@ -838,7 +838,7 @@ describe("registerSocketRpcHandlers", () => {
         const source = createFakeSocket({ id: 'source-daemon', data: {
             clientType: 'machine-scoped', machineId: 'machine-source', authTokenKind: tokenKind, verifiedMachineInstallationId: 'installation-source',
             authAuthority: tokenKind === 'terminal' ? 'account_automation' : 'present_user',
-        }, handshake: { auth: { token: await auth.createToken('user-1', undefined, { kind: tokenKind,
+        }, handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" }, kind: tokenKind,
             authority: tokenKind === 'terminal' ? 'account_automation' : 'present_user' }) } } });
         const effect = vi.fn(async (_event: string, _request: unknown) => ({ updated: true }));
         const target = { id: 'target-runtime', data: { clientType: 'session-scoped', sessionPublisherAuthority: {
@@ -3751,7 +3751,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         const socket = createFakeSocket({
             id: "caller-socket",
             data: { userId: "shared-user", authTokenAuthenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }] },
-            ...(decisionMethod === 'approval.request.decide' ? { handshake: { auth: { token: await auth.createToken('shared-user', undefined, {
+            ...(decisionMethod === 'approval.request.decide' ? { handshake: { auth: { token: await auth.createToken('shared-user', undefined, { signIn: { none: "readiness" },
                 kind: 'account', authority: 'present_user', authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
             }) } } } : {}),
             join: vi.fn().mockResolvedValue(undefined),
@@ -3863,7 +3863,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         const socket = createFakeSocket({
             id: 'requester-fresh-device',
             data: { userId: 'shared-user', authTokenAuthenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] },
-            handshake: { auth: { token: await auth.createToken('shared-user', undefined, {
+            handshake: { auth: { token: await auth.createToken('shared-user', undefined, { signIn: { none: "readiness" },
                 kind: 'account',
                 authority: 'present_user',
                 authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
@@ -3907,7 +3907,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         const { io } = createIo({ targetsByRoom: { [`rpc:session-owner:${method}`]: [target] } });
         const socket = createFakeSocket({ id: 'requester',
             handshake: { auth: { token: await auth.createToken('shared-user', undefined, scenario === 'automation'
-                ? { kind: 'terminal', authority: 'account_automation' } : { kind: 'account', authority: 'present_user' }) } },
+                ? { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' } : { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) } },
             data: { authAuthority: scenario === 'automation' ? 'account_automation' : 'present_user' } });
         registerSocketRpcHandlers({ userId: 'shared-user', socket: socket as any, io });
         const ack = vi.fn();

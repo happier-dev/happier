@@ -391,6 +391,8 @@ export const es = {
     account_name_set: "Establecer tu nombre",
     account_username_set: "Establecer tu nombre de usuario",
     account_signOut: "Cerrar sesión en este Home",
+    account_signIns_list: "Dispositivos con sesión iniciada",
+    account_signIns_revoke: "Cerrar sesión",
     account_credentials_forgetAll: "Olvidar todas las credenciales de este dispositivo",
     account_delete: "Eliminar tu cuenta de este Home",
     home_identity_connections_list: "Listar conexiones de identidad del Home",

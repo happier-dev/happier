@@ -55,6 +55,8 @@ export const RequesterSessionCurrentnessPurposeV1Schema = lazyZodSchema(() => z.
 }));
 export type RequesterSessionCurrentnessPurposeV1 = z.infer<typeof RequesterSessionCurrentnessPurposeV1Schema>;
 
+export const MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE = "machine_sign_in_re_pair_unavailable";
+
 /** Named declaration boundary; runtime validation below remains the complete strict proof grammar. */
 export interface MachineInstallationProofPayloadV1 {
     version: 1;
@@ -62,6 +64,7 @@ export interface MachineInstallationProofPayloadV1 {
     machineId: string;
     replacesMachineId?: string;
     replacementReason?: z.infer<typeof MachineReplacementReasonSchema>;
+    rePairSignInId?: string;
     contentPublicKeyFingerprint?: z.infer<typeof ContentPublicKeyFingerprintSchema>;
     accountId?: string;
     liveStreamSourceAdmission?: MachineLiveStreamSourceAdmissionBindingV1;
@@ -111,6 +114,7 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
     machineId: z.string().check(z.trim(), z.minLength(1)),
     replacesMachineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     replacementReason: z.optional(MachineReplacementReasonSchema),
+    rePairSignInId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     contentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
     accountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     liveStreamSourceAdmission: z.optional(MachineLiveStreamSourceAdmissionBindingV1Schema),
@@ -298,6 +302,7 @@ export function buildMachineInstallationProofPayloadBytes(
             ? { contentPublicKeyFingerprint: normalized.contentPublicKeyFingerprint }
             : null),
         ...(normalized.accountId ? { accountId: normalized.accountId } : null),
+        ...(normalized.rePairSignInId ? { rePairSignInId: normalized.rePairSignInId } : {}),
         ...(normalized.liveStreamSourceAdmission ? { liveStreamSourceAdmission: normalized.liveStreamSourceAdmission } : {}),
         ...(normalized.nativeCredentialBindingRead ? { nativeCredentialBindingRead: {
             requestBodyDigest: normalized.nativeCredentialBindingRead.requestBodyDigest,

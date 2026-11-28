@@ -58,7 +58,7 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
         const account = await db.account.create({
             data: { encryptionMode: "plain", publicKey: `runner-release-ring-${channel}-${randomUUID()}` },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -137,7 +137,7 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
                 endpointFactsRecipient: { mode: "plain", creatorAccountId: account.id },
             },
         });
-        const token = await auth.createToken(account.id, undefined, {
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -229,7 +229,7 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
 
             if (recovery === "feature_opt_out") {
                 const other = await db.account.create({ data: { encryptionMode: "plain", publicKey: `runner-other-${randomUUID()}` } });
-                const otherToken = await auth.createToken(other.id, undefined, { kind: "account", authority: "present_user" });
+                const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
                 for (const method of ["GET", "DELETE"] as const) {
                     expect((await app.inject({ method, url: activationUrl, headers: { authorization: `Bearer ${otherToken}` } })).statusCode).toBe(404);
                     expect((await app.inject({ method, url: activationUrl })).statusCode).toBe(401);

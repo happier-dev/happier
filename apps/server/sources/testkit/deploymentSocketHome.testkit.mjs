@@ -86,7 +86,7 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
             : nacl.box.keyPair() : null;
         const account = await db.account.create({ data: { encryptionMode,
             ...(contentKeys ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user',
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
         const keys = nacl.sign.keyPair();
         const installationId = randomUUID();

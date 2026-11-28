@@ -421,7 +421,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                 tx,
                 request.userId,
                 undefined,
-                {
+                { signIn: "new", signInMethod: "qr",
                     kind: "account",
                     authority: "present_user",
                 },

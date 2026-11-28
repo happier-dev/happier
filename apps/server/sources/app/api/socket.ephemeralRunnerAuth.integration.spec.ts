@@ -164,12 +164,12 @@ describe("ephemeral Runner socket admission", () => {
         const token = await auth.createToken(
             account.id,
             { ephemeralSessionRunnerPrincipal: principal },
-            { kind: "ephemeral_session_runner", authority: "session_runtime" },
+            { signIn: { none: "readiness" }, kind: "ephemeral_session_runner", authority: "session_runtime" },
         );
         const accountToken = await auth.createToken(
             account.id,
             undefined,
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
         const installationProof = signMachineInstallationProof({
             payload: { version: 1, installationId, machineId, accountId: account.id },

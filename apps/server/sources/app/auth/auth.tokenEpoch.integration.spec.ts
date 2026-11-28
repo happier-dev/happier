@@ -6,7 +6,7 @@ import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { plainPrivateLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const MASTER_SECRET = "compat-probe-0";
 
@@ -36,23 +36,27 @@ describe("auth (token epoch)", () => {
 
     it.each(["suspended", "disabled"] as const)("rejects every credential boundary for a %s Account, including warm signed tokens", async (status) => {
         const account = await db.account.create({ data: { publicKey: `status-admission-${status}` } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Before status change") });
         await expect(auth.verifyToken(token)).resolves.toMatchObject({ userId: account.id });
         await db.account.update({ where: { id: account.id }, data: { status } });
 
         await expect(auth.verifyToken(token)).resolves.toBeNull();
         await expect(auth.verifyPat(pat.token)).resolves.toEqual({ ok: false, reason: "invalid_token" });
-        await expect(auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" })).rejects.toMatchObject({ code: "account-disabled" });
-        await expect(inTx((tx) => auth.createTokenInTx(tx, account.id, undefined, { kind: "terminal", authority: "account_automation" }))).rejects.toMatchObject({ code: "account-disabled" });
+        await expect(auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" })).rejects.toMatchObject({ code: "account-disabled" });
+        await expect(inTx((tx) => auth.createTokenInTx(tx, account.id, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" }))).rejects.toMatchObject({ code: "account-disabled" });
         await expect(auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "After status change") })).rejects.toMatchObject({ code: "account-disabled" });
         expect(await db.accountApiToken.count({ where: { accountId: account.id } })).toBe(1);
     });
 
     it("retires an inconsistent Account durably and idempotently without touching retained encryption state", async () => {
-        const account = await db.account.create({ data: { encryptionMode: "e2ee", publicKey: null } });
-        const machine = await db.machine.create({ data: { accountId: account.id, id: "retained-lifecycle-machine", metadata: "retained", metadataVersion: 1 } });
-        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Retire me") });
+        const initial = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
+        const machine = await db.machine.create({ data: { accountId: initial.id, id: "retained-lifecycle-machine", metadata: "retained", metadataVersion: 1 } });
+        const pat = await auth.createApiToken({ accountId: initial.id, tokenId: crypto.randomUUID(), label: plainPrivateLabel("Retire me") });
+        const account = await db.account.update({
+            where: { id: initial.id },
+            data: { encryptionMode: "e2ee" },
+        });
         await inTx((tx) => setAccountStatusInTx(tx, { actorAccountId: account.id, targetAccountId: account.id, status: "disabled", authority: "account_erasure" }));
         const retired = await db.account.findUniqueOrThrow({ where: { id: account.id } });
         expect(retired).toEqual({ ...account, status: "disabled", tokenEpoch: 1, seq: account.seq + 1, updatedAt: expect.any(Date) });
@@ -67,7 +71,7 @@ describe("auth (token epoch)", () => {
             data: { publicKey: "token-epoch-warm-cache" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         await expect(auth.verifyToken(token)).resolves.toMatchObject({ userId: account.id });
         expect(auth.getCacheStats().size).toBeGreaterThan(0);
 
@@ -135,7 +139,7 @@ describe("auth (token epoch)", () => {
             data: { tokenEpoch: { increment: 1 } },
         });
 
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const generator = await privacyKit.createPersistentTokenGenerator({
             service: "handy",
             seed: MASTER_SECRET,
@@ -152,12 +156,45 @@ describe("auth (token epoch)", () => {
         await expect(auth.verifyToken(token)).resolves.toMatchObject({ userId: account.id });
     });
 
+    it("does not turn a Home readiness probe into a device sign-in", async () => {
+        await db.account.create({ data: { encryptionMode: "plain" } });
+        await expect(auth.attestPresentUserTokenRoundTrip()).resolves.toEqual({ authenticated: true });
+        expect(await db.accountSignIn.count()).toBe(0);
+    });
+
+    it("keeps 0.2 bearers valid until global sign-out and deletes the new sign-ins", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const generator = await privacyKit.createPersistentTokenGenerator({ service: "handy", seed: MASTER_SECRET });
+        const legacy = await generator.new({ user: account.id });
+        await expect(auth.verifyTokenForRoute(legacy)).resolves.toMatchObject({ userId: account.id, legacy: true });
+        const upgraded = await auth.createToken(account.id, undefined, {
+            kind: "account",
+            authority: "present_user",
+            signIn: { replaces: { tokenEpoch: 0 } },
+        });
+        const current = await auth.verifyToken(upgraded);
+        expect(current?.signIn?.id).toEqual(expect.any(String));
+        const refreshed = await auth.createToken(account.id, undefined, {
+            kind: "account",
+            authority: "present_user",
+            signIn: { replaces: { signInId: current?.signIn?.id, tokenEpoch: 0 } },
+        });
+        await expect(auth.verifyToken(refreshed)).resolves.toMatchObject({ signIn: { id: current?.signIn?.id } });
+        expect(await db.accountSignIn.findMany({ where: { accountId: account.id }, select: { method: true } }))
+            .toEqual([{ method: "upgraded" }]);
+
+        await auth.signOutEverywhere(account.id);
+        expect(await db.accountSignIn.count({ where: { accountId: account.id } })).toBe(0);
+        await expect(auth.verifyToken(upgraded)).resolves.toBeNull();
+        await expect(auth.verifyTokenForRoute(legacy)).resolves.toBeNull();
+    });
+
     it("increments the persisted epoch for sign out everywhere without relying on cache eviction", async () => {
         const account = await db.account.create({
             data: { publicKey: "token-epoch-sign-out-everywhere" },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         await expect(auth.verifyToken(token)).resolves.toMatchObject({ userId: account.id });
 
         await expect(auth.signOutEverywhere(account.id)).resolves.toBe(1);
@@ -170,7 +207,7 @@ describe("auth (token epoch)", () => {
 
     it("commits all-credential revocation with its caller's Account mutation", async () => {
         const account = await db.account.create({ data: { publicKey: "credential-revocation-commit" } });
-        const signed = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Revoked automation") });
         await expect(auth.verifyToken(signed)).resolves.not.toBeNull();
 
@@ -188,8 +225,8 @@ describe("auth (token epoch)", () => {
     });
 
     it("rolls back Account mutation, signed revocation and complete PAT rows together", async () => {
-        const account = await db.account.create({ data: { publicKey: "credential-revocation-rollback" } });
-        const signed = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const account = await db.account.create({ data: { publicKey: "credential-revocation-rollback", encryptionMode: "plain" } });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Retained automation") });
         const originalPat = await db.accountApiToken.findUniqueOrThrow({ where: { id: pat.tokenId } });
 
@@ -207,14 +244,14 @@ describe("auth (token epoch)", () => {
 
     it("keeps transaction-scoped session sign-out and PAT-only revocation independent", async () => {
         const account = await db.account.create({ data: { publicKey: "credential-revocation-independent" } });
-        const signed = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Separate automation") });
         const originalPat = await db.accountApiToken.findUniqueOrThrow({ where: { id: pat.tokenId } });
 
         await expect(inTx((tx) => auth.signOutEverywhereInTx(tx, account.id))).resolves.toBe(1);
         await expect(db.accountApiToken.findUnique({ where: { id: pat.tokenId } })).resolves.toEqual(originalPat);
         await expect(auth.verifyToken(signed)).resolves.toBeNull();
-        const freshSigned = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const freshSigned = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         await expect(inTx((tx) => auth.revokeAllApiTokensInTx(tx, account.id))).resolves.toMatchObject({ revokedCount: 1 });
         await expect(auth.verifyToken(freshSigned)).resolves.toMatchObject({ userId: account.id });

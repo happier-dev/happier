@@ -295,8 +295,8 @@ describe('controllerless managed row owner control through real signed issuance'
       accountId,
       undefined,
       kind === 'terminal'
-        ? { kind, authority: 'account_automation' }
-        : { kind, authority: 'present_user' },
+        ? { signIn: { none: "readiness" }, kind, authority: 'account_automation' }
+        : { signIn: { none: "readiness" }, kind, authority: 'present_user' },
     );
   const stopInput = (managedId: string) => ({
     homeId,

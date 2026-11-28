@@ -2,7 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { log } from "@/utils/logging/log";
 import { recordEventFanoutDrop, recordEventFanoutEmit } from "@/app/monitoring/metrics/index";
 import { readAccountStoredContentCompatibilityForSocket } from "@/app/clientCompatibility/accountStoredContentCompatibility";
-import { getAccountStoredContentV3SocketRoom, getTerminalCredentialRevocationSocketRoom } from "@/app/api/socketRooms";
+import { getAccountStoredContentV3SocketRoom, getSignInRevocationSocketRoom } from "@/app/api/socketRooms";
 import {
     type ClientConnection,
     type RecipientFilter,
@@ -251,6 +251,16 @@ class EventRouter {
         }
     }
 
+    disconnectSignInSockets(accountId: string, signInId: string): void {
+        if (this.io) {
+            this.io.to(getSignInRevocationSocketRoom(accountId, signInId)).disconnectSockets(true);
+            return;
+        }
+        for (const connection of this.userConnections.get(accountId) ?? []) {
+            if (connection.socket.data.signInId === signInId) connection.socket.disconnect(true);
+        }
+    }
+
     disconnectApiTokenSockets(tokenIds: readonly string[]): void {
         if (tokenIds.length === 0) return;
         if (this.io) {
@@ -301,7 +311,7 @@ class EventRouter {
     disconnectMachineAndSessionSockets(params: Readonly<{
         accountId: string;
         machineId: string;
-        terminalAuthRequestId?: string | null;
+        signInId?: string | null;
         sessionBindings: readonly Readonly<{ accountId: string; sessionId: string }>[];
     }>): void {
         const accessLoss = { accountId: params.accountId, machineId: params.machineId };
@@ -311,8 +321,8 @@ class EventRouter {
         if (this.io) {
             this.io.to([...new Set([
                 getMachineSocketRoom(params.accountId, params.machineId),
-                ...(params.terminalAuthRequestId ? [getTerminalCredentialRevocationSocketRoom(
-                    params.accountId, params.terminalAuthRequestId)] : []),
+                ...(params.signInId ? [getSignInRevocationSocketRoom(
+                    params.accountId, params.signInId)] : []),
                 ...params.sessionBindings.map((binding) => getMachineBoundSessionSocketRoom(
                     binding.accountId,
                     binding.sessionId,
@@ -331,8 +341,8 @@ class EventRouter {
             for (const connection of this.userConnections.get(accountId) ?? []) {
                 if (
                     (accountId === params.accountId && connection.connectionType === "machine-scoped" && connection.machineId === params.machineId)
-                    || (accountId === params.accountId && !!params.terminalAuthRequestId
-                        && connection.socket.data.terminalAuthRequestId === params.terminalAuthRequestId)
+                    || (accountId === params.accountId && !!params.signInId
+                        && connection.socket.data.signInId === params.signInId)
                     || (
                         connection.connectionType === "session-scoped"
                         && connection.machineId === params.machineId

@@ -192,7 +192,7 @@ export function registerHomeLoginRoute(app: Fastify, params: Readonly<{
                 tx,
                 accountId,
                 undefined,
-                {
+                { signIn: "new", signInMethod: "account_directory",
                     kind: "account",
                     authority: "present_user",
                 },

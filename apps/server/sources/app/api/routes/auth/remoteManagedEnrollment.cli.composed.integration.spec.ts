@@ -104,7 +104,7 @@ describe('remote managed enrollment through real CLI processes and Home', () => 
         const account = await db.account.create({ data: e2ee
             ? { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentKeys.publicKey) }
             : { encryptionMode: 'plain' } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const controllerHome = join(harness.baseDir, `controller-${admission}`);
         const guestHome = join(harness.baseDir, `guest-${admission}`);
         await mkdir(guestHome, { recursive: true });

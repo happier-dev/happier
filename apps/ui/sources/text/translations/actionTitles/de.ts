@@ -391,6 +391,8 @@ export const de = {
     account_name_set: "Eigenen Namen festlegen",
     account_username_set: "Eigenen Benutzernamen festlegen",
     account_signOut: "Von diesem Home abmelden",
+    account_signIns_list: "Angemeldete Geräte",
+    account_signIns_revoke: "Abmelden",
     account_credentials_forgetAll: "Alle Zugangsdaten auf diesem Gerät vergessen",
     account_delete: "Eigenes Konto auf diesem Home löschen",
     home_identity_connections_list: "Home-Identitätsverbindungen auflisten",

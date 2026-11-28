@@ -566,7 +566,7 @@ describe("rpcHandler", () => {
         await db.accessKey.createMany({ data: [managerId, workerId].map(id => ({
             accountId, machineId, sessionId: id, data: '{}',
         })) });
-        const token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const compatibility = evaluateAccountStoredContentCompatibility({ status: 'valid',
             declaration: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION });
         const presence = createSessionPublisherPresence();

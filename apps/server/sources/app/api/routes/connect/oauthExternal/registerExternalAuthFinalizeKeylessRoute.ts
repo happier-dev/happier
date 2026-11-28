@@ -377,7 +377,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                     tx,
                     identity.accountId,
                     undefined,
-                    {
+                    { signIn: "new", signInMethod: providerId,
                         kind: isAccountDirectory
                             ? "account_directory"
                             : "account",
@@ -534,7 +534,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                         })
                         : undefined;
                 if (parsedValue.securityBinding && !authenticationEvidence) throw new Error("invalid-pending");
-                const token = await auth.createTokenInTx(tx, account.id, undefined, {
+                const token = await auth.createTokenInTx(tx, account.id, undefined, { signIn: "new", signInMethod: providerId,
                     kind: "account",
                     authority: "present_user",
                     authenticationEvidence,

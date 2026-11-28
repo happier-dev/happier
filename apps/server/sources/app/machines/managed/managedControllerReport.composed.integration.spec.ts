@@ -119,7 +119,7 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
         const apiToken = withdrawal === 'signed-credential' || withdrawal === 'machine-grant' || unpublished || legacy || retired || ordering ? undefined : await auth.createApiToken({
             accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'Acquire completion'),
         });
-        const token = apiToken?.token ?? await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = apiToken?.token ?? await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -290,7 +290,7 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
                     const machineId = randomUUID();
                     const installationId = randomUUID();
                     const guestKeys = tweetnacl.sign.keyPair();
-                    const guestToken = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+                    const guestToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
                     const { ApiClient } = await vi.importActual<typeof import('../../../../../cli/src/api/api')>('../../../../../cli/src/api/api');
                     const { encodeBase64Url } = await vi.importActual<{ encodeBase64Url(bytes: Uint8Array): string }>(
                         '../../../../../cli/src/api/encryption');
@@ -401,7 +401,7 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
                 const intruder = await db.account.create({ data: { encryptionMode: 'plain' } });
                 const foreign = await createController(intruder.id);
                 await seedBundledManagedAvailability(intruder.id, homeId, foreign.controller, ['machine-lima.json']);
-                const intruderToken = await auth.createToken(intruder.id, undefined, { kind: 'account', authority: 'present_user' });
+                const intruderToken = await auth.createToken(intruder.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const foreignIssued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('machines.managed.acquire'),
                     headers: { authorization: `Bearer ${intruderToken}` }, payload: { v: 1, machineId: foreign.controller.machineId,
                         envelope: { v: 1, requestId, target: { kind: 'machine', machineId: foreign.controller.machineId },
@@ -475,7 +475,7 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
             expect(installed.machine).toMatchObject({ allocation: 'bound', bootstrapInstalled: true });
             expect(installed.machine.enrolledMachineId).toBeUndefined();
             const read = await app.inject({ method: 'POST', url: '/v1/machines/managed/actions/get',
-                headers: { authorization: `Bearer ${await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' })}` },
+                headers: { authorization: `Bearer ${await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })}` },
                 payload: { homeId, managedId: reported.id } });
             expect(read.statusCode, read.body).toBe(200);
             expect(read.json()).toMatchObject({ id: reported.id, bootstrapInstalled: true });
@@ -504,7 +504,7 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
                     accountId: controlActor.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(controlActor.id, 'Native control completion'),
                 });
                 const controlToken = controlApiToken?.token ?? await auth.createToken(controlActor.id, undefined,
-                    { kind: 'account', authority: 'present_user' });
+                    { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const controlRequestId = randomUUID();
                 const controlInput = { homeId, managedId: controlled.id, expectedRevision: controlled.intentRevision,
                     intent, when: 'now', ...(intent === 'delete' ? { reviewedDependencies: true } : {}) };

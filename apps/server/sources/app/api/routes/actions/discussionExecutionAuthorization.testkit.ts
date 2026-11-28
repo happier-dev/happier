@@ -84,7 +84,7 @@ export async function createSignedDiscussionHttpFixture(allowedActionId?: Action
         ...(grantedActionIds ? { grant: { ...API_TOKEN_FULL_GRANT_V1,
             actions: { families: [], ids: [...grantedActionIds] }, targets: { sessions: [...allowedSessionIds], machines: [machine.id] } } } : {}),
         authenticationEvidence: [{ kind: 'home_method', methodId: 'email_password' }] });
-    const presentUserToken = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+    const presentUserToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     expect(await auth.verifyToken(presentUserToken)).toMatchObject({ userId: account.id, authority: 'present_user' });
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
     app.setValidatorCompiler(validatorCompiler);

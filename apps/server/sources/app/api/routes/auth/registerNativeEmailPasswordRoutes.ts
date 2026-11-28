@@ -303,7 +303,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
             }
             const tokenKind = directoryCredential ? "account_directory"
                 : body.credentialKind === "terminal" ? "terminal" : "account";
-            const token = await auth.createTokenInTx(tx, account.id, undefined, {
+            const token = await auth.createTokenInTx(tx, account.id, undefined, { signIn: "new", signInMethod: "email_password",
                 kind: tokenKind,
                 authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                 authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],

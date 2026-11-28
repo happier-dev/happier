@@ -100,7 +100,7 @@ describe("authRoutes (API-token management) (integration)", () => {
         const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
             actions: { families: [], ids: ['session.transcript.get'] },
             targets: { sessions: [session.id], machines: [] }, approve: false });
-        const signed = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createTestApp();
         registerSessionMessageRoutes(app);
         const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -144,7 +144,7 @@ describe("authRoutes (API-token management) (integration)", () => {
     it("refuses forged session creation authorization before creating a Session", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const account = await db.account.create({ data: { publicKey: `pat-creator-${randomUUID()}`, encryptionMode: 'plain' } });
-        const signed = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createTestApp();
         await app.ready();
         try {
@@ -160,7 +160,7 @@ describe("authRoutes (API-token management) (integration)", () => {
 
     it("persists a restricted grant, attenuates children, and revokes children only when access changes", async () => {
         const account = await db.account.create({ data: { publicKey: `pat-grant-${randomUUID()}`, encryptionMode: 'plain' } });
-        const signed = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const grant = {
             v: 1, actions: { families: [], ids: ['session.message.send', 'session.transcript.get'] },
             targets: { sessions: ['S1'], machines: [] }, approve: false, origins: ['https://example.com'],
@@ -224,7 +224,7 @@ describe("authRoutes (API-token management) (integration)", () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const account = await db.account.create({ data: { publicKey: `creator-${randomUUID()}`, encryptionMode: 'plain' } });
         const other = await db.account.create({ data: { publicKey: `creator-other-${randomUUID()}`, encryptionMode: 'plain' } });
-        const signed = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const root = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'Creator') });
         const app = createTestApp();
         await app.ready();
@@ -277,7 +277,7 @@ describe("authRoutes (API-token management) (integration)", () => {
                 accountId: account.id, tag: rootCreatedTag,
             } } });
             expect(rootCreated.createdByApiTokenId).toBeNull();
-            const otherSigned = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user' });
+            const otherSigned = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect((await create(randomUUID(), authorization.token, otherSigned)).statusCode).toBe(401);
             const explicitGrant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.message.send'] },
                 targets: { sessions: [created.id], machines: [] } };
@@ -357,7 +357,7 @@ describe("authRoutes (API-token management) (integration)", () => {
     it("lists exact child-token summaries only on request and never crosses the authenticated Account", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const foreignAccount = await db.account.create({ data: { publicKey: randomUUID() } });
-        const signed = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const root = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'CI root') });
         await auth.createApiToken({ accountId: foreignAccount.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(foreignAccount.id, 'Foreign CI') });
         const verified = await auth.verifyToken(root.token);
@@ -392,9 +392,9 @@ describe("authRoutes (API-token management) (integration)", () => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const foreignAccount = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const evidence = [{ kind: 'home_method' as const, methodId: 'key_challenge' as const }];
-        const signed = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', authenticationEvidence: evidence });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user', authenticationEvidence: evidence });
         const foreignSigned = await auth.createToken(foreignAccount.id, undefined,
-            { kind: 'account', authority: 'present_user', authenticationEvidence: evidence });
+            { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user', authenticationEvidence: evidence });
         const rootTokenId = randomUUID();
         const childTokenId = randomUUID();
         const root = await auth.createApiToken({ accountId: account.id, tokenId: rootTokenId, label: await prepareE2eeAccountApiTokenLabel(account.id, rootTokenId, 'CI root') });
@@ -431,9 +431,9 @@ describe("authRoutes (API-token management) (integration)", () => {
 
     it("reapproves an existing token from current person evidence and preserves its bearer and grant", async () => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
-        const signed = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
-        const withoutEvidence = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const withoutEvidence = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const rootTokenId = randomUUID();
         const childTokenId = randomUUID();
         const unrelatedTokenId = randomUUID();
@@ -502,7 +502,7 @@ describe("authRoutes (API-token management) (integration)", () => {
 
     it("rejects explicit unattended delegation when the initiating credential has no evidence", async () => {
         const account = await db.account.create({ data: { publicKey: `pat-no-evidence-${Date.now()}` } });
-        const signed = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createTestApp();
         await app.ready();
         const response = await app.inject({
@@ -532,7 +532,7 @@ describe("authRoutes (API-token management) (integration)", () => {
         const encryptionAccess = { v: 1, serverIdentityId: await getOrCreateServerIdentityId(),
             contentPublicKey: privacyKit.encodeBase64(new Uint8Array(content.publicKey)),
             wrappedContentPrivateKey: privacyKit.encodeBase64(new Uint8Array(72).fill(7), "base64url") };
-        const signed = await auth.createToken(account.id, undefined, {
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: 'account',
             authority: 'present_user',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
@@ -698,7 +698,7 @@ describe("authRoutes (API-token management) (integration)", () => {
             data: { publicKey: "api-token-management-owner" },
             select: { id: true },
         });
-        const signedToken = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const signedToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createTestApp();
         await app.ready();
 
@@ -776,7 +776,7 @@ describe("authRoutes (API-token management) (integration)", () => {
                 expect(response.json()).toEqual({ error: "present_user_required" });
             }
 
-            const terminalToken = await auth.createToken(account.id, { session: "api-token-management-terminal" }, { kind: "terminal", authority: "account_automation" });
+            const terminalToken = await auth.createToken(account.id, { session: "api-token-management-terminal" }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
             const terminalList = await app.inject({
                 method: "POST",
                 url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
@@ -803,7 +803,7 @@ describe("authRoutes (API-token management) (integration)", () => {
             data: { publicKey: "api-token-management-revocation" },
             select: { id: true },
         });
-        const signedToken = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const signedToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createTestApp();
         await app.ready();
 

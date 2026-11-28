@@ -105,7 +105,7 @@ it.each([
     ['custodian', 'discussion_machine_custodian_mismatch'],
 ] as const)('preserves the %s Machine admission code without appending', async (branch, code) => {
     const { input, machine, account, discussionId } = await createFixture();
-    const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
         authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } }),
         { handshake: { auth: { token } } });

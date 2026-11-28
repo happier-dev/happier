@@ -36,14 +36,17 @@ import {
 } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { loadExpoPushTokensToUnregister } from '@/sync/domains/state/pushTokenRegistration';
 import { unregisterPushTokenForHomeBestEffort } from '@/sync/engine/account/syncAccount';
+import { revokeCurrentHomeSignIn } from '@/sync/api/account/revokeCurrentHomeSignIn';
 import { listenDesktopAccountAuthActions, requestAdmittedDesktopLogout, type DesktopAccountCredentialMutationNotice } from '@/desktop/window/accountWindowAuthBoundary';
 import { openDesktopCredentialJourneyInMain } from '@/auth/flows/accountCredentialJourney';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { desktopHostKind, getDesktopHostWindowLabel, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 
+type CompletedAuthCredentialLifecycle = Readonly<{ kind: 'completed'; homeSignOut?: 'unconfirmed' }>;
+
 export type AuthCredentialLifecycleResult =
-    | Readonly<{ kind: 'completed' }>
+    | CompletedAuthCredentialLifecycle
     | Readonly<{
         kind: 'finish_encryption_setup';
         recovery: AccountEncryptionFirstKeyRecoveryHandle;
@@ -53,6 +56,8 @@ export type AuthCredentialLifecycleResult =
 type AuthLogoutOptions = Readonly<{
     beforeMutation?: () => void | Promise<void>;
     scope?: 'focused-home' | 'all-credentials';
+    /** The calling operation already handled Account access on the Home. */
+    localOnly?: true;
     /** Retain the original Home during confirmed-erasure local cleanup recovery. */
     target?: HomeCredentialTarget;
     expectedCredentials?: AuthCredentials;
@@ -318,21 +323,16 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         [loginWithCredentials],
     );
 
-    const applyAdmittedLogout = React.useCallback(async (admission: AdmittedAuthLogout): Promise<AuthCredentialLifecycleResult> => {
+    const applyAdmittedLogout = React.useCallback(async (admission: AdmittedAuthLogout): Promise<CompletedAuthCredentialLifecycle> => {
         const { options, activeServer, forgottenScope, archiveServerId } = admission;
         const logoutTarget = options?.target;
         const activeServerId = String(activeServer.serverId ?? '').trim();
         const activeServerUrl = String(activeServer.serverUrl ?? '').trim();
-        let activeCredentials: AuthCredentials | null = options?.expectedCredentials ?? (options?.target ? null : credentials);
-        if (activeServerUrl && !logoutTarget) {
-            try {
-                activeCredentials = await TokenStorage.getCredentialsForServerUrl(activeServerUrl, {
-                    serverId: activeServerId || undefined,
-                }) ?? activeCredentials;
-            } catch {
-                // Keep the captured target's bearer, never the later focused Home's.
-            }
-        }
+        const activeCredentials = options?.expectedCredentials ?? (activeServerUrl && !logoutTarget
+            ? await TokenStorage.getCredentialsForServerUrl(activeServerUrl, {
+                serverId: activeServerId || undefined,
+            }).catch(() => null)
+            : null);
         if (options?.scope === 'all-credentials') {
             const pushTokens = loadExpoPushTokensToUnregister();
             const pushCleanupTargets: Array<Parameters<typeof unregisterPushTokenForHomeBestEffort>[0]> = [];
@@ -396,6 +396,16 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                     ...(activeProfile ? { profile: activeProfile } : {}),
                 }))
             : [];
+        const unregisterPushTokens = () => Promise.allSettled(pushCleanupTargets.map(unregisterPushTokenForHomeBestEffort));
+        const shouldRevoke = !options?.localOnly && Boolean(activeServerUrl && activeCredentials);
+        const homeSignOutConfirmed = shouldRevoke && activeCredentials
+            ? await revokeCurrentHomeSignIn({
+                serverId: activeServerId || undefined,
+                profile: activeProfile ?? { serverUrl: activeServerUrl },
+                credentials: activeCredentials,
+                unregisterPushTokens,
+            })
+            : true;
         trackLogout();
         // Signing out forgets this Account on this device, so its Artifact
         // bytes are deleted as well as retired. An Account switch or
@@ -425,16 +435,12 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             setCredentials(null);
             setIsAuthenticated(false);
         }
-        const cleanup = Promise.allSettled(
-            pushCleanupTargets.map(async (target) =>
-                await unregisterPushTokenForHomeBestEffort(target)),
-        );
         if (shouldClearFocusedAuth) {
             await switchConnectionToActiveServer();
         }
-        fireAndForget(cleanup, { tag: 'AuthContext.logout.unregisterPushToken' });
-        return { kind: 'completed' };
-    }, [credentials]);
+        if (!shouldRevoke) fireAndForget(unregisterPushTokens(), { tag: 'AuthContext.logout.unregisterPushToken' });
+        return { kind: 'completed', ...(homeSignOutConfirmed ? {} : { homeSignOut: 'unconfirmed' }) };
+    }, []);
 
     const logout = React.useCallback(async (
         options?: AuthLogoutOptions,
@@ -477,13 +483,14 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             archiveServerId: targetProfile ? resolveServerProfileScopeId(targetProfile) : activeServerId,
         };
         if (desktopHostKind() !== null && resolveDesktopWindowContext().role === 'secondary') {
-            await requestAdmittedDesktopLogout({
+            const remote = await requestAdmittedDesktopLogout({
                 activeServer: { serverUrl: activeServerUrl, ...(activeServerId ? { serverId: activeServerId } : {}) },
                 forgottenScope, archiveServerId: admission.archiveServerId,
                 forgetAll: options?.scope === 'all-credentials', targeted: Boolean(options?.target),
+                ...(options?.localOnly ? { localOnly: true } : {}),
                 ...(options?.expectedCredentials ? { expectedCredentialScopeKey: resolveAuthCredentialsScopeKey(options.expectedCredentials) } : {}),
             });
-            return { kind: 'completed' };
+            return { kind: 'completed', ...remote };
         }
         return await applyAdmittedLogout(admission);
     }, [applyAdmittedLogout]);
@@ -493,7 +500,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         let disposed = false;
         let unlisten: (() => void) | undefined;
         fireAndForget(listenDesktopAccountAuthActions({ logout: async data => {
-            if (disposed) return;
+            if (disposed) return {};
             let expectedCredentials: AuthCredentials | undefined;
             if (data.expectedCredentialScopeKey !== undefined) {
                 const stored = await TokenStorage.getCredentialsForServerUrl(data.activeServer.serverUrl, { serverId: data.activeServer.serverId });
@@ -502,15 +509,17 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             }
             // The originating Auth owner already admitted this mutation and ran its callback.
             // Primary alone applies it, so all app windows leave the same credential lifetime.
-            await applyAdmittedLogout({
+            const { homeSignOut } = await applyAdmittedLogout({
                 activeServer: data.activeServer, forgottenScope: data.forgottenScope,
                 archiveServerId: data.archiveServerId,
                 options: {
                     ...(data.forgetAll ? { scope: 'all-credentials' as const } : {}),
                     ...(data.targeted ? { target: data.activeServer } : {}),
+                    ...(data.localOnly ? { localOnly: true } : {}),
                     ...(expectedCredentials ? { expectedCredentials } : {}),
                 },
             });
+            return homeSignOut ? { homeSignOut } : {};
         }, credentialJourney: async data => {
             if (disposed) return;
             await openDesktopCredentialJourneyInMain(data, refreshFromActiveServer);

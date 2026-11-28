@@ -71,7 +71,7 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
             workflowAcceptedSnapshotEnvelope: 'sealed-accepted', workflowCustodyState: 'pending' } });
         const invocation = await db.workflowRunInvocation.create({ data: { runId: run.id, sequence: 1n, memberOrdinal: 0n,
             lifecycle, contentEnvelope: 'sealed-accepted-result' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const connectPublisher = () => {
             const socket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
                 authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } });
@@ -195,7 +195,7 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
         lastMessageId = undefined;
         await publish({ runId: run.id, invocation: accepted });
         expect(lastMessageId).toBe(firstId);
-        const readerToken = await auth.createToken(reader.id, undefined, { kind: 'account', authority: 'present_user' });
+        const readerToken = await auth.createToken(reader.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
             const response = await app.inject({ method: 'GET',
                 url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', discussionId), headers: { authorization: `Bearer ${readerToken}` } });
@@ -245,7 +245,7 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
                 localId: deriveSessionMessageReplyReturnLocalIdV1({ sessionId: session.id, localId: requestLocalId, acceptedTurnId }),
                 content: content('Accepted answer'), authoredContent: { v: 1, parts: [{ t: 'text', text: 'Accepted answer' }] },
                 mentionedAccountIds: [], replyTarget: { kind: 'message', messageId: discussion.messageId } }) };
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
             authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } }),
             { handshake: { auth: { token } } });
@@ -298,7 +298,7 @@ describe('installed Machine reviewed Discussion publication (SQLite)', () => {
         const discussionId = created.value.discussion.id;
         expect(await inviteDiscussionParticipant({ actorAccountId: owner.id, authentication, discussionId,
             request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy } })).toMatchObject({ ok: true });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         // Network boundary starts after the normal handshake has verified the
         // installation proof. Auth, Machine custody, resource policy and SQLite are real.
         const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,

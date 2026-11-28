@@ -102,7 +102,7 @@ it("refuses a retained Bot-template root replayed after the presenter's Machine 
       forwardRpc,
     }),
   });
-  const token = await auth.createToken(guest.id, undefined, {
+  const token = await auth.createToken(guest.id, undefined, { signIn: { none: "readiness" },
     kind: 'account',
     authority: 'present_user',
   });

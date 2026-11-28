@@ -193,8 +193,8 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
         const requester = await createAccount("pk-access-key-http-requester");
         const session = await createSession(requester.id, "http-requester-session");
         const machine = await createInstalledPlainMachine(custodian.id, "http-custodian-machine");
-        const token = await auth.createToken(requester.id, undefined, { kind: "terminal", authority: "account_automation" });
-        const custodianToken = await auth.createToken(custodian.id, undefined, { kind: "terminal", authority: "account_automation" });
+        const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
+        const custodianToken = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -243,7 +243,7 @@ describe("session/machine AccessKey mutations (SQLite integration)", () => {
             principal: { kind: "account", accountId: requester.id }, level: "view" }))).resolves.toMatchObject({ kind: "saved", readiness: "ready" });
         await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { ...binding, data: "requester-key" })))
             .resolves.toMatchObject({ ok: true, created: true });
-        const token = await auth.createToken(requester.id, undefined, { kind: "terminal", authority: "account_automation" });
+        const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
         await expect(auth.verifyTokenForRoute(token)).resolves.toMatchObject({ userId: requester.id });
         await expect(resolveSessionScopedSocketBinding({ userId: requester.id, sessionId: session.id, machineId: machine.id }))
             .resolves.toMatchObject({ ok: true, binding: { sessionId: session.id, machineId: machine.id, proof: "machine-access-key" } });

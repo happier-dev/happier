@@ -43,8 +43,8 @@ describe('Agent saved personal appearance through Home routing and the client ow
         try {
             const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
             const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
-            const terminalToken = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const terminalToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             const homeId = await getOrCreateServerIdentityId();
             enableAuthentication(app);
             registerAccountEncryptionRoutes(app);

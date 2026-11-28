@@ -90,6 +90,21 @@ or daemon opens it locally at the point of use.
 If you would rather not store a provider key as account data at all, put it in a
 machine environment variable on the execution machine instead.
 
+## Signed-in devices
+
+In the 0.3 development app, open **Settings → Account** and find **Devices**.
+Your current device appears first. **Last seen** shows when a device last
+connected. From the CLI, run `happier auth devices list` to identify a sign-in,
+then run `happier auth devices sign-out <sign-in-id>` to revoke it.
+
+Use **Log out** in the app or `happier auth logout` to sign out your current
+device. If your Home is unreachable, local logout still completes and you are
+told that Home sign-out could not be confirmed. Another signed-in device can
+revoke that sign-in.
+
+Signing out a device also stops Sessions, Workflows and wakes it started on
+other people's Machines the next time they contact Home.
+
 ## API tokens and Action API traffic
 
 In the current Developer Preview source, API Tokens are server-side credentials:

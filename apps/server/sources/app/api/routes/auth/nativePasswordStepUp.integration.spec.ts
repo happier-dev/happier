@@ -25,7 +25,7 @@ describe("native current-password first-key authority", () => {
         await db.accountIdentity.create({ data: { accountId: account.id, provider: "email", providerUserId: "stepup@example.test", profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: account.id,
             credential: { v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode(password)) } } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
@@ -46,7 +46,7 @@ describe("native current-password first-key authority", () => {
             expect(response.statusCode, response.body).toBe(200);
             const externalAuthProof = response.json().externalAuthProof;
             expect(externalAuthProof.provider).toBe("email_password");
-            const automationToken = await auth.createToken(account.id, { session: "native-password-step-up-automation" }, { kind: "terminal", authority: "account_automation",
+            const automationToken = await auth.createToken(account.id, { session: "native-password-step-up-automation" }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation",
                 authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
             expect((await app.inject({ method: "POST", url: "/v1/auth/email/step-up", headers: {
                 authorization: `Bearer ${automationToken}`, [AUTHORITY_CEILING_HEADER_V1]: "account_automation",

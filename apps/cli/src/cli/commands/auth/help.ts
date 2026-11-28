@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import { cmd, warn } from '@happier-dev/cli-common/output';
 import { USAGE as API_TOKEN_USAGE } from './apiTokensHelp';
+import { AUTH_DEVICES_USAGE } from './devicesHelp';
 import { ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
 import { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 import { USAGE as AUTH_SERVICE_USAGE } from './serviceHelp';
@@ -8,6 +9,7 @@ import { USAGE as AUTH_SERVICE_USAGE } from './serviceHelp';
 export function printAuthFamilyHelp(args: readonly string[]): void {
   switch (args[1]) {
     case 'api-tokens': console.log(API_TOKEN_USAGE); return;
+    case 'devices': console.log(AUTH_DEVICES_USAGE); return;
     case 'security': console.log('Usage: happier auth security get [--json]'); return;
     case 'password': console.log(ACCOUNT_SECURITY_USAGE); return;
     case 'email':
@@ -33,7 +35,7 @@ export function showAuthHelp(): void {
 ${chalk.bold('happier auth')} - Authentication management
 
 ${chalk.bold('Usage:')}
-  happier auth login [--no-open] [--force] [--method web|mobile] [--server <name-or-id> | --server-url <url> [--webapp-url <url>] [--persist|--no-persist]]    Authenticate with Happier
+  happier auth login [--no-open] [--force [--keep-machine-id]] [--method web|mobile] [--server <name-or-id> | --server-url <url> [--webapp-url <url>] [--persist|--no-persist]]    Authenticate with Happier
   happier auth login --email <email> --password <password> [--invitation-token <token>] [--json]   Use native email/password on the selected Home
   happier auth login --key <recovery-key> [--json]   Sign in with a recovery key on the selected Home
   happier auth request --json [--server <name-or-id> | --server-url <url> [--webapp-url <url>] [--persist|--no-persist]]                                    Create a claim-gated auth request (headless-friendly)
@@ -42,6 +44,8 @@ ${chalk.bold('Usage:')}
   happier auth wait --public-key <base64> --json [--server <name-or-id> | --server-url <url> [--webapp-url <url>] [--persist|--no-persist]]                Wait for approval and write credentials for this machine
   happier auth pair-remote --ssh <user@host> [--home <saved>|--home-url <url>|--home-descriptor-file <path|->] [--authorize-unattended-team-access] [--json]       Pair a remote machine to a Home over SSH
   happier auth logout [--all]     Log out (selected Home by default)
+  happier auth devices list [--json]   List devices signed in to the selected Home
+  happier auth devices sign-out <id> [--yes] [--json]   Sign out one device
   happier auth api-tokens create --label <label> [--expires-at <ISO date>] [--encryption] [--authorize-unattended-team-access] [--yes] [--json]
   happier auth api-tokens list [--json]
   happier auth api-tokens revoke <tokenId> [--yes] [--json]
@@ -72,11 +76,12 @@ ${chalk.bold('Usage:')}
 ${chalk.bold('Options:')}
   --no-open  Do not attempt to open a browser (prints URL instead)
   --force    Clear credentials, machine ID, and stop daemon before re-auth
+  --keep-machine-id  With --force, pair again from the same Account using browser or mobile and keep this Machine ID
   --method   Force authentication method (web|mobile). Useful for headless/non-TTY.
   --recover-account-material  Recheck the selected Home mode and recover missing E2EE material (normally used by setup)
   --print-configure-links  Print advanced URL compatibility links for tooling (rare)
   --all      When used with logout, remove local data for all Homes
-  --yes      Confirm a dangerous Account security or API-token change without an interactive prompt
+  --yes      Confirm a device sign-out, Account security or API-token change without an interactive prompt
   --revision  Expected password credential revision for change/remove (defaults to 1; use "security get" to read the current revision)
   --recover   Replace an E2EE password using the Account recovery key
   --invitation-token  Preserve a bounded Team invitation reference through native login/provision; membership stays with the invitation owner

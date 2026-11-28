@@ -1,20 +1,31 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod/mini';
 
-import { MACHINE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
+import {
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
+
+import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 
 import { enrollProjectDaemonHome } from '../../src/testkit/daemon/projectDaemon';
 import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { waitForRegexInFile } from '../../src/testkit/waitForRegexInFile';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
+const AccountSignInsListEnvelopeSchema = z.object({ data: AccountSignInsListOutputSchema });
 const run = createRunDirs({ runLabel: 'core' });
 
 describe('Remove machine signs out a paired computer', () => {
@@ -24,7 +35,11 @@ describe('Remove machine signs out a paired computer', () => {
     try {
       const fixture = await startTeamSetupFFixture({
         testDir, dbProvider: 'postgres', advertiseRequestObservationEndpoint: true,
-        serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl },
+        serverEnv: {
+          DATABASE_URL: postgres.homeDatabaseUrl,
+          HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
+          HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
+        },
       });
       try {
         const owner = await fixture.createAccount('owner');
@@ -40,7 +55,7 @@ describe('Remove machine signs out a paired computer', () => {
         const countBindingReads = async () => Number(await postgres.sql('happier', `
           SELECT COALESCE(SUM(calls), 0) FROM pg_stat_statements
           WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-            AND query ~* '^SELECT' AND query LIKE '%"terminalAuthRequestId" = %'
+            AND query ~* '^SELECT' AND query LIKE '%"signInId" = %'
             AND query NOT LIKE '%"revokedAt"%'
         `));
         const beforeRegistration = await countBindingReads();
@@ -61,6 +76,12 @@ describe('Remove machine signs out a paired computer', () => {
         await fixture.assertKnownGoodMachineControl(owner, retained);
         expect(await invoke(removed.homeDir, 'removed-before', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
           .toMatchObject({ ok: true });
+        const beforeDevices = await invoke(retained.homeDir, 'devices-before', ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {});
+        const beforeRows = AccountSignInsListEnvelopeSchema.parse(beforeDevices).data.signIns;
+        expect(beforeRows[0]).toMatchObject({ machineId: retained.target.machineId, current: true });
+        const removedSignIn = beforeRows.find(row => row.machineId === machineId);
+        expect(removedSignIn).toMatchObject({ current: false, kind: 'terminal' });
+        expect(beforeRows).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'account', current: false })]));
         const revokePath = `/v1/machines/${machineId}/revoke`;
         const outsiderRevoke = await fetch(new URL(revokePath, fixture.actionServerApiUrl), {
           method: 'POST', headers: { Authorization: `Bearer ${outsider.auth.token}` },
@@ -82,6 +103,13 @@ describe('Remove machine signs out a paired computer', () => {
         expect(await invoke(retained.homeDir, 'retained-after', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
           .toMatchObject({ ok: true });
 
+        const afterDevices = await invoke(retained.homeDir, 'devices-after-removal', ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {});
+        const afterRows = AccountSignInsListEnvelopeSchema.parse(afterDevices).data.signIns;
+        expect(afterRows[0]).toMatchObject({ machineId: retained.target.machineId, current: true });
+        expect(afterRows.map(row => row.id).sort()).toEqual(
+          beforeRows.filter(row => row.id !== removedSignIn?.id).map(row => row.id).sort(),
+        );
+
         await removed.daemon.stop();
         const repaired = await enrollProjectDaemonHome({
           testDir: join(testDir, 'repair'), homeDir: removed.homeDir, account: owner,
@@ -90,12 +118,60 @@ describe('Remove machine signs out a paired computer', () => {
         expect(repaired.machineId).not.toBe(machineId);
         expect(await invoke(removed.homeDir, 'repaired', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
           .toMatchObject({ ok: true });
+        const beforeSignOut = await runCliJson({
+          testDir, cliHomeDir: repaired.homeDir, label: 'repaired-device-list', serverUrl: fixture.actionServerApiUrl,
+          webappUrl: fixture.server.baseUrl, env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
+          launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+          args: ['auth', 'devices', 'list', '--json'],
+        });
+        const { data: { signIns } } = AccountSignInsListEnvelopeSchema.parse(beforeSignOut);
+        expect(signIns[0]).toMatchObject({ machineId: repaired.machineId, current: true });
+        const signOut = await runCliJson({
+          testDir, cliHomeDir: retained.homeDir, label: 'revoke-repaired-sign-in', serverUrl: fixture.actionServerApiUrl,
+          webappUrl: fixture.server.baseUrl, env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
+          launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+          args: ['auth', 'devices', 'sign-out', signIns[0].id, '--yes', '--json'],
+        });
+        expect(signOut).toMatchObject({ ok: true, data: { status: 'signed_out' } });
+        expect(await invoke(repaired.homeDir, 'device-signed-out', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
+          .toMatchObject({ ok: false, error: { code: 'action_home_signed_out' } });
+
         const revokedAgain = await invoke(retained.homeDir, 'remove-repaired', MACHINE_REMOVE_ACTION_ID_V1, {
           serverId: fixture.serverId, machineId: repaired.machineId,
         });
         expect(revokedAgain).toMatchObject({ ok: true, data: { ok: true, machineAlreadyRevoked: false } });
         expect(await invoke(removed.homeDir, 'repaired-then-removed', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
           .toMatchObject({ ok: false, error: { code: 'action_home_signed_out' } });
+
+        const guest = await fixture.createAccount('guest');
+        const ownerId = readAccountIdFromToken(owner.credentials.token);
+        const guestId = readAccountIdFromToken(guest.credentials.token);
+        if (!ownerId || !guestId) throw new Error('Shared Machine fixture omitted an Account identity');
+        await setUsername(fixture.server.baseUrl, owner.credentials.token, 'ads_custodian');
+        await setUsername(fixture.server.baseUrl, guest.credentials.token, 'ads_guest');
+        await addFriend(fixture.server.baseUrl, owner.credentials.token, guestId);
+        await addFriend(fixture.server.baseUrl, guest.credentials.token, ownerId);
+        expect(await owner.executeAsPerson('machines.access.grant.set', {
+          ...retained.target, principal: { kind: 'account', accountId: guestId }, level: 'admin',
+        })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+        expect(await owner.executeAsPerson('machines.access.prepareKeys', retained.target))
+          .toMatchObject({ ok: true, result: { kind: 'prepared' } });
+        const sharedSession = await fixture.assertKnownGoodSessionControl(guest, retained);
+        // The existing shared-host bootstrap copies the guest bearer. Exercise
+        // that same credential at the Session worker's next Home boundary.
+        const sharedSessionUrl = new URL(`/v2/sessions/${sharedSession.sessionId}`, fixture.actionServerApiUrl);
+        sharedSessionUrl.searchParams.set('projection', SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION);
+        const sharedWorkerHeaders = {
+          Authorization: `Bearer ${guest.credentials.token}`,
+          ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+        };
+        expect((await fetch(sharedSessionUrl, { headers: sharedWorkerHeaders })).status).toBe(200);
+        const guestLogout = await fetch(new URL(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, fixture.actionServerApiUrl), {
+          method: 'POST', headers: { ...sharedWorkerHeaders, 'Content-Type': 'application/json' }, body: '{}',
+        });
+        expect(guestLogout.status).toBe(200);
+        expect((await fetch(sharedSessionUrl, { headers: sharedWorkerHeaders })).status).toBe(401);
+        await fixture.assertKnownGoodMachineControl(owner, retained);
       } finally {
         await fixture.stop();
       }

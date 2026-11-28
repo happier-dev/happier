@@ -56,7 +56,7 @@ async function createEstablishedArtifactFixture(label: string) {
             dataEncryptionKey: sealed(`${label}-key`),
         },
     });
-    const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
     const verified = await auth.verifyTokenForRoute(token);
     if (!verified) throw new Error("expected connect-time Account identity");

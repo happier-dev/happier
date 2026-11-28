@@ -3,7 +3,7 @@ import { presentFirstKeyCredentialLifecycle } from '@/components/account/present
 
 export async function completeApiTokenSettingsSignOutEverywhere(params: Readonly<{
     signOutEverywhere(): Promise<boolean>;
-    logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void> }>): Promise<AuthCredentialLifecycleResult>;
+    logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void>; localOnly?: true }>): Promise<AuthCredentialLifecycleResult>;
     replace(path: '/'): void;
 }>): Promise<boolean> {
     const actionFailed = new Error('account_sessions_sign_out_failed');
@@ -12,6 +12,7 @@ export async function completeApiTokenSettingsSignOutEverywhere(params: Readonly
     try {
         await presentFirstKeyCredentialLifecycle({
             run: async () => await params.logout({
+                localOnly: true,
                 beforeMutation: async () => {
                     if (!(await params.signOutEverywhere())) throw actionFailed;
                     actionSucceeded = true;

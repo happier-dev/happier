@@ -23,7 +23,7 @@ export type ApplyMachineReplacementParams = Readonly<{
     actorUserId: string | null;
     confirmActiveOldMachine?: boolean;
     replacedAt?: Date;
-    terminalAuthRequestId?: string;
+    signInId?: string;
 }>;
 
 export class MachineReplacementWriteConflictError extends Error {
@@ -48,10 +48,10 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         confirmActiveOldMachine: params.confirmActiveOldMachine });
     if (!validation.ok) throw new MachineReplacementWriteConflictError(validation.reason, validation.statusCode);
     const replacedAt = params.replacedAt ?? new Date();
-    const oldTerminalAuthRequestId = oldMachine?.terminalAuthRequestId;
-    const transferredTerminalAuthRequestId = params.source === "automatic" && !oldMachine?.revokedAt && !oldMachine?.deploymentAppDeploymentId
-        && oldTerminalAuthRequestId && oldTerminalAuthRequestId === params.terminalAuthRequestId
-        ? oldTerminalAuthRequestId : null;
+    const oldSignInId = oldMachine?.signInId;
+    const transferredSignInId = params.source === "automatic" && !oldMachine?.revokedAt && !oldMachine?.deploymentAppDeploymentId
+        && oldSignInId && oldSignInId === params.signInId
+        ? oldSignInId : null;
     const invalidatedSessionBindings = await readMachineAccessKeySessionBindingsInTx(params.tx, {
         accountId: params.accountId,
         machineId: params.oldMachineId,
@@ -82,7 +82,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
                     { replacedByMachineId: params.replacementMachineId },
                 ],
             },
-            data: { ...replacementData, ...(transferredTerminalAuthRequestId ? { terminalAuthRequestId: null } : {}) },
+            data: { ...replacementData, ...(transferredSignInId ? { signInId: null } : {}) },
         });
         if (update.count === 0) {
             const current = await params.tx.machine.findFirst({
@@ -93,10 +93,10 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
                 throw new MachineReplacementWriteConflictError();
             }
         }
-        if (transferredTerminalAuthRequestId) {
+        if (transferredSignInId) {
             await params.tx.machine.update({
                 where: { accountId_id: { accountId: params.accountId, id: params.replacementMachineId } },
-                data: { terminalAuthRequestId: transferredTerminalAuthRequestId },
+                data: { signInId: transferredSignInId },
             });
         }
     } else {
@@ -119,7 +119,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         eventRouter.disconnectMachineAndSessionSockets({
             accountId: params.accountId,
             machineId: params.oldMachineId,
-            terminalAuthRequestId: transferredTerminalAuthRequestId ? null : oldTerminalAuthRequestId,
+            signInId: transferredSignInId ? null : oldSignInId,
             sessionBindings: invalidatedSessionBindings,
         });
         eventRouter.emitUpdate({

@@ -391,7 +391,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 }
                 return response;
             };
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const { runWithServerHttpBaseUrl } = await vi.importActual<{
                 runWithServerHttpBaseUrl: <T>(origin: string, run: () => Promise<T>) => Promise<T>;
             }>('../../../../../cli/src/api/client/serverHttpBaseUrl');

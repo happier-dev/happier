@@ -89,7 +89,7 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
         process.env.HAPPIER_PUBLIC_SERVER_URL = publicServerUrl;
         process.env.HAPPIER_SOCKET_ADAPTER = 'redis-streams';
         const owner = await db.account.create({ data: { publicKey: 'iroh-multi-replica-owner', encryptionMode: 'plain', homeRole: 'owner' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user', authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
         let firstDescriptor: unknown;
         let firstContinuity: unknown;
         // Each reset simulates a fresh process; both stores use the same real
@@ -271,7 +271,7 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
             // Exercise the existing owner transport, not a bare setting write.
             process.env.HAPPIER_PUBLIC_SERVER_URL = 'https://ingress.example.test';
             const owner = await db.account.create({ data: { publicKey: `iroh-opt-out-${provider}`, encryptionMode: 'plain', homeRole: 'owner' } });
-            const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user', authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
             const optOut = await fetch(`${origin}/v1/home/reachability/iroh/set`, {
                 method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'disabled' }),
             });

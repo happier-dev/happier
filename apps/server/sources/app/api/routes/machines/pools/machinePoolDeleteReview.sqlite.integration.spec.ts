@@ -42,7 +42,7 @@ describe('Machine Pool delete consent through the Action and Home (SQLite)', () 
         const poolId = crypto.randomUUID();
         await db.machinePool.create({ data: { id: poolId, accountId: owner.id, name: storedPlainPrivateLabel('Pool') } });
         const actionId = 'machines.pools.delete';
-        const credential = await auth.createToken(owner.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const credential = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         await withAuthenticatedTestApp(app => {
             registerExternalActionRoutes(app, { dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }) });
             registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => [] }) } });

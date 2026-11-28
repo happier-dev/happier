@@ -127,7 +127,7 @@ export async function readEphemeralRunnerEndpointProjection(params: Readonly<{
             tx,
             row.creatorAccountId,
             { ephemeralSessionRunnerPrincipal: principal },
-            {
+            { signIn: { none: "ephemeral_runner" },
                 kind: "ephemeral_session_runner",
                 authority: "session_runtime",
                 ...(authenticationEvidence.length > 0 ? { authenticationEvidence } : {}),

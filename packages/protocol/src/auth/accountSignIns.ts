@@ -1,0 +1,33 @@
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+
+export const ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 = '/v1/account/sign-ins/list';
+export const ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1 = '/v1/account/sign-ins/revoke';
+export const ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 = '/v1/account/sign-ins/logout';
+
+export const AccountSignInsListInputSchema = lazyZodSchema(() => z.strictObject({}));
+export const AccountSignInsRevokeInputSchema = lazyZodSchema(() => z.strictObject({ signInId: z.string().check(z.minLength(1)) }));
+
+export const AccountSignInSchema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)),
+  kind: z.enum(['account', 'terminal', 'account_directory']),
+  method: z.nullable(z.string()),
+  label: z.nullable(z.string()),
+  createdAt: z.number(),
+  lastSeenAt: z.nullable(z.number()),
+  machineId: z.nullable(z.string()),
+  current: z.boolean(),
+}));
+export type AccountSignIn = z.infer<typeof AccountSignInSchema>;
+
+export const AccountSignInsListOutputSchema = lazyZodSchema(() => z.strictObject({
+  signIns: z.array(AccountSignInSchema),
+}));
+
+export const AccountSignInsRevokeOutputSchema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('signed_out'),
+}));
+
+export const AccountSignInNotFoundSchema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('sign_in_not_found'),
+}));

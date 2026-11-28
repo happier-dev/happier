@@ -467,7 +467,7 @@ describe('public roots through real reviewed-child packet producers', () => {
                 principal: { kind: 'account', accountId: grantee.id }, level: 'admin' }));
             expect(await resolveMachineAdmission({ actorAccountId: grantee.id, machineId: f.machine.id, actionId: 'deployments.domains.add' }))
                 .toMatchObject({ kind: 'admitted', role: 'manage' });
-            const token = await auth.createToken(grantee.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(grantee.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const receipt = await db.deployment.create({ data: { environmentId: f.environment.id, targetLinkId: f.link.id,
                 operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
                 requestedByAccountId: f.account.id, ...await f.artifact('deployment-receipt.v1') } });

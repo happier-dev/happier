@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_02f435f375cd5c3d, ActionDtoShape_05e44a3674fcaa6c, ActionDtoShape_0af4e29e3d9cb21c, ActionDtoShape_0c9db9e537cdfffb, ActionDtoShape_11d74180d2a9d3a7, ActionDtoShape_139b23f9e438140a, ActionDtoShape_13af4272033bd2e5, ActionDtoShape_1c32a245424d3764, ActionDtoShape_210d410bac087fbf, ActionDtoShape_266478dc159e3564, ActionDtoShape_2b1e9d619908a761, ActionDtoShape_2c2c356f38f379c3, ActionDtoShape_2c422d57c82556ce, ActionDtoShape_2e9a0a8ddaa5d989, ActionDtoShape_3227ce52dbc63894, ActionDtoShape_328493940d13849e, ActionDtoShape_372ff99a710ed9d6, ActionDtoShape_38af519ce6005678, ActionDtoShape_395a680fce8fb0b4, ActionDtoShape_396a91e2b3bcf7e4, ActionDtoShape_39b26fe1532ff88d, ActionDtoShape_43bc49be5a3d8a56, ActionDtoShape_453b67d8843c7dcd, ActionDtoShape_486d1830eb4a64f4, ActionDtoShape_4a5b0238eb87c24c, ActionDtoShape_4a65fe82f7e08ea7, ActionDtoShape_4b4378e99ea2a49b, ActionDtoShape_4bacc7c175c37c82, ActionDtoShape_4c4e8d9b2e38350c, ActionDtoShape_4da0636b68b049cd, ActionDtoShape_4e44b3c9d5db9e8e, ActionDtoShape_4e512131ffdfc12d, ActionDtoShape_50be02e498361ab8, ActionDtoShape_51ead7f87da063a8, ActionDtoShape_581272f9bd2e00e4, ActionDtoShape_5ac97753b42bb3cc, ActionDtoShape_5b96bd07c5bc8323, ActionDtoShape_5e5ed4872cf99b85, ActionDtoShape_6217584482ccb28d, ActionDtoShape_623e3ba2ad8603e4, ActionDtoShape_62a10bde4493176b, ActionDtoShape_6aae3a33c7c8d65d, ActionDtoShape_6ddd8456cff79850, ActionDtoShape_6f454cd7a06fbaa0, ActionDtoShape_711b8ca5c057abfc, ActionDtoShape_7135aaa01888a647, ActionDtoShape_71c4559fc2f4f281, ActionDtoShape_723efee9c8f6b26d, ActionDtoShape_732c33fcf7421e70, ActionDtoShape_79b76eb945e7296c, ActionDtoShape_7b48b88fbcd55199, ActionDtoShape_7c0878761b93484a, ActionDtoShape_7fb67887f2c27735, ActionDtoShape_84c6092a7c9a66a3, ActionDtoShape_86917608c5b52130, ActionDtoShape_89c166f610e161e4, ActionDtoShape_8a416df0a77d2f21, ActionDtoShape_8bebe16b02a2146f, ActionDtoShape_8c727d790fba2cf1, ActionDtoShape_8d1c121da3206070, ActionDtoShape_91463fcf5a8c595f, ActionDtoShape_9ab022d3135ea9e3, ActionDtoShape_9b79933dacb82cb4, ActionDtoShape_9c26653856e7f643, ActionDtoShape_9d91fef7a71ca26d, ActionDtoShape_a2086758c8f73b36, ActionDtoShape_a569001102687006, ActionDtoShape_a85545d05b11e8de, ActionDtoShape_a86625ab8ec95f8a, ActionDtoShape_a93c3373d3f3b7bf, ActionDtoShape_a9f461b4d928988a, ActionDtoShape_ab65e2059d765d1a, ActionDtoShape_ae2008003eaa8bae, ActionDtoShape_b1dad5a41114d737, ActionDtoShape_b30d605c44e2ab93, ActionDtoShape_b75cd47a2047552b, ActionDtoShape_b91b5731fbf9bf83, ActionDtoShape_bf73fa4cd5b68aeb, ActionDtoShape_c5cf428217ca529d, ActionDtoShape_cb69b4be6534c82e, ActionDtoShape_cf8301ce90e7f565, ActionDtoShape_d25e7ef14c2c4525, ActionDtoShape_d2ce9b4f640f45e0, ActionDtoShape_d3e0d970619c5413, ActionDtoShape_d52a3ad02377c2be, ActionDtoShape_d794b575f6f09a94, ActionDtoShape_ddf2b9ad8b2f2e15, ActionDtoShape_e0b2ffacd8421b65, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_eeb42562cf7bd354, ActionDtoShape_f04f0f11ce8db303, ActionDtoShape_f07f8accce96e79e, ActionDtoShape_f3469d07a4fedac4, ActionDtoShape_f7e2820b11a0b5f3, ActionDtoShape_fb81e4a0ce1ab562, ActionDtoShape_fce75389bf134d17, ActionDtoShape_fd13e0badfb1b60e } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_02f435f375cd5c3d, ActionDtoShape_05e44a3674fcaa6c, ActionDtoShape_090ab7d293fe5dd2, ActionDtoShape_0af4e29e3d9cb21c, ActionDtoShape_0c9db9e537cdfffb, ActionDtoShape_139b23f9e438140a, ActionDtoShape_13af4272033bd2e5, ActionDtoShape_1c32a245424d3764, ActionDtoShape_210d410bac087fbf, ActionDtoShape_266478dc159e3564, ActionDtoShape_2b1e9d619908a761, ActionDtoShape_2c1bc89d405bc8b6, ActionDtoShape_2c2c356f38f379c3, ActionDtoShape_2c422d57c82556ce, ActionDtoShape_2e9a0a8ddaa5d989, ActionDtoShape_3227ce52dbc63894, ActionDtoShape_328493940d13849e, ActionDtoShape_372ff99a710ed9d6, ActionDtoShape_38af519ce6005678, ActionDtoShape_38e7993b15532712, ActionDtoShape_395a680fce8fb0b4, ActionDtoShape_396a91e2b3bcf7e4, ActionDtoShape_39b26fe1532ff88d, ActionDtoShape_43bc49be5a3d8a56, ActionDtoShape_453b67d8843c7dcd, ActionDtoShape_486d1830eb4a64f4, ActionDtoShape_4a5b0238eb87c24c, ActionDtoShape_4b4378e99ea2a49b, ActionDtoShape_4c4e8d9b2e38350c, ActionDtoShape_4da0636b68b049cd, ActionDtoShape_4e44b3c9d5db9e8e, ActionDtoShape_4e512131ffdfc12d, ActionDtoShape_50be02e498361ab8, ActionDtoShape_51ead7f87da063a8, ActionDtoShape_581272f9bd2e00e4, ActionDtoShape_5ac97753b42bb3cc, ActionDtoShape_5b96bd07c5bc8323, ActionDtoShape_5e5ed4872cf99b85, ActionDtoShape_6217584482ccb28d, ActionDtoShape_623e3ba2ad8603e4, ActionDtoShape_6aae3a33c7c8d65d, ActionDtoShape_6ddd8456cff79850, ActionDtoShape_6f454cd7a06fbaa0, ActionDtoShape_711b8ca5c057abfc, ActionDtoShape_7135aaa01888a647, ActionDtoShape_723efee9c8f6b26d, ActionDtoShape_732c33fcf7421e70, ActionDtoShape_79b76eb945e7296c, ActionDtoShape_7b48b88fbcd55199, ActionDtoShape_7c0878761b93484a, ActionDtoShape_7fb67887f2c27735, ActionDtoShape_84c6092a7c9a66a3, ActionDtoShape_86917608c5b52130, ActionDtoShape_89c166f610e161e4, ActionDtoShape_8a416df0a77d2f21, ActionDtoShape_8a81cb549befc5e0, ActionDtoShape_8bebe16b02a2146f, ActionDtoShape_8c727d790fba2cf1, ActionDtoShape_8d1c121da3206070, ActionDtoShape_91463fcf5a8c595f, ActionDtoShape_91a75efc33508414, ActionDtoShape_9ab022d3135ea9e3, ActionDtoShape_9b79933dacb82cb4, ActionDtoShape_9c26653856e7f643, ActionDtoShape_a2086758c8f73b36, ActionDtoShape_a2f872ae88d3ce00, ActionDtoShape_a569001102687006, ActionDtoShape_a85545d05b11e8de, ActionDtoShape_a86625ab8ec95f8a, ActionDtoShape_a93c3373d3f3b7bf, ActionDtoShape_a9f461b4d928988a, ActionDtoShape_ab65e2059d765d1a, ActionDtoShape_ae2008003eaa8bae, ActionDtoShape_afe53f1cc6889d43, ActionDtoShape_b1dad5a41114d737, ActionDtoShape_b7433146c7ad2379, ActionDtoShape_b75cd47a2047552b, ActionDtoShape_b91b5731fbf9bf83, ActionDtoShape_bf73fa4cd5b68aeb, ActionDtoShape_c5cf428217ca529d, ActionDtoShape_cf8301ce90e7f565, ActionDtoShape_d25e7ef14c2c4525, ActionDtoShape_d2ce9b4f640f45e0, ActionDtoShape_d3e0d970619c5413, ActionDtoShape_d52a3ad02377c2be, ActionDtoShape_d794b575f6f09a94, ActionDtoShape_ddf2b9ad8b2f2e15, ActionDtoShape_e0b2ffacd8421b65, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_f04f0f11ce8db303, ActionDtoShape_f07f8accce96e79e, ActionDtoShape_f3469d07a4fedac4, ActionDtoShape_f7e2820b11a0b5f3, ActionDtoShape_fb81e4a0ce1ab562, ActionDtoShape_fc64b8c48d5eeac8, ActionDtoShape_fce75389bf134d17, ActionDtoShape_fd13e0badfb1b60e } from './pluginActionDtoShapes.generated.js';
 
 export type UsageActionInputById = {
     readonly "usage.history.read": {
@@ -140,20 +140,20 @@ export type UsageActionResultById = {
             pending: boolean;
             accounting?: undefined | {
                 v: 1;
-                totals: ActionDtoShape_cb69b4be6534c82e;
-                series?: ActionDtoShape_62a10bde4493176b;
-                breakdowns?: ActionDtoShape_9d91fef7a71ca26d;
+                totals: ActionDtoShape_090ab7d293fe5dd2;
+                series?: ActionDtoShape_a2f872ae88d3ce00;
+                breakdowns?: ActionDtoShape_b7433146c7ad2379;
                 scopeKeys?: ActionDtoShape_c5cf428217ca529d;
                 insights?: ActionDtoShape_6f454cd7a06fbaa0;
                 activity?: ActionDtoShape_7c0878761b93484a;
-                leaders?: ActionDtoShape_4a65fe82f7e08ea7;
-                modelTimeline?: ActionDtoShape_b30d605c44e2ab93;
-                engineTimeline?: ActionDtoShape_b30d605c44e2ab93;
+                leaders?: ActionDtoShape_38e7993b15532712;
+                modelTimeline?: ActionDtoShape_afe53f1cc6889d43;
+                engineTimeline?: ActionDtoShape_afe53f1cc6889d43;
                 messageStats?: ActionDtoShape_9ab022d3135ea9e3;
                 costPresentation?: ActionDtoShape_a569001102687006;
                 costFacts?: ActionDtoShape_2b1e9d619908a761;
                 priceCatalog?: ActionDtoShape_ae2008003eaa8bae;
-                contributions?: ActionDtoShape_4bacc7c175c37c82;
+                contributions?: ActionDtoShape_8a81cb549befc5e0;
                 sessionIds?: string[] | undefined;
                 sessionMembership?: ActionDtoShape_d3e0d970619c5413;
                 summary?: undefined | {
@@ -163,17 +163,17 @@ export type UsageActionResultById = {
                     accounts: ActionDtoShape_05e44a3674fcaa6c;
                     execution: ActionDtoShape_51ead7f87da063a8;
                     observationRange?: ActionDtoShape_13af4272033bd2e5;
-                    pricing?: ActionDtoShape_eeb42562cf7bd354;
+                    pricing?: ActionDtoShape_fc64b8c48d5eeac8;
                     countedPricing?: boolean | undefined;
                     rankedPricing?: Record<string, {
                         value: ActionDtoShape_8a416df0a77d2f21;
-                        population: ActionDtoShape_11d74180d2a9d3a7;
+                        population: ActionDtoShape_2c1bc89d405bc8b6;
                         sources?: undefined | {
                             value: ActionDtoShape_f3469d07a4fedac4;
-                            population: ActionDtoShape_11d74180d2a9d3a7;
+                            population: ActionDtoShape_2c1bc89d405bc8b6;
                         }[];
                     }[]> | undefined;
-                    accountingCalendar?: ActionDtoShape_71c4559fc2f4f281;
+                    accountingCalendar?: ActionDtoShape_91a75efc33508414;
                     publicProfileAccounting?: undefined | {
                         period: ActionDtoShape_a93c3373d3f3b7bf;
                         total: {
@@ -311,20 +311,20 @@ export type UsageActionResultById = {
                 source: ActionDtoShape_396a91e2b3bcf7e4;
                 accounting?: undefined | {
                     v: 1;
-                    totals: ActionDtoShape_cb69b4be6534c82e;
-                    series?: ActionDtoShape_62a10bde4493176b;
-                    breakdowns?: ActionDtoShape_9d91fef7a71ca26d;
+                    totals: ActionDtoShape_090ab7d293fe5dd2;
+                    series?: ActionDtoShape_a2f872ae88d3ce00;
+                    breakdowns?: ActionDtoShape_b7433146c7ad2379;
                     scopeKeys?: ActionDtoShape_c5cf428217ca529d;
                     insights?: ActionDtoShape_6f454cd7a06fbaa0;
                     activity?: ActionDtoShape_7c0878761b93484a;
-                    leaders?: ActionDtoShape_4a65fe82f7e08ea7;
-                    modelTimeline?: ActionDtoShape_b30d605c44e2ab93;
-                    engineTimeline?: ActionDtoShape_b30d605c44e2ab93;
+                    leaders?: ActionDtoShape_38e7993b15532712;
+                    modelTimeline?: ActionDtoShape_afe53f1cc6889d43;
+                    engineTimeline?: ActionDtoShape_afe53f1cc6889d43;
                     messageStats?: ActionDtoShape_9ab022d3135ea9e3;
                     costPresentation?: ActionDtoShape_a569001102687006;
                     costFacts?: ActionDtoShape_2b1e9d619908a761;
                     priceCatalog?: ActionDtoShape_ae2008003eaa8bae;
-                    contributions?: ActionDtoShape_4bacc7c175c37c82;
+                    contributions?: ActionDtoShape_8a81cb549befc5e0;
                     sessionIds?: string[] | undefined;
                     sessionMembership?: ActionDtoShape_d3e0d970619c5413;
                     summary?: undefined | {
@@ -334,11 +334,11 @@ export type UsageActionResultById = {
                         accounts: ActionDtoShape_05e44a3674fcaa6c;
                         execution: ActionDtoShape_51ead7f87da063a8;
                         observationRange?: ActionDtoShape_13af4272033bd2e5;
-                        pricing?: ActionDtoShape_eeb42562cf7bd354;
+                        pricing?: ActionDtoShape_fc64b8c48d5eeac8;
                         countedPricing?: boolean | undefined;
                         rankedPricing?: Record<string, {
                             value: ActionDtoShape_8a416df0a77d2f21;
-                            population: ActionDtoShape_11d74180d2a9d3a7;
+                            population: ActionDtoShape_2c1bc89d405bc8b6;
                             sources?: undefined | {
                                 value: ActionDtoShape_f3469d07a4fedac4;
                                 population: {
@@ -362,6 +362,7 @@ export type UsageActionResultById = {
                                             selectedBasis?: undefined | {
                                                 mode: 'api_equivalent' | 'auto' | 'estimated' | 'reported';
                                                 value: any | null;
+                                                missing?: 'basis_unavailable' | 'unpriced' | null | undefined;
                                             };
                                         };
                                         costUnits: Record<string, ActionDtoShape_a2086758c8f73b36>;
@@ -375,7 +376,7 @@ export type UsageActionResultById = {
                                 };
                             }[];
                         }[]> | undefined;
-                        accountingCalendar?: ActionDtoShape_71c4559fc2f4f281;
+                        accountingCalendar?: ActionDtoShape_91a75efc33508414;
                         publicProfileAccounting?: undefined | {
                             period: ActionDtoShape_a93c3373d3f3b7bf;
                             total: ActionDtoShape_86917608c5b52130;

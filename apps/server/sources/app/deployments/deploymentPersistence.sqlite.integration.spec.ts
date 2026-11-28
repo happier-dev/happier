@@ -1736,8 +1736,8 @@ describe('deployment storage real SQLite boundary', () => {
                 'deployment-environment.v1'), artifact({}, 'deployment-target-link.v1'),
             artifact({ snapshot: 'immutable-A' }, 'deployment-receipt.v1'), artifact({ snapshot: 'immutable-B' }, 'deployment-receipt.v1'),
         ]);
-        const bearer = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-        const outsiderBearer = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user' });
+        const bearer = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const outsiderBearer = await auth.createToken(outsider.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const headers = { authorization: `Bearer ${bearer}` };
             const created = await app.inject({ method: 'POST', url: '/v1/deployments/environments', headers, payload: {

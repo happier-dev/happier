@@ -232,7 +232,7 @@ async function createReviewStorageApp(accountId: string, authority: "present_use
         import("@/app/auth/auth"), import("@/app/api/utils/enableAuthentication"),
         import("@/app/api/routes/automations/registerWorkflowRunStorageRoutes"),
     ]);
-    const token = await auth.createToken(accountId, undefined, { kind: authority === "present_user" ? "account" : "terminal", authority });
+    const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: authority === "present_user" ? "account" : "terminal", authority });
     // A terminal is person-class; an agent-originated call carries the per-invocation automation ceiling.
     await expect(auth.verifyToken(token)).resolves.toMatchObject({ authority: "present_user" });
     const app = Fastify().withTypeProvider<ZodTypeProvider>();
@@ -1768,7 +1768,7 @@ describe("workflowRunService (integration)", () => {
         try {
             expect((await app.inject({ method: "POST", url: path, payload })).statusCode).toBe(401);
             const stranger = await seed();
-            const strangerToken = await auth.createToken(stranger.accountId, undefined, { kind: "account", authority: "present_user" });
+            const strangerToken = await auth.createToken(stranger.accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const denied = await app.inject({ method: "POST", url: path, payload,
                 headers: { authorization: `Bearer ${strangerToken}` } });
             expect(denied.statusCode, denied.body).toBe(404);
@@ -2855,7 +2855,7 @@ describe("workflowRunService (integration)", () => {
         const runId = randomUUID();
         await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct", originSessionId: seeded.sessionId },
             acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, originSessionId: seeded.sessionId }), resultDelivery: { kind: "originating_session" } });
-        const token = await auth.createToken(seeded.accountId, undefined, { kind: authTokenKind, authority: authTokenKind === "account" ? "present_user" : "account_automation" });
+        const token = await auth.createToken(seeded.accountId, undefined, { signIn: { none: "readiness" }, kind: authTokenKind, authority: authTokenKind === "account" ? "present_user" : "account_automation" });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -2910,8 +2910,8 @@ describe("workflowRunService (integration)", () => {
         const seeded = await seed();
         const runId = randomUUID();
         await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId }) });
-        const accountToken = await auth.createToken(seeded.accountId, undefined, { kind: "account", authority: "present_user" });
-        const directoryToken = await auth.createToken(seeded.accountId, undefined, { kind: "account_directory", authority: "present_user" });
+        const accountToken = await auth.createToken(seeded.accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const directoryToken = await auth.createToken(seeded.accountId, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" });
         const pat = await auth.createApiToken({ accountId: seeded.accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(seeded.accountId, "Workflow qualification") });
         const runner = await createMaterializedEphemeralRunnerFixture();
         await expect(auth.verifyToken(runner.token)).resolves.toMatchObject({ authTokenKind: "ephemeral_session_runner" });
@@ -5421,7 +5421,7 @@ describe("workflowRunService (integration)", () => {
         const installationId = randomUUID();
         const otherMachineId = randomUUID();
         await createTrustedMachineInstallation({ accountId: seeded.accountId, machineId: otherMachineId, installationId, keyPair: publisherKeys });
-        const token = await auth.createToken(seeded.accountId, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(seeded.accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const body = {
             operation: "invocations.recover",
             publisherMachineId: otherMachineId,
@@ -5443,7 +5443,7 @@ describe("workflowRunService (integration)", () => {
         }, payload: body });
         try {
             const foreign = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
-            const foreignToken = await auth.createToken(foreign.id, undefined, { kind: "account", authority: "present_user" });
+            const foreignToken = await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const refused = await app.inject({ method: "POST", url: path,
                 headers: { authorization: `Bearer ${foreignToken}` }, payload: body });
             expect(refused.statusCode, refused.body).toBe(404);
@@ -5549,7 +5549,7 @@ describe("workflowRunService (integration)", () => {
                     execution: { kind: "detached_run", runId: retainedRunId, localInputId: "unretained-input", runtimeSelection: {} } },
             })) } });
         await db.automationRun.update({ where: { id: runId }, data: { state: "cancelled" } });
-        const token = await auth.createToken(seeded.accountId, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(seeded.accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const path = "/v3/automations/runs/workflow-storage";
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
@@ -5680,7 +5680,7 @@ describe("workflowRunService (integration)", () => {
         } });
         await db.automationRun.update({ where: { id: runId }, data: { state: "interrupted", claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } });
         const parentBefore = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
-        const token = await auth.createToken(seeded.accountId, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(seeded.accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const path = "/v3/automations/runs/workflow-storage";
         const body = {
             operation: "invocations.fact", publisherMachineId: seeded.machineId, runId, expectedRevision: 1,

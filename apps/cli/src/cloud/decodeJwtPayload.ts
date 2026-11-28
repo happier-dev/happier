@@ -36,6 +36,13 @@ export function readAccountIdFromToken(token: string): string | null {
     return typeof subject === 'string' && subject.trim() ? subject.trim() : null;
 }
 
+/** Device sign-in named by the Home JWT. The Home verifies the bearer and its current binding. */
+export function readAccountSignInIdFromToken(token: string): string | null {
+    const extras = decodeJwtPayload(token)?.extras;
+    if (!extras || typeof extras !== 'object' || !('sid' in extras)) return null;
+    return typeof extras.sid === 'string' && extras.sid.length > 0 ? extras.sid : null;
+}
+
 /**
  * The Account credential epoch a Happier credential token carries (`tokenEpoch`,
  * top-level or in `extras`; absent reads as 0 like the server's legacy rule), or

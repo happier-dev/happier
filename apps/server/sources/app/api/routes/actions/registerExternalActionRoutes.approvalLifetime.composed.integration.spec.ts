@@ -43,7 +43,7 @@ describe('approval decision HTTP observation lifetime', () => {
                 installationId: randomUUID(), installationPublicKey: keys.publicKey, active: true,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const homeId = await getOrCreateServerIdentityId();
             const draftInput = { discussionId: 'discussion', localId: 'answer',
                 content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Private answer' }] },

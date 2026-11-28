@@ -47,6 +47,8 @@ type AuthTokenCoreParams = Readonly<{
     expectedServerIdentityId?: string;
     admission?: TeamInvitationAccountAdmissionV1;
     requireExistingAccount?: true;
+    /** Existing Account bearer carried only on the Home proof redemption. */
+    replacesBearer?: string;
     /**
      * A challenge the Home already issued for this exact Account inside a
      * verified native flow. Reusing it is what carries that flow's server-owned
@@ -248,6 +250,10 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<AuthCreden
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
+            ...(supportsKeyChallengeV2 && params.credentialTarget === 'ordinary_home'
+                && params.requireExistingAccount && params.expectedAccountId && params.replacesBearer
+                ? { Authorization: `Bearer ${params.replacesBearer}` }
+                : {}),
         },
         body: JSON.stringify(body),
     }, { includeAuth: false });
@@ -282,6 +288,8 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     admission?: TeamInvitationAccountAdmissionV1;
     /** Refuse to turn an unknown recovery key into a newly provisioned Account. */
     requireExistingAccount?: true;
+    /** Existing Account bearer carried only on the Home proof redemption. */
+    replacesBearer?: string;
     /** Reuse a challenge the Home already issued inside a verified native flow. */
     issuedChallenge?: KeyChallengeV2IssueResponse;
     secret: Uint8Array;
@@ -330,6 +338,7 @@ export async function authGetTokenAtEndpoint(
         ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
         ...(params.admission ? { admission: params.admission } : {}),
         ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
+        ...(params.replacesBearer ? { replacesBearer: params.replacesBearer } : {}),
         ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
         ...(params.issuedChallenge ? { issuedChallenge: params.issuedChallenge } : {}),
         requireKeyChallengeV2: params.requireKeyChallengeV2,

@@ -23,6 +23,7 @@ import type { LoginEligibilityResult } from "@/app/auth/loginEligibilityResult";
 export type VerifiedRequestPrincipal = Readonly<{
     accountId: string;
     tokenEpoch?: number;
+    signIn?: VerifiedAuthToken["signIn"];
     kind: AuthTokenKind;
     authority: AuthTokenProvenanceAny["authority"];
     legacy: boolean;
@@ -53,6 +54,7 @@ export type RequestPrincipalVerification =
 type VerifiedTokenProvenance = Readonly<{
     userId: string;
     tokenEpoch?: number;
+    signIn?: VerifiedAuthToken["signIn"];
     terminalCredential?: VerifiedAuthToken["terminalCredential"];
     authTokenKind?: unknown;
     authority?: unknown;
@@ -189,6 +191,7 @@ export async function verifyRequestPrincipal(input: Readonly<{
         principal: {
             accountId: verified.userId,
             ...(verified.tokenEpoch !== undefined ? { tokenEpoch: verified.tokenEpoch } : {}),
+            ...(verified.signIn ? { signIn: verified.signIn } : {}),
             kind: provenance.kind,
             ...(verified.terminalCredential ? { terminalCredential: verified.terminalCredential } : {}),
             authority: effectiveAuthority.data,

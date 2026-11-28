@@ -277,7 +277,6 @@ import { resolveAvailableAccountSettings } from '../../../../../../cli/src/setti
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { encrypt as encryptRpc, decrypt as decryptRpc, encodeBase64 as encodeRpcBase64 } from '../../../../../../cli/src/api/encryption';
 import { RpcHandlerManager } from '../../../../../../cli/src/api/rpc/RpcHandlerManager';
@@ -739,7 +738,7 @@ describe("external Action managed sandbox member admission", () => {
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(),
             target: { kind: 'machine', machineId: controller.machineId }, input: rootInput });
         const requester = relationship === 'owner' ? fixture.account : await db.account.create({ data: { encryptionMode: 'plain' } });
-        const token = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const { registerMachinePresetRoutes } = await import('@/app/api/routes/machines/managed/registerMachinePresetRoutes');
         const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, instance => {
             registerManagedMachineRoutes(instance);
@@ -796,7 +795,7 @@ describe("external Action managed sandbox member admission", () => {
                     const headers = await port.createRequestHeaders({ effectActionId: 'machines.managed.acquire', method: 'POST', path, body });
                     if (!headers) throw new Error('session_acquire_child_headers_required');
                     const otherAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
-                    const otherToken = await auth.createToken(otherAccount.id, undefined, { kind: 'account', authority: 'present_user' });
+                    const otherToken = await auth.createToken(otherAccount.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                     for (const changedHeaders of [
                         { ...headers, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'invalid-installation-signature' },
                         { ...headers, [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: otherToken },

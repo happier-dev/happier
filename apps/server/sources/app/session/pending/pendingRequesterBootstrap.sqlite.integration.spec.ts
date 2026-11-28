@@ -48,7 +48,7 @@ describe('admitted Pending requester bootstrap custody', () => {
         await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id,
             sessionId: session.id, data: 'opaque-session-machine-binding' } });
         const homeId = await getOrCreateServerIdentityId();
-        const token = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const input = SessionSpawnNewInputV2Schema.parse({ creationKey: randomUUID(),
             executionTarget: { serverId: homeId, machineId: machine.id }, directory: { kind: 'managed' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });

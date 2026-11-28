@@ -538,6 +538,34 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `revokeApiTokens` (boolean): Also revoke all API tokens
 
+## `account.signIns.list`
+
+**List signed-in devices** — List devices signed in to the current Account, including when they were last seen.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+
+### Input guidance
+
+No field hints are published. Use the typed input accepted by `execute`.
+
+## `account.signIns.revoke`
+
+**Sign out device** — Sign out one device from the current Account.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+
+### Input guidance
+
+- `signInId` (text, required): Device sign-in id
+
 ## `account.signOut`
 
 **Sign out of this Home** — Forget this Account’s sign-in on this device. Other Homes and the sign-in service remain signed in.

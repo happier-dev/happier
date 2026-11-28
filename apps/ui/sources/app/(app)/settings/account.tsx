@@ -11,7 +11,6 @@ import { useSettingMutable, useProfile } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Switch } from '@/components/ui/forms/Switch';
-import { useConnectAccount } from '@/hooks/auth/useConnectAccount';
 import { getAvatarUrl } from '@/sync/domains/profiles/profile';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
@@ -25,24 +24,23 @@ import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { isComputerForDeviceSetup } from '@/components/hub/setup/useSetupDevice';
-import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 import { Icon } from '@/components/ui/icons/Icon';
 import { accountErasureDeploymentRecovery, accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { SettingsHistorySection } from '@/components/settings/account/SettingsHistorySection';
 import { AccountServiceSettingsSection } from '@/components/settings/account/AccountServiceSettingsSection';
 import { AccountIdentifier } from '@/components/settings/account/AccountIdentifier';
 import { resolveAccountIdentityFacts } from '@/components/settings/account/accountIdentityFacts';
 import { parseToken } from '@/utils/auth/parseToken';
-import { readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { AccountSignInSecuritySection } from '@/components/settings/account/AccountSignInSecuritySection';
 import { useAccountSecurityProjection } from '@/components/settings/account/useAccountSecurityProjection';
+import { AccountDevicesSection } from '@/components/settings/account/AccountDevicesSection';
+import { AccountAddDeviceAction } from '@/components/settings/account/AccountAddDeviceAction';
 import { ACCOUNT_SETTINGS } from '@/components/settings/account/accountSettings';
-import { showHomePairingModal } from '@/components/auth/pairing/HomePairingModal';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { AccountDirectConnectionsSection } from '@/components/settings/connections/DirectConnectionSettings';
@@ -55,10 +53,8 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
-import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { ADD_HOME_RESTORE_PATH } from '@/auth/pairing/homeQrEntryIntent';
 
 export const WorkspaceRouteBody = React.memo(() => {
     const { theme } = useUnistyles();
@@ -66,11 +62,9 @@ export const WorkspaceRouteBody = React.memo(() => {
     const router = useRouter();
     const accountScope = useAccountSettingsScope();
     const accountExecution = useMountedActionExecution(accountScope);
-    const showAddYourPhone = isComputerForDeviceSetup();
     const [accountDeletionPending, setAccountDeletionPending] = useState(false);
     const [analyticsOptOut, setAnalyticsOptOut] = useSettingMutable('analyticsOptOut');
     const [crashReportsOptOut, setCrashReportsOptOut] = useSettingMutable('crashReportsOptOut');
-    const { connectAccount, isLoading: isConnecting } = useConnectAccount();
     const profile = useProfile();
     const friendsIdentityReadiness = useFriendsIdentityReadiness();
     const friendsEnabled = useFriendsEnabled();
@@ -239,10 +233,6 @@ export const WorkspaceRouteBody = React.memo(() => {
         finally { setAccountDeletionPending(false); }
     };
 
-    // Only Link new device needs this device's scanner. Add another Home opens the
-    // shared add_home restore entry, which falls back to pasting a pairing link.
-    const showLinkNewDevice = canUseCurrentDeviceQrScanner();
-    const homePolicy = readOrganizationPolicyFieldState('home');
     // The Account ID on this Home is the subject of the signed-in credential.
     const accountId = React.useMemo(() => {
         if (!auth.credentials) return null;
@@ -253,37 +243,6 @@ export const WorkspaceRouteBody = React.memo(() => {
         }
     }, [auth.credentials]);
     const identityMeta = resolveAccountIdentityFacts({ username: profile.username, homeName: activeHomeName, security });
-    const deviceTiles: SelectionTile<DeviceTileId>[] = [
-        ...(showAddYourPhone ? [{
-            id: 'addPhone' as const,
-            testID: 'settings-account-add-your-phone',
-            icon: 'device-mobile' as const,
-            title: t('settings.addYourPhone'),
-            subtitle: t('settings.addYourPhoneSubtitle'),
-        }] : []),
-        // A Home fixed by organization policy cannot take another; the tile is left out, not offered dead.
-        ...(homePolicy.disabled ? [] : [{
-            id: 'addHome' as const,
-            testID: 'settings-account-add-home',
-            icon: 'house' as const,
-            title: t('settingsAccount.addAnotherHome'),
-            subtitle: t('settingsAccount.addAnotherHomeSubtitle'),
-        }]),
-        ...(showLinkNewDevice ? [{
-            id: 'linkDevice' as const,
-            testID: 'settings-account-link-new-device',
-            icon: 'qr-code' as const,
-            title: t('settingsAccount.linkNewDevice'),
-            subtitle: isConnecting ? t('common.scanning') : t('settingsAccount.linkNewDeviceSubtitle'),
-            disabled: isConnecting,
-        }] : []),
-    ];
-    const openDeviceTile = (id: DeviceTileId) => {
-        // The QR opens over the page (lab I5): there is no tile here to grow in place.
-        if (id === 'addPhone') showHomePairingModal('phone');
-        else if (id === 'addHome') router.push(ADD_HOME_RESTORE_PATH);
-        else void connectAccount();
-    };
     return (
         <ItemList style={{ paddingTop: 0 }}>
             <SettingsPageHeader
@@ -413,15 +372,12 @@ export const WorkspaceRouteBody = React.memo(() => {
 
             <AccountServiceSettingsSection />
 
-            {/* On a narrow page the shared tile owner draws these actions as rows of one group. */}
-            <ItemGroup title={t('settingsAccount.devices')} surface="none">
-                <SelectionTiles
-                    variant="action"
-                    accessibilityLabel={t('settingsAccount.devices')}
-                    options={deviceTiles}
-                    onPress={openDeviceTile}
-                />
-            </ItemGroup>
+            <AccountDevicesSection
+                key={accountScope ? accountSettingsScopeKeySuffix(accountScope) : undefined}
+                scope={accountScope}
+                addDevice={<AccountAddDeviceAction />}
+                onLogout={handleLogout}
+            />
 
             <AccountDirectConnectionsSection />
 
@@ -528,7 +484,6 @@ export const WorkspaceRouteBody = React.memo(() => {
     );
 });
 
-type DeviceTileId = 'addPhone' | 'addHome' | 'linkDevice';
 type ProfileDraft = Readonly<{ name: string; username: string }>;
 
 const accountStyles = StyleSheet.create((theme) => ({

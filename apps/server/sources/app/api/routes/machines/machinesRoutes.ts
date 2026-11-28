@@ -1,3 +1,4 @@
+import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
 import { Fastify } from "../../types";
@@ -269,6 +270,7 @@ export function machinesRoutes(app: Fastify) {
                 installationProof: z.optional(z.unknown()),
                 replacesMachineId: z.optional(z.string()),
                 replacementReason: z.optional(z.string()),
+                rePairSignIn: z.optional(z.literal(true)),
                 contentPublicKeyFingerprint: z.optional(z.string()),
                 managedEnrollment: z.optional(MachineEnrollmentCorrelationV1Schema),
             })
@@ -288,6 +290,7 @@ export function machinesRoutes(app: Fastify) {
             installationProof,
             replacesMachineId,
             replacementReason,
+            rePairSignIn,
             contentPublicKeyFingerprint,
             managedEnrollment,
         } = request.body;
@@ -523,6 +526,10 @@ export function machinesRoutes(app: Fastify) {
             ? replacementReason.trim()
             : "machine_rotation";
 
+        const rePairSignInId = rePairSignIn ? request.authSignInId : undefined;
+        if (rePairSignIn && (!machine || !rePairSignInId || replacesMachineId || managedEnrollment)) {
+            return reply.code(409).send({ error: "invalid-params", reason: MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE });
+        }
         const installationRegistration = validateMachineInstallationProof({
             accountId: userId,
             machineId: id,
@@ -531,21 +538,23 @@ export function machinesRoutes(app: Fastify) {
             installationProof,
             replacesMachineId,
             replacementReason: automaticReplacementReason,
+            rePairSignInId,
             contentPublicKeyFingerprint: resolvedContentPublicKeyFingerprint,
         });
         if (!installationRegistration.ok) {
             return reply.code(400).send({ error: "invalid-params", reason: installationRegistration.reason });
         }
         const verifiedInstallationIdentity = installationRegistration.identity;
+        if ((managedEnrollment || rePairSignIn) && !verifiedInstallationIdentity) {
+            return reply.code(400).send({ error: "invalid-params", reason: "installation_identity_required" });
+        }
         const terminalCredential = request.authTerminalCredential;
         const registrationCredential = {
             managedEnrollment,
-            terminalAuthRequestId: terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment
-                ? undefined : terminalCredential?.terminalAuthRequestId,
+            signInId: terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment
+                ? undefined : terminalCredential?.signInId ?? request.authSignInId,
+            ...(rePairSignIn && verifiedInstallationIdentity ? { rePairInstallation: verifiedInstallationIdentity } : {}),
         };
-        if (managedEnrollment && !verifiedInstallationIdentity) {
-            return reply.code(400).send({ error: "invalid-params", reason: "installation_identity_required" });
-        }
 
         if (machine) {
             if (machine.revokedAt) {
@@ -558,7 +567,7 @@ export function machinesRoutes(app: Fastify) {
             }
             const wantsInstallationUpdate = Object.keys(installationIdentityUpdate.data).length > 0;
             const wantsAutomaticReplacement = Boolean(verifiedInstallationIdentity?.replacesMachineId);
-            const wantsCredentialBinding = Boolean(readMachineRegistrationCredentialToBind(machine, registrationCredential));
+            const wantsCredentialBinding = rePairSignIn || Boolean(readMachineRegistrationCredentialToBind(machine, registrationCredential));
 
             if (
                 !wantsInstallationUpdate
@@ -627,6 +636,7 @@ export function machinesRoutes(app: Fastify) {
                     if (!currentInstallationIdentityUpdate.ok) {
                         return { error: 'invalid_installation_identity' as const, reason: currentInstallationIdentityUpdate.reason };
                     }
+                    if (!managedEnrollment) await bindMachineRegistrationCredentialInTx(tx, current, registrationCredential);
                     const currentWantsInstallationUpdate = Object.keys(currentInstallationIdentityUpdate.data).length > 0;
 
                     // Registration metadata/state/envelope are create-only. Existing metadata also contains
@@ -643,7 +653,6 @@ export function machinesRoutes(app: Fastify) {
                         await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: updatedMachine.id });
                     }
 
-                    if (!managedEnrollment) await bindMachineRegistrationCredentialInTx(tx, updatedMachine, registrationCredential);
                     if (verifiedInstallationIdentity?.replacesMachineId) {
                         machineReplacement = await applyVerifiedMachineRegistrationReplacement({
                             tx,
@@ -652,11 +661,11 @@ export function machinesRoutes(app: Fastify) {
                             replacementMachine: updatedMachine,
                             replacesMachineId: verifiedInstallationIdentity.replacesMachineId,
                             reason: automaticReplacementReason,
-                            terminalAuthRequestId: readMachineRegistrationCredentialToBind(updatedMachine, registrationCredential),
+                            signInId: readMachineRegistrationCredentialToBind(updatedMachine, registrationCredential),
                         });
                     }
 
-                    if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, updatedMachine.id, declarationBodies, registrationCredential.terminalAuthRequestId);
+                    if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, updatedMachine.id, declarationBodies, registrationCredential.signInId);
                     return serializeMachineRowForRequestInTx(tx, updatedMachine, request, accountMode);
                 }, {
                     // Exclusive Account admission protects installation and managed lifecycle predicates.
@@ -723,6 +732,7 @@ export function machinesRoutes(app: Fastify) {
 
             return reply.send({
                 machine: updated,
+                ...(rePairSignIn ? { machineSignInRePair: true } : {}),
                 ...(machineReplacement ? { machineReplacement } : {}),
             });
         } else {
@@ -799,13 +809,13 @@ export function machinesRoutes(app: Fastify) {
                                         winningMachine = await updateMachineInstallationIdentityInTx(tx, current, identityUpdate.data);
                                         await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: current.id });
                                     }
-                                    if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, existingSameAccount.id, declarationBodies, registrationCredential.terminalAuthRequestId);
+                                    if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, existingSameAccount.id, declarationBodies, registrationCredential.signInId);
                                     else await bindMachineRegistrationCredentialInTx(tx, winningMachine, registrationCredential);
                                     if (verifiedInstallationIdentity?.replacesMachineId) {
                                         machineReplacement = await applyVerifiedMachineRegistrationReplacement({ tx, accountId: userId,
                                             replacementMachineId: existingSameAccount.id, replacementMachine: winningMachine,
                                             replacesMachineId: verifiedInstallationIdentity.replacesMachineId, reason: automaticReplacementReason,
-                                            terminalAuthRequestId: readMachineRegistrationCredentialToBind(winningMachine, registrationCredential) });
+                                            signInId: readMachineRegistrationCredentialToBind(winningMachine, registrationCredential) });
                                     }
                                     return serializeMachineRowForRequestInTx(tx, winningMachine, request, accountMode);
                                 }, {

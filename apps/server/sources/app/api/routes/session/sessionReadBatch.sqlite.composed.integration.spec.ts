@@ -38,7 +38,7 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
         const machineKey = new Uint8Array(32).fill(7);
         const pair = tweetnacl.box.keyPair.fromSecretKey(machineKey);
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(pair.publicKey) } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: { publicKey: encodeBase64(pair.publicKey, 'base64'), machineKey: encodeBase64(machineKey, 'base64') } };
         const headers = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' };
         const author = await Encryption.createFromContentKeyPair({ publicKey: pair.publicKey, machineKey });

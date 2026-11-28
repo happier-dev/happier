@@ -1,6 +1,6 @@
 import type { CommandContext } from '@/cli/commandRegistry';
 
-import { hasFlagValue } from '@/cli/commands/shared/argvFlags';
+import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/argvFlags';
 import { showAuthHelp } from './auth/help';
 import { projectSafeAuthError } from './auth/errorDiagnostic';
 import { wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -21,6 +21,9 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
     case 'api-tokens':
       await (await import('./auth/apiTokens')).handleAuthApiTokens(args.slice(1), signal);
       return;
+    case 'devices':
+      await (await import('./auth/devices')).handleAuthDevices(args.slice(1), signal);
+      return;
     case 'security':
       await (await import('./auth/accountSecurity')).handleAuthSecurityGet(args.slice(1), signal);
       return;
@@ -38,6 +41,10 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
       await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['recovery-key', ...args.slice(1)], signal);
       return;
     case 'login':
+      if (argvBeforeOptionTerminator(args).includes('--keep-machine-id')) {
+        await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);
+        return;
+      }
       if (hasFlagValue(args.slice(1), '--key')) {
         await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(['recovery-key', 'login', ...args.slice(1)], signal);
         return;
@@ -64,7 +71,7 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
       await (await import('./auth/enrollRemote')).handleAuthEnrollRemote(args.slice(1), signal);
       return;
     case 'logout':
-      await (await import('./auth/logout')).handleAuthLogout(args.slice(1));
+      await (await import('./auth/logout')).handleAuthLogout(args.slice(1), signal);
       return;
     case 'status':
       await (await import('./auth/status')).handleAuthStatus(args.slice(1), signal);

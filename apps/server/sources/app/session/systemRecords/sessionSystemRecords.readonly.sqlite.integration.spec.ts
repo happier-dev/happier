@@ -186,7 +186,7 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
         const session = await db.session.create({ data: {
             accountId: account.id, tag: "system-record-read-snapshot", encryptionMode: "plain", metadata: "{}",
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const authentication = createPresentUserSessionAccessAuthentication();
         const baseParams = { actorUserId: account.id, sessionId: session.id, authentication };
         const address = { owner: "host", namespace: "memory", kind: "synopsis.v1", localId: "synopsis" } satisfies SessionSystemRecordAddress;

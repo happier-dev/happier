@@ -83,7 +83,7 @@ describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
         } });
         // Current CLI sign-in persists a terminal root; the credential reader
         // retires obsolete Account bearers before any request can use them.
-        const interactive = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const interactive = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const serverIdentityId = await getOrCreateServerIdentityId();
         await initializeServerIdentityCache();
         const home = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();

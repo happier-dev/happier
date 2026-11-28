@@ -391,6 +391,8 @@ export const ca = {
     account_name_set: "Defineix el teu nom",
     account_username_set: "Defineix el teu nom d'usuari",
     account_signOut: "Tanca la sessió en aquesta Home",
+    account_signIns_list: "Dispositius amb sessió iniciada",
+    account_signIns_revoke: "Tanca la sessió",
     account_credentials_forgetAll: "Oblida totes les credencials d'aquest dispositiu",
     account_delete: "Suprimeix el teu compte d'aquesta Home",
     home_identity_connections_list: "Llista les connexions d'identitat de la Home",

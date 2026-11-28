@@ -64,7 +64,7 @@ describe("enableAuthentication (auth policy) (integration)", () => {
         });
 
         const account = await db.account.create({ data: { publicKey: "pk_1" } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         await withAuthenticatedApp(async (app) => {
             const res = await app.inject({
@@ -93,7 +93,7 @@ describe("enableAuthentication (auth policy) (integration)", () => {
                 profile: { id: 123, login: "octocat" },
             },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         await withAuthenticatedApp(async (app) => {
             const res = await app.inject({
@@ -109,11 +109,11 @@ describe("enableAuthentication (auth policy) (integration)", () => {
 
     it("projects kind, authority, and explicit legacy provenance onto the request", async () => {
         const account = await db.account.create({ data: { publicKey: "pk_terminal_kind" } });
-        const accountToken = await auth.createToken(account.id, undefined, {
+        const accountToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
-        const terminalToken = await auth.createToken(account.id, { session: "terminal-auth-request" }, { kind: "terminal", authority: "account_automation" });
+        const terminalToken = await auth.createToken(account.id, { session: "terminal-auth-request" }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
         const legacyGenerator = await privacyKit.createPersistentTokenGenerator({
             service: "handy",
             seed: process.env.HANDY_MASTER_SECRET!,
@@ -241,7 +241,7 @@ describe("enableAuthentication (auth policy) (integration)", () => {
                 profile: { id: 123, login: "octocat" },
             },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         await withAuthenticatedApp(async (app) => {
             const res = await app.inject({
@@ -271,7 +271,7 @@ describe("enableAuthentication (auth policy) (integration)", () => {
                 profile: { id: 123, login: "octocat" },
             },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         await withAuthenticatedApp(async (app) => {
             const res = await app.inject({
@@ -308,7 +308,7 @@ describe("enableAuthentication (auth policy) (integration)", () => {
                 eligibilityNextCheckAt: new Date(0),
             },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         await withStubbedFetch(
             (async (url: any, init?: any) => {
@@ -364,7 +364,7 @@ describe("enableAuthentication (auth policy) (integration)", () => {
                 eligibilityNextCheckAt: new Date(0),
             },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         await withStubbedFetch(
             (async (url: any, init?: any) => {
@@ -418,7 +418,7 @@ describe("enableAuthentication (auth policy) (integration)", () => {
                 eligibilityNextCheckAt: new Date(0),
             },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         await withStubbedFetch(
             (async (url: any, init?: any) => {

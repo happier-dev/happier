@@ -289,7 +289,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("h
         taskRoutes(app);
         await app.ready();
 
-        const token = await auth.createToken(viewer, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(viewer, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const headers = { authorization: `Bearer ${token}`,
             ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
         const newestSessions = corpus.sessionIds.slice(-20);

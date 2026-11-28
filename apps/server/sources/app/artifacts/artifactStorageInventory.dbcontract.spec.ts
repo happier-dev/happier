@@ -46,7 +46,7 @@ describe('Account storage and admitted Artifact page', () => {
             await auth.init();
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
             const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const headers = { authorization: `Bearer ${token}` };
             const encoded = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
             const makeArtifact = (accountId: string, title: string) => db.artifact.create({ data: {

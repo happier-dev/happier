@@ -391,6 +391,8 @@ export const it = {
     account_name_set: "Imposta il tuo nome",
     account_username_set: "Imposta il tuo nome utente",
     account_signOut: "Esci da questa Home",
+    account_signIns_list: "Dispositivi connessi",
+    account_signIns_revoke: "Disconnetti",
     account_credentials_forgetAll: "Dimentica tutte le credenziali su questo dispositivo",
     account_delete: "Elimina il tuo account su questa Home",
     home_identity_connections_list: "Elenca le connessioni di identità della Home",

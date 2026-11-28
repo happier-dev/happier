@@ -1,6 +1,6 @@
+import { auth } from "@/app/auth/auth";
 import type { Socket } from 'socket.io';
 import { inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
-import { readCurrentDeploymentAppTerminalCredentialInTx } from '@/app/deployments/deploymentAppEnrollment';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { resolveCurrentMachineRecipientAccountIdsInTx, lockMachinePublicationInTx } from '@/app/machines/machineAccess';
@@ -80,10 +80,6 @@ export function hasCurrentMachineSocketInstallation(socket: Socket, installation
  * cluster push) closes the window in which withdrawal could miss this socket. Never called per event.
  */
 export async function isMachineScopedSocketAdmissionCurrent(socket: Socket, accountId: string): Promise<boolean> {
-    const terminalAuthRequestId: unknown = socket.data.terminalAuthRequestId;
-    if (typeof terminalAuthRequestId === 'string' && !await inTx(tx =>
-        readCurrentDeploymentAppTerminalCredentialInTx(tx, { session: terminalAuthRequestId }, accountId),
-    { readOnly: true, singleStatementRead: true })) return false;
     const machineId = readAuthenticatedMachineId(socket);
     if (!machineId) return true;
     const machine = await db.machine.findFirst({ where: { accountId, id: machineId },
@@ -98,9 +94,10 @@ export async function reconfirmMachineScopedSocketAdmissions(sockets: Iterable<S
     for (const socket of [...sockets]) {
         const accountId = (socket.data as { userId?: unknown } | undefined)?.userId;
         if (typeof accountId !== 'string' || (!readAuthenticatedMachineId(socket)
-            && typeof socket.data.terminalAuthRequestId !== 'string')) continue;
+            && typeof socket.data.signInId !== 'string')) continue;
         try {
-            if (!await isMachineScopedSocketAdmissionCurrent(socket, accountId)) socket.disconnect(true);
+            if ((socket.data.signedCredential && !await auth.isSignedCredentialCurrent(db, socket.data.signedCredential))
+                || !await isMachineScopedSocketAdmissionCurrent(socket, accountId)) socket.disconnect(true);
         } catch (error) {
             log({ module: 'websocket', level: 'warn', event: 'machine_socket_reconfirm_failed', error },
                 'Machine socket admission re-check after a possibly lost cluster push failed; the socket stays connected');

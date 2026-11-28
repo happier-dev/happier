@@ -7,6 +7,7 @@ import { displayQRCode } from "./qrcode";
 import { delay, delayUnrefAbortable } from "@/utils/time";
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import {
+    prepareCredentialsTokenOnlyForServerId,
     readStoredCredentials,
     readStoredCredentialCustodyForServerId,
     updateSettings,
@@ -18,7 +19,7 @@ import { generateWebAuthUrl } from "@/api/webAuth";
 import { sanitizeServerIdForFilesystem } from "@/server/serverId";
 import { openBrowser, BROWSER_NOT_OPENED_NOTE, COPY_LINK_INTO_BROWSER_PROMPT } from '@/ui/openBrowser';
 import type { AuthMethod } from "./ink/AuthSelector";
-import { activeMachineRegistrationServerId, ensureLocalMachineId, readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { activeMachineRegistrationServerId, ensureLocalMachineId, readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { logger } from './logger';
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
 import { ensureDaemonRunningForSessionCommand, shouldAutoStartDaemonAfterAuth } from '@/daemon/ensureDaemon';
@@ -46,6 +47,9 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
+import { MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import {
     claimTerminalAuthRequest,
@@ -71,7 +75,18 @@ type InteractiveTerminalAuthContext = Readonly<{
     runtime: TerminalAuthEnrollmentRuntime;
     signal?: AbortSignal;
     retainedCredentialForMaterialRecovery?: StoredCredentials;
+    deferCredentialPersistence?: boolean;
     verifyClaimDestination(token: string): Promise<CliServerFeaturesSnapshot>;
+}>;
+
+type TerminalClaim = Readonly<{
+    credentials: StoredCredentials;
+    persist?: () => Promise<StoredCredentials>;
+}>;
+
+type AuthenticatedTerminal = Readonly<{
+    credentials: StoredCredentials;
+    runtime: TerminalAuthEnrollmentRuntime;
 }>;
 
 export type AuthCallerIntent = 'standalone' | 'setup-managed';
@@ -218,10 +233,8 @@ export async function doAuth(options: Readonly<{
     callerIntent?: AuthCallerIntent;
     signal?: AbortSignal;
     retainedCredentialForMaterialRecovery?: StoredCredentials;
-    onAuthenticated?: (input: Readonly<{
-        credentials: StoredCredentials;
-        runtime: TerminalAuthEnrollmentRuntime;
-    }>) => Promise<void>;
+    beforePersistCredential?: (input: AuthenticatedTerminal) => Promise<void>;
+    onAuthenticated?: (input: AuthenticatedTerminal) => Promise<void>;
 }> = {}): Promise<StoredCredentials | null> {
     options.signal?.throwIfAborted();
     // Ink requires raw mode support; in daemon/non-tty contexts we must never render Ink
@@ -336,6 +349,7 @@ export async function doAuth(options: Readonly<{
         serverIdentityId: verifiedRuntime.homeServerIdentityId,
         target,
         runtime: acquiredRuntime.runtime,
+        ...(options.beforePersistCredential ? { deferCredentialPersistence: true } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.retainedCredentialForMaterialRecovery
             ? { retainedCredentialForMaterialRecovery: options.retainedCredentialForMaterialRecovery }
@@ -355,14 +369,16 @@ export async function doAuth(options: Readonly<{
             return snapshot;
         },
     };
-    const credentials = authMethod === 'mobile'
+    const claim = authMethod === 'mobile'
         ? await doMobileAuth(authContext)
         : authMethod === 'web'
             ? await doWebAuth(authContext)
             : await doBothAuth(authContext);
+    if (!claim) return null;
+    let credentials = claim.credentials;
     const exactDescriptorObservation = authenticatedExactDescriptorObservation.current
         ?? { kind: 'unavailable' as const };
-    if (credentials && exactDescriptorObservation.kind === 'available') {
+    if (exactDescriptorObservation.kind === 'available') {
         const descriptor = exactDescriptorObservation.descriptor;
         const target = await resolveCurrentCliHomeTarget();
         assertResolvedHomeTargetIdentity(target, serverIdentityId);
@@ -376,7 +392,9 @@ export async function doAuth(options: Readonly<{
             observation: 'exact',
         });
     }
-    if (credentials && options.onAuthenticated) {
+    await options.beforePersistCredential?.({ credentials, runtime: acquiredRuntime.runtime });
+    if (claim.persist) credentials = await claim.persist();
+    if (options.onAuthenticated) {
         await options.onAuthenticated({
             credentials,
             runtime: acquiredRuntime.runtime,
@@ -420,7 +438,7 @@ function buildInteractiveTerminalConnectLinks(params: InteractiveTerminalAuthCon
         });
 }
 
-async function doBothAuth(params: InteractiveTerminalAuthContext): Promise<StoredCredentials | null> {
+async function doBothAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
     const terminalLinks = buildInteractiveTerminalConnectLinks(params);
     const terminalMobileEmbedsServerUrl = terminalLinks.mobileUrl.includes('server=');
 
@@ -538,7 +556,7 @@ async function selectAuthenticationMethod(signal?: AbortSignal): Promise<AuthMet
 /**
  * Handle mobile authentication flow
  */
-async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<StoredCredentials | null> {
+async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
     console.log('\nConnect this computer\n');
     console.log(`This terminal is connected to: ${configuration.serverUrl}`);
     if (configuration.apiServerUrl !== configuration.serverUrl) {
@@ -589,7 +607,7 @@ async function doMobileAuth(params: InteractiveTerminalAuthContext): Promise<Sto
 /**
  * Handle web authentication flow
  */
-async function doWebAuth(params: InteractiveTerminalAuthContext): Promise<StoredCredentials | null> {
+async function doWebAuth(params: InteractiveTerminalAuthContext): Promise<TerminalClaim | null> {
     console.log('\nConnect this computer\n');
     console.log(`This terminal is connected to: ${configuration.serverUrl}`);
     if (configuration.apiServerUrl !== configuration.serverUrl) {
@@ -637,7 +655,7 @@ async function doWebAuth(params: InteractiveTerminalAuthContext): Promise<Stored
 async function waitForAuthentication(
     params: InteractiveTerminalAuthContext,
     appearance: 'compact' | 'planet' = 'compact',
-): Promise<StoredCredentials | null> {
+): Promise<TerminalClaim | null> {
     const steps = createStepPrinter({ appearance });
     const print = (...args: unknown[]): void => {
         steps.pause();
@@ -695,7 +713,7 @@ async function waitForAuthentication(
                     token: string,
                     responseB64: string,
                     observedServerIdentityId: unknown,
-                ): Promise<StoredCredentials | null> => {
+                ): Promise<TerminalClaim | null> => {
                     if (String(observedServerIdentityId ?? '').trim() !== params.serverIdentityId) {
                         print(
                             '\n\nThe authentication response came from a different Home identity. '
@@ -732,13 +750,20 @@ async function waitForAuthentication(
                             print('\n\nThe approving device did not provide the encryption material required by this Home.');
                             return null;
                         }
-                        await writeCredentialsTokenOnly({ token });
-                        const persisted = await readStoredCredentialCustodyForServerId(configuration.activeServerId);
-                        if (!persisted || persisted.token !== token) throw new Error('Stored credential changed during terminal enrollment');
-                        return persisted;
+                        const persist = async () => {
+                            await writeCredentialsTokenOnly({ token });
+                            const persisted = await readStoredCredentialCustodyForServerId(configuration.activeServerId);
+                            if (!persisted || persisted.token !== token) throw new Error('Stored credential changed during terminal enrollment');
+                            return persisted;
+                        };
+                        if (params.deferCredentialPersistence) {
+                            const credentials = await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token });
+                            return { credentials, persist };
+                        }
+                        return { credentials: await persist() };
                     }
 
-                    const publicKeyBytes = tweetnacl.box.keyPair.fromSecretKey(opened.key).publicKey;
+                    const publicKey = tweetnacl.box.keyPair.fromSecretKey(opened.key).publicKey;
                     const retainedCredential = params.retainedCredentialForMaterialRecovery;
                     const persistedToken = retainedCredential
                         ? (() => {
@@ -753,8 +778,13 @@ async function waitForAuthentication(
                         print('\n\nThe approving device belongs to a different Account. Existing Home credentials were kept.');
                         return null;
                     }
-                    await writeCredentialsDataKey({ publicKey: publicKeyBytes, machineKey: opened.key, token: persistedToken });
-                    return { encryption: { type: 'dataKey', publicKey: publicKeyBytes, machineKey: opened.key }, token: persistedToken };
+                    const credentials: StoredCredentials = { token: persistedToken,
+                        encryption: { type: 'dataKey', publicKey, machineKey: opened.key } };
+                    const persist = async () => {
+                        await writeCredentialsDataKey({ publicKey, machineKey: opened.key, token: persistedToken });
+                        return credentials;
+                    };
+                    return params.deferCredentialPersistence ? { credentials, persist } : { credentials: await persist() };
                 };
 
                 {
@@ -922,11 +952,42 @@ export async function ensureMachineIdForCredentials(
 }
 
 
+type MachineSignInRePairTarget = Readonly<{
+    serverId: string;
+    accountId: string;
+    machineId: string;
+    installation: MachineInstallationIdentityV1;
+}>;
+
+export async function resolveMachineSignInRePairTarget(): Promise<MachineSignInRePairTarget> {
+    if (sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) {
+        throw new MachineSignInRePairUnavailableError('Run this command from this installation’s own terminal.');
+    }
+    const serverId = activeMachineRegistrationServerId();
+    const registration = await readMachineRegistration(serverId);
+    const accountId = registration.accountId?.trim();
+    const machineId = resolveRegisteredMachineId(registration);
+    const retained = await readStoredCredentialCustodyForServerId(serverId);
+    if (!accountId || !machineId || registration.machineId?.trim() !== machineId || registration.confirmedByServer !== true
+        || (retained && readAccountIdFromToken(retained.token) !== accountId)) {
+        throw new MachineSignInRePairUnavailableError('This Home has no matching, confirmed Machine registration on this computer.');
+    }
+    let installation: MachineInstallationIdentityV1 | null;
+    try {
+        installation = readInstallationIdentityIfExistsSync();
+    } catch {
+        installation = null;
+    }
+    if (!installation) throw new MachineSignInRePairUnavailableError('This computer has no usable installation identity.');
+    return { serverId, accountId, machineId, installation };
+}
+
 type AuthAndMachineSetupOptions = Readonly<{
     /** Session dispatch applies the selected Agent policy before daemon startup. */
     deferDaemonAutostart?: boolean;
     callerIntent?: AuthCallerIntent;
     requireAccountMaterial?: boolean;
+    rePair?: MachineSignInRePairTarget;
     signal?: AbortSignal;
 }>;
 
@@ -944,7 +1005,7 @@ async function authAndPrepareMachineIfNeeded(
 
     // Step 1: Handle authentication
     // An obsolete stored bearer means signing in again; this flow's login replaces it.
-    let credentials = await readStoredCredentials().catch(returnNullOnCliReloginRequired);
+    let credentials = opts.rePair ? null : await readStoredCredentials().catch(returnNullOnCliReloginRequired);
     let machineSetup: Readonly<{ machineId: string }> | null = null;
     let accountMaterialRecoveryRequired = false;
 
@@ -1000,19 +1061,22 @@ async function authAndPrepareMachineIfNeeded(
         const retainedCredentialForMaterialRecovery = credentials && opts.requireAccountMaterial === true
             ? credentials
             : null;
+        const onAuthenticated = async ({ credentials: issuedCredentials, runtime }: AuthenticatedTerminal) => {
+            opts.signal?.throwIfAborted();
+            machineSetup = machineRegistrationMode === 'immediate'
+                ? await registerMachineWithAuthenticatedHomeRuntime({
+                    credentials: issuedCredentials,
+                    forceNew: true,
+                    runtimeOrigin: runtime.runtimeOrigin,
+                    rePair: opts.rePair,
+                })
+                : await ensureMachineIdForCredentials(issuedCredentials, { forceNew: true });
+        };
         const authResult = await doAuth({
             callerIntent: opts.callerIntent,
             ...(opts.signal ? { signal: opts.signal } : {}),
             ...(retainedCredentialForMaterialRecovery ? { retainedCredentialForMaterialRecovery } : {}),
-            onAuthenticated: async ({ credentials: issuedCredentials, runtime }) => {
-                machineSetup = machineRegistrationMode === 'immediate'
-                    ? await registerMachineWithAuthenticatedHomeRuntime({
-                        credentials: issuedCredentials,
-                        forceNew: true,
-                        runtimeOrigin: runtime.runtimeOrigin,
-                    })
-                    : await ensureMachineIdForCredentials(issuedCredentials, { forceNew: true });
-            },
+            ...(opts.rePair ? { beforePersistCredential: onAuthenticated } : { onAuthenticated }),
         });
         if (!authResult) {
             throw new Error('Authentication failed or was cancelled');
@@ -1120,11 +1184,16 @@ export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonl
     credentials: StoredCredentials;
     forceNew?: boolean;
     runtimeOrigin: string;
+    rePair?: MachineSignInRePairTarget;
 }>): Promise<Readonly<{ machineId: string }>> {
     return await runWithServerHttpBaseUrl(input.runtimeOrigin, async () => {
-        const { machineId } = await ensureMachineIdForCredentials(input.credentials, {
+        if (input.rePair && (activeMachineRegistrationServerId() !== input.rePair.serverId
+            || readAccountIdFromToken(input.credentials.token) !== input.rePair.accountId)) {
+            throw new MachineSignInRePairUnavailableError('Approve the request from the Account that owns this Machine on the selected Home.');
+        }
+        const machineId = input.rePair?.machineId ?? (await ensureMachineIdForCredentials(input.credentials, {
             forceNew: input.forceNew,
-        });
+        })).machineId;
         logger.debug(`[AUTH] Machine ID: ${machineId}`);
         rehydrateRelayScopeEnvFromConfiguration();
         const api = await ApiClient.create(input.credentials);
@@ -1133,6 +1202,7 @@ export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonl
             machineId,
             metadata: initialMachineMetadata,
             caller: 'auth.login',
+            ...(input.rePair ? { rePairInstallation: input.rePair.installation } : {}),
         });
         return { machineId: registration.machineId };
     });

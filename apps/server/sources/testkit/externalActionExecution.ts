@@ -95,8 +95,8 @@ export async function createExternalActionHomeForTests(options: ExternalActionHo
             registerSessionPatchRoute(app);
         }
         const token = await auth.createToken(options.accountId, undefined, options.authentication === 'present_user'
-            ? { kind: 'account', authority: 'present_user' } : { kind: 'terminal', authority: 'account_automation' });
-        const presentUserToken = await auth.createToken(options.accountId, undefined, { kind: 'account', authority: 'present_user' });
+            ? { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' } : { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const presentUserToken = await auth.createToken(options.accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const peers = [{ accountId: options.accountId, machineId: options.machineId,
             installationId: options.installationId, token }];
         if (options.workspaceSyncTarget) {
@@ -118,7 +118,7 @@ export async function createExternalActionHomeForTests(options: ExternalActionHo
             }));
             if (granted.kind !== 'saved') throw new Error('external_action_home_target_grant_refused');
             peers.push({ accountId: target.accountId, machineId: target.machineId, installationId: target.installationId,
-                token: await auth.createToken(target.accountId, undefined, { kind: 'terminal', authority: 'account_automation' }) });
+                token: await auth.createToken(target.accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }) });
             io.use(async (socket, next) => {
                 const verified = await auth.verifyTokenForRoute(socket.handshake.auth.token);
                 const peer = peers.find(candidate => candidate.token === socket.handshake.auth.token);
@@ -149,8 +149,8 @@ export async function createExternalActionHomeForTests(options: ExternalActionHo
                 machineId: options.machineId, requiredRole: 'manage' });
             if (admitted.kind !== 'admitted' || admitted.role !== 'manage') throw new Error('external_action_home_manage_admission_refused');
             manageGrantee = { accountId: options.manageGranteeAccountId,
-                token: await auth.createToken(options.manageGranteeAccountId, undefined, { kind: 'terminal', authority: 'account_automation' }),
-                presentUserToken: await auth.createToken(options.manageGranteeAccountId, undefined, { kind: 'account', authority: 'present_user' }),
+                token: await auth.createToken(options.manageGranteeAccountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }),
+                presentUserToken: await auth.createToken(options.manageGranteeAccountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }),
                 machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: admitted.actorAccountId,
                     custodianAccountId: admitted.custodianAccountId, machineId: admitted.machineId,
                     installationId: admitted.installationId, role: admitted.role, encryptionMode: admitted.encryptionMode }),

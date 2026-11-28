@@ -263,8 +263,8 @@ describe("external Action server-to-daemon request carrier", () => {
         });
         const sockets: ReturnType<typeof ioClient>[] = [];
         try {
-            const token = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
-            const otherToken = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                 headers: { authorization: `Bearer ${token}` }, payload: request });
             expect(minted.statusCode, minted.body).toBe(200);
@@ -339,7 +339,7 @@ describe("external Action server-to-daemon request carrier", () => {
             kind: 'admitted', custodianAccountId: owner.id, installationId,
         });
 
-        const token = await auth.createToken(reader.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(reader.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const serverIdentityId = await getOrCreateServerIdentityId();
         const envelope = {
             v: 1 as const,
@@ -402,7 +402,7 @@ describe("external Action server-to-daemon request carrier", () => {
         const foreign = await db.session.create({ data: { accountId: other.id, tag: `qa7-foreign-${kind}`, metadata: 'opaque' } });
         const unbound = await db.session.create({ data: { accountId: account.id, tag: `qa7-unbound-${kind}`, metadata: 'opaque' } });
         await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: session.id, data: 'opaque' } });
-        const token = await auth.createToken(account.id, undefined, { kind,
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind,
             authority: kind === 'account' ? 'present_user' : 'account_automation' });
         const homeId = await getOrCreateServerIdentityId();
         const app = createAuthenticatedTestApp({ authentication: 'real' });

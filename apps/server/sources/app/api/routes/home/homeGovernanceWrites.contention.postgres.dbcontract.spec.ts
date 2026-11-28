@@ -48,7 +48,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
     async function account(homeRole: 'owner' | 'member') {
         const row = await db.account.create({ data: { publicKey: `home-contention-${randomUUID()}`, encryptionMode: 'plain', homeRole } });
         accountIds.push(row.id);
-        const token = await auth.createToken(row.id, undefined, { kind: 'account', authority: 'present_user',
+        const token = await auth.createToken(row.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
         return { ...row, token };
     }

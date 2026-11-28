@@ -52,7 +52,7 @@ export async function forwardHostResourceWatch(input: Readonly<{
     }, credential.authority);
     if (!principal) return refused(RPC_ERROR_CODES.FORBIDDEN);
     const admittedMachine = await inTx(async tx => {
-        if (!await auth.isSignedCredentialCurrent(tx, root.accountId, credential.tokenEpoch)) return null;
+        if (!await auth.isSignedCredentialCurrent(tx, { accountId: root.accountId, tokenEpoch: credential.tokenEpoch, signInId: credential.signIn?.id })) return null;
         return readActiveMachineAdmissionInTx(tx, { actorAccountId: root.accountId, machineId });
     });
     if (!admittedMachine || admittedMachine.installationId !== root.installationId

@@ -85,7 +85,7 @@ describe('Home relay Machine admission refusal cause', () => {
         },
       },
     });
-    const token = await auth.createToken(requester.id, undefined, {
+    const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" },
       kind: 'account',
       authority: 'present_user',
     });

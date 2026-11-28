@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import type { MachineEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 
 import type { ApiClient } from '@/api/api';
@@ -78,6 +79,7 @@ export async function ensureMachineRegistered(opts: Readonly<{
   timeoutMs?: number;
   caller?: string;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
+  rePairInstallation?: MachineInstallationIdentityV1;
   recoveryLogger?: RecoveryLogger;
   isShuttingDown?: () => boolean;
 }>): Promise<{
@@ -102,10 +104,12 @@ export async function ensureMachineRegistered(opts: Readonly<{
       daemonState: opts.daemonState,
       timeoutMs: opts.timeoutMs,
       ...(opts.managedEnrollment ? { managedEnrollment: opts.managedEnrollment } : {}),
+      ...(opts.rePairInstallation ? { rePairInstallation: opts.rePairInstallation } : {}),
     });
     return await completed(machine, opts.machineId, false);
   } catch (error) {
     throwIfMachineRegistrationIsQuiescing(opts.isShuttingDown);
+    if (opts.rePairInstallation) throw error;
 
     if (isMachineReplacedError(error)) {
       const caller = opts.caller ? ` (${opts.caller})` : '';

@@ -128,11 +128,11 @@ describe('original external Session Action currentness composition', () => {
                 recipientPublicKey: contentKey, randomBytes: length => new Uint8Array(length).fill(25) }),
         } });
         await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: session.id, data: 'opaque' } });
-        const token = await auth.createToken(account.id, undefined, { kind,
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind,
             authority: kind === 'account' ? 'present_user' : 'account_automation' });
         // The installed daemon bearer differs from the external caller. Signed
         // effect reads below must never carry this ambient credential.
-        const daemonToken = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const daemonToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const credentials = { token: daemonToken, encryption: accountMode === 'plain' ? null : { ...material, publicKey: contentKey } };
         const homeId = await getOrCreateServerIdentityId();
         const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -468,7 +468,7 @@ describe('original external Session Action currentness composition', () => {
                     expect(denied.json()).toEqual({ error: 'Session not found' });
                 }
                 expect((await signed(`/v2/sessions/${session.id}/qa8-unbound`)).statusCode).toBe(401);
-                const foreignToken = await auth.createToken(foreign.id, undefined, { kind: 'account', authority: 'present_user' });
+                const foreignToken = await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
                 const foreignResponse = await app.inject({ method: 'POST', url: '/v1/actions/session.message.send',
                     headers: { authorization: `Bearer ${foreignToken}` }, payload: ExternalActionRequestEnvelopeV1Schema.parse({
                         v: 1, requestId: 'qa8-foreign', target: binding.target, input,

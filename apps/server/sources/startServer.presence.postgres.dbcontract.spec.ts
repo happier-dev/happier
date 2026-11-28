@@ -79,7 +79,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Home boot with 
                 vi.waitFor(async () => JSON.parse(await readFile(receiptPath, 'utf8')), { timeout: 20_000 }),
             ]);
             const baseUrl = `http://${host}:${port}`;
-            const token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const response = await fetch(`${baseUrl}/v2/sessions`, { headers: { authorization: `Bearer ${token}` } });
             expect(response.status).toBe(200);
             expect(await response.json()).toMatchObject({ sessions: [] });

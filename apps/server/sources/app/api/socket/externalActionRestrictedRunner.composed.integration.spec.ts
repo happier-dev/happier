@@ -354,7 +354,7 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
                     creatorTokenEpoch: 0,
                 },
             },
-            { kind: "ephemeral_session_runner", authority: "session_runtime" },
+            { signIn: { none: "readiness" }, kind: "ephemeral_session_runner", authority: "session_runtime" },
         );
 
         const home = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();

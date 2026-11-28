@@ -1157,7 +1157,7 @@ async function readCurrentExternalActionPrincipal(
             && !(binding.actionId === 'session.spawn_new' && binding.handoffContinuation)
             && !(binding.handoffContinuation && isOriginalAccountHandoffAction(binding.actionId))) return null;
         if (!await hasCurrentOriginalSessionActionTargetInTx(reader, binding)) return null;
-        if (!await auth.isSignedCredentialCurrent(reader, binding.accountId, binding.authentication.tokenEpoch)) return null;
+        if (!await auth.isSignedCredentialCurrent(reader, { accountId: binding.accountId, tokenEpoch: binding.authentication.tokenEpoch })) return null;
         const authority = readExternalActionBindingAuthority(binding);
         const base = { accountId: binding.accountId, authentication: binding.authentication,
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) };
@@ -6007,7 +6007,7 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
         const binding = verified.binding;
         const [credentialCurrent, sourceAccess, targetAccess] = await Promise.all([
             'authentication' in binding
-                ? auth.isSignedCredentialCurrent(db, binding.accountId, binding.authentication.tokenEpoch)
+                ? auth.isSignedCredentialCurrent(db, { accountId: binding.accountId, tokenEpoch: binding.authentication.tokenEpoch })
                 : auth.verifyCurrentApiTokenPrincipal(binding, undefined, db)
                     .then(principal => Boolean(principal && isApiTokenGrantWithinV1(binding.grant, principal.grant))),
             resolveMachineAdmissionWithPrefetch({ actorAccountId: verified.binding.accountId,

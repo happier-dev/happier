@@ -51,7 +51,8 @@ installDbModuleMock(() => ({ db: txDbMocks.db }));
 
 vi.mock("@/storage/inTx", () => {
     const { inTx, afterTx } = createInTxHarness(() => ({
-            machine: txDbMocks.db.machine,
+        account: txDbMocks.db.account,
+        machine: txDbMocks.db.machine,
     }));
 
     return { afterTx, inTx };
@@ -82,7 +83,7 @@ describe("machineUpdateHandler (AccountChange integration)", () => {
         vi.stubEnv('HANDY_MASTER_SECRET', 'operation-publication-signed-test-secret');
         const { auth } = await import('@/app/auth/auth');
         await auth.init();
-        signedToken = await auth.createToken('u1', undefined, { kind: 'account', authority: 'present_user' });
+        signedToken = await auth.createToken('u1', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         txDbMocks.db.machine.findFirst.mockImplementation(async (args: any) => {
             if (args?.select?.metadataVersion) {
                 return { metadataVersion: 1, metadata: "old-meta", revokedAt: machineRevokedAt };

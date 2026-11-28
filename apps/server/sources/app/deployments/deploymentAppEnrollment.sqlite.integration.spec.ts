@@ -79,11 +79,11 @@ describe('deployment App enrollment through ordinary registration', () => {
             actionOperationId: receipt.actionOperationId, controller: { machineId: controller.id,
                 installationId: controller.installationId! } };
         const path = `/v1/deployments/environments/${environment.id}/deployments/${receipt.id}/app-enrollment`;
-        const bearer = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' });
-        const requesterBearer = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+        const bearer = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const requesterBearer = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const ordinaryTerminalBearer = await auth.createToken(requester.id, { session: randomUUID() },
-            { kind: 'terminal', authority: 'account_automation' });
-        const custodianPresentBearer = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' });
+            { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+        const custodianPresentBearer = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const publisher = (body: unknown, requestPath = path) => {
             const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
                 machineId: controller.id, installationId: controller.installationId!, issuedAt: Date.now(), nonce: randomUUID(),
@@ -178,7 +178,7 @@ describe('deployment App enrollment through ordinary registration', () => {
             const terminalBearer = claimed.json().token as string;
             const pairingRequest = await db.terminalAuthRequest.findUniqueOrThrow({ where: { publicKey: privacyKit.encodeHex(pairing.publicKey) } });
             const preMarkerBearer = await auth.createToken(requester.id, { session: pairingRequest.id },
-                { kind: 'terminal', authority: 'account_automation' });
+                { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             await app.listen({ port: 0, host: '127.0.0.1' });
             const address = app.server.address();
             if (!address || typeof address === 'string') throw new Error('Missing socket listener');
@@ -204,8 +204,8 @@ describe('deployment App enrollment through ordinary registration', () => {
                 payload: { id: ordinaryMachineId, metadata: encodePlainMachineStoredContent({ host: 'Standalone' }),
                     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } });
             expect(ordinaryRegistration.statusCode, ordinaryRegistration.body).toBe(200);
-            expect(await db.machine.findUniqueOrThrow({ where: { id: ordinaryMachineId }, select: { terminalAuthRequestId: true } }))
-                .toEqual({ terminalAuthRequestId: null });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: ordinaryMachineId }, select: { signInId: true } }))
+                .toEqual({ signInId: null });
             // An unmarked terminal can have an open stream before ordinary App registration binds its selector.
             const preMarkerSocket = await connect(preMarkerBearer);
             const childKeys = nacl.sign.keyPair();
@@ -232,7 +232,7 @@ describe('deployment App enrollment through ordinary registration', () => {
             const enrolled = await register(requester.id, disposition === 'delete' ? preMarkerBearer : terminalBearer);
             expect(enrolled.statusCode, enrolled.body).toBe(200);
             expect(await db.machine.findUniqueOrThrow({ where: { id: childId } }))
-                .toMatchObject({ terminalAuthRequestId: pairingRequest.id });
+                .toMatchObject({ signInId: pairingRequest.id });
             const appSocket = await connect(terminalBearer);
             const ordinarySocket = await connect(ordinaryTerminalBearer);
             const packetReads: { model?: string; action: string }[] = [];
@@ -243,8 +243,8 @@ describe('deployment App enrollment through ordinary registration', () => {
                 expect(packetReads.filter(request => request.model === 'Machine' || request.model === 'Deployment')).toEqual([]);
             } finally { stopPacketObserving(); }
             if (!process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID) {
-                const bindingPlan = await db.$queryRawUnsafe<{ detail: string }[]>('EXPLAIN QUERY PLAN SELECT "id" FROM "Machine" WHERE "terminalAuthRequestId" = ?', pairingRequest.id);
-                expect(bindingPlan.map(row => row.detail).join('\n')).toContain('Machine_terminalAuthRequestId_key');
+                const bindingPlan = await db.$queryRawUnsafe<{ detail: string }[]>('EXPLAIN QUERY PLAN SELECT "id" FROM "Machine" WHERE "signInId" = ?', pairingRequest.id);
+                expect(bindingPlan.map(row => row.detail).join('\n')).toContain('Machine_signInId_key');
                 const lifecyclePlan = await db.$queryRawUnsafe<{ detail: string }[]>('EXPLAIN QUERY PLAN SELECT "id" FROM "Machine" WHERE "deploymentAppDeploymentId" = ?', receipt.id);
                 expect(lifecyclePlan.map(row => row.detail).join('\n')).toContain('Machine_deploymentAppDeploymentId_idx');
             }
@@ -258,7 +258,7 @@ describe('deployment App enrollment through ordinary registration', () => {
             // break their idempotent registration or invent a credential binding.
             const legacySession = randomUUID(), legacyId = randomUUID(), legacyInstallationId = randomUUID();
             const legacyBearer = await auth.createToken(requester.id, { session: legacySession },
-                { kind: 'terminal', authority: 'account_automation' });
+                { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             await db.machine.create({ data: { id: legacyId, accountId: requester.id,
                 metadata: encodePlainMachineStoredContent({ host: 'Collector', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
@@ -267,7 +267,7 @@ describe('deployment App enrollment through ordinary registration', () => {
                 deploymentAppDeploymentId: receipt.id } });
             const legacyRegistration = await register(requester.id, legacyBearer, legacyId, legacyInstallationId);
             expect(legacyRegistration.statusCode, legacyRegistration.body).toBe(200);
-            expect(await db.machine.findUniqueOrThrow({ where: { id: legacyId } })).toMatchObject({ terminalAuthRequestId: null });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: legacyId } })).toMatchObject({ signInId: null });
             // A selector already bound to another child cannot adopt the legacy row.
             expect((await register(requester.id, terminalBearer, legacyId, legacyInstallationId)).statusCode).toBe(409);
             await db.deployment.update({ where: { id: receipt.id }, data: { state: 'running' } });

@@ -222,12 +222,12 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 installationId: installed?.installation.installationId ?? randomUUID(), installationPublicKey: Uint8Array.from(keys.publicKey) } });
             return { id: machine.id, installationId: machine.installationId!, keys, contentKey };
         }));
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         if (deploymentTeam) await db.machineGrant.createMany({ data: machines.map(machine => ({ principalKind: 'team',
             machineId: machine.id, teamId: deploymentTeam.id, accessLevel: 'view' as const, createdByAccountId: account.id,
         })) });
         const installedToken = input.installedMachine
-            ? await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' }) : null;
+            ? await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }) : null;
         const currentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
             where: { id: account.id }, select: automationAccountCurrentnessSelect }));
         const homeId = await getOrCreateServerIdentityId();
@@ -244,7 +244,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         };
         return {
             accountId: account.id, tokenEpoch: account.tokenEpoch, token, installedToken, homeId, baseUrl, currentness, machines,
-            createTerminalCredential: () => auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' }),
+            createTerminalCredential: () => auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }),
             setCostPhase: (phase: string) => { costPhase = phase; },
             readRequestCosts: () => requestCosts.map(cost => ({ ...cost })),
             observeWorkflowWake: async (machineId: string, onUpdate?: (update: unknown) => void) => {
@@ -305,12 +305,12 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     machineId: machine.machineId, principal: { kind: 'account', accountId: member.id }, level: accessLevel }));
                 if (grant.kind !== 'saved') throw new Error('Workflow member grant unavailable');
                 return { accountId: member.id,
-                    token: await auth.createToken(member.id, undefined, { kind: 'account', authority: 'present_user' }) };
+                    token: await auth.createToken(member.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) };
             },
             createForeignAccount: async () => {
                 const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
                 return { accountId: foreign.id,
-                    token: await auth.createToken(foreign.id, undefined, { kind: 'account', authority: 'present_user' }) };
+                    token: await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) };
             },
             readWorkflowSessionEffects: async () => ({
                 sessions: await db.session.findMany({ where: { accountId: account.id },

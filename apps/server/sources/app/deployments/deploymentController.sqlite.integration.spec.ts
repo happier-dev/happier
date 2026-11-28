@@ -50,7 +50,7 @@ describe('storage-only Environment controller assignment', () => {
             newProject: { requestKey: crypto.randomUUID(), name: 'New Team workload', owner: { kind: 'team', teamId: team.id } },
             protection: 'nonProduction', purpose: 'standard', deployerMode: 'members', controllerMachineId: machine.id,
             contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const send = () => app.inject({ method: 'POST', url: '/v1/deployments/environments',
                 headers: { authorization: `Bearer ${token}` }, payload: input });

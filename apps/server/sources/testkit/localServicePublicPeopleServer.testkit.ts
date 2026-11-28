@@ -52,7 +52,7 @@ export async function createLocalServicePublicPeopleServer() {
             validateAudience: isLocalServicePublicAudienceEligible,
             resolveLandingBaseUrl: async () => 'https://app.example.test', dnsTlsValid: true });
         await app.ready();
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const audience: LocalServicePublicExposureAudienceV1 = [
             { kind: 'account', accountId: recipient.id }, { kind: 'team', teamId: team.id },
             { kind: 'group', teamId: team.id, groupId: group.id },

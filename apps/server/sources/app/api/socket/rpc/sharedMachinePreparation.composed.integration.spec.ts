@@ -92,8 +92,8 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
     // by the UI's scoped Machine transport; owner write identity is not its opening key.
     expect(resolvePublishedMachineDataEncryptionKeyV1({ machine: projection, viewerAccountId: requester.id,
         openedDataEncryptionKey: requesterMachineKey })).toEqual({ status: 'e2ee', dataKey });
-    const daemonToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-    const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+    const daemonToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+    const requesterToken = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const app = Fastify().withTypeProvider<ZodTypeProvider>();
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);

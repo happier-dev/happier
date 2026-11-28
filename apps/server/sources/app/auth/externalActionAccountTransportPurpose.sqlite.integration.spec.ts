@@ -158,7 +158,7 @@ describe('signed Account Action transport purpose', () => {
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
         installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(signer.publicKey),
       } });
-      return { account, machine, signer, token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }) };
+      return { account, machine, signer, token: await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) };
     };
     const owner = await createRequester();
     const nonCustodian = await createRequester();
@@ -264,7 +264,7 @@ describe('signed Account Action transport purpose', () => {
         v: 1, name: 'Member-authored preset', launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' },
           schemaVersion: 1, choices: {} },
       } } } } });
-    const token = await auth.createToken(member.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(member.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
@@ -285,7 +285,7 @@ describe('signed Account Action transport purpose', () => {
       } });
       const ownPreset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: owner.id,
         name: '', launch: preset.launch } });
-      const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+      const ownerToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
       const ownArchive = await bind('machines.presets.archive', ownerToken, ownPreset);
       expect(ownArchive.statusCode, ownArchive.body).toBe(200);
       expect(ExternalActionExecutionAuthorizationV1Schema.parse(ownArchive.json()).binding).toMatchObject({
@@ -523,7 +523,7 @@ describe('signed Account Action transport purpose', () => {
         installationPublicKey: new Uint8Array(keys.publicKey),
       },
     });
-    const token = await auth.createToken(account.id, undefined, {
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
       kind: 'account',
       authority: 'present_user',
     });
@@ -612,7 +612,7 @@ describe('signed Account Action transport purpose', () => {
         expect(await verify(path, { ...presetInput, homeId: 'another-home' })).toEqual({ admitted: false, phase: 'verification_purpose' });
         expect(await verify(path, presetInput, 'machines.roles.set')).toMatchObject({ admitted: false });
         const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user' });
+        const outsiderToken = await auth.createToken(outsider.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const refused = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
           headers: { authorization: `Bearer ${outsiderToken}` }, payload: { v: 1, machineId: machine.id,
             envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id }, input } } });

@@ -10,7 +10,7 @@ import {
     createActionExecutor,
     decodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
-import { WorkBoardV1Schema, buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards';
+import { WorkBoardV1Schema, buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows';
 import { ArtifactPrivateRevisionMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -56,7 +56,7 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
             } });
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         accountId = account.id;
-        token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+        token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         app = Fastify().withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
         enableErrorHandlers(app);

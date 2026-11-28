@@ -14,7 +14,7 @@ let token: string;
 beforeAll(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: "happier-connect-rate-auth-", initAuth: true });
     await db.account.create({ data: { id: "user-1", publicKey: "connect-rate-auth-user" } });
-    token = await auth.createToken("user-1", undefined, { kind: "account", authority: "present_user" });
+    token = await auth.createToken("user-1", undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 

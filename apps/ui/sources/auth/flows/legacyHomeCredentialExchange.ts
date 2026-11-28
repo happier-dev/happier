@@ -75,6 +75,7 @@ async function exchange(
       secret,
       expectedAccountId: accountId,
       requireExistingAccount: true,
+      replacesBearer: credentials.token,
       requireKeyChallengeV2: true,
     });
     // A Home that answers with another pre-marker bearer is not upgraded; storing it would

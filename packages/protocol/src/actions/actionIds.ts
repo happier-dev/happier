@@ -287,6 +287,7 @@ import { PROVIDER_ACTION_IDS_V1 } from '../providers/providerActionIdsV1.js';
 import { REMOTE_HOST_ACTION_IDS_V1 } from '../remoteHosts/remoteHostActionIdsV1.js';
 import { HOME_RUNTIME_ACTION_IDS_V1 } from '../home/runtime/actionIdsV1.js';
 import { ACCOUNT_LIFECYCLE_ACTION_IDS } from './accountLifecycleActionIdsV1.js';
+export { ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { ARTIFACT_FOLDER_ACTION_IDS_V1 } from '../prompts/library/artifactFolderActionIdsV1.js';
 import { USAGE_SOURCE_ACTION_IDS } from '../usage/usageSourcesActionIdsV1.js';
 import { WORKFLOW_AUTHORING_ACTION_IDS } from './workflowAuthoringActionIds.js';
@@ -399,6 +400,8 @@ export const ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1 = 'account.apiTokens.update'
 export function isAccountApiTokenLabelActionIdV1(actionId: string): boolean {
   return actionId === ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 || actionId === ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1;
 }
+export const ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 = 'account.signIns.list' as const;
+export const ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 = 'account.signIns.revoke' as const;
 export const ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1 = 'account.apiTokens.list' as const;
 
 /** Explicit Session controls use the Account App, without a mounted Session view. */
@@ -1055,6 +1058,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   ],
   account_sessions: [
     'account.sessions.signOutEverywhere',
+    ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
+    ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1,
   ],
   account_security: [
     ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1,

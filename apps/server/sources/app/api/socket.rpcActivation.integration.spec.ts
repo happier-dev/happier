@@ -104,7 +104,7 @@ describe("startSocket RPC activation", () => {
         // Establish the real heartbeat audience before waiting on transport;
         // storage/schema failures must surface instead of timing out silently.
         expect(await inTx(tx => resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId))).toEqual([account.id]);
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: "127.0.0.1" });
@@ -170,7 +170,7 @@ describe("startSocket RPC activation", () => {
             },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);

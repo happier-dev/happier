@@ -58,7 +58,7 @@ describe('ordinary Session birth and owner-only onboarding', () => {
             expect(accepted.json()).toMatchObject({ result: { status: 'accepted', localId: request.localId } });
             expect((await enqueue(f.presentUserToken)).json()).toMatchObject({ result: { status: 'alreadyAccepted' } });
             const other = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const otherToken = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user' });
+            const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect((await enqueue(otherToken)).json()).toMatchObject({ result: {
                 status: 'rejected', code: 'session_input_target_unavailable' } });
             await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: f.account.id,
@@ -179,7 +179,7 @@ describe('ordinary Session birth and owner-only onboarding', () => {
             expect((await f.app.inject({ method: 'POST', url: pendingPath,
                 headers: signedHeaders('POST', pendingPath, offMachineBody), payload: offMachineBody })).statusCode).toBe(401);
             const other = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-            const otherToken = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user' });
+            const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const otherBirth = await f.app.inject({ method: 'POST', url: '/v1/sessions',
                 headers: { authorization: `Bearer ${otherToken}`,
                     'x-happier-account-stored-content-protocol': '2' },

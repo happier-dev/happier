@@ -140,7 +140,7 @@ describe('startApi Home search production composition', () => {
                 data: { publicKey: `home-search-api-${randomUUID()}`, encryptionMode: 'plain' },
                 select: { id: true },
             });
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const session = await db.session.create({
                 data: {
                     tag: `home-search-api-${randomUUID()}`,
@@ -368,8 +368,8 @@ describe('startApi Home search production composition', () => {
             });
 
             const [viewerToken, outsiderToken] = await Promise.all([
-                auth.createToken(viewer.id, undefined, { kind: 'account', authority: 'present_user' }),
-                auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user' }),
+                auth.createToken(viewer.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }),
+                auth.createToken(outsider.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }),
             ]);
             const searchAs = async (token: string) => app.inject({
                 method: 'POST',
@@ -454,7 +454,7 @@ describe('startApi Home search production composition', () => {
                 data: { publicKey: `home-search-api-disabled-${randomUUID()}`, encryptionMode: 'plain' },
                 select: { id: true },
             });
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
 
             const features = await app.inject({ method: 'GET', url: '/v1/features' });
             expect(features.json()).toMatchObject({ features: { search: { enabled: false } } });
@@ -499,7 +499,7 @@ describe('startApi Home search production composition', () => {
                 data: { publicKey: `home-search-api-failure-${randomUUID()}`, encryptionMode: 'plain' },
                 select: { id: true },
             });
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const session = await db.session.create({
                 data: {
                     tag: `home-search-api-failure-${randomUUID()}`,

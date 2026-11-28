@@ -1,3 +1,4 @@
+import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx } from "./accountSignIns";
 import * as privacyKit from "privacy-kit";
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
@@ -27,6 +28,7 @@ import {
     type VerifiedEphemeralSessionRunnerPrincipal,
 } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { db, getActivePrismaRuntime, isPrismaErrorCode } from "@/storage/db";
+import { getDbProviderFromEnv } from "@/config/databaseProvider";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -117,6 +119,7 @@ type DecodedAuthToken = Readonly<{
     extras?: unknown;
     tokenEpoch: number;
     provenance: AuthTokenProvenanceAny;
+    signInId?: string;
     legacy: boolean;
 }>;
 
@@ -129,6 +132,11 @@ export type AuthAuthority = AuthTokenAuthority;
  * may infer it. The canonical kind/authority mapping is owned by the protocol
  * provenance schema. */
 export type CreateTokenOptions = Readonly<{
+    signIn: "new"
+        | { replaces: Readonly<{ signInId?: string; tokenEpoch?: number }> }
+        | { none: "readiness" | "ephemeral_runner" }
+        | { existing: string };
+    signInMethod?: string;
     kind: AuthTokenKind;
     authority: AuthTokenAuthority;
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
@@ -155,7 +163,22 @@ export type ExternalActionExecutionAuthorizationMintInput =
     | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId'>
     | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId'>;
 
+type SignedCredentialCurrentness = Readonly<{
+    signIn?: { id: string; label: string | null; lastSeenAt: Date | null };
+    terminalCredential?: CurrentTerminalCredential;
+}>;
+
+type SignedCredentialIdentity = Readonly<{
+    accountId: string;
+    tokenEpoch: number | undefined;
+    signInId?: string;
+    terminal?: { extras: unknown };
+}>;
+
+export class AccountSignInMissingError extends Error {}
+
 export type VerifiedAuthToken = Readonly<{
+    signIn?: SignedCredentialCurrentness["signIn"];
     userId: string;
     /** Current signed terminal selector; live sockets subscribe to its Machine owner's withdrawal. */
     terminalCredential?: CurrentTerminalCredential;
@@ -437,7 +460,6 @@ const API_TOKEN_DISPLAY_ID_LENGTH = 8;
 // API-token verification may be high frequency. Five minutes bounds each valid
 // token to one durable activity write per interval while retaining useful UI
 // observability; revocation is still a row deletion checked on every request.
-const API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
 
 function isApiTokenCandidate(token: string): boolean {
     return token.startsWith("hap_");
@@ -651,16 +673,7 @@ class AuthModule {
         extras: unknown | undefined,
         options: CreateTokenOptions,
     ): Promise<string> {
-        const account = await db.account.findUnique({
-            where: { id: userId },
-            select: { tokenEpoch: true, status: true },
-        });
-        if (!account) {
-            throw new Error("Cannot create auth token for an unknown account");
-        }
-
-        assertAccountActive(account.status);
-        return this.createTokenWithEpoch(userId, account.tokenEpoch, extras, options);
+        return await inTx(tx => this.createTokenInTx(tx, userId, extras, options));
     }
 
     async mintExternalActionExecutionAuthorization(
@@ -1010,7 +1023,7 @@ class AuthModule {
                 && !isOriginalTerminalExecutionAction(supplied.actionId, supplied) && !supplied.workflowActionOrigin) {
                 throw refuse('terminal_action');
             }
-            if (!context.workflowAdmission && !await this.isSignedCredentialCurrent(db, supplied.accountId, supplied.authentication.tokenEpoch)) {
+            if (!context.workflowAdmission && !await this.isSignedCredentialCurrent(db, { accountId: supplied.accountId, tokenEpoch: supplied.authentication.tokenEpoch })) {
                 throw refuse('signed_credential_epoch', 'invalid_token');
             }
             if (!await hasCurrentOriginalSessionActionTargetInTx(db, supplied)) throw refuse('original_session_target', 'target_unavailable');
@@ -1203,6 +1216,7 @@ class AuthModule {
         const token = await this.createToken(account.id, undefined, {
             kind: "account",
             authority: "present_user",
+            signIn: { none: "readiness" },
         });
         const verified = await this.verifyToken(token);
         if (
@@ -1234,10 +1248,11 @@ class AuthModule {
         }
 
         assertAccountActive(account.status);
-        return this.createTokenWithEpoch(userId, account.tokenEpoch, extras, options);
+        return this.createTokenWithEpoch(tx, userId, account.tokenEpoch, extras, options);
     }
 
     private async createTokenWithEpoch(
+        tx: Tx,
         userId: string,
         tokenEpoch: number,
         extras: unknown,
@@ -1267,6 +1282,28 @@ class AuthModule {
                 evidence: options.authenticationEvidence,
             });
 
+        const signIn = options.signIn;
+        if (signIn === undefined) throw new Error("A signed credential must declare its sign-in lifecycle");
+        let sid: string | undefined;
+        if (signIn !== "new" && "existing" in signIn) {
+            const existing = signIn.existing;
+            if (!await tx.accountSignIn.findUnique({ where: { id: existing, accountId: userId }, select: { id: true } })) {
+                throw new AccountSignInMissingError();
+            }
+            sid = existing;
+        } else if (signIn === "new" || "replaces" in signIn) {
+            if (options.kind !== "account" && options.kind !== "terminal" && options.kind !== "account_directory") {
+                throw new Error("This credential kind cannot own a sign-in");
+            }
+            if (signIn !== "new" && signIn.replaces.tokenEpoch !== tokenEpoch) throw new AccountSignInMissingError();
+            sid = signIn === "new" ? undefined : signIn.replaces.signInId;
+            sid ??= await createAccountSignInInTx(tx, {
+                accountId: userId,
+                kind: options.kind,
+                method: signIn === "new" ? options.signInMethod : "upgraded",
+            });
+        }
+
         return await this.tokens.generator.new({
             user: userId,
             extras: {
@@ -1275,6 +1312,7 @@ class AuthModule {
                 // generator, never caller-controlled nested extras.
                 provenance,
                 tokenEpoch,
+                sid,
             },
         });
     }
@@ -1743,9 +1781,6 @@ class AuthModule {
         }
 
         let decoded: DecodedAuthToken | null | undefined = this.tokenCache?.get(token);
-        if (decoded?.legacy && !options.allowLegacyHome) {
-            return null;
-        }
         if (!decoded) {
             try {
                 const verified = await this.tokens.verifier.verify(token);
@@ -1761,16 +1796,19 @@ class AuthModule {
             this.tokenCache?.set(token, decoded);
         }
 
-        // Account and bound App Machine revocation are consumed at this request boundary, including cache hits.
+        if (decoded.legacy !== options.allowLegacyHome) return null;
+
+        // Cached claims still cross currentness at every request.
+        const terminal = decoded.provenance.kind === "terminal" ? { extras: decoded.extras } : undefined;
+        const requiresTerminalLookup = terminal && (
+            !decoded.signInId || Object.hasOwn(this.asTokenExtras(terminal.extras) ?? {}, "deploymentAppEnrollment")
+        );
         const currentCredential = await inTx(
-            async tx => {
-                const current = await this.readCurrentSignedCredentialAccount(tx, decoded.userId, decoded.tokenEpoch);
-                if (!current) return null;
-                if (decoded.provenance.kind !== 'terminal') return {};
-                const terminalCredential = await readCurrentDeploymentAppTerminalCredentialInTx(tx, decoded.extras, decoded.userId);
-                return terminalCredential ? { terminalCredential } : null;
-            },
-            { readOnly: true, singleStatementRead: decoded.provenance.kind !== 'terminal' },
+            tx => this.isSignedCredentialCurrent(tx, {
+                accountId: decoded.userId, tokenEpoch: decoded.tokenEpoch, signInId: decoded.signInId, terminal,
+            }),
+            { readOnly: true, singleStatementRead: !requiresTerminalLookup
+                && (!decoded.signInId || getDbProviderFromEnv(process.env, "postgres") === "postgres") },
         );
         if (!currentCredential) {
             return decoded.provenance.kind === "ephemeral_session_runner"
@@ -1802,35 +1840,40 @@ class AuthModule {
         };
     }
 
-    /** Same Account revocation owner for a bearer and its signed broker authority. */
+    /** One currentness owner for signed bearers and admitted epoch-only work. */
     async isSignedCredentialCurrent(
-        reader: Pick<Tx, 'account'>,
-        accountId: string,
-        tokenEpoch: number | undefined,
-    ): Promise<boolean> {
-        return await this.readCurrentSignedCredentialAccount(reader, accountId, tokenEpoch) !== null;
+        reader: Pick<Tx, "account" | "accountSignIn" | "machine" | "deployment">,
+        { accountId, tokenEpoch, signInId, terminal }: SignedCredentialIdentity,
+    ): Promise<SignedCredentialCurrentness | null> {
+        if (tokenEpoch === undefined) return null;
+        const accountFields = { tokenEpoch: true, status: true } as const;
+        const provider = signInId === undefined ? undefined : getDbProviderFromEnv(process.env, "postgres");
+        const signIn = signInId === undefined ? null : await reader.accountSignIn.findUnique({
+            where: { id: signInId, accountId },
+            ...(provider === "postgres" ? { relationLoadStrategy: "join" as const }
+                : provider === "mysql" ? { relationLoadStrategy: "query" as const } : {}),
+            select: { id: true, label: true, lastSeenAt: true, account: { select: accountFields } },
+        });
+        if (signInId !== undefined && signIn === null) return null;
+        const account = signIn?.account ?? await reader.account.findUnique({
+            where: { id: accountId },
+            select: accountFields,
+        });
+        if (!this.isSignedCredentialAccountCurrent(account, tokenEpoch)) return null;
+        if (terminal && (!signIn || Object.hasOwn(this.asTokenExtras(terminal.extras) ?? {}, "deploymentAppEnrollment"))) {
+            const terminalCredential = await readCurrentDeploymentAppTerminalCredentialInTx(reader, terminal.extras, accountId);
+            return terminalCredential && { terminalCredential, ...(signIn ? { signIn } : {}) };
+        }
+        return signIn ? { signIn } : {};
     }
 
-    /** Consumes the same credential projection when a caller joins its job read. */
+    /** Consumes the same Account projection when a caller joins its job read. */
     isSignedCredentialAccountCurrent(
         account: Readonly<{ tokenEpoch: number; status: string }> | null,
         tokenEpoch: number | undefined,
     ): boolean {
         return account !== null && tokenEpoch !== undefined
             && isActiveHomeAccountStatus(account.status) && account.tokenEpoch === tokenEpoch;
-    }
-
-    private async readCurrentSignedCredentialAccount(
-        reader: Pick<Tx, 'account'>,
-        accountId: string,
-        tokenEpoch: number | undefined,
-    ) {
-        if (tokenEpoch === undefined) return null;
-        const account = await reader.account.findUnique({
-            where: { id: accountId },
-            select: { tokenEpoch: true, status: true },
-        });
-        return this.isSignedCredentialAccountCurrent(account, tokenEpoch) ? account : null;
     }
 
     /** Verifies the fixed PAT format through its independent credential-row lifecycle. */
@@ -1911,6 +1954,7 @@ class AuthModule {
             data: { tokenEpoch: { increment: 1 } },
             select: { tokenEpoch: true },
         });
+        await tx.accountSignIn.deleteMany({ where: { accountId: userId } });
         return account.tokenEpoch;
     }
 
@@ -1985,7 +2029,7 @@ class AuthModule {
         now: Date;
         reader: Pick<Tx, "accountApiToken">;
     }>): Promise<void> {
-        const threshold = new Date(params.now.getTime() - API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS);
+        const threshold = new Date(params.now.getTime() - CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS);
         if (params.lastUsedAt && params.lastUsedAt > threshold) {
             return;
         }
@@ -2042,10 +2086,13 @@ class AuthModule {
             return null;
         }
 
+        const { sid, ...publicExtras } = tokenExtras;
+        if (sid !== undefined && (typeof sid !== "string" || sid.length === 0 || legacy)) return null;
         return {
             userId,
+            ...(sid !== undefined ? { signInId: sid } : {}),
             extras: this.withoutProvenance(
-                this.withoutTokenEpoch(tokenExtras),
+                this.withoutTokenEpoch(publicExtras),
                 legacy,
             ),
             tokenEpoch,

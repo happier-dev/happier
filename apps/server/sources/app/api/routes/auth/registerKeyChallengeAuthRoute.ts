@@ -1,8 +1,9 @@
+import { readBearerCredential } from "@/app/api/utils/verifyRequestPrincipal";
 import * as privacyKit from "privacy-kit";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod/mini";
 import { db } from "@/storage/db";
-import { auth } from "@/app/auth/auth";
+import { AccountSignInMissingError, auth } from "@/app/auth/auth";
 import {
     resolveAuthKeyChallengeV2Requirement,
     resolveAuthPolicyFromEnv,
@@ -29,7 +30,7 @@ import {
     prepareSameServiceHomeEntry,
 } from "@/app/accountDirectory/accountDirectoryService";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
-import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { inTx } from "@/storage/inTx";
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
 import {
     isEffectiveHomeAuthMethodActionEnabled,
@@ -413,39 +414,54 @@ function registerKeyChallengeAuthRoutesForPurpose(
             // ordinary check above — signature, currentness, one-time
             // consumption, expected Account, content-key binding — has already
             // passed, so the stamp records what was actually verified.
-            const token = purpose.tokenKind === "account"
-                ? await inTx(async (tx) => {
-                    await acquireAccountSessionOwnerMetadataFenceInTx(tx, expectedAccount.id, "content");
-                    const passwordIdentity = verifiedNativePasswordEvidence !== null
-                        ? await tx.accountIdentity.findUnique({
-                            where: { accountId_provider: { accountId: expectedAccount.id, provider: "email" } },
-                            select: { id: true, account: { select: { AccountPasswordCredential: { select: { revision: true } } } } },
-                        })
-                        : null;
-                    const verifiedMethodId =
-                        verifiedNativePasswordEvidence !== null
-                        && passwordIdentity?.id === verifiedNativePasswordEvidence.nativeIdentityId
-                        && passwordIdentity.account.AccountPasswordCredential?.revision === verifiedNativePasswordEvidence.credentialRevision
-                        && challengeExpectedAccountId === expectedAccount.id
-                            ? "email_password"
-                            : "key_challenge";
-                    if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-                        env: requestHomeEnv,
-                        methodId: verifiedMethodId,
-                        actionId: "login",
-                        mode: "keyed",
-                    })) return null;
-                    return await auth.createTokenInTx(tx, expectedAccount.id, undefined, {
+            const bearer = readBearerCredential(request.headers.authorization);
+            const incumbent = bearer && purpose.tokenKind === "account" && tokenKind === "account"
+                ? await auth.verifyTokenForRoute(bearer) : null;
+            if (bearer && (!incumbent || incumbent.userId !== expectedAccount.id || incumbent.authTokenKind !== "account")) {
+                return reply.code(401).send({ error: "Invalid token" });
+            }
+            const signIn = incumbent
+                ? { replaces: { signInId: incumbent.signIn?.id, tokenEpoch: incumbent.tokenEpoch } }
+                : "new" as const;
+            let token: string | null;
+            try {
+                token = purpose.tokenKind === "account"
+                    ? await inTx(async (tx) => {
+                        await acquireAccountSessionOwnerMetadataFenceInTx(tx, expectedAccount.id, "content");
+                        const passwordIdentity = verifiedNativePasswordEvidence !== null
+                            ? await tx.accountIdentity.findUnique({
+                                where: { accountId_provider: { accountId: expectedAccount.id, provider: "email" } },
+                                select: { id: true, account: { select: { AccountPasswordCredential: { select: { revision: true } } } } },
+                            })
+                            : null;
+                        const verifiedMethodId =
+                            verifiedNativePasswordEvidence !== null
+                            && passwordIdentity?.id === verifiedNativePasswordEvidence.nativeIdentityId
+                            && passwordIdentity.account.AccountPasswordCredential?.revision === verifiedNativePasswordEvidence.credentialRevision
+                            && challengeExpectedAccountId === expectedAccount.id
+                                ? "email_password"
+                                : "key_challenge";
+                        if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
+                            env: requestHomeEnv,
+                            methodId: verifiedMethodId,
+                            actionId: "login",
+                            mode: "keyed",
+                        })) return null;
+                        return await auth.createTokenInTx(tx, expectedAccount.id, undefined, { signIn: signIn, signInMethod: verifiedMethodId,
+                            kind: tokenKind,
+                            authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
+                            authenticationEvidence: [{ kind: "home_method", methodId: verifiedMethodId }],
+                        });
+                    }, { isolationLevel: "Serializable" /* Credential proof and current Home login policy must describe one token-admission snapshot. */ })
+                    : await auth.createToken(expectedAccount.id, undefined, { signIn: signIn, signInMethod: "key_challenge",
                         kind: tokenKind,
                         authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
-                        authenticationEvidence: [{ kind: "home_method", methodId: verifiedMethodId }],
+                        authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
                     });
-                }, { isolationLevel: "Serializable" /* Credential proof and current Home login policy must describe one token-admission snapshot. */ })
-                : await auth.createToken(expectedAccount.id, undefined, {
-                    kind: tokenKind,
-                    authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
-                    authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
-                });
+            } catch (error) {
+                if (error instanceof AccountSignInMissingError) return reply.code(401).send({ error: "Invalid token" });
+                throw error;
+            }
             if (!token) return reply.code(403).send({ error: "method_not_available" });
             return reply.send({
                 success: true,
@@ -591,7 +607,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                             });
                         }
                         const token = teamInvitationAdmission
-                            ? await auth.createTokenInTx(tx, account.id, undefined, {
+                            ? await auth.createTokenInTx(tx, account.id, undefined, { signIn: "new", signInMethod: "key_challenge",
                                 kind: tokenKind,
                                 authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -697,7 +713,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
             }
         }
         const token = freshInvitationToken ?? (purpose.tokenKind === "account"
-            ? await inReadSnapshot(async (tx) => {
+            ? await inTx(async (tx) => {
                 if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
                     env: requestHomeEnv,
                     methodId: "key_challenge",
@@ -707,7 +723,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         ? { admission: { kind: "team_invitation" as const } }
                         : {}),
                 })) return null;
-                return await auth.createTokenInTx(tx, user.id, undefined, {
+                return await auth.createTokenInTx(tx, user.id, undefined, { signIn: "new", signInMethod: "key_challenge",
                     kind: tokenKind,
                     authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                     authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -719,7 +735,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                             accountId: user.id,
                             preparation: sameServiceBootstrapPreparation,
                         });
-                        return auth.createTokenInTx(tx, user.id, undefined, {
+                        return auth.createTokenInTx(tx, user.id, undefined, { signIn: "new", signInMethod: "key_challenge",
                             kind: tokenKind,
                             authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -728,7 +744,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                 : await auth.createToken(
                     user.id,
                     undefined,
-                    {
+                    { signIn: "new", signInMethod: "key_challenge",
                         kind: tokenKind,
                         authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                         authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],

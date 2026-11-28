@@ -51,6 +51,10 @@ export const ACCOUNT_SETTINGS = defineSettingsPage({
                 },
             },
         },
+        devices: {
+            titleKey: 'settingsAccount.devices',
+            settings: { devices: {} },
+        },
         privacy: {
             titleKey: 'settingsAccount.privacy',
             settings: {

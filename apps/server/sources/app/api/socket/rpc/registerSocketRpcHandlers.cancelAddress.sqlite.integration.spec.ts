@@ -43,7 +43,7 @@ describe('signed cancellation original Address through the Home relay', () => {
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
         await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: actor.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
-        const accountToken = await auth.createToken(actor.id, undefined, { kind: 'account', authority: 'present_user' });
+        const accountToken = await auth.createToken(actor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         registerExternalActionRoutes(app, { dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }) });
         onTestFinished(() => app.close());

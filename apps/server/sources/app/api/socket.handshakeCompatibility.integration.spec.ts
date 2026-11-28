@@ -150,7 +150,7 @@ describe('startSocket handshake compatibility', () => {
             data: { publicKey: `pk-${Date.now()}` },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const { app, port } = await startSocketApp();
         const socket = ioClient(`http://127.0.0.1:${port}`, {
@@ -180,7 +180,7 @@ describe('startSocket handshake compatibility', () => {
             data: { publicKey: `pk-${Date.now()}` },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const { app, port } = await startSocketApp();
         const socket = ioClient(`http://127.0.0.1:${port}`, {
@@ -226,7 +226,7 @@ describe('startSocket handshake compatibility', () => {
                 },
             });
         }
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const baseAuth = {
             token,
             clientType,
@@ -267,7 +267,7 @@ describe('startSocket handshake compatibility', () => {
     it('admits change-row demand on a session host Account socket and pushes it the rows of each wake', async () => {
         const account = await db.account.create({ data: { publicKey: 'pk-account-change-rows-user-scoped' }, select: { id: true } });
         const session = await db.session.create({ data: { accountId: account.id, tag: 'rows', metadata: '{}' }, select: { id: true } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const { app, port } = await startSocketApp();
         const host = ioClient(`http://127.0.0.1:${port}`, {
             path: '/v1/updates', transports: ['websocket'], reconnection: false,
@@ -297,7 +297,7 @@ describe('startSocket handshake compatibility', () => {
             data: { publicKey: `pk-${Date.now()}` },
             select: { id: true },
         });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         const { app, port } = await startSocketApp();
         const socket = ioClient(`http://127.0.0.1:${port}`, {

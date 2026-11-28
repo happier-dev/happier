@@ -97,7 +97,7 @@ describe("Team API composition legacy Home credential admission (SQLite integrat
             storedContent: { t: "plain", v: { v: 1, name: "Team-only secret", kind: "apiKey", value: "team-only-value" } },
             teamGrants: [team.id],
         }))).toMatchObject({ ok: true });
-        const currentToken = await auth.createToken(account.id, undefined, {
+        const currentToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });

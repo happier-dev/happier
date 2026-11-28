@@ -73,16 +73,16 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
             data: { publicKey: `pk-connect-adoption-${Date.now()}`, username: "account-owner" },
             select: { id: true },
         });
-        const initiating = await auth.createToken(account.id, undefined, {
+        const initiating = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         });
-        const terminal = await auth.createToken(account.id, { session: "terminal-connect-authority" }, {
+        const terminal = await auth.createToken(account.id, { session: "terminal-connect-authority" }, { signIn: { none: "readiness" },
             kind: "terminal",
             authority: "account_automation",
         });
-        const directory = await auth.createToken(account.id, undefined, {
+        const directory = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account_directory",
             authority: "present_user",
         });
@@ -202,7 +202,7 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
             data: { publicKey: `pk-connect-legacy-${Date.now()}`, username: "legacy-owner" },
             select: { id: true },
         });
-        const initiating = await auth.createToken(account.id, undefined, {
+        const initiating = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });

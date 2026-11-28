@@ -1,3 +1,4 @@
+import { registerAccountSignInRoutes } from "./registerAccountSignInRoutes";
 import { type Fastify } from "../../types";
 import { registerTerminalAuthRequestRoutes } from "./registerTerminalAuthRequestRoutes";
 import { registerAccountAuthRoutes } from "./registerAccountAuthRoutes";
@@ -51,6 +52,7 @@ export function authRoutes(app: Fastify, params: Readonly<{
     registerApiTokenIntrospectionRoute(app);
     registerAccountApiTokenManagementRoutes(app);
     registerAccountSessionsSignOutEverywhereRoute(app);
+    registerAccountSignInRoutes(app);
     registerAccountErasureRoute(app);
 
     const terminalAuthPolicy = resolveTerminalAuthRequestPolicyFromEnv(process.env);

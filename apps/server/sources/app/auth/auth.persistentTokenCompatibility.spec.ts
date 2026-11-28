@@ -111,7 +111,7 @@ describe("auth persistent token compatibility", () => {
         const newlyIssuedToken = await auth.createToken(
             "new-user",
             { source: "canonical" },
-            { kind: "account", authority: "present_user" },
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
         );
 
         await expect(attemptZeroVerifier.verify(newlyIssuedToken)).resolves.toMatchObject({

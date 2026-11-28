@@ -28,7 +28,8 @@ If you remember that distinction, the rest of the UI is much easier to reason ab
 
 ### Add your phone
 
-Use **Settings → Add your phone** on desktop/web when:
+In the 0.3 development app, open **Settings → Account** and use **Add device**
+then **Add your phone** on desktop/web when:
 
 - you are already signed in on your computer
 - you want your phone to sign in to that same Happier account
@@ -151,7 +152,7 @@ code-free: update the device that created the old QR, then create and scan a new
 3. Scan the terminal QR or paste the link with **Enter URL manually**
 4. Approve the request
 
-This gives the terminal access it needs without changing which devices are signed in to your account UI.
+This gives the terminal its own sign-in under **Devices** in the 0.3 development app.
 
 In the unreleased 0.3 app, the approval screen shows the target Home and that Account's
 storage mode. **End-to-end encrypted** means Account data uses client-held keys;
@@ -173,6 +174,13 @@ In unreleased 0.3, use **Machines → Details → Remove machine** or
 connect. Its background service disconnects, and its CLI loses access to the
 Home. The computer keeps anything it already downloaded. To reconnect it, run
 `happier auth login` on that computer and approve the new terminal request.
+
+To re-pair an existing installation while keeping its Machine ID, run
+`happier auth login --force --keep-machine-id` and approve the browser or mobile
+pairing request for the same Account. The Home retires the previously paired
+credential before moving the Machine to the new one. If the Home cannot retire
+an older credential individually, the existing binding is kept and re-pairing
+reports the refusal.
 
 ## QR safety and optional Home approval
 

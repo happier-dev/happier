@@ -98,7 +98,7 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
     ])('preserves $code while making query, transaction and handshake errors actionable', async ({ code, change, restore }) => {
         harness.resetEnv({ HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'dev-test', AUTH_REQUIRED_LOGIN_PROVIDERS: undefined });
         const account = await db.account.create({ data: { publicKey: `schema-${code}` } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         await app.listen({ port: 0, host: '127.0.0.1' });
@@ -180,7 +180,7 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
     it('reports a socket event query failure through its existing log while preserving its acknowledgement', async () => {
         harness.resetEnv({ AUTH_REQUIRED_LOGIN_PROVIDERS: undefined });
         const account = await db.account.create({ data: { publicKey: 'event-schema-fixture' } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }) as unknown as AppFastify;
         startSocket(app);
         const io = app.machineDaemonPresence;

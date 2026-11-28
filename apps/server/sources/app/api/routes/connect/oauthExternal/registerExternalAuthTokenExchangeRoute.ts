@@ -84,7 +84,7 @@ export function registerExternalAuthTokenExchangeRoute(app: Fastify) {
                 accountId: identity.accountId, providerId, runtimeFingerprint: current.reference.runtimeFingerprint,
             });
             if (!authenticationEvidence) return { error: "not-linked" } as const;
-            return { token: await auth.createTokenInTx(tx, identity.accountId, undefined, {
+            return { token: await auth.createTokenInTx(tx, identity.accountId, undefined, { signIn: "new", signInMethod: providerId,
                 kind: "account", authority: "present_user", authenticationEvidence,
             }) } as const;
         }, { isolationLevel: "Serializable" /* Current provider, identity, Home login policy and credential evidence share one admission. */ });

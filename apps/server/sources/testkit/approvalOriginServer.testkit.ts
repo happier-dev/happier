@@ -42,7 +42,7 @@ export async function createApprovalOriginServerTestkit(): Promise<ApprovalOrigi
             let closed = false;
             try {
                 const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 1 } });
-                const token = await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+                const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
                 options.configureHttp(app, account.id);
                 artifactsRoutes(app);
                 const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });

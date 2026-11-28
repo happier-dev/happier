@@ -177,7 +177,7 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
             await db.session.update({ where: { id: session.id }, data: { seq: history.length } });
         }
         await db.accessKey.create({ data: { accountId: owner.id, sessionId: session.id, machineId: machine.id, data: 'test' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const patId = crypto.randomUUID();
         const pat = await auth.createApiToken({
             accountId: owner.id,

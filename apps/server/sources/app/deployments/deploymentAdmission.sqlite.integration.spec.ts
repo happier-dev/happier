@@ -110,7 +110,7 @@ describe('current Source deployment authority', () => {
             protection: 'nonProduction', purpose: 'standard',
             deployerMode: 'managers', referencedSavedSecretRevisions: [], contentArtifactId: artifact.artifact.id,
             contentHeaderVersion: 1, contentBodyVersion: 1, telemetryMetricsEnabled: true } });
-        const token = (accountId: string) => auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' });
+        const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const [ownerToken, readerToken, outsiderToken] = await Promise.all([token(owner.id), token(teammate.id), token(outsider.id)]);
         const relayed: Array<{ machineId: string; installationId: string }> = [];
         await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, {
@@ -1720,7 +1720,7 @@ describe('current Source deployment authority', () => {
             contentArtifactId: candidate.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         const target = { kind: 'machine' as const, machineId: machine.id };
         const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: deployInput };
-        const token = await auth.createToken(manager.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(manager.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         if (accessLevel === 'admin') {
             const mintInput = { accountId: manager.id, serverIdentityId: serverId, machineId: machine.id, target,
                 authentication: { kind: 'account' as const, tokenEpoch: manager.tokenEpoch },
@@ -2019,7 +2019,7 @@ describe('current Source deployment authority', () => {
         const selfInput = { ...input, machineId: target.id };
         const selfEnvelope = { v: 1 as const, requestId: crypto.randomUUID(),
             target: { kind: 'machine' as const, machineId: target.id }, input: selfInput };
-        const token = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
             let machineAdmissionReads = 0;
             const stop = observeSqliteRequests({ before: request => {

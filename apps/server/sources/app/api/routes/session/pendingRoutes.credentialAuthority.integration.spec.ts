@@ -63,7 +63,7 @@ describe("Pending HTTP credential authority (integration)", () => {
         await db.session.create({ data: { id: sessionId, accountId: account.id, tag: randomUUID(), metadata: "{}",
             encryptionMode, active: false, runtimeMachineTarget: target } });
         await db.accessKey.create({ data: { accountId: account.id, sessionId, machineId: machine.id, data: "fixture-access" } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const localId = randomUUID();
         const payload = encryptionMode === "plain" ? content("Owner input") : { t: "encrypted", c: "fixture-ciphertext" };
         const app = createApp();
@@ -174,7 +174,7 @@ describe("Pending HTTP credential authority (integration)", () => {
             await db.session.update({ where: { id: fixture.sessionId }, data: { currentStorageState: "hosted" } });
             await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: fixture.sessionId, createdByAccountId: fixture.accountId,
                 accountId: editor.id, accessLevel: "edit", canApprovePermissions: false } });
-            mutationToken = await auth.createToken(editor.id, undefined, { kind: "account", authority: "present_user" });
+            mutationToken = await auth.createToken(editor.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         }
         const app = createApp();
         const localId = randomUUID();

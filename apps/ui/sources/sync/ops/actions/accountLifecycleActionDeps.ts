@@ -64,16 +64,24 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
         };
         let completed = false;
         if (actionId !== 'account.delete') {
+            let homeSignOut: 'unconfirmed' | undefined;
             await presentFirstKeyCredentialLifecycle({
-                run: () => actionId === 'account.credentials.forgetAll'
-                    ? auth.logout({ scope: 'all-credentials', beforeMutation: beforeCredentialRemoval })
-                    : auth.logout({ target, expectedCredentials: account.credentials, beforeMutation: beforeCredentialRemoval }),
-                onCompleted: () => {
-                    completed = true;
+                run: async () => {
+                    const result = actionId === 'account.credentials.forgetAll'
+                        ? await auth.logout({ scope: 'all-credentials', beforeMutation: beforeCredentialRemoval })
+                        : await auth.logout({ target, expectedCredentials: account.credentials, beforeMutation: beforeCredentialRemoval });
+                    if (result.kind === 'completed') homeSignOut = result.homeSignOut;
+                    return result;
                 },
+                onCompleted: () => { completed = true; },
             });
+            if (homeSignOut === 'unconfirmed') {
+                await Modal.alertAsync(t('settingsAccount.deviceSignIns.logoutPartialTitle'), t('settingsAccount.deviceSignIns.logoutPartialBody'))
+                    .catch(() => undefined);
+            }
             return { ok: true, result: { status: completed
-                ? actionId === 'account.signOut' ? 'signed_out' : 'forgotten' : 'cancelled' } };
+                ? actionId === 'account.signOut' ? 'signed_out' : 'forgotten' : 'cancelled',
+            ...(homeSignOut ? { homeSignOut } : {}) } };
         }
         // The Action front door already confirmed or waived this exact deletion.
         // Newly discovered resource responsibility uses that same user's policy.

@@ -46,7 +46,7 @@ describe('managed list admission cost', () => {
 
     it('admits the managed list body exactly once at the HTTP boundary', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
         enableAuthentication(app);
@@ -163,7 +163,7 @@ describe('managed list admission cost', () => {
         enableAuthentication(app);
         registerManagedMachineRoutes(app);
         try {
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const response = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/context',
                 headers: { authorization: `Bearer ${token}` }, payload: { homeId, managedId: created.machine.id,
                     expectedIntentRevision: created.machine.intentRevision } });

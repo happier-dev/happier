@@ -391,6 +391,8 @@ export const ja = {
     account_name_set: "自分の名前を設定",
     account_username_set: "自分のユーザー名を設定",
     account_signOut: "この Home からサインアウト",
+    account_signIns_list: "サインイン中の端末",
+    account_signIns_revoke: "サインアウト",
     account_credentials_forgetAll: "このデバイスの認証情報をすべて削除",
     account_delete: "この Home の自分のアカウントを削除",
     home_identity_connections_list: "Home の認証接続一覧を表示",

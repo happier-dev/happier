@@ -62,7 +62,7 @@ describe("password mutation preparation for Account conversion", () => {
                 ciphertext: encodePasswordCredentialFieldV1(new Uint8Array(48)),
             },
         };
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
@@ -131,7 +131,7 @@ describe("password mutation preparation for Account conversion", () => {
         await db.accountIdentity.create({ data: {
             accountId: account.id, provider: "email", providerUserId: nativeEmail, profile: {},
         } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);

@@ -77,7 +77,7 @@ it('refuses a Use grantee Workflow Software Apply step at daemon ingress for mis
         workflowActionOrigin: { runId: randomUUID(), requestId },
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
     } });
-    const token = await auth.createToken(owner.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+    const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
     await withAuthenticatedTestApp(app => registerMachineAdmissionRoutes(app), async app => {
         // Only Home HTTP is adapted. Daemon RPC parsing, installation signatures,
         // persisted grants and the named Action's Manage policy remain real.
@@ -123,7 +123,7 @@ it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wai
         publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: true,
         installationId: identity.installationId, installationPublicKey: new Uint8Array(keys.publicKey), metadata: '{}' } });
-    const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const encryption = { kind: 'available' as const, material, witness: { mode: 'e2ee' as const, version: account.seq,
         contentKeyFingerprint: deriveAccountEncryptionMigrationKeyFingerprints(account).contentKeyFingerprint! } };
     const requests: string[] = [];
@@ -237,7 +237,7 @@ it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wai
             await expect(storage.execute({ operation: 'get', runId: missingRunId }))
                 .rejects.toMatchObject({ response: { status: 404 } });
             const foreign = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-            const foreignToken = await auth.createToken(foreign.id, undefined, { kind: 'account', authority: 'present_user' });
+            const foreignToken = await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const foreignStorage = createWorkflowRunStorageClient({ token: foreignToken, serverHttpBaseUrl: 'http://wait-home.test' });
             // Preparation cannot turn another person's existing private id into
             // a missing Run, even when the caller supplies a different audience.
@@ -347,8 +347,8 @@ it('starts the approved Setup child Run before an assignment exists and reads it
         metadata: encodePlainMachineStoredContent({ host: 'setup', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/setup', happyHomeDir: '/home/setup/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
-    const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
-    const foreignToken = await auth.createToken(foreign.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+    const foreignToken = await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const input = MachineSetupApplyInputV1Schema.parse({ homeId: 'home', machineId: machine.id, targets: [{
         homeId: 'home', machineId: machine.id, desiredRevision: 0, sources: [{ kind: 'direct', setup: {} }],
         exclusions: [], recipePlans: [],

@@ -199,7 +199,7 @@ describe('managed resize admission and observed settlement', () => {
             resource: { contributionRef: provider, schemaVersion: 1, value: {} },
             desired: 'start', desiredWhen: 'now', intentRevision: 3, observation: results.inspect,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
-        const token = await auth.createToken(manager.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(manager.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app as Parameters<typeof enableAuthentication>[0]);

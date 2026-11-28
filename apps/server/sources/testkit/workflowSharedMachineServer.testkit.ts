@@ -31,7 +31,7 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ content
             ...server,
             custodianAccountId: server.accountId,
             guest: { accountId: guest.id, currentness,
-                token: await auth.createToken(guest.id, undefined, { kind: 'account', authority: 'present_user' }) },
+                token: await auth.createToken(guest.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) },
             foreign,
             materialize: (definition: WorkflowDefinitionV1, machineId: string) => materializeWorkflowAcceptedSnapshotFixture({
                 definition,

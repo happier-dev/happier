@@ -181,7 +181,7 @@ export async function finalizeMtlsAuthenticationInTx(
         }
     }
 
-    const token = await auth.createTokenInTx(tx, accountId, undefined, {
+    const token = await auth.createTokenInTx(tx, accountId, undefined, { signIn: "new", signInMethod: "mtls",
         kind: "account",
         authority: "present_user",
         authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }],

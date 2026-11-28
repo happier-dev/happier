@@ -50,12 +50,12 @@ describe('Review create HTTP authentication (real SQLite)', () => {
         }));
         const descriptor = descriptors.get(teamIdentityConnectionReferenceKey(connection));
         if (descriptor?.status !== 'ready' || !descriptor.descriptor) throw new Error('Expected usable SSO fixture');
-        const accepted = await auth.createToken(actor.id, undefined, { kind: 'account', authority: 'present_user', authenticationEvidence: [{
+        const accepted = await auth.createToken(actor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user', authenticationEvidence: [{
             kind: 'provider', providerId, identityId: identity.id, teamConnectionId: connection.id,
             runtimeFingerprint: descriptor.descriptor.reference.runtimeFingerprint,
         }] });
-        const missing = await auth.createToken(actor.id, undefined, { kind: 'account', authority: 'present_user' });
-        const wrong = await auth.createToken(actor.id, undefined, { kind: 'account', authority: 'present_user',
+        const missing = await auth.createToken(actor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const wrong = await auth.createToken(actor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
         await withAuthenticatedTestApp(app => { artifactsRoutes(app); projectSourceRoutes(app); }, async app => {
             const sourceRead = await app.inject({ method: 'GET', url: `/v1/projects/sources/${source.id}?serverId=home`,

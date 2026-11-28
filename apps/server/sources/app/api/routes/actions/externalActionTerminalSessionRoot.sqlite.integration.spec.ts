@@ -135,7 +135,7 @@ async function createTerminalHome() {
     input: { serverId, machineId, terminalId, byteOffset },
   });
   const open = async (viewerId: string) => {
-    const bearer = await auth.createToken(viewerId, undefined, {
+    const bearer = await auth.createToken(viewerId, undefined, { signIn: { none: "readiness" },
       kind: 'account',
       authority: 'present_user',
     });
@@ -234,7 +234,7 @@ it('admits a foreign terminal read once and runs one still-active lookup per lat
     }).toEqual({ admissions: 1, mints: 1, stillActive: 4 });
 
     // Every refusal is the relay owner's existing typed refusal, before any daemon dispatch.
-    const strangerBearer = await auth.createToken(stranger.id, undefined, {
+    const strangerBearer = await auth.createToken(stranger.id, undefined, { signIn: { none: "readiness" },
       kind: 'account',
       authority: 'present_user',
     });
@@ -417,7 +417,7 @@ it('relays the current role after Manage is narrowed to Use', async () => {
 it('admits finite Project output at Home for the same grantee as a terminal read', async () => {
   const home = await createTerminalHome();
   const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
-  const bearer = await auth.createToken(viewer.id, undefined, {
+  const bearer = await auth.createToken(viewer.id, undefined, { signIn: { none: "readiness" },
     kind: 'account',
     authority: 'present_user',
   });

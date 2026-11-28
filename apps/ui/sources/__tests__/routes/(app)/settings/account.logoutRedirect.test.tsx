@@ -11,6 +11,7 @@ import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, AccountSignInsRevokeInputSchema, type AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 
 const confirm = vi.hoisted(() => vi.fn<IModal['confirm']>(async () => true));
@@ -54,7 +55,9 @@ let restoreStorage: (() => void) | undefined;
 const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
 
 async function mount(waiveDeletion = false, refuseDeletion = false,
-    erase?: () => Promise<Response>, retireRoute = false) {
+    erase?: () => Promise<Response>, retireRoute = false,
+    signOut?: () => Promise<Response>, signIns: readonly AccountSignIn[] = []) {
+    let remainingSignIns = signIns;
     homes = await serveAccountHomes({ homes: [
         { key: 'other', serverUrl: 'https://other-home.test', accountId: 'account-other', currentAccount: true },
         { key: 'focused', serverUrl: 'https://studio-home.test', accountId: 'account-a', credentials,
@@ -62,6 +65,13 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
                 ...(waiveDeletion ? { approvalWaivedSurfaces: { 'account.delete': ['ui'] } } : {}) }) } },
     ], route: request => {
         if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+        if (request.path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) return Response.json({ signIns: remainingSignIns });
+        if (request.path === ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1) {
+            const { signInId } = AccountSignInsRevokeInputSchema.parse(request.body);
+            remainingSignIns = remainingSignIns.filter(row => row.current || row.id !== signInId);
+            return Response.json({ status: 'signed_out' });
+        }
+        if (request.path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) return signOut ? signOut() : Response.json({ status: 'signed_out' });
         if (request.path === '/v1/auth/account/delete') return erase ? erase() : refuseDeletion
             ? Response.json({ error: 'account_erasure_transition_cleanup_pending' }, { status: 409 })
             : Response.json({ status: 'deleted' });
@@ -116,6 +126,49 @@ describe('Settings → Account logout redirect', () => {
         await homes?.dispose(); homes = undefined;
         restoreStorage?.(); restoreStorage = undefined;
         vi.restoreAllMocks();
+    });
+
+    it('shows the current sign-in first and signs out just the device confirmed by the person', async () => {
+        const signIns = [
+            { id: 'here', kind: 'account', method: 'email_password', label: 'My browser', createdAt: 1_700_000_000_000, lastSeenAt: null, machineId: null, current: true },
+            { id: 'phone', kind: 'account', method: 'qr', label: 'My phone', createdAt: 1_700_000_000_000, lastSeenAt: 1_700_000_000_001, machineId: null, current: false },
+        ] satisfies AccountSignIn[];
+        const { screen, homes } = await mount(false, false, undefined, false, undefined, signIns);
+        const paintedRows = () => Array.from(new Set(screen.findAll(node =>
+            typeof node.type === 'string' && typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('settings-account-device:')).map(node => node.props.testID)));
+        await waitForHomeGovernance(() => expect(paintedRows()).toEqual(['settings-account-device:here', 'settings-account-device:phone']));
+
+        confirm.mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('settings-account-device-action:phone');
+        const revocations = () => homes.requests.filter(request => request.path === ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1);
+        expect(revocations()).toHaveLength(0);
+        await screen.pressByTestIdAsync('settings-account-device-action:phone');
+        await waitForHomeGovernance(() => expect(paintedRows()).toEqual(['settings-account-device:here']));
+        expect(revocations()).toEqual([expect.objectContaining({
+            home: 'focused', accountId: 'account-a', method: 'POST', body: { signInId: 'phone' },
+        })]);
+        expect(await storedCredential('focused')).toEqual(credentials);
+    });
+
+    it('revokes the original Home sign-in while the leaving device still holds its credential', async () => {
+        const credentialsAtRevocation: unknown[] = [];
+        const { screen } = await mount(false, false, undefined, false, async () => {
+            credentialsAtRevocation.push(await storedCredential('focused'));
+            return Response.json({ status: 'signed_out' });
+        });
+        await screen.pressByTestIdAsync('settings-account-logout');
+        await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
+        expect(credentialsAtRevocation).toEqual([credentials]);
+        expect(alertAsync).not.toHaveBeenCalled();
+    });
+
+    it('completes local logout while reporting an unconfirmed Home sign-out', async () => {
+        const { screen } = await mount(false, false, undefined, false, async () => new Response(null, { status: 503 }));
+        await screen.pressByTestIdAsync('settings-account-logout');
+        await waitForHomeGovernance(() => expect(alertAsync).toHaveBeenCalled());
+        expect(await storedCredential('focused')).toBeNull();
+        expect(await storedCredential('other')).not.toBeNull();
     });
 
     it('routes after custody authorization and before tearing down auth state', async () => {

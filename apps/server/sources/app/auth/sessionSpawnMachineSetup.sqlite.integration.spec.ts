@@ -199,7 +199,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             expect(ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json()).binding).toMatchObject({
                 accountId: f.account.id, actionId: 'session.spawn_new', machineId: f.machine.id, target });
             const foreign = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-            const foreignToken = await auth.createToken(foreign.id, undefined, { kind: 'account', authority: 'present_user' });
+            const foreignToken = await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const foreignMint = await mint({ ...envelope, requestId: randomUUID() }, foreignToken);
             expect(foreignMint.statusCode, foreignMint.body).not.toBe(200);
             expect(foreignMint.json()).not.toHaveProperty('token');
@@ -479,7 +479,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
                             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(leafEnvelope), origin } } }) });
             const path = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
             const foreign = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-            const foreignToken = await auth.createToken(foreign.id, undefined, { kind: 'account', authority: 'present_user' });
+            const foreignToken = await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const refused = await f.app.inject({ method: 'POST', url: path, headers: { authorization: `Bearer ${foreignToken}` },
                 payload: buildRequest(foreign.id) });
             expect(refused.statusCode).toBe(403);

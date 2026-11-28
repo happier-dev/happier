@@ -123,7 +123,7 @@ describe('Pending reset start custody (real SQLite)', () => {
         expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true });
         expect(await listPendingResetStartsForSource({ actorUserId: f.params.actorUserId, authentication, source: reset.source }))
             .toMatchObject({ entries: [{ localId: f.params.localId, authorityCurrent: true }] });
-        const requesterToken = await auth.createToken(f.params.actorUserId, undefined, { kind: 'account', authority: 'present_user' });
+        const requesterToken = await auth.createToken(f.params.actorUserId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const oldCustodianSocket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: f.machine.id,
             authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: f.machine.installationId } }),
             { handshake: { auth: { token: requesterToken } } });
@@ -133,7 +133,7 @@ describe('Pending reset start custody (real SQLite)', () => {
             localId: f.params.localId, reset }, (value: unknown) => { deniedOutcome = value; });
         expect(deniedOutcome).toMatchObject({ ok: false, reason: 'authority_unavailable' });
         expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
-        const token = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: f.machine.id,
             authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: f.machine.installationId } }),
             { handshake: { auth: { token } } });
@@ -152,7 +152,7 @@ describe('Pending reset start custody (real SQLite)', () => {
     it('releases only through the current installed Machine socket and exact held witness', async () => {
         const f = await fixture();
         expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true });
-        const token = await auth.createToken(f.params.actorUserId, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.params.actorUserId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: f.machine.id,
             authAuthority: 'present_user', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: f.machine.installationId } }),
             { handshake: { auth: { token } } });

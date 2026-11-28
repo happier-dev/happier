@@ -64,7 +64,7 @@ describe("Account lifecycle", () => {
         const actor = await db.account.create({ data: { homeRole: "owner" } });
         const account = await db.account.create({ data: { publicKey: "invalid-key-is-still-disableable", encryptionMode: "e2ee", settings: "retained" } });
         const machine = await db.machine.create({ data: { id: "lifecycle-retained-machine", accountId: account.id, metadata: "retained" } });
-        const signed = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Before disable") });
         observeSocketTransport();
         const disable = () => inTx((tx) => setAccountStatusInTx(tx, {
@@ -88,7 +88,7 @@ describe("Account lifecycle", () => {
         await expect(auth.verifyToken(signed)).resolves.toBeNull();
         await expect(auth.verifyPat(pat.token)).resolves.toEqual({ ok: false, reason: "invalid_token" });
         expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).tokenEpoch).toBe(1);
-        await expect(auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" })).resolves.toEqual(expect.any(String));
+        await expect(auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" })).resolves.toEqual(expect.any(String));
     });
 
     it("rolls back status, cursor and complete credentials without disconnecting", async () => {

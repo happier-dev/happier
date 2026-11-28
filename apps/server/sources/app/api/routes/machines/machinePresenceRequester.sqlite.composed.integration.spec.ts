@@ -57,8 +57,8 @@ it.each([
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
     }
-    const ownerCredentials = { token: await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
-    const requesterCredentials = { token: await auth.createToken(requester.id, undefined, {
+    const ownerCredentials = { token: await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null };
+    const requesterCredentials = { token: await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" },
         kind, authority: kind === 'account' ? 'present_user' : 'account_automation',
     }), encryption: null };
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();

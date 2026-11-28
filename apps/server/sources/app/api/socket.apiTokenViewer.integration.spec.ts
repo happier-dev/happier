@@ -88,7 +88,7 @@ describe("API-token Session viewer", () => {
             expect(ping).toBeDefined();
             expect(verifications.mock.calls.length).toBe(1);
             expect(updates).toHaveLength(1);
-            const signed = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const presentationChanges: unknown[] = [];
             client.on('ephemeral', payload => {
                 if (payload.type === 'api-token-embed-config-changed') presentationChanges.push(EphemeralUpdateSchema.parse(payload));

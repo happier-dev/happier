@@ -63,7 +63,7 @@ async function createMachineFixture(accountId?: string) {
             installationId,
         },
     });
-    const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
     const socket = Object.assign(createFakeSocket({ data: {
         clientType: "machine-scoped",
         machineId: machine.id,

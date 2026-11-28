@@ -1,9 +1,10 @@
+import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
 import { TerminalApprovalSuccessSchema, type TerminalApprovalSuccess } from "@happier-dev/protocol/auth/terminalApproval";
 import { db } from "@/storage/db";
-import { auth } from "@/app/auth/auth";
+import { AccountSignInMissingError, auth } from "@/app/auth/auth";
 import { debug } from "@/utils/logging/log";
 import { type Fastify } from "../../types";
 import { terminalAuthRequestExpiresAt, type TerminalAuthRequestPolicy } from "./terminalAuthRequestPolicy";
@@ -130,7 +131,7 @@ export function registerTerminalAuthRequestRoutes(
                     'claim_mismatch',
                     'credential_authentication_evidence_unavailable',
                 ]) }),
-                410: z.object({ error: z.literal('expired') }),
+                410: z.object({ error: z.enum(['expired', 'consumed']) }),
                 401: z.object({
                     error: z.literal('Invalid public key')
                 })
@@ -209,12 +210,16 @@ export function registerTerminalAuthRequestRoutes(
                     return { status: "evidence_unavailable" } as const;
                 }
                 return { status: "created", token: await auth.createTokenInTx(tx, answer.responseAccountId!, { session: answer.id,
-                    ...(answer.deploymentAppEnrollment !== null ? { deploymentAppEnrollment: answer.deploymentAppEnrollment } : {}) }, {
+                    ...(answer.deploymentAppEnrollment !== null ? { deploymentAppEnrollment: answer.deploymentAppEnrollment } : {}) }, { signIn: { existing: answer.id },
                     kind: "terminal",
                     authority: "account_automation",
                     ...(resolved.evidence.length > 0 ? { authenticationEvidence: resolved.evidence } : {}),
                 }) } as const;
+            }).catch(error => {
+                if (error instanceof AccountSignInMissingError) return { status: "consumed" } as const;
+                throw error;
             });
+            if (tokenResult.status === "consumed") return reply.code(410).send({ error: "consumed" as const });
             if (tokenResult.status === "evidence_unavailable") {
                 return reply.code(409).send({ error: "credential_authentication_evidence_unavailable" as const });
             }
@@ -366,12 +371,16 @@ export function registerTerminalAuthRequestRoutes(
                 return { status: "evidence_unavailable" } as const;
             }
             return { status: "created", token: await auth.createTokenInTx(tx, authRequest.responseAccountId!, { session: authRequest.id,
-                ...(authRequest.deploymentAppEnrollment !== null ? { deploymentAppEnrollment: authRequest.deploymentAppEnrollment } : {}) }, {
+                ...(authRequest.deploymentAppEnrollment !== null ? { deploymentAppEnrollment: authRequest.deploymentAppEnrollment } : {}) }, { signIn: { existing: authRequest.id },
                 kind: "terminal",
                 authority: "account_automation",
                 ...(resolved.evidence.length > 0 ? { authenticationEvidence: resolved.evidence } : {}),
             }) } as const;
+        }).catch(error => {
+            if (error instanceof AccountSignInMissingError) return { status: "consumed" } as const;
+            throw error;
         });
+        if (tokenResult.status === "consumed") return reply.code(410).send({ error: "consumed" as const });
         if (tokenResult.status === "evidence_unavailable") {
             return reply.code(409).send({ error: "credential_authentication_evidence_unavailable" as const });
         }
@@ -513,7 +522,15 @@ export function registerTerminalAuthRequestRoutes(
                     approvalTokenEpoch: requestedUnattendedAccess ? account.tokenEpoch : null,
                 },
             });
-            if (completed.count === 1) return approved(evidenceSnapshot !== null);
+            if (completed.count === 1) {
+                await createAccountSignInInTx(tx, {
+                    id: authRequest.id,
+                    accountId: request.userId,
+                    kind: "terminal",
+                    method: authRequest.deploymentAppEnrollment ? "deployment_app" : "terminal_pairing",
+                });
+                return approved(evidenceSnapshot !== null);
+            }
             const raced = await tx.terminalAuthRequest.findUnique({
                 where: { id: authRequest.id },
                 select: { response: true, responseAccountId: true, approvalTokenEpoch: true, authenticationEvidence: true },

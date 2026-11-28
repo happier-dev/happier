@@ -16,10 +16,9 @@ import { auth } from "@/app/auth/auth";
 // token epoch and active status through db.account.findUnique, including transactions.
 const dbAccountFindUniqueMock = vi.hoisted(() => vi.fn());
 vi.mock("@/storage/db", async () => {
-    const { createDbTransactionMock } = await import("@/app/api/testkit/dbMocks");
+    const { createDbTransactionMock, inTxPostgresControlStatementMock } = await import("@/app/api/testkit/dbMocks");
     const db = {
-        // PostgreSQL read-only transactions issue SET TRANSACTION READ ONLY at this DB boundary.
-        $executeRaw: vi.fn(async () => 0),
+        ...inTxPostgresControlStatementMock,
         account: {
             findUnique: dbAccountFindUniqueMock,
         },
@@ -158,7 +157,7 @@ describe("apiRateLimitPolicy", () => {
     });
 
     it("keys an ordinary signed bearer by its verified account id (not by the raw Authorization header)", async () => {
-        const token = await auth.createToken("rate-limit-account-1", undefined, {
+        const token = await auth.createToken("rate-limit-account-1", undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -169,7 +168,7 @@ describe("apiRateLimitPolicy", () => {
     });
 
     it("never keys a restricted account_directory bearer by its account id", async () => {
-        const token = await auth.createToken("rate-limit-directory-1", undefined, {
+        const token = await auth.createToken("rate-limit-directory-1", undefined, { signIn: { none: "readiness" },
             kind: "account_directory",
             authority: "present_user",
         });
@@ -227,7 +226,7 @@ describe("apiRateLimitPolicy", () => {
 
     it("fails closed to the ip key when the verified user id is excessively large", async () => {
         const userId = "x".repeat(129);
-        const token = await auth.createToken(userId, undefined, {
+        const token = await auth.createToken(userId, undefined, { signIn: { none: "readiness" },
             kind: "account", authority: "present_user",
         });
         // Reach the user-id guard, not the earlier bearer-size rejection.
@@ -247,7 +246,7 @@ describe("apiRateLimitPolicy", () => {
     });
 
     it("keeps scope-specific defaults and legacy strategy aliases with the real bearer verifier", async () => {
-        const token = await auth.createToken("strategy-account", undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken("strategy-account", undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const request = { headers: { authorization: `Bearer ${token}` }, ip: "203.0.113.9" };
         for (const scope of ["route", "global"] as const) {
             const key = scope === "global" ? "HAPPIER_API_RATE_LIMITS_GLOBAL_KEY_STRATEGY" : "HAPPIER_API_RATE_LIMITS_ROUTE_KEY_STRATEGY";

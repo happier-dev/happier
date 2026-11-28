@@ -69,7 +69,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
             : sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata: owner.ownerMetadata,
                 randomBytes: length => tweetnacl.randomBytes(length) });
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: mode } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const sessionId = randomUUID();
         await db.session.createMany({ data: Array.from({ length: sessions }, (_, index) => ({
             id: index === 0 ? sessionId : randomUUID(), accountId: account.id, tag: randomUUID(),

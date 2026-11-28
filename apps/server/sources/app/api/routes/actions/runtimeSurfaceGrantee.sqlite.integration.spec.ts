@@ -70,7 +70,7 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
     enableAuthentication(app);
     registerExternalActionRoutes(app);
     const tokens = new Map(await Promise.all([owner, guest, outsider].map(async account => [account.id,
-        await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' })] as const)));
+        await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })] as const)));
     const homeId = await getOrCreateServerIdentityId();
     const issue = (accountId: string, actionId = 'browser.view.open', browserSessionId = session.id) => {
         const requestId = crypto.randomUUID();

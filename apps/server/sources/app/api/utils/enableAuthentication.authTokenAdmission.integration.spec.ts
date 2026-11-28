@@ -92,7 +92,7 @@ describe("authentication token admission (integration)", () => {
         // the refusal must not reveal the lifecycle state.
         harness.resetEnv({ AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "60000" });
         const account = await db.account.create({ data: {} });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const app = createApp();
         try {
             const request = () => app.inject({ method: "GET", url: "/ordinary", headers: { authorization: `Bearer ${token}` } });
@@ -160,7 +160,7 @@ describe("authentication token admission (integration)", () => {
                     .toEqual({ status: 403, body: { error: "team_forbidden", details: { reason: "legacy_home_credential" } } });
             }
 
-            const current = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+            const current = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
             const currentOptedOut = await app.inject({
                 method: "GET",
                 url: "/legacy-opt-out",
@@ -186,15 +186,15 @@ describe("authentication token admission (integration)", () => {
             select: { id: true },
         });
         const [accountToken, terminalToken, directoryToken, pat] = await Promise.all([
-            auth.createToken(account.id, undefined, {
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
             }),
-            auth.createToken(account.id, { session: "admission-terminal" }, {
+            auth.createToken(account.id, { session: "admission-terminal" }, { signIn: { none: "readiness" },
                 kind: "terminal",
                 authority: "account_automation",
             }),
-            auth.createToken(account.id, undefined, {
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account_directory",
                 authority: "present_user",
             }),
@@ -238,7 +238,7 @@ describe("authentication token admission (integration)", () => {
     it("admits a terminal credential to person routes by credential class, with or without a caller-attribution ceiling", async () => {
         const account = await db.account.create({ data: { publicKey: "terminal-http-person" } });
         const [token, pat] = await Promise.all([
-            auth.createToken(account.id, undefined, { kind: "terminal", authority: "account_automation" }),
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" }),
             auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "person-route PAT") }),
         ]);
         const app = createApp();

@@ -9,6 +9,9 @@ import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/e
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, AccountSignInsRevokeInputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
@@ -76,6 +79,33 @@ async function withActionHome(
     await app.close();
   }
 }
+
+it('signs out the selected device only after a person approves the Session MCP request', async () => {
+  const signInId = 'another-device-sign-in';
+  const signedInDevices = new Set([signInId, 'current-device-sign-in']);
+  await withActionHome(async ({ cli, invokeMcp, artifacts }) => {
+    const requested = await invokeMcp(ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, { signInId });
+    expect(requested.isError, JSON.stringify(requested)).toBe(false);
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(requested.result);
+    expect(artifacts.read(artifactId)).toBeDefined();
+    expect(signedInDevices.has(signInId)).toBe(true);
+
+    const decided = await cli.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'approve' },
+      { surface: 'cli', authority: 'present_user', runtimeAccountId: accountId });
+    expect(decided, JSON.stringify(decided)).toMatchObject({
+      ok: true, result: { status: 'executed', execution: { ok: true } },
+    });
+    expect([...signedInDevices]).toEqual(['current-device-sign-in']);
+  }, {
+    configureHome(app) {
+      app.post(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, async request => {
+        const input = AccountSignInsRevokeInputSchema.parse(request.body);
+        expect(signedInDevices.delete(input.signInId)).toBe(true);
+        return { status: 'signed_out' };
+      });
+    },
+  });
+}, 120_000);
 
 it('creates and updates the same read Workflow through CLI and MCP while retaining Ask and validation', async () => {
   await withActionHome(async ({ cli, invokeMcp, artifacts }) => {

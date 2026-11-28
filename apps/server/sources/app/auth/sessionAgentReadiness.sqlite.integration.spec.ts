@@ -46,7 +46,7 @@ describe('signed Session Agent readiness children', () => {
                 daemonState: null, daemonStateVersion: 0, installationId: randomUUID(),
                 installationPublicKey: new Uint8Array(secondKey.publicKey),
             } });
-            const terminalToken = await auth.createToken(f.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+            const terminalToken = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             for (const selected of [{ machine: f.machine, key: f.keyPair }, { machine: second, key: secondKey }]) {
                 await db.machine.update({ where: { id: selected.machine.id }, data: { active: true, lastActiveAt: new Date(),
                     operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
@@ -112,7 +112,7 @@ describe('signed Session Agent readiness children', () => {
                 directory: { kind: 'path', path: '/workspace' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
             const root = await f.mint('session.spawn_new', rootInput, true);
-            const custodianToken = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' });
+            const custodianToken = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             expect(root.binding.admittedMachineRole).toBe('use');
             const definitions = SESSION_AGENT_READINESS_CHILDREN_V1;
             const children = [

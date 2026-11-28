@@ -10,7 +10,10 @@ export const ACCOUNT_LIFECYCLE_ACTION_INPUT_SCHEMAS = {
   'account.delete': target,
 } as const;
 export const ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS = {
-  'account.signOut': z.strictObject({ status: z.enum(['signed_out', 'cancelled']) }),
+  'account.signOut': z.union([
+    z.strictObject({ status: z.literal('signed_out'), homeSignOut: z.optional(z.literal('unconfirmed')) }),
+    z.strictObject({ status: z.literal('cancelled') }),
+  ]),
   'account.credentials.forgetAll': z.strictObject({ status: z.enum(['forgotten', 'cancelled']) }),
   'account.delete': z.union([AccountErasureResponseV1Schema,
     z.strictObject({ status: z.enum(['deleted_cleanup_pending', 'cancelled']) })]),

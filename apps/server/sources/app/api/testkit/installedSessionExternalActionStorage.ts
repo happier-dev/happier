@@ -223,7 +223,7 @@ export async function startPhysicalOwnerSessionRpcBoundary(input: Readonly<{
     accessKeysRoutes(app);
     featuresRoutes(app);
     const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
-    const ownerToken = await auth.createToken('account', undefined, { kind: 'account', authority: 'present_user' });
+    const ownerToken = await auth.createToken('account', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const compatibility = evaluateAccountStoredContentCompatibility({ status: 'missing' });
     const target = { id: 'actual-session-receiver', connected: true, data: { clientType: 'session-scoped', userId: 'account', sessionId: 'session',
         sessionScopedBinding: { sessionId: 'session', machineId: 'machine', proof: 'machine-access-key' },
@@ -236,7 +236,7 @@ export async function startPhysicalOwnerSessionRpcBoundary(input: Readonly<{
         close: async () => { await app.close(); },
         call: async (authority: 'present_user' | 'account_automation', sessionSource = false): Promise<unknown> => {
             const token = authority === 'present_user' ? ownerToken
-                : await auth.createToken('account', undefined, { kind: 'terminal', authority: 'account_automation' });
+                : await auth.createToken('account', undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             const socket = Object.assign(createAuthenticatedFakeSocket({ data: {
                 clientType: sessionSource ? 'session-scoped' : 'user-scoped', authAuthority: authority,
                 authTokenKind: authority === 'present_user' ? 'account' : 'terminal', authTokenEpoch: 1,

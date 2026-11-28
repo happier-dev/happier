@@ -616,7 +616,7 @@ describe("auth (API tokens)", () => {
             label: await preparePlainAccountApiTokenLabel(account.id, "Daemon cache"),
             expiresAt: new Date("2026-08-22T13:00:00.000Z"),
         });
-        const signedAccountToken = await auth.createToken(account.id, undefined, {
+        const signedAccountToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -760,7 +760,7 @@ describe("auth (API tokens)", () => {
             tokenId: crypto.randomUUID(),
             label: await preparePlainAccountApiTokenLabel(account.id, "Pre-epoch automation"),
         });
-        const preEpochSigned = await auth.createToken(account.id, undefined, {
+        const preEpochSigned = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });
@@ -793,7 +793,7 @@ describe("auth (API tokens)", () => {
             label: await preparePlainAccountApiTokenLabel(account.id, "Post-epoch automation"),
         });
         await expect(auth.verifyToken(postEpochToken.token)).resolves.not.toBeNull();
-        const postEpochSigned = await auth.createToken(account.id, undefined, {
+        const postEpochSigned = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
             kind: "account",
             authority: "present_user",
         });

@@ -55,7 +55,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
 
     it.each(['promotion', 'entity-row'] as const)('allows terminal SSH resource packets through %s', async path => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain', settingsVersion: 0 } });
-        const terminalToken = await auth.createToken(account.id, { session: 'ssh-authority-terminal' }, { kind: 'terminal', authority: 'account_automation' });
+        const terminalToken = await auth.createToken(account.id, { session: 'ssh-authority-terminal' }, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const app = createTestApp();
         await app.ready();
         // The terminal calls stand for an agent-originated invocation: the daemon attributes
@@ -101,7 +101,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
     it('preserves the provider-required auth response for host metadata and SSH resource packets', async () => {
         harness.resetEnv({ AUTH_REQUIRED_LOGIN_PROVIDERS: 'github', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0' });
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain', settingsVersion: 0 } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createTestApp();
         await app.ready();
         const route = '/v1/account/entity-rows/remote-hosts';
@@ -165,7 +165,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain', settingsVersion: 0 } });
         await db.accountIdentity.create({ data: { accountId: account.id, provider: 'github', providerUserId: '123',
             providerLogin: 'octocat', profile: { id: 123, login: 'octocat' } } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const app = createTestApp();
         await app.ready();
         try {
@@ -198,7 +198,7 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
             select: { id: true },
         });
         const [signedToken, pat] = await Promise.all([
-            auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" }),
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
             auth.createApiToken({
                 accountId: account.id,
                 tokenId: crypto.randomUUID(),

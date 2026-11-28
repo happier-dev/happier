@@ -268,7 +268,7 @@ describe('composed CLI managed Action origination', () => {
         });
         if (qb56) {
             await seedBundledManagedAvailability(account.id, homeId, controller, ['machine-lima.json']);
-            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             // The current Lima contract derives native identity from allocation;
             // retain the capture's user choices without its old instance identity.
             const { instance: _legacyInstance, ...choices } = managedQb56Input.selection.launch.choices;
@@ -289,7 +289,7 @@ describe('composed CLI managed Action origination', () => {
             version: manifest.version, sourceClass: 'bundledFirstParty', portableRelease: false,
             archiveDigestSha256: declaration.manifestDigestSha256, uiArtifacts: [], enabled: true,
             trustState: 'trusted', observedAt: new Date() } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const input = { enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const }, selection: { kind: 'one-off' as const, homeId, controller,
             launch: { provider: { pluginId: manifest.id, localId: 'compute' }, schemaVersion: 1, name: 'Reviewed', choices: { image: 'linux' } },
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false } };
@@ -418,7 +418,7 @@ describe('composed CLI managed Action origination', () => {
         }, []);
         const restoreHttp = installAxiosFastifyAdapter({ app: instance, origin: serverHttpBaseUrl });
         try {
-            const token = await auth.createToken(requester.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+            const token = await auth.createToken(requester.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
             const cliCredentials = { token, credentialProvenance: 'stored_session' as const, encryption: null };
             const invokeStatus = async () => {
                 const stdout = captureStdout();
@@ -484,7 +484,7 @@ describe('composed CLI managed Action origination', () => {
             caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 1 },
             sourceTurnId: 'worker-status-turn', callerPermissionMode: 'read-only', requestId,
             causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } });
-        const token = await auth.createToken(requester.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(requester.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const compatibility = evaluateAccountStoredContentSocketCompatibility(
             buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)).evaluation;
         const presence = createSessionPublisherPresence();
@@ -676,7 +676,7 @@ describe('composed CLI managed Action origination', () => {
             });
             expect(reachabilityOperationId).toBeDefined();
             const invokeRead = async (reader: typeof requester, actionId: string, input: object) => {
-                const token = await auth.createToken(reader.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+                const token = await auth.createToken(reader.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
                 const cliCredentials = { token, credentialProvenance: 'stored_session' as const, encryption: null };
                 const stdout = captureStdout();
                 const previousExitCode = process.exitCode;
@@ -716,7 +716,7 @@ describe('composed CLI managed Action origination', () => {
             const retainedList = await invokeRead(requester, ACTION_OPERATION_LIST_ACTION_ID_V1, listAddress);
             expect(retainedList, JSON.stringify(retainedList)).toMatchObject({ ok: true, data: { items: expect.arrayContaining([reachabilitySummary]) } });
             const pairedCli = async (accountId: string) => {
-                const token = await auth.createToken(accountId, undefined, { kind: 'terminal', authority: 'account_automation' });
+                const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
                 return createCliActionExecutorFromCredentials({ credentials: { token, credentialProvenance: 'stored_session', encryption: null },
                     serverId: homeId, serverIdentityId: homeId, serverApiUrl: serverHttpBaseUrl,
                     actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse(storedSettings.actionsSettingsV1),
@@ -806,7 +806,7 @@ describe('composed CLI managed Action origination', () => {
             data: { desiredVersion: selected.manifest.version, offlineUiHosting: 'enabled', releaseLessDeclaration: null } });
         const accountCredentials = { token: selected.token, encryption: null, credentialProvenance: 'stored_session' as const };
         const terminalCredentials = { ...accountCredentials, token: await auth.createToken(selected.account.id, undefined,
-            { kind: 'terminal', authority: 'account_automation' }) };
+            { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }) };
         const provisioner = selected.manifest.contributes.machineProvisioners[0]!;
         const launch = selected.input.selection.launch;
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: selected.account.id,
@@ -1025,7 +1025,7 @@ describe('composed CLI managed Action origination', () => {
     ] as const)('admits only the reviewed local terminal Create isolation child through real Home ($mode $scenario)', async ({ mode, scenario }) => {
         const selected = await fixture(true, mode);
         const caller = scenario === 'foreign Account' ? await fixture(true, mode) : selected;
-        const token = await auth.createToken(caller.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(caller.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const secret = new Uint8Array(32).fill(23);
         const credentials = { token, credentialProvenance: 'stored_session' as const,
             encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
@@ -2243,7 +2243,7 @@ describe('composed CLI managed Action origination', () => {
                 expect.soft(browserOwnMachine, JSON.stringify(browserOwnMachine)).toMatchObject({ ok: true, result: { kind: 'not_found' } });
                 const readWithPairedCli = async (member: typeof requester) => {
                     const token = await auth.createToken(member.account.id, undefined,
-                        { kind: 'terminal', authority: 'account_automation' });
+                        { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
                     const pairedCli = createCliActionExecutorFromCredentials({
                         credentials: { token, credentialProvenance: 'stored_session', encryption: null },
                         serverId: homeId, serverIdentityId: homeId, serverApiUrl: serverHttpBaseUrl,
@@ -2681,7 +2681,7 @@ describe('composed CLI managed Action origination', () => {
     it.each(['machines.managed.cancel', 'machines.managed.setup.skip'] as const)(
         'preserves terminal CLI approval through Home and the real %s boundary', async actionId => {
         const selected = await fixture(true);
-        const token = await auth.createToken(selected.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const token = await auth.createToken(selected.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: null };
         const serverHttpBaseUrl = 'http://managed-seam.test';
         const admitted = await admitManagedAcquire({ custodianAccountId: selected.account.id,
@@ -2803,7 +2803,7 @@ describe('composed CLI managed Action origination', () => {
         await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: member.account.id,
             accessLevel: 'admin', createdByAccountId: owner.account.id } });
         const credentials = { token: member.token, credentialProvenance: 'stored_session' as const, encryption: null };
-        const terminalToken = await auth.createToken(member.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const terminalToken = await auth.createToken(member.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const ownerCredentials = { ...credentials, token: owner.token };
         const serverHttpBaseUrl = 'http://managed-seam.test';
         const actionId = 'machines.agents.install';
@@ -2893,7 +2893,7 @@ describe('composed CLI managed Action origination', () => {
     }) => {
         const selected = await fixture(true, 'e2ee');
         const requester = await fixture(true, 'e2ee');
-        const requesterToken = await auth.createToken(requester.account.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const requesterToken = await auth.createToken(requester.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const dataKey = tweetnacl.randomBytes(32);
         const custodianKey = selected.account.contentPublicKey!;
         const recipientKey = requester.account.contentPublicKey!;

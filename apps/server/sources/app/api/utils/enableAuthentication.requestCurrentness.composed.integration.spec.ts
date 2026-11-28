@@ -38,7 +38,7 @@ describe('authenticated request Account currentness', () => {
 
     async function credential() {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
-        const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         return { account, token };
     }
 
@@ -69,7 +69,7 @@ describe('authenticated request Account currentness', () => {
 
     it('reads no Home settings per authenticated request on a hot eligibility result, and a Home write applies the diagnostics flag on this instance', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', homeRole: 'owner' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user',
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
         const headers = { authorization: `Bearer ${token}` };
         // The first admission resolves the live Home sign-in policy once; later admissions reuse its result.
@@ -125,7 +125,7 @@ describe('authenticated request Account currentness', () => {
     it('uses one fresh Account read per authenticated request, including a hot cryptographic cache', async () => {
         const { token } = await credential();
         // Persistence is the measured boundary; the real verifier and eligibility logic run unchanged.
-        const accountReader = await withSqliteReadSnapshot(async reader => reader.account);
+        const accountReader = await withSqliteReadSnapshot(async reader => reader.account, { singleStatement: true });
         const originalFindUnique = accountReader.findUnique;
         // Prisma delegates are Proxy-backed; give the boundary spy the real callable,
         // rather than the descriptor stub Vitest otherwise discovers.

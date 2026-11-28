@@ -150,7 +150,7 @@ describe('reviewed create preparation authority', () => {
             data: { role: 'member' } });
         expect(await inTx(tx => readDeploymentPreparationAuthorizationInTx(tx, binding, admission)))
             .toEqual({ ok: false, code: 'source_access_denied' });
-        const token = await auth.createToken(f.actor.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.actor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         let forwarded = false;
         await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, {
             dispatch: createExternalActionDaemonDispatcher({ io: {} as Server,
@@ -179,7 +179,7 @@ describe('reviewed create preparation authority', () => {
         const authorization = entry === 'retained' ? await auth.mintExternalActionExecutionAuthorization({ ...f.binding,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input: f.input }) : undefined;
         await db.deploymentEnvironment.update({ where: { id: f.original.id }, data: { revision: { increment: 1 } } });
-        const token = await auth.createToken(f.actor.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.actor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         let forwarded = false;
         await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, {
             dispatch: createExternalActionDaemonDispatcher({ io: {} as Server,
@@ -240,7 +240,7 @@ describe('reviewed create preparation authority', () => {
     it('returns the stale source conflict through the public Create authorization HTTP contract', async () => {
         const f = await fixture();
         await db.deploymentEnvironment.update({ where: { id: f.original.id }, data: { revision: { increment: 1 } } });
-        const token = await auth.createToken(f.actor.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(f.actor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v1/actions/deployments.environments.create/execution-authorization',
                 headers: { authorization: `Bearer ${token}` }, payload: {
@@ -1340,7 +1340,7 @@ describe('reviewed create preparation authority', () => {
                         requestId: f.binding.requestId, method: 'GET', path, body: undefined, privateKey: f.key.secretKey }),
                 } });
             };
-            const token = await auth.createToken(f.actor.id, undefined, { kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(f.actor.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const ordinary = await app.inject({ method: 'GET', url: pathFor(selected.source.id),
                 headers: { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders } });
             expect(ordinary.statusCode, ordinary.body).toBe(404);

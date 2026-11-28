@@ -136,15 +136,15 @@ describe("API auth-token composition (integration)", () => {
             select: { id: true },
         });
         const [directoryToken, accountToken, terminalToken, apiToken] = await Promise.all([
-            auth.createToken(account.id, undefined, {
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account_directory",
                 authority: "present_user",
             }),
-            auth.createToken(account.id, undefined, {
+            auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
             }),
-            auth.createToken(account.id, { session: "composition-terminal" }, {
+            auth.createToken(account.id, { session: "composition-terminal" }, { signIn: { none: "readiness" },
                 kind: "terminal",
                 authority: "account_automation",
             }),
@@ -518,6 +518,10 @@ describe("API auth-token composition (integration)", () => {
                 authority: "present_user",
             });
             expect(verified).not.toHaveProperty("authenticationEvidence");
+            await expect(db.accountSignIn.findMany({
+                where: { accountId: account.id },
+                select: { kind: true, method: true },
+            })).resolves.toEqual([{ kind: "account", method: "account_directory" }]);
         } finally {
             await app.close();
         }

@@ -20,7 +20,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('App enrollment
             const machine = await client.machine.create({ data: { id: randomUUID(), accountId: account.id,
                 metadata: '{}', installationId: randomUUID() } });
             expect(await client.machine.findUnique({ where: { id: machine.id } })).toMatchObject({
-                id: machine.id, accountId: account.id, metadata: '{}', terminalAuthRequestId: null,
+                id: machine.id, accountId: account.id, metadata: '{}', signInId: null,
             });
             const requests: { model?: string; action: string; args: unknown }[] = [];
             let stop = observePrismaRequests(client, { before: request => { requests.push(request); } });
@@ -45,9 +45,9 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('App enrollment
                 operation: 'deploy', state: 'succeeded', acceptedControllerMachineId: machine.id,
                 acceptedControllerInstallationId: machine.installationId, ...content } });
             const child = await client.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
-                installationId: randomUUID(), deploymentAppDeploymentId: receipt.id, terminalAuthRequestId: randomUUID() } });
+                installationId: randomUUID(), deploymentAppDeploymentId: receipt.id, signInId: randomUUID() } });
             await expect(client.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
-                terminalAuthRequestId: child.terminalAuthRequestId } })).rejects.toMatchObject({ code: 'P2002' });
+                signInId: child.signInId } })).rejects.toMatchObject({ code: 'P2002' });
             requests.length = 0;
             stop = observePrismaRequests(client, { before: request => { requests.push(request); } });
             try {
@@ -62,17 +62,17 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('App enrollment
             stop = observePrismaRequests(client, { before: request => { requests.push(request); } });
             try {
                 expect(await client.$transaction(tx => readCurrentDeploymentAppTerminalCredentialInTx(tx,
-                    { session: child.terminalAuthRequestId }, account.id))).toEqual({ terminalAuthRequestId: child.terminalAuthRequestId,
+                    { session: child.signInId }, account.id))).toEqual({ signInId: child.signInId,
                         pendingDeploymentAppEnrollment: false });
                 expect(requests).toEqual([expect.objectContaining({ model: 'Machine', action: 'findUnique',
-                    args: expect.objectContaining({ where: { terminalAuthRequestId: child.terminalAuthRequestId } }) })]);
+                    args: expect.objectContaining({ where: { signInId: child.signInId } }) })]);
                 requests.length = 0;
                 expect(await client.$transaction(tx => readCurrentDeploymentAppTerminalCredentialInTx(tx,
                     undefined, account.id))).toEqual({ pendingDeploymentAppEnrollment: false });
                 expect(requests).toEqual([]);
             } finally { stop(); }
             expect(await client.$transaction(tx => readCurrentDeploymentAppTerminalCredentialInTx(tx,
-                { session: child.terminalAuthRequestId }, randomUUID()))).toBeNull();
+                { session: child.signInId }, randomUUID()))).toBeNull();
             if (provider === 'postgres') {
                 const plan = await client.$transaction(async tx => {
                     await tx.$executeRawUnsafe('SET LOCAL enable_seqscan = off');
@@ -82,17 +82,17 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('App enrollment
                 expect(JSON.stringify(plan)).not.toContain('"Node Type":"Seq Scan"');
                 const bindingPlan = await client.$transaction(async tx => {
                     await tx.$executeRawUnsafe('SET LOCAL enable_seqscan = off');
-                    return tx.$queryRawUnsafe<unknown[]>('EXPLAIN (FORMAT JSON) SELECT "id" FROM "Machine" WHERE "terminalAuthRequestId" = $1', child.terminalAuthRequestId);
+                    return tx.$queryRawUnsafe<unknown[]>('EXPLAIN (FORMAT JSON) SELECT "id" FROM "Machine" WHERE "signInId" = $1', child.signInId);
                 });
-                expect(JSON.stringify(bindingPlan)).toContain('Machine_terminalAuthRequestId_key');
+                expect(JSON.stringify(bindingPlan)).toContain('Machine_signInId_key');
                 const lifecyclePlan = await client.$transaction(async tx => {
                     await tx.$executeRawUnsafe('SET LOCAL enable_seqscan = off');
                     return tx.$queryRawUnsafe<unknown[]>('EXPLAIN (FORMAT JSON) SELECT "id" FROM "Machine" WHERE "deploymentAppDeploymentId" = $1', receipt.id);
                 });
                 expect(JSON.stringify(lifecyclePlan)).toContain('Machine_deploymentAppDeploymentId_idx');
             } else {
-                const bindingPlan = await client.$queryRawUnsafe<{ key: string | null }[]>('EXPLAIN SELECT `id` FROM `Machine` FORCE INDEX (`Machine_terminalAuthRequestId_key`) WHERE `terminalAuthRequestId` = ?', child.terminalAuthRequestId);
-                expect(bindingPlan.map(row => row.key)).toContain('Machine_terminalAuthRequestId_key');
+                const bindingPlan = await client.$queryRawUnsafe<{ key: string | null }[]>('EXPLAIN SELECT `id` FROM `Machine` FORCE INDEX (`Machine_signInId_key`) WHERE `signInId` = ?', child.signInId);
+                expect(bindingPlan.map(row => row.key)).toContain('Machine_signInId_key');
                 const lifecyclePlan = await client.$queryRawUnsafe<{ key: string | null }[]>('EXPLAIN SELECT `id` FROM `Machine` FORCE INDEX (`Machine_deploymentAppDeploymentId_idx`) WHERE `deploymentAppDeploymentId` = ?', receipt.id);
                 expect(lifecyclePlan.map(row => row.key)).toContain('Machine_deploymentAppDeploymentId_idx');
             }

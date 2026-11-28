@@ -52,7 +52,7 @@ async function createAccount(
         data: { publicKey: `pk_home_governance_${sequence}`, encryptionMode: "plain", homeRole },
         select: { id: true },
     });
-    const token = await auth.createToken(account.id, undefined, {
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
         kind: "account",
         authority: "present_user",
         authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -295,7 +295,7 @@ describe("Home governance routes", () => {
         const app = createTestApp();
         const owner = await createAccount("owner");
         const member = await createAccount("member");
-        const terminalToken = await auth.createToken(member.accountId, undefined, {
+        const terminalToken = await auth.createToken(member.accountId, undefined, { signIn: { none: "readiness" },
             kind: "terminal",
             authority: "account_automation",
         });
@@ -1534,7 +1534,7 @@ describe("Home governance routes", () => {
             // Their Team-derived authority is unqualified, so the disclosure the
             // picker performs is refused exactly where the member mutation it
             // feeds is refused.
-            const unqualified = await auth.createToken(manager.accountId, undefined, {
+            const unqualified = await auth.createToken(manager.accountId, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
             });
@@ -1557,7 +1557,7 @@ describe("Home governance routes", () => {
 
             // Home scope is independent Home authority and no Team's policy
             // narrows it, on either credential.
-            const homeUnqualified = await auth.createToken(owner.accountId, undefined, {
+            const homeUnqualified = await auth.createToken(owner.accountId, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
             });

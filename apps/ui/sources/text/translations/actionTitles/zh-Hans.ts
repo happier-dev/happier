@@ -391,6 +391,8 @@ export const zhHans = {
     account_name_set: "设置姓名",
     account_username_set: "设置用户名",
     account_signOut: "退出此 Home",
+    account_signIns_list: "已登录的设备",
+    account_signIns_revoke: "退出设备",
     account_credentials_forgetAll: "忘记此设备上的所有凭据",
     account_delete: "删除你在此 Home 的账户",
     home_identity_connections_list: "列出 Home 身份连接",

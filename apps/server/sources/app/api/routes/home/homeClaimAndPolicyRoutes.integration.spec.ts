@@ -40,7 +40,7 @@ async function createAccount(
         data: { publicKey: `pk_home_claim_routes_${sequence}`, encryptionMode: "plain", homeRole, status: "active" },
         select: { id: true },
     });
-    const token = await auth.createToken(account.id, undefined, {
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
         kind: "account",
         authority: "present_user",
         authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
