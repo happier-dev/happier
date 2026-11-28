@@ -2200,6 +2200,12 @@ export const ja: TranslationStructure = {
 
 
   inbox: {
+    bulk: {
+      selected: ({ count }: { count: number }) => `${count} 選択済み`,
+      read: ({ count, skipped }: { count: number; skipped: number }) => `既読にする (${count}; ${skipped} スキップ)`,
+      dismiss: ({ count, skipped }: { count: number; skipped: number }) => `非表示 (${count}; ${skipped} スキップ)`,
+      confirmDismiss: ({ count }: { count: number }) => `選択した通知 ${count} 件を非表示にしますか？承認リクエストには回答しません。`,
+    },
         work: inboxWorkTranslations.ja,
         ...actionOperationInboxTranslations,
         actionOperations: {

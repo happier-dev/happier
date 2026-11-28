@@ -1074,3 +1074,19 @@ same value; no surface-specific title override or persisted setting is needed.
 Saved Workflows can be filed into the viewer's existing Account sections through the same organizer as Sessions. Workflow assignments use a sibling relation keyed by Account, entity kind, and entity ID. Session assignments retain their Session foreign key. Runs have no section membership.
 
 `GET /v2/session-organization` with `entityKind=workflow` reads the viewer's own filing records. The Library uses `includeAllFolderAssignments=true` to keep the request independent of the number of loaded Workflows. Callers can instead read specific `assignmentEntityIds`. A response from an older server without `entityFolderAssignments` leaves membership unknown. The existing `session.section.set` Action accepts `{entityKind: 'workflow', entityId, sectionId}` for a Workflow, while the Session input remains `{sessionId, sectionId}`. Moving a readable shared Workflow changes only the viewer's filing.
+
+### Inbox bulk selection (unreleased 0.3 development)
+
+`InboxSelection.tsx` binds Inbox item identities to the shared multi-selection store
+and the core adapter for `List.SelectionActionBar`. Checkboxes and x/Space toggle
+the same set; Shift+arrows extend a range, Mod+A selects visible items, and Escape
+exits. View or Account changes clear selection; narrowing the visible inventory
+retains eligible hidden picks. Section chrome and load controls are excluded.
+Selected Session, notice Artifact, Workflow Run and Discussion identities publish
+through the private CurrentUiContext mount; approval rows never supply bulk operands.
+Mark read calls the Inbox model's existing batch owner once. Dismiss confirms first
+and calls each selected notice's existing Action-backed model writer. Each verb
+shows its eligible and skipped counts; refused notice writes keep their selected
+rows and use the existing typed failure presenter. Approval requests must still be
+answered individually. Loaded visual and platform acceptance remains separate from
+this source contract.

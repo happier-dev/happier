@@ -1699,6 +1699,12 @@ const enTranscript = {
 };
 
 const enInbox = {
+  bulk: {
+    selected: ({ count }: { count: number }) => `${count} selected`,
+    read: ({ count, skipped }: { count: number; skipped: number }) => `Mark read (${count}; ${skipped} skipped)`,
+    dismiss: ({ count, skipped }: { count: number; skipped: number }) => `Dismiss (${count}; ${skipped} skipped)`,
+    confirmDismiss: ({ count }: { count: number }) => `Dismiss ${count} selected notices? Approval requests will not be answered.`,
+  },
   pluginDisabled: ({ name }: { name: string }) => `${name} is turned off. Its items stay; their pages open again when it’s back.`,
   pluginEnableFailed: 'Couldn’t turn it on. Try again.',
   pluginTurnOn: 'Turn on',

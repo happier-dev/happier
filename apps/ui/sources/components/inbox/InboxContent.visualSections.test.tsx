@@ -1097,3 +1097,145 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
     });
 });
 
+
+it('selects exact Inbox identities and sends selected unread Sessions to the existing batch owner once', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const model = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b'] });
+    const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+    await screen.pressByTestIdAsync('inbox.select.session:server-a:ready-a');
+    await screen.pressByTestIdAsync('inbox.select.session:server-a:ready-b');
+    await screen.pressByTestIdAsync('inbox.selection.read');
+    expect(model.markRead).toHaveBeenCalledTimes(1);
+    expect(model.markRead).toHaveBeenCalledWith(model.sessionPresentation.markAllReadTargets);
+    await screen.update(<InboxContent model={model} view="needs_you" />);
+    const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
+    expect(screen.findByType(SelectionActionBar).props.visible).toBe(false);
+});
+
+it('confirms bulk notice dismissal and leaves approval requests out of its targets', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const { Modal } = await import('@/modal');
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    const artifact = createAccountNoticeArtifactFixture();
+    const entry = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
+    const notice: InboxItem = { key: 'notice:selected', producer: 'notice', type: 'blocked', view: 'needs_you',
+        title: 'Service needs attention', context: null, createdAt: NOW, read: false,
+        focus: { kind: 'notice', id: entry.artifact.id, serverId: 'server-a' }, pageRoute: '/inbox',
+        source: { kind: 'account_notice', id: entry.artifact.id, serverId: 'server-a' } };
+    const model = createModel({ extraItems: [notice] });
+    const dismiss = vi.fn(async () => {});
+    const screen = await renderScreen(<InboxContent model={{ ...model, accountNotices: [entry], dismissAccountNotice: dismiss }} />, { wrapper: PagePresentation });
+    await screen.pressByTestIdAsync('inbox.select.notice:selected');
+    const approval = model.items.find(item => item.type === 'approval')!;
+    await screen.pressByTestIdAsync(`inbox.select.${approval.key}`);
+    await screen.pressByTestIdAsync('inbox.selection.dismiss');
+    expect(confirm).toHaveBeenCalled();
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(dismiss).toHaveBeenCalledWith(entry);
+    confirm.mockRestore();
+});
+
+it('shares checkbox and keyboard selection across a narrowed inventory and clears on a view change', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const model = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b'] });
+    const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+    const key = async (row: string, value: string, modifiers = {}) => {
+        await act(async () => screen.findHostByTestId(`inbox.selection-row.session:server-a:${row}`)!.props.onKeyDown({
+            key: value, target: { closest: () => null }, preventDefault() {}, stopPropagation() {}, ...modifiers,
+        }));
+    };
+    await key('ready-a', 'x');
+    await key('ready-a', 'ArrowDown', { shiftKey: true });
+    expect(screen.findHostByTestId('inbox.select.session:server-a:ready-b')?.props['aria-checked']).toBe(true);
+    await screen.update(<InboxContent model={{ ...model, items: model.items.filter(item => item.focus.id === 'ready-b') }} view="updates" />);
+    await key('ready-b', 'Escape');
+    expect(screen.findHostByTestId('inbox.select.session:server-a:ready-b')?.props['aria-checked']).toBe(false);
+    await key('ready-b', 'a', { ctrlKey: true });
+    expect(screen.findHostByTestId('inbox.select.session:server-a:ready-b')?.props['aria-checked']).toBe(true);
+    await screen.update(<InboxContent model={model} view="needs_you" />);
+    const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
+    expect(screen.findByType(SelectionActionBar).props.visible).toBe(false);
+});
+
+it('retains eligible hidden picks while narrowing and removes them when the scope changes', async () => {
+    const { useInboxSelection } = await import('./InboxSelection');
+    const items = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b'] }).items;
+    let selection: ReturnType<typeof useInboxSelection> | null = null;
+    function Probe({ visible, view }: { visible: readonly InboxItem[]; view: string }) {
+        selection = useInboxSelection(items, visible, view);
+        return null;
+    }
+    const screen = await renderScreen(<Probe visible={items} view="updates" />);
+    const store = selection!;
+    await act(async () => { store.selectAllVisible(); });
+    await screen.update(<Probe visible={items.slice(1)} view="updates" />);
+    expect(store.getSnapshot().selectedKeys).toEqual(new Set(items.map(item => item.key)));
+    await screen.update(<Probe visible={items} view="needs_you" />);
+    expect(store.getSnapshot().count).toBe(0);
+});
+
+
+it('leaves Space on an embedded row control to that control', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const model = createModel({ needsYou: false, readySessionIds: ['ready-a'] });
+    const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+    const preventDefault = vi.fn();
+    await act(async () => screen.findHostByTestId('inbox.selection-row.session:server-a:ready-a')!.props.onKeyDown({
+        key: ' ', target: { closest: (selector: string) => selector.includes('button') ? {} : null },
+        preventDefault, stopPropagation() {},
+    }));
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(screen.findHostByTestId('inbox.select.session:server-a:ready-a')?.props['aria-checked']).toBe(false);
+});
+
+
+it('keeps refused notices selected, removes successes, and presents the typed refusal', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const { Modal } = await import('@/modal');
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const notices = ['success', 'refused'].map(id => {
+        const artifact = createAccountNoticeArtifactFixture({ id });
+        return { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
+    });
+    const items: InboxItem[] = notices.map(({ artifact }) => ({
+        key: `notice:${artifact.id}`, producer: 'notice', type: 'blocked', view: 'needs_you',
+        title: artifact.title ?? artifact.id, context: null, createdAt: NOW, read: false,
+        focus: { kind: 'notice', id: artifact.id, serverId: 'server-a' }, pageRoute: '/inbox',
+        source: { kind: 'account_notice', id: artifact.id, serverId: 'server-a' },
+    }));
+    const refusal = { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+    const dismiss = vi.fn(async (entry: typeof notices[number]) => { if (entry.artifact.id === 'refused') throw refusal; });
+    const screen = await renderScreen(<InboxContent model={{ ...createModel({ extraItems: items }), accountNotices: notices,
+        dismissAccountNotice: dismiss }} />, { wrapper: PagePresentation });
+    await screen.pressByTestIdAsync('inbox.select.notice:success');
+    await screen.pressByTestIdAsync('inbox.select.notice:refused');
+    await screen.pressByTestIdAsync('inbox.selection.dismiss');
+    expect(screen.findHostByTestId('inbox.select.notice:success')?.props['aria-checked']).toBe(false);
+    expect(screen.findHostByTestId('inbox.select.notice:refused')?.props['aria-checked']).toBe(true);
+    const detailButton = alert.mock.calls[0]?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+    expect(detailButton).toBeDefined();
+    detailButton!.onPress?.();
+    expect(alert.mock.calls.at(-1)?.[1]).toContain('permission_denied');
+    confirm.mockRestore(); alert.mockRestore();
+});
+
+it('does not dismiss or clear selected notices when destructive confirmation is cancelled', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const { Modal } = await import('@/modal');
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+    const artifact = createAccountNoticeArtifactFixture();
+    const entry = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
+    const item: InboxItem = { key: 'notice:cancelled', producer: 'notice', type: 'blocked', view: 'needs_you',
+        title: 'Notice', context: null, createdAt: NOW, read: false,
+        focus: { kind: 'notice', id: artifact.id, serverId: 'server-a' }, pageRoute: '/inbox',
+        source: { kind: 'account_notice', id: artifact.id, serverId: 'server-a' } };
+    const dismiss = vi.fn(async () => {});
+    const screen = await renderScreen(<InboxContent model={{ ...createModel({ extraItems: [item] }),
+        accountNotices: [entry], dismissAccountNotice: dismiss }} />, { wrapper: PagePresentation });
+    await screen.pressByTestIdAsync('inbox.select.notice:cancelled');
+    await screen.pressByTestIdAsync('inbox.selection.dismiss');
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(screen.findHostByTestId('inbox.select.notice:cancelled')?.props['aria-checked']).toBe(true);
+    confirm.mockRestore();
+});

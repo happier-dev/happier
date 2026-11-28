@@ -2032,6 +2032,12 @@ export const it: TranslationStructure = {
 
 
   inbox: {
+    bulk: {
+      selected: ({ count }: { count: number }) => `${count} selezionati`,
+      read: ({ count, skipped }: { count: number; skipped: number }) => `Segna come letto (${count}; ${skipped} saltati)`,
+      dismiss: ({ count, skipped }: { count: number; skipped: number }) => `Ignora (${count}; ${skipped} saltati)`,
+      confirmDismiss: ({ count }: { count: number }) => `Ignorare ${count} avvisi selezionati? Le richieste di approvazione non riceveranno risposta.`,
+    },
         work: inboxWorkTranslations.it,
         ...actionOperationInboxTranslations,
         actionOperations: {

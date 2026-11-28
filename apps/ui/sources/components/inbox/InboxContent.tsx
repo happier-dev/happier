@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { happierPageTextMetrics, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import { Platform, Pressable, View } from 'react-native';
+import { InboxSelectionRow, InboxSelectionBar, useInboxSelection } from './InboxSelection';
 import { InboxDismissRowMenu } from './InboxRowMenu';
 import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -285,6 +286,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         return serverId ? [[`session:${serverId}:${candidate.sessionId}` as string, candidate] as const] : [];
     })), [model.sessionPresentation.readySessions]);
     const viewItems = React.useMemo(() => selectInboxItemsForView(model.items, view), [model.items, view]);
+    const selection = useInboxSelection(model.items, viewItems, view);
     const pluginGroupHeads = React.useMemo(() => {
         const heads = new Map<string, string>();
         for (const item of viewItems) {
@@ -474,7 +476,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         const sectionIndex = segment.sectionIndex;
         const virtualizedSegment = segment.first && segment.last ? undefined : { first: segment.first, last: segment.last };
         const rows = segment.items.map((item, index) => {
-            const row = renderRow(item, segment.start + index, segment.total);
+            const row = <InboxSelectionRow key={item.key} store={selection} item={item}>{renderRow(item, segment.start + index, segment.total)}</InboxSelectionRow>;
             return item.source.pluginId && pluginGroupHeads.has(item.key)
                 ? <InboxPluginAvailability key={item.key} serverId={item.source.serverId} pluginId={item.source.pluginId}
                     displayName={item.source.displayName}>{row}</InboxPluginAvailability>
@@ -519,6 +521,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
 
     const before = (
         <>
+            <InboxSelectionBar store={selection} model={model} />
             {sourcesIncomplete ? (
                 viewHasRows ? (
                     <FreshnessSlot page={page}>
@@ -705,7 +708,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             ) : null}
         </>
     );
-    return { before, after, segments, renderSegment, focusedRouteKey };
+    return { before, after, segments, renderSegment, focusedRouteKey, selection };
 }
 
 type InboxRowSegment = Readonly<{
@@ -792,6 +795,15 @@ export const InboxContentList = React.memo(function InboxContentList(props: Inbo
     const parts = useInboxContentParts(props, INBOX_SEGMENT_ROWS);
     const listRef = React.useRef<VirtualizedListRef | null>(null);
     const { segments, focusedRouteKey } = parts;
+    const selectionFocus = React.useSyncExternalStore(parts.selection.subscribe,
+        () => parts.selection.getSnapshot().focusedKey, () => null);
+    React.useEffect(() => {
+        if (!selectionFocus || Platform.OS !== 'web' || typeof document === 'undefined') return;
+        const node = document.getElementById(`inbox.selection.${selectionFocus}`);
+        if (node) { node.focus(); return; }
+        const index = segments.findIndex(segment => segment.items.some(item => item.key === selectionFocus));
+        if (index >= 0) void listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+    }, [selectionFocus, segments]);
     const scrollSourceRef = React.useRef({
         getScrollableNode: () => listRef.current?.getScrollableNode?.(),
     });
