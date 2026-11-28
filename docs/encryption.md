@@ -118,6 +118,7 @@ Machine, as for any paired device.
 The host refuses requester bootstrap and custody credentials that carry a
 recovery secret. Custody files from earlier 0.3 development builds can still
 contain that secret on disk. The host rejects those records when it opens them.
+Discovery skips those records and continues to find usable custody on the Machine.
 After the Machine owner removes a stale record, the requester can supply fresh
 credentials on the next Session or Action.
 

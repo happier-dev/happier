@@ -1047,6 +1047,14 @@ export type RequesterSessionCredentialBindingsResult =
   | Readonly<{ status: 'ready'; bindings: readonly RequesterSessionCredentialReference[] }>
   | Readonly<{ status: 'unavailable'; reason: 'requester_session_custody_unavailable' }>;
 
+function hasRetiredRequesterRecoverySecret(record: unknown): boolean {
+  if (record === null || typeof record !== 'object' || !('v' in record) || (record.v !== 1 && record.v !== 2)
+    || !('credentials' in record)) return false;
+  const credentials = record.credentials;
+  return credentials !== null && typeof credentials === 'object'
+    && 'secret' in credentials && typeof credentials.secret === 'string';
+}
+
 /** Discovers existing private custody references only; current Home admission still gates every recovery. */
 export async function listRequesterSessionCredentialBindings(input: Readonly<{
   happyHomeDir: string;
@@ -1080,7 +1088,10 @@ export async function listRequesterSessionCredentialBindings(input: Readonly<{
         }
         throw error;
       }
-      const value = RequesterCredentialCustodyStoredReadSchema.parse(JSON.parse(contents) as unknown);
+      const record: unknown = JSON.parse(contents);
+      // Retired credentials are unusable; their presence must not hide other bindings.
+      if (input.sessionId === undefined && hasRetiredRequesterRecoverySecret(record)) continue;
+      const value = RequesterCredentialCustodyStoredReadSchema.parse(record);
       if (value.attribution.serverId !== input.serverId
         || path !== requesterSessionCredentialPath({ happyHomeDir: input.happyHomeDir,
           sessionId: value.sessionId, attribution: value.attribution, scope: value.scope, endpointRole: value.endpointRole }) || value.scope !== input.scope

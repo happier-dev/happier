@@ -15,7 +15,7 @@ import {
   type AutomationDefinitionDetail,
   type AutomationDefinitionReconcileRequest,
 } from '@happier-dev/protocol';
-import type { StoredCredentials } from '@/persistence';
+import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
 import { AutomationV3WorkerClaimResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
@@ -29,7 +29,10 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
   emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { startAutomationWorker } from './automationWorker';
-import { listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope, retainWorkflowRequesterCredentials } from '../workflows/requesterCustody';
+import { acquireWorkflowRequesterCredentials, listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope,
+  retainWorkflowRequesterCredentials } from '../workflows/requesterCustody';
+import { writePrivateOwnerFile } from '../privateBearerFile';
+import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { createManagedActivityInventory, type LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
 import { projectMachineWorkSummary } from '../machines/machineWorkSummary';
@@ -397,6 +400,40 @@ describe('automationWorker', () => {
         expect(scopes).toMatchObject({ status: 'ready', bindings: [{ sessionId: 'offline-trigger' }] });
         expect(migrationBoundary.get).not.toHaveBeenCalled();
       }
+    } finally { worker.stop(); }
+  });
+
+  it('claims fresh requester work on catch-up when a different retained Workflow has a recovery secret', async () => {
+    const happyHomeDir = join(os.tmpdir(), `happier-requester-skew-${Date.now()}-${Math.random()}`);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const machineId = 'machine-1';
+    const homeServerIdentityId = 'srv_guest_home';
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId: 'installation' };
+    const legacy = { happyHomeDir, sessionId: 'legacy-run', attribution, scope: 'workflow_trigger' as const };
+    await writePrivateOwnerFile({ path: requesterSessionCredentialPath(legacy), contents: JSON.stringify({
+      v: 1, sessionId: legacy.sessionId, scope: legacy.scope, attribution, homeServerIdentityId,
+      credentials: encodeStoredCredentials({ token: 'legacy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(5) } }),
+    }) });
+    await retainWorkflowRequesterCredentials({ happyHomeDir, scopeId: 'fresh-run', attribution, homeServerIdentityId,
+      credentials: { token: 'guest-token', encryption: null } });
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
+    mockPost.mockImplementation(async (url: string) => ({ data: url.endsWith('/workflow-storage')
+      ? { runs: [] }
+      : { run: null, automation: null, accountCurrentness: null } }));
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId, requesterHomeServerIdentityId: homeServerIdentityId,
+      requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' } });
+    try {
+      await worker.catchUp();
+      await waitForCondition(() => mockPost.mock.calls.some(([url, body, options]) => String(url).endsWith('/runs/claim')
+        && body.scope === 'workflow' && options.headers.Authorization === 'Bearer guest-token'));
+      expect(await acquireWorkflowRequesterCredentials({ ...attribution, happyHomeDir, scopeId: legacy.sessionId,
+        homeServerIdentityId, serverHttpBaseUrl: 'https://api.example.test' })).toBeNull();
+      expect(mockPost.mock.calls.some(([, , options]) => options.headers.Authorization === 'Bearer legacy-token')).toBe(false);
     } finally { worker.stop(); }
   });
 
