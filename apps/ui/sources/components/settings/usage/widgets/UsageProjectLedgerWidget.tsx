@@ -101,7 +101,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
   const linksNotice = usageWorkLinksNotice(props.slice);
   const linksReadAt = usageWorkLinksReadAt(props.slice);
   const pageState = pageHasDetail && (linksNotice.state === 'partial' || linksNotice.state === 'unavailable')
-    ? usageWorkPageReadLabel(linksNotice.state) : null;
+    ? usageWorkPageReadLabel(summary ? 'partial' : linksNotice.state) : null;
   if (!summary) {
     if (linksNotice.state === 'reading') return <UsageWorkReading slice={props.slice} testID={props.testID} />;
     return pageState ? <UsageBodyPageLine testID={`${props.testID}.workUnavailable`} title={pageState} /> : (

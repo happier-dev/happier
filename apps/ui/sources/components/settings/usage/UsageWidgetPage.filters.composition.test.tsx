@@ -1361,7 +1361,8 @@ describe('mounted Usage page scope commands', () => {
             const total = screen.findByTestId(`${ledger()!.props.testID}.conservation`)?.props.accessibilityLabel;
             if (!noLinkedOutcomes) {
                 expect(ledger()!.props.slice.workSummary).toBeUndefined();
-                expect(total).toContain(t('usage.board.page.notReadTitle'));
+                expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
+                expect(total).not.toContain(t('usage.board.page.notReadTitle'));
                 expect(outcomesLine?.props.title).toBe(t('usage.board.page.notReadTitle'));
                 return;
             }
