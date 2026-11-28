@@ -11,13 +11,18 @@ import { SkillFoundListInputV1Schema } from '@happier-dev/protocol/prompts/libra
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createDeferred } from '@/testkit/async/deferred';
 
-const { beforeReadDirectory } = vi.hoisted(() => ({
+const { beforeReadDirectory, beforeReadSkill } = vi.hoisted(() => ({
   beforeReadDirectory: vi.fn<(path: unknown) => void | Promise<void>>(),
+  beforeReadSkill: vi.fn<(path: unknown) => void | Promise<void>>(),
 }));
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...fs,
+    async readFile(...args: Parameters<typeof fs.readFile>) {
+      await beforeReadSkill(args[0]);
+      return fs.readFile(...args);
+    },
     async readdir(...args: Parameters<typeof fs.readdir>) {
       await beforeReadDirectory(args[0]);
       return fs.readdir(...args);
@@ -36,6 +41,7 @@ const homes: string[] = [];
 const releaseReads: Array<() => Promise<void>> = [];
 afterEach(async () => {
   beforeReadDirectory.mockReset();
+  beforeReadSkill.mockReset();
   for (const release of releaseReads.splice(0)) await release();
   for (const home of homes.splice(0)) await rm(home, { recursive: true, force: true });
 });
@@ -61,6 +67,28 @@ it('opens independent native roots while the first directory read is still pendi
   } finally {
     releaseFirst.resolve();
     expect((await scanning).names.map(({ name }) => name)).toEqual(['review-first', 'review-second']);
+  }
+});
+it('reads independent native skills concurrently and keeps declaration order', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'happier-native-skill-order-')); homes.push(home);
+  const root = join(home, '.native');
+  const first = join(await createSkill(root, 'first'), 'SKILL.md');
+  const second = join(await createSkill(root, 'second'), 'SKILL.md');
+
+  const firstRead = createDeferred<void>();
+  const releaseFirst = createDeferred<void>();
+  beforeReadSkill.mockImplementation(path => {
+    if (path !== first) return;
+    firstRead.resolve();
+    return releaseFirst.promise;
+  });
+  const scanning = scanNativeSkillRoots({ home, nativeRoots: { user: [['.native']] } });
+  try {
+    await firstRead.promise;
+    await vi.waitFor(() => expect(beforeReadSkill).toHaveBeenCalledWith(second));
+  } finally {
+    releaseFirst.resolve();
+    expect((await scanning).names.map(({ path }) => path)).toEqual([first, second]);
   }
 });
 it('discovers the hosted Session home and relative project roots independently', async () => {

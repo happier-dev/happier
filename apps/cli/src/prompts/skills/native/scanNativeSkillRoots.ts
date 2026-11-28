@@ -34,6 +34,10 @@ function missing(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOENT');
 }
 
+function isAbsentSkillEntry(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && ['ENOENT', 'ENOTDIR'].includes(String(Reflect.get(error, 'code'))));
+}
+
 async function resolveContentRoot(path: string, confinementRoot?: string): Promise<string> {
   const contentRoot = await realpath(path);
   if (confinementRoot && !isCanonicalAbsolutePathInsideRoot(confinementRoot, contentRoot)) {
@@ -158,6 +162,10 @@ export async function scanNativeSkillRoots(input: MaskingScanInput | FoundNative
     }
     for (const { pattern, agentIds } of patterns.values()) for (const root of await expandPluginRoots(home, pattern)) addRoot(root.path, 'plugin', agentIds, root);
   }
+  function markRootFailed(root: ScanRoot): void {
+    root.status = 'failed';
+    if (!failed.includes(root.path)) failed.push(root.path);
+  }
   const names: Array<{ name: string; path: string; root: string }> = [];
   const items: Array<Omit<FoundNativeSkillItem, 'agents'> & { agents: string[] }> = [];
   const physicalItems = new Map<string, (typeof items)[number]>();
@@ -180,9 +188,11 @@ export async function scanNativeSkillRoots(input: MaskingScanInput | FoundNative
   for (const directory of directories) {
     const { root, children } = await directory;
     if (children === null) {
-      root.status = 'failed'; failed.push(root.path); continue;
+      markRootFailed(root);
+      continue;
     }
-    for (const child of children.sort()) {
+    // Reads can finish in any order. Merge the results in filename order.
+    const candidates = await Promise.all(children.sort().map(async child => {
       const skillDirectory = join(root.path, child);
       const path = join(skillDirectory, 'SKILL.md');
       try {
@@ -193,6 +203,19 @@ export async function scanNativeSkillRoots(input: MaskingScanInput | FoundNative
         const frontmatter = readSkillFrontmatterV1(await readFile(path, 'utf8'));
         // Native Agents may accept names outside the library's authoring pattern.
         const name = frontmatter.name ?? (child || basename(skillDirectory));
+        return { name, path, contentRoot, skillDirectory, frontmatter };
+      } catch (error) {
+        return isAbsentSkillEntry(error) ? null : 'failed' as const;
+      }
+    }));
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      if (candidate === 'failed') {
+        markRootFailed(root);
+        continue;
+      }
+      const { name, path, contentRoot, skillDirectory, frontmatter } = candidate;
+      try {
         if (!physicalNames.has(contentRoot)) { names.push({ name, path, root: root.path }); physicalNames.add(contentRoot); }
         if (input.purpose === 'found') {
           // Plugin provenance remains distinct from user/project masking identity.
@@ -208,9 +231,7 @@ export async function scanNativeSkillRoots(input: MaskingScanInput | FoundNative
           }
         }
       } catch (error) {
-        if (error && typeof error === 'object' && ['ENOENT', 'ENOTDIR'].includes(String(Reflect.get(error, 'code')))) continue;
-        root.status = 'failed';
-        if (!failed.includes(root.path)) failed.push(root.path);
+        if (!isAbsentSkillEntry(error)) markRootFailed(root);
       }
     }
   }
