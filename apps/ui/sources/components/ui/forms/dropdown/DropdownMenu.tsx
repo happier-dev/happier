@@ -19,6 +19,7 @@ import { useHasHardwareKeyboard } from '@/hooks/ui/useHasHardwareKeyboard';
 import { useScrollRectIntoViewRegistry } from '@/components/ui/scroll/useScrollRectIntoView';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
+import { isPrimaryModifierPressEvent } from '@/keyboard/pressModifiers';
 
 const DROPDOWN_ACTION_FRAME_FALLBACK_MS = 100;
 /**
@@ -118,6 +119,13 @@ export type DropdownMenuItemTriggerConfig = Readonly<{
     >;
 }>;
 
+/** How an item was chosen. A pointer press with Ctrl (Cmd on macOS) held reports `primaryModifier`. */
+export type DropdownMenuSelection = Readonly<{
+    primaryModifier: boolean;
+}>;
+
+const PLAIN_DROPDOWN_SELECTION: DropdownMenuSelection = Object.freeze({ primaryModifier: false });
+
 export type DropdownMenuProps = Readonly<{
     /**
      * The trigger element.
@@ -142,7 +150,7 @@ export type DropdownMenuProps = Readonly<{
     onOpenChange: (next: boolean) => void;
 
     items: ReadonlyArray<DropdownMenuItem>;
-    onSelect: (itemId: string) => void;
+    onSelect: (itemId: string, selection: DropdownMenuSelection) => void;
     /** When false, selecting an item does not close the popover (useful for multi-select menus). */
     closeOnSelect?: boolean;
     /**
@@ -257,6 +265,11 @@ export function DropdownMenu(props: DropdownMenuProps) {
         itemId: string;
         anchorRef: React.RefObject<unknown>;
     } | null>(null);
+    const submenuIntentRef = React.useRef<string | null>(null);
+    const closeSubmenu = React.useCallback(() => {
+        submenuIntentRef.current = null;
+        setActiveSubmenu(null);
+    }, []);
 
     const rowVariant: SelectableRowVariant = props.variant ?? 'slim';
     const resolvedTriggerDensity = useResolvedItemDensity(props.itemTrigger?.itemProps?.density);
@@ -365,10 +378,8 @@ export function DropdownMenu(props: DropdownMenuProps) {
         return props.items.find((item) => item.id === activeSubmenu.itemId) ?? null;
     }, [activeSubmenu, props.items]);
     React.useEffect(() => {
-        if (!props.open && activeSubmenu) {
-            setActiveSubmenu(null);
-        }
-    }, [activeSubmenu, props.open]);
+        if (!props.open) closeSubmenu();
+    }, [closeSubmenu, props.open]);
 
     const triggerNode = React.useMemo(() => {
         if (props.itemTrigger) {
@@ -462,8 +473,10 @@ export function DropdownMenu(props: DropdownMenuProps) {
     }, [props.open]);
     const handleResultsSelectionChange = React.useCallback((index: number) => {
         setSwatchHighlightVisible(true);
+        const hoveredItemId = filteredCategories.flatMap((category) => category.items)[index]?.id;
+        if (submenuIntentRef.current !== hoveredItemId) closeSubmenu();
         setSelectedIndex(index);
-    }, [setSelectedIndex]);
+    }, [closeSubmenu, filteredCategories, setSelectedIndex]);
 
     const resultScroll = useScrollRectIntoViewRegistry({
         activeKey: selectedIndex >= 0 ? String(selectedIndex) : null,
@@ -477,13 +490,13 @@ export function DropdownMenu(props: DropdownMenuProps) {
         props.onOpenChange(false);
         schedule(() => props.onCreateItem?.(query), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
     }, [props, schedule, searchQuery]);
-    const commitSelection = React.useCallback((itemId: string) => {
+    const commitSelection = React.useCallback((itemId: string, selection: DropdownMenuSelection = PLAIN_DROPDOWN_SELECTION) => {
         if (!closeOnSelect || props.items.some((item) => item.id === itemId && item.keepMenuOpen)) {
-            props.onSelect(itemId);
+            props.onSelect(itemId, selection);
             return;
         }
         props.onOpenChange(false);
-        schedule(() => props.onSelect(itemId), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
+        schedule(() => props.onSelect(itemId, selection), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
     }, [closeOnSelect, props, schedule]);
 
     const dispatchMenuKey = (key: string) => {
@@ -536,6 +549,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
         if (!item?.submenu || item.disabled) return;
         // Intent signal for the submenu's owner; hover may repeat it, so owners keep it idempotent.
         item.submenu.onOpen?.();
+        submenuIntentRef.current = itemId;
         const openFromAnchor = () => {
             setActiveSubmenu({ itemId, anchorRef: itemAnchorRef });
         };
@@ -544,6 +558,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
             return;
         }
         const retryWhenAnchorSettles = (attempt: number) => {
+            if (submenuIntentRef.current !== itemId) return;
             if (isSubmenuAnchorReady(itemAnchorRef)) {
                 openFromAnchor();
                 return;
@@ -556,7 +571,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
             setTimeout(() => retryWhenAnchorSettles(attempt + 1), 0);
         };
         retryWhenAnchorSettles(0);
-    }, [props.items]);
+    }, [isSubmenuAnchorReady, props.items]);
     const hoverTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingHoverIdRef = React.useRef<string | null>(null);
     const clearHoverTimer = React.useCallback(() => {
@@ -575,9 +590,9 @@ export function DropdownMenu(props: DropdownMenuProps) {
         if (!activeSubmenuIdRef.current) return;
         hoverTimerRef.current = setTimeout(() => {
             hoverTimerRef.current = null;
-            setActiveSubmenu(null);
+            closeSubmenu();
         }, SUBMENU_HOVER_CLOSE_GRACE_MS);
-    }, [clearHoverTimer]);
+    }, [clearHoverTimer, closeSubmenu]);
     // The pointer rests on a row: open its submenu after a dwell, or close another open one after the
     // grace period. Entering the open submenu cancels either, which lets diagonal travel reach it.
     const handleHoverItem = React.useCallback((item: SelectableMenuItem, anchorRef: React.RefObject<unknown>) => {
@@ -608,22 +623,22 @@ export function DropdownMenu(props: DropdownMenuProps) {
         else scheduleSubmenuClose();
     }, [clearHoverTimer, scheduleSubmenuClose]);
 
-    const handlePressMenuItem = React.useCallback((item: SelectableMenuItem) => {
+    const handlePressMenuItem = React.useCallback((item: SelectableMenuItem, pressEvent?: unknown) => {
         if (item.id === CREATE_ITEM_ID) {
             handleCreate();
             return;
         }
         if (item.hasSubmenu) return;
-        commitSelection(item.id);
+        commitSelection(item.id, isPrimaryModifierPressEvent(pressEvent) ? { primaryModifier: true } : PLAIN_DROPDOWN_SELECTION);
     }, [commitSelection, handleCreate]);
-    const handleSubmenuSelect = React.useCallback((itemId: string) => {
+    const handleSubmenuSelect = React.useCallback((itemId: string, selection: DropdownMenuSelection) => {
         if (activeSubmenuItem?.submenu?.items.some((item) => item.id === itemId && item.keepMenuOpen)) {
-            props.onSelect(itemId);
+            props.onSelect(itemId, selection);
             return;
         }
-        setActiveSubmenu(null);
-        commitSelection(itemId);
-    }, [activeSubmenuItem, commitSelection, props]);
+        closeSubmenu();
+        commitSelection(itemId, selection);
+    }, [activeSubmenuItem, closeSubmenu, commitSelection, props]);
 
     const overlayArrowCfg = React.useMemo((): Omit<Exclude<FloatingOverlayArrow, boolean>, 'placement'> | null => {
         const arrow = props.overlayArrow;
@@ -682,7 +697,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                             edgeFades={{ top: true, bottom: true }}
                             edgeIndicators={{ size: 14, opacity: 0.35 }}
                             arrow={overlayArrowCfg ? { placement, size: overlayArrowCfg.size } : false}
-                            surfaceChrome="theme"
+                            surfaceChrome="menu"
                             scrollViewRef={resultScroll.scrollRef}
                             onScrollViewLayout={resultScroll.onViewportLayout}
                             onScrollViewContentSizeChange={resultScroll.onContentSizeChange}
@@ -743,9 +758,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                                     selectedIndex={selectedIndex}
                                     onSelectionChange={handleResultsSelectionChange}
                                     swatchHighlightVisible={swatchHighlightVisible}
-                                    onPressItem={(item) => {
-                                        handlePressMenuItem(item);
-                                    }}
+                                    onPressItem={handlePressMenuItem}
                                     onOpenSubmenu={handleOpenSubmenu}
                                     onHoverItem={handleHoverItem}
                                     rowVariant={rowVariant}
@@ -763,7 +776,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                             <DropdownMenu
                                 open={true}
                                 onOpenChange={(next) => {
-                                    if (!next) setActiveSubmenu(null);
+                                    if (!next) closeSubmenu();
                                 }}
                                 items={activeSubmenuItem.submenu.items}
                                 onSelect={handleSubmenuSelect}
@@ -783,7 +796,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                                 itemRowProps={props.itemRowProps}
                                 showCategoryTitles={props.showCategoryTitles}
                                 allowEmptySelection={props.allowEmptySelection}
-                                onKeyboardBack={() => setActiveSubmenu(null)}
+                                onKeyboardBack={() => closeSubmenu()}
                                 onSurfacePointerChange={handleSubmenuSurfacePointerChange}
                             />
                         ) : null}

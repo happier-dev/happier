@@ -1,15 +1,16 @@
 import * as React from 'react';
+import { useSessionTagMenu } from '@/components/sessions/actions/useSessionTagMenu';
 
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { HappyError } from '@/utils/errors/errors';
-import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import type { DropdownMenuItem, DropdownMenuSelection } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { confirmSessionStop, executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
 import {
     SESSION_ACTION_ARCHIVE_ID,
-    SESSION_ACTION_DELETE_ID,
     SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID,
+    SESSION_ACTION_DELETE_ID,
     SESSION_ACTION_EDIT_TAGS_ID,
     SESSION_ACTION_MARK_READ_ID,
     SESSION_ACTION_MARK_UNREAD_ID,
@@ -19,17 +20,15 @@ import {
     SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
     SESSION_ACTION_SET_ATTENTION_STANDING_ID,
     SESSION_ACTION_STOP_ID,
-    SESSION_ACTION_UNARCHIVE_ID,
     resolveAttentionStandingFromSessionActionId,
     resolveManualReadStateFromSessionActionId,
     SESSION_ACTION_UNPIN_ID,
 } from '@/components/sessions/actions/sessionActionIds';
 import { createSessionActionDropdownItem } from '@/components/sessions/actions/sessionActionPresentation';
-import { promptToRenameSession } from '@/components/sessions/actions/promptToRenameSession';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
 import type { SessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
 
-import { buildSessionRowMoreMenuItems } from './buildSessionRowActionMenuItems';
+import { buildSessionRowMoreMenuItems, SESSION_PROJECT_MOVE_MENU_ID } from './buildSessionRowActionMenuItems';
 import type { SessionRowActionMenuState } from './sessionRowActionMenuTypes';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
@@ -40,7 +39,7 @@ import {
     resolveSessionAttentionReminderSelection,
     SESSION_ATTENTION_REMINDER_MENU_ID,
 } from './sessionAttentionReminderAction';
-import { useSettingMutable } from '@/sync/domains/state/storage';
+import { useSetting, useSettingMutable } from '@/sync/domains/state/storage';
 import {
     resolveSessionReminderPresetRule,
     sessionReminderPresetRuleKey,
@@ -114,6 +113,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     onSetTags?: ((newTags: string[]) => void) | null;
     onTogglePinned?: (() => void) | null;
     onMoveToFolder?: () => void;
+    onMoveToProject?: () => void;
     leadingMenuItems?: readonly DropdownMenuItem[];
     trailingMenuItems?: readonly DropdownMenuItem[];
     onSelectCustomMenuItem?: (itemId: string) => void | Promise<void>;
@@ -121,6 +121,7 @@ export function useSessionRowActionMenu(params: Readonly<{
     selectionModeActive?: boolean;
     onEnterSelectionMode?: () => void;
     isNativeMobile: boolean;
+    isMobileLayout?: boolean;
     setContextMenuOpen: (open: boolean) => void;
     openTagsMenuFromContext: () => void;
     reminder?: SessionReminderPresentation | null;
@@ -134,46 +135,25 @@ export function useSessionRowActionMenu(params: Readonly<{
     closeMenus?: () => void;
 }>): SessionRowActionMenuState {
     const target = params.target;
+    const directDeleteEnabled = useSetting('sessionListDirectDeleteEnabled');
     const [customColorPickerLoading, setCustomColorPickerLoading] = React.useState(false);
     const appearanceMenu = React.useMemo(
         () => (params.appearance ? { ...params.appearance, customPickerLoading: customColorPickerLoading } : null),
         [customColorPickerLoading, params.appearance],
     );
     const [reminderPresets, setReminderPresets] = useSettingMutable('sessionReminderPresetsV1');
-    const tagMenuItems = React.useMemo((): DropdownMenuItem[] => {
-        return params.knownTags.map((tag) => ({
-            id: tag,
-            title: tag,
-            rightElement: params.activeTags.includes(tag) ? (
-                <Icon name="check" size={16} color={params.iconColor} />
-            ) : undefined,
-        }));
-    }, [params.activeTags, params.iconColor, params.knownTags]);
-
-    const handleTagMenuSelect = React.useCallback((tagId: string) => {
-        if (!params.onSetTags) return;
-        const next = params.activeTags.includes(tagId)
-            ? params.activeTags.filter((tag) => tag !== tagId)
-            : [...params.activeTags, tagId];
-        void executeLocalSessionAction({
-            target,
-            actionId: SESSION_ACTION_EDIT_TAGS_ID,
-            tags: next,
-            onSetTags: params.onSetTags,
-        }).catch(showActionError);
-    }, [params.activeTags, params.onSetTags, target]);
-
-    const handleTagMenuCreate = React.useCallback((query: string) => {
-        if (!params.onSetTags) return;
-        const newTag = query.trim();
-        if (!newTag || params.activeTags.includes(newTag)) return;
-        void executeLocalSessionAction({
-            target,
-            actionId: SESSION_ACTION_EDIT_TAGS_ID,
-            tags: [...params.activeTags, newTag],
-            onSetTags: params.onSetTags,
-        }).catch(showActionError);
-    }, [params.activeTags, params.onSetTags, target]);
+    const onSetTags = React.useCallback((tags: string[]) => executeLocalSessionAction({
+        target,
+        actionId: SESSION_ACTION_EDIT_TAGS_ID,
+        tags,
+        onSetTags: params.onSetTags,
+    }), [params.onSetTags, target]);
+    const { tagMenuItems, handleTagMenuSelect, handleTagMenuCreate } = useSessionTagMenu({
+        activeTags: params.activeTags,
+        knownTags: params.knownTags,
+        iconColor: params.iconColor,
+        onSetTags: params.onSetTags ? onSetTags : null,
+    });
 
     const [stoppingSession, performStopMutation] = useHappyAction(async () => {
         await executeSessionAction({
@@ -195,8 +175,8 @@ export function useSessionRowActionMenu(params: Readonly<{
         });
     });
 
-    const confirmStopSession = React.useCallback(async () => {
-        if (!await confirmSessionStop()) return;
+    const confirmStopSession = React.useCallback(async (selection?: DropdownMenuSelection) => {
+        if (!await confirmSessionStop(selection)) return;
         performStopMutation();
     }, [performStopMutation]);
 
@@ -204,10 +184,28 @@ export function useSessionRowActionMenu(params: Readonly<{
         performArchiveMutation();
     }, [performArchiveMutation]);
 
-    const handleRenameSession = React.useCallback(
-        () => promptToRenameSession(target, params.sessionName),
-        [params.sessionName, target],
-    );
+    const handleRenameSession = React.useCallback(async () => {
+        const newName = await Modal.prompt(
+            t('sessionInfo.renameSession'),
+            undefined,
+            {
+                defaultValue: params.sessionName,
+                placeholder: t('sessionInfo.renameSessionPlaceholder'),
+                confirmText: t('common.save'),
+                cancelText: t('common.cancel'),
+            },
+        );
+        if (!newName?.trim()) return;
+        try {
+            await executeSessionAction({
+                actionId: SESSION_ACTION_RENAME_ID,
+                target,
+                input: { title: newName },
+            });
+        } catch (error) {
+            showActionError(error);
+        }
+    }, [params.sessionName, target]);
 
     const handleReadStateAction = React.useCallback(async (targetState: 'read' | 'unread') => {
         try {
@@ -240,6 +238,8 @@ export function useSessionRowActionMenu(params: Readonly<{
             leadingItems: params.leadingMenuItems,
             trailingItems: params.trailingMenuItems,
             canMoveToFolder: typeof params.onMoveToFolder === 'function',
+            directDeleteEnabled,
+            canMoveToProject: typeof params.onMoveToProject === 'function',
             reminderPresets,
             reminder: params.reminder,
             reminderNowMs: Date.now(),
@@ -263,12 +263,14 @@ export function useSessionRowActionMenu(params: Readonly<{
         return items;
     }, [
         appearanceMenu,
+        directDeleteEnabled,
         params.iconColor,
         params.isNativeMobile,
         params.leadingMenuItems,
         params.trailingMenuItems,
         params.onEnterSelectionMode,
         params.onMoveToFolder,
+        params.onMoveToProject,
         params.selectionModeActive,
         params.selectionModeAvailable,
         reminderPresets,
@@ -281,7 +283,11 @@ export function useSessionRowActionMenu(params: Readonly<{
         [params.leadingMenuItems, params.trailingMenuItems],
     );
 
-    const handleMoreMenuSelect = React.useCallback(async (itemId: string) => {
+    const handleMoreMenuSelect = React.useCallback(async (itemId: string, selection?: DropdownMenuSelection) => {
+        if (itemId === SESSION_PROJECT_MOVE_MENU_ID) {
+            params.onMoveToProject?.();
+            return;
+        }
         if (itemId === 'selection.select') {
             params.onEnterSelectionMode?.();
             return;
@@ -362,17 +368,10 @@ export function useSessionRowActionMenu(params: Readonly<{
                 await handleRenameSession();
                 break;
             case SESSION_ACTION_STOP_ID:
-                await confirmStopSession();
+                await confirmStopSession(selection);
                 break;
             case SESSION_ACTION_ARCHIVE_ID:
                 await confirmArchiveSession();
-                break;
-            case SESSION_ACTION_UNARCHIVE_ID:
-                try {
-                    await executeSessionAction({ actionId: SESSION_ACTION_UNARCHIVE_ID, target });
-                } catch (error) {
-                    showActionError(error);
-                }
                 break;
             case SESSION_ACTION_DELETE_ID:
                 try {
@@ -393,13 +392,14 @@ export function useSessionRowActionMenu(params: Readonly<{
         params.appearance,
         params.onEnterSelectionMode,
         params.onMoveToFolder,
+        params.onMoveToProject,
         params.onSelectCustomMenuItem,
         reminderPresets,
         setReminderPresets,
     ]);
 
     const contextMenuItems = React.useMemo((): DropdownMenuItem[] => {
-        if (!params.isNativeMobile) return [];
+        if (!params.isNativeMobile && !params.isMobileLayout) return [];
         const items: DropdownMenuItem[] = [];
         if (params.selectionModeAvailable === true && typeof params.onEnterSelectionMode === 'function') {
             items.push({
@@ -408,7 +408,7 @@ export function useSessionRowActionMenu(params: Readonly<{
                 icon: <Icon name="check-circle" size={14} color={params.iconColor} />,
             });
         }
-        if (params.tagsEnabled && typeof params.onSetTags === 'function') {
+        if (params.isMobileLayout && params.tagsEnabled && typeof params.onSetTags === 'function') {
             const tagsItem = createSessionActionDropdownItem({
                 actionId: SESSION_ACTION_EDIT_TAGS_ID,
                 iconColor: params.iconColor,
@@ -435,10 +435,15 @@ export function useSessionRowActionMenu(params: Readonly<{
         params.onTogglePinned,
         params.selectionModeAvailable,
         params.tagsEnabled,
+        params.isMobileLayout,
         target.isPinned,
     ]);
 
-    const handleContextMenuSelect = React.useCallback((itemId: string) => {
+    const handleContextMenuSelect = React.useCallback((itemId: string, selection?: DropdownMenuSelection) => {
+        if (itemId === SESSION_PROJECT_MOVE_MENU_ID) {
+            params.onMoveToProject?.();
+            return;
+        }
         if (itemId === 'selection.select') {
             params.setContextMenuOpen(false);
             params.onEnterSelectionMode?.();
@@ -460,11 +465,11 @@ export function useSessionRowActionMenu(params: Readonly<{
         }
         // An item that loads first keeps the menu open; its owner closes it when ready.
         if (findMenuItem(contextMenuItems, itemId)?.keepMenuOpen) {
-            void handleMoreMenuSelect(itemId);
+            void handleMoreMenuSelect(itemId, selection);
             return;
         }
         params.setContextMenuOpen(false);
-        void handleMoreMenuSelect(itemId);
+        void handleMoreMenuSelect(itemId, selection);
     }, [contextMenuItems, handleMoreMenuSelect, params, target]);
 
     return {
