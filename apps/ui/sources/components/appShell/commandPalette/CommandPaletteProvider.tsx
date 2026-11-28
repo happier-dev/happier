@@ -647,7 +647,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
     const toggleTheme = useToggleThemeMode();
     const keyboardHandlers = useMemo<KeyboardShortcutHandlers>(
         () => ({
-            ...Object.fromEntries(derivedKeyboardCommands.map(command => [command.id, () => executeCommandPaletteKeyboardCommand(command.id)])),
+            ...Object.fromEntries(derivedKeyboardCommands.map(command => [command.id, (invocation?: import('@/keyboard/runtime').KeyboardActionInvocation) => executeCommandPaletteKeyboardCommand(command.id, invocation)])),
             'commandPalette.open': showCommandPalette,
             'project.script.pick': () => {
                 const checkout = readScriptCheckout(commandContextSessionId);
