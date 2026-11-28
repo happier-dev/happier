@@ -146,6 +146,17 @@ export const restoreExtendedCopy = {
   stopped: 'Machine snapshot not confirmed',
   stoppedBody: 'Data has not been replaced. Stop here, or review continuing without a confirmed Machine snapshot.',
   continueWithoutSnapshot: 'Continue without snapshot',
+  freshChoice: ({ backup }: { backup: string }) => `${backup} · New private database`,
+  freshLead: 'Check this backup before restoring it to a new private database. Existing apps keep their database connections.',
+  freshReady: 'The backup checks out. Confirm to create a private database and verify the restored data.',
+  freshTarget: 'New private database',
+  freshSource: 'Database in backup',
+  freshConfirm: 'Restore backup',
+  freshVerified: 'Backup restored and verified',
+  freshVerifiedTarget: ({ target }: { target: string }) => `The recovered database is on ${target}.`,
+  freshConnections: 'Existing apps keep their database connections.',
+  freshUnknown: 'Happier couldn’t confirm whether the new database was restored',
+  freshRetry: 'Check the backup again to start a new restore.',
 };
 
 /** Environment → Settings (Backups destination and keep counts, Checks): copy added by DEPLOY-COMPOSE-1107 lane L-D. */

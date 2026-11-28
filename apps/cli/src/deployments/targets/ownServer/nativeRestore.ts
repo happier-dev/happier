@@ -20,10 +20,14 @@ import { createNativeComposeLifecycle, executeAdmittedServiceCommand, admitServi
 import { machineNativeEffectAdmission, type MachineNativeEffectContext } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { readCredentialRedactionValues } from '@/plugins/runtime/invocation/services/credentialRedactionValues';
 import { admitServiceCommandInputForHost } from '@/daemon/local/services/launch/serviceCommand';
+import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { createBufferTransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
 import type { AdmittedDeploymentRestoreUpload } from '@/transfers/targets/deploymentRestoreUpload';
 import { createNativeSqliteRestore } from './nativeSqliteRestore';
 import { admitOwnServerRestoreUpload } from './restoreUpload';
+import { backupOwnServerNativeMysql } from './nativeMysqlBackup';
+import { restoreOwnServerNativeMysql } from './nativeMysqlRestore';
+import { isFirstPartyNativeMysqlImage } from '@/daemon/local/services/launch/nativeMysqlImage';
 
 /** A receipt transition whose content is the own-server arm. */
 export type OwnServerReceiptContentTransition = Omit<Parameters<OwnServerDeploymentTargetHostInput['writeTransition']>[0], 'content'>
@@ -36,6 +40,7 @@ export type OwnServerNativeRestoreInput = Readonly<{
     project: NativeComposeEnvironmentProject;
     render: NativeComposeProjectRender;
     activation: NativeComposeActivatedProject;
+    images?: readonly DeploymentImageV1[];
     context: MachineNativeEffectContext;
     io: NativeComposeObservationIo;
     runtimeImage: DeploymentImageV1;
@@ -107,13 +112,14 @@ function restoreServices(input: NativeRestoreServiceInput) {
         return native.lifecycle;
     };
     return { lifecycle,
-        async admit(name: string, argv: readonly string[], environmentOverrides?: Readonly<Record<string, string>>, sensitiveValues?: readonly string[]) {
+        async admit(name: string, argv: readonly string[], environmentOverrides?: Readonly<Record<string, string>>,
+            sensitiveValues?: readonly string[], containerIdentity = false) {
             const service = lifecycle(name);
             if (!service.admitServiceCommand) return unsupported();
             const captured = services.get(name)!;
             // One resolution per native service capture; version probes do not
             // connect, and writer lifecycle operations need no database operand.
-            const username = argv.includes('--version') || argv.includes('--list') || argv.some(arg => arg.startsWith('--username=')) ? undefined
+            const username = containerIdentity || argv.includes('--version') || argv.includes('--list') || argv.some(arg => arg.startsWith('--username=')) ? undefined
                 : await (captured.username ??= input.readDatabaseUsername(name).then(material => {
                     captured.launch.secretRedactionLease?.add(material?.secretValues.flatMap(rawCredential =>
                         readCredentialRedactionValues({ rawCredential })) ?? []);
@@ -213,7 +219,7 @@ export async function observeOwnServerNativeVolumeRestoreDestination(input: Nati
     } finally { try { await input.project.settleNative(); } finally { await services.dispose(); } }
 }
 
-type NativeBackupTarget = Pick<DeploymentRestoreDatabaseDestinationV1, 'service' | 'database'>
+type NativeBackupTarget = (Pick<DeploymentRestoreDatabaseDestinationV1, 'service' | 'database'> & Readonly<{ adapter?: 'postgres-v1' | 'mysql-v1' }>)
     | Pick<DeploymentRestoreSqliteDestinationV1, 'service' | 'path'> | Pick<DeploymentRestoreVolumeDestinationV1, 'service' | 'volume'>;
 async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServerNativeUploadRestoreInput | OwnServerNativeRestoreRecoveryInput,
     destination: NativeBackupTarget | undefined, effect: (native: NativeRestore) => Promise<T>,
@@ -238,6 +244,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
         const execute = (request: DeploymentRestoreNativeRequestV1): Promise<DeploymentRestoreNativeResultV1> =>
             machineNativeEffectAdmission.runStage(input.context, async () => {
                 switch (request.kind) {
+                    case 'mysqlFresh': return restoreOwnServerNativeMysql(input, request, admitRestic);
                     case 'sqliteStage': return sqlite.stageSource(request);
                     case 'sqlite': return sqlite.execute(request);
                     case 'restic': return executeAdmittedServiceCommand(await admitRestic(request.request));
@@ -366,6 +373,33 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                 if (!selected || source.service !== selected.service) return unsupported();
                 if ('path' in selected) return sqlite.backup(request, selected);
                 if (!('database' in selected)) return unsupported();
+                if (selected.adapter === 'mysql-v1') {
+                    const containers = input.activation.nativeFactsForService(source.service).containerImages;
+                    const container = containers.length === 1 ? containers[0] : undefined;
+                    const pin = container && input.images?.find(image => image.service === source.service
+                        && image.configDigest === container.imageConfigDigest);
+                    const family = isFirstPartyNativeMysqlImage('mysql', pin?.registryReference) ? 'mysql'
+                        : isFirstPartyNativeMysqlImage('mariadb', pin?.registryReference) ? 'mariadb' : undefined;
+                    if (!family || !container || !input.activation.isCurrent()) {
+                        throw new PluginError({ code: 'mysql_backup_lock_unavailable',
+                            message: 'Online backup requires a managed MySQL-family service with container-admin access' });
+                    }
+                    const docker = await input.project.readNativeDocker({ render: input.render, signal });
+                    try {
+                        return await backupOwnServerNativeMysql({ family, database: selected.database,
+                            imageConfigDigest: container.imageConfigDigest, containerId: container.id, docker, signal,
+                            async dump(argv, beforeConsumerEof) {
+                                return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({
+                                    producer: await admitService(source.service, argv, undefined, undefined, true),
+                                    consumer: await admitRestic(request), beforeConsumerEof,
+                                }));
+                            },
+                        });
+                    } finally {
+                        try { await docker.dispose(); }
+                        catch (error) { recordFailureCause(error, 'deployment.native.mysql_backup.release'); }
+                    }
+                }
                 return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({
                     producer: await admitService(source.service,
                         ['pg_dump', '-Fc', '--no-owner', '--no-acl', databaseConninfo(selected.database)]),
@@ -376,7 +410,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
         // mutations. pg_amcheck requires PostgreSQL 14+. No per-step probes.
         const targets = operation === 'backup' && backupTargets.length ? backupTargets : destination ? [destination] : [];
         for (const target of targets) {
-            if (operation === 'repository' || !('database' in target)) continue;
+            if (operation === 'repository' || !('database' in target) || target.adapter === 'mysql-v1') continue;
             const tools = operation === 'backup' ? ['pg_dump']
                 : ['pg_amcheck', 'psql', 'createdb', 'pg_restore', ...(operation === 'restoreWithSafety' ? ['pg_dump'] : [])];
             for (const tool of tools) {

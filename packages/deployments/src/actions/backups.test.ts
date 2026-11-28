@@ -70,6 +70,26 @@ async function run(native: ReturnType<typeof nativeBoundary>, signal = new Abort
 }
 
 describe('backup Action parent', () => {
+  it.each(['mysql', 'mariadb'] as const)('retains the exact %s capture only with proven producer inventory and payload', async family => {
+    const mysql = { family, version: family === 'mysql' ? '8.4.13' : '11.8.10-MariaDB',
+      imageConfigDigest: `sha256:${'f'.repeat(64)}`,
+      objects: { tables: ['items'], views: [], triggers: ['on_insert'], procedures: [], functions: [], events: [] } };
+    const native = nativeBoundary({ filename: 'db.sql' });
+    const input = {
+      environmentId, configuration: DeploymentBackupConfigurationV1Schema.parse(configuration),
+      data: [{ engine: family, service: 'db', logicalBackup: { adapter: 'mysql-v1' as const, database: 'DB_NAME' } }],
+      restoreTargets: [{ adapter: 'mysql-v1' as const, service: 'db', database: 'app' }],
+      access, signal: new AbortController().signal,
+    };
+    await expect(owners.runDeploymentBackupV1({ ...input, execute: native.execute }))
+      .rejects.toMatchObject({ code: 'backup_integrity_failed', step: 'producer' });
+    const verified = await owners.runDeploymentBackupV1({ ...input, async execute(request) {
+      const result = await native.execute(request);
+      return result.kind === 'completed' && request.argv.includes('backup') ? { ...result, mysql } : result;
+    } });
+    expect(verified).toMatchObject({ kind: 'verified', manifests: [{ mysql, producerChecksumSha256: checksum }],
+      restoreCaptures: [{ sourceFormat: 'mysqlSql', target: input.restoreTargets[0], source: verified.manifests[0] }] });
+  });
   it('resolves each selected dump from its own service in a mixed PostgreSQL and SQLite template', async () => {
     const sqlite: CapturedData = { engine: 'sqlite', service: 'embedded', logicalBackup: { adapter: 'sqlite-v1', path: '/data/app.sqlite' } };
     const selected = DeploymentBackupConfigurationV1Schema.parse({ ...configuration, sources: [...configuration.sources,

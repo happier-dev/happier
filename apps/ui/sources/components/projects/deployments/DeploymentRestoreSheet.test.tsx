@@ -9,7 +9,7 @@ import {
 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentOwnServerContentV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, readDeploymentActionOperationRequestIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ACTION_OPERATION_RPC_METHODS_V2, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionExecuteFailureSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -22,6 +22,7 @@ import {
 } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createDeploymentMysqlRestoreFixture } from '@/dev/testkit/fixtures/deploymentMysqlRestoreFixture';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -55,6 +56,7 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 
 const snapshotId = 'c'.repeat(64);
 const safetyId = 'e'.repeat(64);
+const snapshotTime = '2026-11-01T12:00:00Z';
 const shown = { mounted: true, visible: true, focused: true };
 const restoreOpener = 'project-deployments.database.restore';
 
@@ -91,7 +93,7 @@ type Answer = (
   | Readonly<{ ok: false; errorCode: string; details?: unknown; failureCause?: ActionFailureCauseV1 }>;
 
 /** Database → Restore of an Environment whose serving deploy kept a pre-migration backup. */
-async function renderRestore(answer: Answer) {
+async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'postgres') {
   const homeId = `srv_${'a'.repeat(32)}`;
   const serverId = await homes.addHome({
     name: 'Restore',
@@ -127,7 +129,7 @@ async function renderRestore(answer: Answer) {
       {
         kind: 'dump',
         sourceId: 'database',
-        service: 'postgres',
+        service: engine,
         consistency: 'logical',
       },
     ],
@@ -144,12 +146,12 @@ async function renderRestore(answer: Answer) {
       approvedInputBasis: {
         v: 1, environmentId, environmentRevision: 1, targetLinkId: base.deployment.targetLinkId,
         targetLinkRevision: 1, sourceIntent: base.content.sourceIntent, manifestFingerprint: 'manifest',
-        configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app', 'postgres'], profiles: [],
+        configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app', engine], profiles: [],
         members: [{ machineId: 'machine-a', installationId: 'installation-a' }], bindings: [], images: [],
         ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, migration: { service: 'app', argv: ['migrate'] },
           migrationFailurePolicy: 'ask', backupBeforeMigration: true },
       },
-      preMigrationBackup: {
+      ...(engine === 'postgres' ? { preMigrationBackup: {
         sourceFormat: 'postgresCustom',
         target: {
           service: 'postgres',
@@ -159,7 +161,7 @@ async function renderRestore(answer: Answer) {
         repository: { repository: 's3:https://backup.test/bucket' },
         configuration: backupConfiguration,
         source: manifest(environmentId, snapshotId, '2026-11-01T12:00:00Z'),
-      },
+      } } : {}),
     },
   });
   const receipt = createDeploymentReceiptDetailV1({
@@ -172,10 +174,10 @@ async function renderRestore(answer: Answer) {
   const withBackup = {
     ...detail, targetLinks: [{ targetLink, content: detail.targetLinks[0]!.content }],
     content: { ...detail.content, backup: backupConfiguration,
-      template: { templateRef: { sourceId: 'apps', itemId: 'postgres', version: '17',
+      template: { templateRef: { sourceId: 'apps', itemId: engine, version: engine === 'mysql' ? '8.4' : '17',
         ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } },
         definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` },
-        services: ['postgres'], data: [{ engine: 'postgres' as const, service: 'postgres' }] } },
+        services: [engine], data: [{ engine, service: engine, ...(engine === 'mysql' ? { port: 3306 } : {}) }] } },
   };
   homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { body: {
     ok: true, environment: withBackup.environment, targetLinks: withBackup.targetLinks.map(row => row.targetLink),
@@ -198,6 +200,15 @@ async function renderRestore(answer: Answer) {
     transport: createDeploymentReadTransport(account.accountLifetime),
   });
   const observed: RestoreInput[] = [];
+  if (engine === 'mysql') {
+    await answerExternalActionAccountForHome(homes, serverId, {
+      actionId: DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1,
+      machineId: targetLink.members[0]!.machineId,
+      installationId: targetLink.members[0]!.installationId,
+      tokenEpoch: 0,
+      execute: createDeploymentMysqlRestoreFixture(environmentId, snapshotId, snapshotTime).inventory,
+    });
+  }
   await answerExternalActionAccountForHome(homes, serverId, {
     actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
     machineId: targetLink.members[0]!.machineId,
@@ -219,7 +230,7 @@ async function renderRestore(answer: Answer) {
       controller={controller}
       lifetime={account.accountLifetime}
       environmentId={environmentId}
-      database="postgres"
+      database={engine}
       demand={shown}
       phone={false}
       review={{ pendingId: null, request() {}, open() {} }}
@@ -759,6 +770,37 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       expect(view.observed.map((input) => input.mode)).toEqual(['prepare', 'confirm', 'prepare', 'confirm']);
       expect(view.observed[1]).toMatchObject({ prepareOperationId: 'prepare-op-1' });
       expect(view.observed[3]).toMatchObject({ prepareOperationId: 'prepare-op-2' });
+    } finally {
+      view.dispose();
+    }
+  });
+  it('restores the selected MySQL Run into a fresh private database and shows the recovered target', async () => {
+    const view = await renderRestore(input => {
+      const fixture = createDeploymentMysqlRestoreFixture(input.environmentId, snapshotId, snapshotTime);
+      return { ok: true, result: input.mode === 'prepare' ? fixture.prepared() : fixture.restored() };
+    }, 'mysql');
+    try {
+      await view.until(restoreOpener);
+      expect(view.screen.findByTestId(restoreOpener), view.screen.getTextContent()).not.toBeNull();
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      const choice = `project-deployments.restore.choice.${snapshotId}`;
+      await view.until(choice);
+      expect(view.screen.findByTestId('project-deployments.restore.upload')).toBeNull();
+      await view.screen.pressByTestIdAsync(choice);
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.confirm');
+      const selected = {
+        source: { kind: 'repository', snapshotId, backupOperationId: 'mysql-backup-run' },
+        destination: { kind: 'freshDatabase', service: 'mysql', database: 'shop' },
+      };
+      expect(view.observed[0]).toMatchObject({ mode: 'prepare', ...selected });
+      expect(view.screen.findByTestId('project-deployments.restore.fact.safety')).toBeNull();
+      expect(view.screen.getTextContent()).toContain('shop-recovery');
+      expect(view.screen.getTextContent()).toContain('Restore backup');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.result.restored');
+      expect(view.observed[1]).toMatchObject({ mode: 'confirm', prepareOperationId: 'prepare-op-1', ...selected });
+      expect(view.screen.getTextContent()).toContain('shop-recovery');
     } finally {
       view.dispose();
     }

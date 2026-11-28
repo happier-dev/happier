@@ -6,6 +6,7 @@ import type { DeploymentRestoreConfirmInputV1, DeploymentRestoreNativeRequestV1,
 import type { DeploymentBackupRunInputV1 } from '../actions/backups.js';
 import { DeploymentRestoreStepV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupManifestV1, DeploymentPreMigrationBackupV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentRestorePreparationV1Schema, type DeploymentMysqlBackupV1 } from './deploymentBackupContracts.js';
 
 const snapshotId = 'a'.repeat(64), treeId = 'b'.repeat(64), repositoryId = 'c'.repeat(64), checksum = 'd'.repeat(64);
 const manifest: DeploymentBackupManifestV1 = { schemaVersion: 1, environmentId: 'source', sourceId: 'main', kind: 'dump', configRevision: 1,
@@ -59,7 +60,7 @@ function boundary(options: Readonly<{ healthFails?: boolean; streamFails?: boole
             if (argv.includes('config')) return complete(JSON.stringify({ id: options.wrongRepository ? 'f'.repeat(64) : repositoryId, version: 2 }));
             if (argv.includes('snapshots')) return complete(JSON.stringify([{ id: source.snapshot.snapshotId, tree: source.snapshot.treeId,
                 hostname: source.snapshot.hostname, time: source.snapshot.time, paths: source.snapshot.paths, tags: source.snapshot.tags }]));
-            if (argv.includes('blob')) return complete(JSON.stringify({ nodes: [{ name: 'db.dump', type: 'file', size: 123 }] }));
+            if (argv.includes('blob')) return complete(JSON.stringify({ nodes: [{ name: source.snapshot.paths[0]!.slice(1), type: 'file', size: 123 }] }));
             return { ...complete(), stdoutChecksumSha256: checksum, stdoutBytes: 123 };
         }
         if (request.kind === 'restoreStream') return { ...complete(), exitCode: options.streamFails ? 1 : 0,
@@ -99,6 +100,67 @@ function boundary(options: Readonly<{ healthFails?: boolean; streamFails?: boole
     return { execute, effects, get names() { return [...names].sort(); }, get writersRunning() { return writersRunning; },
         get callsAfterAbort() { return callsAfterAbort; }, setNativeSignal(signal: AbortSignal) { nativeSignal = signal; } };
 }
+
+describe('MySQL fresh restore', () => {
+    const source: DeploymentMysqlBackupV1['source'] = { ...manifest, kind: 'dump', producerChecksumSha256: checksum,
+        mysql: { family: 'mysql', version: '8.4.0', imageConfigDigest: `sha256:${'f'.repeat(64)}`,
+            objects: { tables: ['accounts'], views: ['visible_accounts'], triggers: ['record_change'],
+                procedures: [], functions: [], events: [] } },
+        snapshot: { ...manifest.snapshot, paths: ['/db.sql'] } };
+    const fresh = { environmentId: 'source', revision: 2, service: 'db', adapter: 'mysql-v1',
+        database: 'app', family: 'mysql', targetName: 'private-restore', volumeName: 'private-data', hasMeaningfulData: false } as const;
+    const configuration = { ...safetyBackup().configuration, ownership: { environmentId: 'source', prefix: 'source' } };
+    const capture = { source, sourceFormat: 'mysqlSql', target: { service: 'db', adapter: 'mysql-v1', database: 'app' },
+        repository: { repository: '/repository' }, configuration } as const;
+
+    it('retains only the verified same-family native target through prepare and confirm', async () => {
+        const resolution = owners.resolveDeploymentRestoreCaptureV1({ environmentId: 'source', restoreBackupId: snapshotId,
+            capture, destination: fresh });
+        expect(resolution).toMatchObject({ kind: 'resolved', capture: { source, sourceFormat: 'mysqlSql', destination: fresh } });
+        if (resolution.kind !== 'resolved') throw new Error('Expected the exact MySQL capture');
+        const native = boundary({ source });
+        const targetOperations: DeploymentRestoreNativeRequestV1[] = [];
+        const input = { ...resolution.capture, operationId: 'prepare-mysql', access, signal: new AbortController().signal,
+            async execute(request: DeploymentRestoreNativeRequestV1) {
+                if (request.kind === 'restic') return native.execute(request);
+                targetOperations.push(request);
+                return { ...complete(), producer: { exitCode: 0, bytes: 123, checksumSha256: checksum } };
+            },
+        };
+        const prepare = await owners.prepareDeploymentRestoreV1(input);
+        expect(targetOperations).toEqual([]);
+        expect(DeploymentRestorePreparationV1Schema.parse({ prepared: { ...prepare, repository: capture.repository }, configuration }))
+            .toMatchObject({ prepared: { source, sourceFormat: 'mysqlSql', destination: fresh } });
+        await expect(owners.confirmDeploymentRestoreV1({ ...input, prepare, runProtectedStage: effect => effect() }))
+            .resolves.toMatchObject({ kind: 'restored', verified: true, nextAction: 'none', destination: fresh });
+        expect(targetOperations).toEqual([expect.objectContaining({ kind: 'mysqlFresh', operation: 'restore',
+            destination: fresh, operationId: 'prepare-mysql', metadata: source.mysql,
+            producer: expect.objectContaining({ argv: expect.arrayContaining(['dump', snapshotId, '/db.sql']) }),
+            expectedPayload: { bytes: 123, checksumSha256: checksum } })]);
+    });
+
+    it.each(['backup_integrity_failed', 'outcome_unknown'])('requires a fresh target after %s and refuses a substituted receipt', async code => {
+        const native = boundary({ source });
+        const input = { source, sourceFormat: 'mysqlSql', destination: fresh, operationId: 'prepare-mysql', access,
+            signal: new AbortController().signal,
+            async execute(request: DeploymentRestoreNativeRequestV1) {
+                if (request.kind === 'restic') return native.execute(request);
+                if (code === 'backup_integrity_failed') throw Object.assign(new Error(code), { code });
+                return { kind: 'outcome_unknown' as const };
+            },
+        } as const;
+        const prepare = await owners.prepareDeploymentRestoreV1(input);
+        const confirm = { ...input, prepare, runProtectedStage: <T>(effect: () => Promise<T>) => effect() };
+        await expect(owners.confirmDeploymentRestoreV1({ ...confirm,
+            source: { ...source, mysql: { ...source.mysql, version: '9.0.0' } } })).rejects.toMatchObject({ code: 'stale_input' });
+        await expect(owners.confirmDeploymentRestoreV1({ ...confirm,
+            destination: { ...fresh, family: 'mariadb' } })).rejects.toMatchObject({ code: 'stale_input' });
+        await expect(owners.confirmDeploymentRestoreV1(confirm)).resolves.toMatchObject({
+            kind: 'notActivated', verified: false, nextAction: 'retryFreshDatabaseRestore', code,
+            destination: fresh, steps: [{ id: 'safety', status: 'skipped' }, { id: 'restore', status: 'failed' }],
+        });
+    });
+});
 
 it.each([false, true])('records sqlite source validation within safety (fails=%s)', async fails => {
     const native = boundary();

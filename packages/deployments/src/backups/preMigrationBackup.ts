@@ -19,7 +19,7 @@ export type DeploymentRestoreCopyMappingV1 = Readonly<{
 function sameTarget(left: DeploymentRestoreCopyMappingV1['source'],
     right: DeploymentRestoreCopyMappingV1['destination']) {
     return left.environmentId === right.environmentId && left.service === right.service && left.adapter === right.adapter
-        && (left.adapter === 'postgres-v1' && right.adapter === 'postgres-v1' ? left.database === right.database
+        && ('database' in left && 'database' in right ? left.database === right.database
             : left.adapter === 'sqlite-v1' && right.adapter === 'sqlite-v1' ? left.path === right.path
             : left.adapter === 'volume-v1' && right.adapter === 'volume-v1' && left.volume === right.volume);
 }
@@ -51,6 +51,7 @@ export function resolveDeploymentRestoreCaptureV1(input: Readonly<{
                 service: destination.service, adapter: destination.adapter, database: destination.database } };
     if (!backup || backup.source.snapshot.snapshotId !== input.restoreBackupId) return { kind: 'refused', code: 'backup_required' };
     const { source, target, configuration } = backup;
+    if (target.adapter === 'mysql-v1' && copy) return { kind: 'refused', code: 'unsupported_action' };
     if (source.environmentId !== sourceEnvironmentId || configuration.ownership.environmentId !== sourceEnvironmentId
         || !('manifest' in input) && configuration.configRevision !== source.configRevision
         || !sameTarget({ environmentId: sourceEnvironmentId, ...target }, copy?.source ?? destination)) {

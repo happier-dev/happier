@@ -20,11 +20,12 @@ export function createDeploymentDumpBackupSourceV1(service: string): Extract<Dep
     return { kind: 'dump', sourceId: createDeploymentDumpBackupSourceIdV1(service), service, consistency: 'logical' };
 }
 
-/** Definition review offers only logical sources whose runtime is published. */
+/** Definition review offers declared logical sources. Native admission proves on-demand engine support. */
 export function createDeploymentLogicalBackupSourceChoicesV1(data: NonNullable<DeploymentEnvironmentContentV1['template']>['data'],
     services: readonly string[]): DeploymentBackupConfigurationV1['sources'] {
     return (data ?? []).flatMap(row => {
         if (!services.includes(row.service) || !(row.engine === 'postgres' && row.logicalBackup?.adapter === 'postgres-v1'
+            || (row.engine === 'mysql' || row.engine === 'mariadb') && row.logicalBackup?.adapter === 'mysql-v1'
             || row.engine === 'sqlite' && row.logicalBackup?.adapter === 'sqlite-v1' && row.logicalBackup.path
                 && readSQLiteRuntimeAvailabilityV1().ok)) return [];
         return [createDeploymentDumpBackupSourceV1(row.service)];

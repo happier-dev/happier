@@ -153,7 +153,7 @@ import type { PlatformInspectOutcome } from './platformTargetLink';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { showDeploymentRestoreSheet, type DeploymentRestoreChoice, type DeploymentRestoreSheetInput } from './DeploymentRestoreSheet';
 import { deploymentDataTargetOperands, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
-import { deploymentBackupCaptureChoices, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
+import { deploymentBackupCaptureChoices, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import {
@@ -889,10 +889,12 @@ export const DeploymentEnvironmentDetail = React.memo(
     const restoreOperands = retainedBackup ? deploymentRestoreOperands(detail, retainedBackup) : null;
     const restoreTarget = deploymentDataTargetOperands(detail);
     const backupSources = detail.content.backup && 'configRevision' in detail.content.backup ? detail.content.backup.sources : [];
-    const uploadDestinations: NonNullable<DeploymentRestoreSheetInput['uploadTarget']>['destinations'] = backupSources.map(source =>
-      source.kind === 'volume' ? { kind: 'volume', service: source.service, volume: source.volume }
-        : { kind: 'database', service: source.service,
-          ...(retainedBackup?.service === source.service ? { database: retainedBackup.database } : {}) });
+    const uploadDestinations = backupSources.flatMap<NonNullable<DeploymentRestoreSheetInput['uploadTarget']>['destinations'][number]>(source => {
+      if (source.kind === 'volume') return [{ kind: 'volume', service: source.service, volume: source.volume }];
+      const data = detail.content.template?.data?.find(entry => entry.service === source.service);
+      const destination = deploymentRestoreDatabaseUploadDestination(source.service, data?.engine, retainedBackup);
+      return destination ? [destination] : [];
+    });
     const uploadTarget: DeploymentRestoreSheetInput['uploadTarget'] = lifetime && restoreTarget && activeId && uploadDestinations.length
       ? { scope: lifetime.scope, operands: { ...restoreTarget, deploymentId: activeId }, destinations: uploadDestinations } : undefined;
 

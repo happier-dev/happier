@@ -65,6 +65,7 @@ import { createNativeComposeProgressOutput } from './nativeComposeProgress';
 import { attachNativeComposeReferenceNetworks, prepareNativeComposeReferenceNetwork,
     readNativeComposeReferenceConsumers, readNativeComposeReferenceNetwork } from './nativeComposeReferenceNetwork';
 import { projectNativeComposeAppEnrollments, type NativeComposeAppEnrollment } from './nativeComposeAppEnrollments';
+import { isFirstPartyNativeMysqlImage } from './nativeMysqlImage';
 export type { NativeResticCommandInput } from './nativeResticCommand';
 import { activateNativeComposeStartFirst, assertNativeComposeStartFirstConfiguration, type NativeComposeRoutingGeneration, type NativeComposeStartFirstInput,
     type NativeComposeStartFirstResult } from './nativeComposeStartFirst';
@@ -127,6 +128,12 @@ export type NativeComposeActivatedProject = Readonly<{
 }>;
 export type NativeComposeObservedActivation = Readonly<{ kind: 'active'; activation: NativeComposeActivatedProject }>
     | Readonly<{ kind: 'absent' }> | Readonly<{ kind: 'unknown'; reason: string }>;
+
+export function ownServerMysqlRestoreIdentity(operationId: string): Readonly<{ targetName: string; volumeName: string }> {
+    const targetName = `happier-mysql-restore-${createHash('sha256').update(operationId).digest('hex')}`;
+    return { targetName, volumeName: `${targetName}-data` };
+}
+
 export type NativeComposeEnvironmentProjectInput = Readonly<{
     kind: 'environmentProject';
     phase?: 'build' | 'runtime';
@@ -177,6 +184,11 @@ export type NativeComposeEnvironmentProject = Readonly<{
     openVolumeRestoreStage(input: Readonly<{ render: NativeResticCommandInput['render']; context: MachineNativeEffectContext;
         operationId: string; physicalName: string; mode: 'fresh' | 'existing'; signal?: AbortSignal }>): Promise<Readonly<{
             admit(input: NativeResticCommandInput): Promise<AdmittedServiceExecContextV1>; dispose(): Promise<void>;
+        }>>;
+    openMysqlRestoreTarget(input: Readonly<{ render: NativeComposeProjectRender; context: MachineNativeEffectContext;
+        operationId: string; targetName: string; volumeName: string; sourceService: string; database: string;
+        family: 'mysql' | 'mariadb'; imageConfigDigest: string }>): Promise<Readonly<{
+            admit(argv: readonly string[]): AdmittedServiceExecContextV1; dispose(): Promise<void>;
         }>>;
     prepareSqliteRuntime(input: Readonly<{ render: NativeComposeProjectRender; context: MachineNativeEffectContext }>):
         Promise<Readonly<{ image: DeploymentImageV1; reference: string }>>;
@@ -1503,6 +1515,119 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                     await run(['volume', 'rm', request.physicalName], request.signal, undefined, true, authority);
                 },
             };
+        },
+        async openMysqlRestoreTarget(request) {
+            const { context, render: current, sourceService, family, database, targetName, volumeName, operationId } = request;
+            const capture = renderedCaptures.get(current);
+            const targetIdentity = ownServerMysqlRestoreIdentity(operationId);
+            if (input.phase === 'build' || !capture || !current.services.includes(sourceService)
+                || targetName !== targetIdentity.targetName || volumeName !== targetIdentity.volumeName) {
+                return candidateRefusal('native_mysql_restore_target_unavailable');
+            }
+            return await machineNativeEffectAdmission.runStage(context, async () => {
+                const signal = context.operation.signal;
+                const image = pin(sourceService);
+                if (image.configDigest !== request.imageConfigDigest) return candidateRefusal('native_mysql_restore_image_changed');
+                if (!isFirstPartyNativeMysqlImage(family, image.registryReference)) return candidateRefusal('native_mysql_restore_image_unavailable');
+                // An Engine may retain only the official OCI index alias while
+                // having the selected platform manifest and CONFIG locally.
+                const indexReference = image.registryReference && image.indexDigest
+                    ? `${image.registryReference.split('@')[0]}@${image.indexDigest}` : undefined;
+                const located = await capture.identity.locate([
+                    ...localReferences(sourceService), ...(indexReference ? [indexReference] : []),
+                ], image);
+                if (!located) return candidateRefusal('native_mysql_restore_image_unavailable');
+
+                const source = record(capture.unresolvedModel.services) ? capture.unresolvedModel.services[sourceService] : undefined;
+                const resolved = record(capture.model.services) ? capture.model.services[sourceService] : undefined;
+                const envPrefix = family === 'mysql' ? 'MYSQL' : 'MARIADB';
+                const credentialNames = ['USER', 'PASSWORD', 'ROOT_PASSWORD'].map(name => `${envPrefix}_${name}`);
+                const authoredEnv = record(source) ? source.environment : undefined;
+                const resolvedEnv = record(resolved) ? resolved.environment : undefined;
+                if (!record(authoredEnv) || !record(resolvedEnv) || credentialNames.some(name =>
+                    !Object.hasOwn(authoredEnv, name) || typeof resolvedEnv[name] !== 'string' || !resolvedEnv[name])) {
+                    return candidateRefusal('native_mysql_restore_credentials_unavailable');
+                }
+                const sourceHealth = record(resolved) && record(resolved.healthcheck) ? resolved.healthcheck : {};
+                const healthTiming = Object.fromEntries(['interval', 'timeout', 'retries', 'start_period', 'start_interval']
+                    .filter(key => Object.hasOwn(sourceHealth, key)).map(key => [key, sourceHealth[key]]));
+                const dataPath = '/var/lib/mysql';
+                const model = { name: targetName, services: { [sourceService]: {
+                    container_name: targetName, image: located.reference, platform: image.platform, pull_policy: 'never',
+                    network_mode: 'none',
+                    environment: { ...Object.fromEntries(credentialNames.map(name => [name, authoredEnv[name]])),
+                        // Preserve the reviewed capture's schema name. Compose
+                        // still expands the credential expressions through P42.
+                        [`${envPrefix}_DATABASE`]: database.replaceAll('$', () => '$$') },
+                    // MariaDB's DISABLED policy refuses even disabled event DDL.
+                    // OFF keeps the scheduler inert without blocking a scoped import.
+                    command: ['--event-scheduler=OFF', ...(family === 'mysql' ? ['--disable-log-bin'] : [])],
+                    volumes: [{ type: 'volume', source: 'restoreData', target: dataPath, volume: { nocopy: true } }],
+                    healthcheck: { ...healthTiming, test: ['CMD', family === 'mysql' ? 'mysqladmin' : 'mariadb-admin',
+                        '--protocol=tcp', '--host=127.0.0.1', '--silent', 'ping'] },
+                } }, volumes: { restoreData: { name: volumeName, external: true } } };
+                const targetGeneration = createNativeComposeGenerationProof({ projectName: targetName, pin: () => image,
+                    run: (args, stageSignal) => run(args, stageSignal) });
+                if ((await targetGeneration.captureBaseline(signal)).length) return candidateRefusal('native_mysql_restore_target_not_fresh');
+                const composeArgs = ['compose', '--project-name', targetName, '--project-directory', composeDirectory];
+                const up = ['up', '--wait', '--no-build', '--no-recreate', '--pull', 'never', sourceService];
+                let launch = await authorize([...composeArgs, ...up], signal, undefined, false,
+                    createNativeRuntimeProjectionForHost({ kind: 'runtime', source: input.source, model, composeArguments: composeArgs,
+                        services: [sourceService], commandArguments: up, io: input.io, assertCurrent: () => assertCurrent(signal) }));
+                try {
+                    const tuple = authorizedPrefixes.get(launch) ?? candidateRefusal('native_mysql_restore_target_unavailable');
+                    const engine = await readNativeComposeEngine({ io: input.io, command: launch.command,
+                        prefix: tuple.prefix, cwd: launch.cwd!, env: tuple.env, signal });
+                    if (engine.id !== current.engineId || !launch.detachDeploymentEnvironmentForObservation) {
+                        return candidateRefusal('native_mysql_restore_target_unavailable');
+                    }
+                    assertServiceOutputRedactionForHost(launch);
+                    await owner.openVolumeRestoreStage({ render: current, context, operationId, physicalName: volumeName, mode: 'fresh', signal });
+                    // Any failure after up dispatch may leave initialized data.
+                    // Keep the exact private names for recovery and never reuse them.
+                    await runAuthorized(launch, signal, true, { context });
+                    const snapshot = await targetGeneration.snapshot(signal);
+                    const row = snapshot.rows[0];
+                    if (snapshot.rows.length !== 1 || !row || !record(row.HostConfig) || row.HostConfig.NetworkMode !== 'none'
+                        || !Array.isArray(row.Mounts) || row.Mounts.length !== 1 || !record(row.Mounts[0])
+                        || row.Mounts[0].Type !== 'volume' || row.Mounts[0].Name !== volumeName
+                        || row.Mounts[0].Destination !== dataPath || row.Mounts[0].RW !== true) {
+                        return candidateRefusal('native_mysql_restore_target_unavailable');
+                    }
+                    const proof = await targetGeneration.inspect({ services: [sourceService], healthServices: [sourceService],
+                        model, proveImage: (reference, pin) => capture.identity.prove(reference, pin), snapshot, signal,
+                    });
+                    if (proof.health !== 'healthy') return candidateRefusal('native_mysql_restore_target_unavailable');
+                    const review = projectNativeComposeReview(model, input.source.rootPath, launch.secretRedactionLease!.redact);
+                    launch = launch.detachDeploymentEnvironmentForObservation();
+                    const activated = createNativeComposeActivatedProject({
+                        current: { ...current, projectName: targetName, services: [sourceService], review },
+                        composeArgs, launch, prefix: tuple.prefix, generation: proof, release: async () => { await launch.release(); },
+                        async retire() { return candidateRefusal('native_mysql_restore_target_retained'); },
+                        async releaseObsoleteNetworks() {},
+                    });
+                    const id = row.Id;
+                    return {
+                        admit: argv => admitNativeServiceCommandForHost({ context, signal, async assertCurrent() {
+                            if (!activated.isCurrent()) return candidateRefusal('native_mysql_restore_target_unavailable');
+                        }, async launch() {
+                            const observer = activated.authorizeServiceObserver();
+                            return { ...observer, args: [...tuple.prefix, 'exec', '--interactive', id, ...argv] };
+                        }, async stopNative() {
+                            // A pipe abort must stop the isolated server before
+                            // Docker-client teardown can supply an import EOF.
+                            const result = await input.io.run({ command: launch.command, args: [...tuple.prefix, 'stop', id],
+                                cwd: launch.cwd!, env: launch.env });
+                            if (result.exitCode !== 0) return candidateRefusal('native_mysql_restore_stop_unconfirmed');
+                        } }),
+                        dispose: activated.dispose,
+                    };
+                } catch (error) {
+                    try { await launch.release(); }
+                    catch (cleanupError) { recordFailureCause(cleanupError, 'deployment.native.mysql_restore.release'); }
+                    throw error;
+                }
+            });
         },
         async prepareSqliteRuntime(request) {
             const capture = renderedCaptures.get(request.render);

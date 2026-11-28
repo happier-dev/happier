@@ -51,6 +51,9 @@ import { executeOwnServerNativeRestore, observeOwnServerNativeRestoreDestination
     type OwnServerNativeRestoreRecoveryInput,
     type OwnServerReceiptContentTransition } from './nativeRestore';
 import { executeOwnServerBackupForHost } from './backup';
+import { ownServerMysqlRestoreIdentity } from './nativeMysqlRestore';
+import { OwnServerRestorePreparationForHostSchema } from './restorePreparation';
+import { isFirstPartyNativeMysqlImage } from '@/daemon/local/services/launch/nativeMysqlImage';
 import { createOwnServerExpectedDownPublisher } from './expectedDown';
 import { createOwnServerDatabaseUsernameReaderForHost, hasOwnServerBackupDataOperands, isOwnServerBackupRunOperands,
     isOwnServerPreMigrationBackupOperands, resolveOwnServerDatabaseRestoreTargetForHost } from './backupDestination';
@@ -78,6 +81,7 @@ function projectRestorePreparationForHost<T extends Awaited<ReturnType<typeof pr
     return { ...evidence,
         destination: destination.adapter === 'volume-v1'
             ? { ...destination, writerServices: [...destination.writerServices], runningServices: [...destination.runningServices] }
+            : destination.adapter === 'mysql-v1' ? destination
             : { ...destination, writerServices: [...destination.writerServices] },
         ...(steps ? { steps: [...steps] } : {}),
         ...projectSafetyBackup() };
@@ -493,6 +497,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             targetLinkId: input.generation.deployment.targetLinkId, affectedServices, context: input.request.context }) ?? Promise.resolve(null) })
                     : undefined;
                 const native = { project, render, activation: currentActivation, context, io: recovery.runtime.nativeIo, onExpectedDownServicesChanged,
+                    images: input.generation.content.images,
                     retainSource: () => recovery.source.commit(),
                     onBackupSettled: input.backupDelivery ? backupRunNotice(input.snapshot.environment, input.snapshot.link.id,
                         context.operation.operationId, input.backupDelivery, { serverId: host.serverId,
@@ -727,8 +732,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const selected = input.mode === 'prepare' ? input.destination : retained?.prepared.destination;
                 const target = selected && ('kind' in selected ? selected.kind === 'database'
                     ? resolveOwnServerDatabaseRestoreTargetForHost(snapshot.environment.content.template?.data, selected)
-                        : { service: selected.service, volume: selected.volume, adapter: 'volume-v1' as const }
-                    : selected);
+                    : selected.kind === 'volume' ? { service: selected.service, volume: selected.volume, adapter: 'volume-v1' as const } : undefined
+                    : selected.adapter === 'mysql-v1' ? undefined : selected);
                 if (!target) refuse('unsupported_action');
                 const observation = { operationId: input.mode === 'prepare' ? operationId : retained!.prepared.operationId,
                     environmentId: input.environmentId, revision: snapshot.environment.environment.revision };
@@ -758,6 +763,36 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 } finally { if (safety && hasOwnServerBackupDataOperands(safety)) await safety.dispose(); }
             }
             if (!repositorySource) refuse('unsupported_action');
+            const wantsFreshMysql = input.mode === 'prepare' ? input.destination?.kind === 'freshDatabase'
+                : retained?.prepared.destination.adapter === 'mysql-v1';
+            if (wantsFreshMysql || backup?.sourceFormat === 'mysqlSql') {
+                if (!wantsFreshMysql || copy || request.backup?.carried || repositorySource.origin) refuse('unsupported_action');
+                if (input.mode === 'prepare') {
+                    if (backup?.sourceFormat !== 'mysqlSql' || input.destination?.kind !== 'freshDatabase'
+                        || !request.backup?.capture || !repositorySource.backupOperationId) refuse('backup_required');
+                    const { family, imageConfigDigest } = backup.source.mysql;
+                    const { service, database } = backup.target;
+                    if (input.destination.service !== service || input.destination.database !== database) refuse('stale_input');
+                    const image = native.images?.find(image => image.service === service && image.configDigest === imageConfigDigest);
+                    if (!isFirstPartyNativeMysqlImage(family, image?.registryReference)) refuse('deployment_generation_required');
+                    const destination = { ...backup.target, ...ownServerMysqlRestoreIdentity(operationId), family,
+                        environmentId: input.environmentId, revision: snapshot.environment.environment.revision, hasMeaningfulData: false as const };
+                    const resolved = resolveDeploymentRestoreCaptureV1({ environmentId: input.environmentId,
+                        restoreBackupId: repositorySource.snapshotId, destination, capture: backup });
+                    if (resolved.kind === 'refused') refuse(resolved.code);
+                    const capture = resolved.capture;
+                    const prepared = await prepareOwnServerNativeRestore(await createInput(capture), { ...capture, operationId });
+                    return { kind: 'prepared', ...OwnServerRestorePreparationForHostSchema.parse({
+                        prepared: { ...projectRestorePreparationForHost(prepared), repository: capture.repository },
+                        configuration: capture.configuration,
+                    }) };
+                }
+                if (!retained || !('configuration' in retained) || retained.prepared.sourceFormat !== 'mysqlSql') refuse('stale_input');
+                const { prepared, configuration } = retained;
+                return confirmOwnServerNativeRestore(await createInput({ configuration, repository: prepared.repository }), {
+                    prepare: prepared, source: prepared.source, sourceFormat: prepared.sourceFormat, destination: prepared.destination,
+                });
+            }
             if (input.mode === 'prepare' && request.backup?.carried) {
                 // A Run-carried capture is a pointer, not truth: before the destination is even observed it must name
                 // the source Environment's own current backup configuration and the repository that configuration
@@ -782,6 +817,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         : input.destination?.kind === 'volume' ? { service: input.destination.service, volume: input.destination.volume, adapter: 'volume-v1' as const } : undefined
                     : backup?.target ?? operands?.destination : retained?.prepared.destination;
                 if (!target) refuse('operation_unavailable');
+                if (target.adapter === 'mysql-v1') refuse('unsupported_action');
                 const observation = {
                     operationId: input.mode === 'prepare' ? operationId : retained!.prepared.operationId,
                     environmentId: input.environmentId, revision: snapshot.environment.environment.revision };

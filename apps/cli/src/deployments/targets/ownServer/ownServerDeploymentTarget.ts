@@ -284,7 +284,8 @@ export type OwnServerBackupRequestForHost = {
     [TId in OwnServerNativeBackupActionId]: Readonly<{
         actionId: TId; input: DeploymentBackupActionInputV1<TId>; context: ActionExecutorContext;
     }> & (TId extends 'deployments.backups.inventory' ? Readonly<{
-        verificationEvidence?: readonly Readonly<{ backupOperationId: string; manifest: BackupManifestV1 }>[];
+        verificationEvidence?: readonly Readonly<{ backupOperationId: string; manifest: BackupManifestV1;
+            capture?: DeploymentBackupRestoreCaptureV1 }>[];
     }> : TId extends 'deployments.backups.verify' ? Readonly<{
         manifest: BackupManifestV1; capture?: DeploymentBackupRestoreCaptureV1;
     }>

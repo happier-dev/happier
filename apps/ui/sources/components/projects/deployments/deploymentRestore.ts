@@ -6,6 +6,7 @@ import type { DeploymentBackupInventoryResultV1 } from '@happier-dev/protocol/de
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { BackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
+import type { DeploymentTemplateDataV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
 import { deploymentDataTargetOperands } from '@happier-dev/deployments';
 import { isPrivateServiceExport } from './privateServiceExport';
 
@@ -101,6 +102,17 @@ export type DeploymentRestoreOperands = Omit<
   'mode'
 >;
 
+/** File restore offers incumbent database targets. MySQL and MariaDB recover from a verified Run. */
+export function deploymentRestoreDatabaseUploadDestination(
+  service: string,
+  engine: DeploymentTemplateDataV1['engine'] | undefined,
+  retainedBackup: DeploymentRetainedBackup | null,
+) {
+  if (engine === 'mysql' || engine === 'mariadb') return null;
+  return { kind: 'database' as const, service,
+    ...(retainedBackup?.service === service ? { database: retainedBackup.database } : {}) };
+}
+
 /** The exact operands both steps send. Null when the Environment has no own-server runtime to restore on. */
 export function deploymentRestoreOperands(
   detail: Pick<
@@ -151,21 +163,24 @@ export function deploymentBackupCaptureChoices(input: Readonly<{
   const listed = input.inventory.snapshots.map((entry): DeploymentBackupCaptureChoice => {
     const snapshotId = entry.snapshot.snapshotId;
     const takenAtMs = Date.parse(entry.snapshot.time);
-    const run = entry.verification.kind === 'verified' ? entry.verification.backupOperationId : null;
-    const copyFrom = run && entry.source?.kind === 'dump' && entry.source.sourceId === input.sourceId ? {
+    const verification = entry.verification.kind === 'verified' ? entry.verification : null;
+    const run = verification?.backupOperationId;
+    const capture = verification?.capture;
+    const copyFrom = !capture && run && entry.source?.kind === 'dump' && entry.source.sourceId === input.sourceId ? {
       environmentId: input.target.environmentId, targetLinkId: input.target.targetLinkId,
       deploymentId: input.deploymentId, snapshotId, backupOperationId: run,
     } : null;
-    if (snapshotId === input.retainedChoice?.snapshotId) return { ...input.retainedChoice, copyFrom };
+    if (!capture && snapshotId === input.retainedChoice?.snapshotId) return { ...input.retainedChoice, copyFrom };
     const source = entry.source ? sources.get(entry.source.sourceId) : undefined;
     return { snapshotId, takenAtMs, kind: 'scheduled', copyFrom,
       ...(source && source.kind === entry.source?.kind ? { backupSource: source } : {}),
       restore: run ? {
       // An Environment-wide list holds every source's snapshots: each restores into its own service.
       backup: { deploymentId: input.deploymentId, restoreBackupId: snapshotId, takenAtMs,
-        service: source?.service ?? input.service, database: input.database, versionLabel: null },
+        service: capture?.service ?? source?.service ?? input.service, database: capture?.database ?? input.database, versionLabel: null },
       operands: { ...input.target, deploymentId: input.deploymentId,
-        source: { kind: 'repository', snapshotId, backupOperationId: run } },
+        source: { kind: 'repository', snapshotId, backupOperationId: run },
+        ...(capture ? { destination: { kind: 'freshDatabase', service: capture.service, database: capture.database } } : {}) },
     } : null };
   });
   // A receipt-only capture remains recoverable, but cannot seed a portable copy

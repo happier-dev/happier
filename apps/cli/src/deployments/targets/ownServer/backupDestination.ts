@@ -253,7 +253,8 @@ export async function prepareOwnServerBackupRunOperandsForHost(input: BackupDest
     if (!dumps.length) return prepareOwnServerBackupRepositoryOperandsForHost(input);
     const selected = dumps.map(source => {
         const data = input.data?.find(row => row.service === source.service);
-        if (!data?.logicalBackup || data.logicalBackup.adapter !== 'postgres-v1' && data.logicalBackup.adapter !== 'sqlite-v1')
+        if (!data?.logicalBackup || data.logicalBackup.adapter !== 'postgres-v1' && data.logicalBackup.adapter !== 'sqlite-v1'
+            && data.logicalBackup.adapter !== 'mysql-v1')
             return refuse('unsupported_action');
         if (data.logicalBackup.adapter === 'sqlite-v1') {
             if (!data.logicalBackup.path) return refuse('unsupported_action');
@@ -278,7 +279,8 @@ export async function prepareOwnServerBackupRunOperandsForHost(input: BackupDest
     return { ...prepared, configuration, data: selected.map(row => row.data), destinations: selected.map(row => ({
         environmentId: input.preparation.environmentId, service: row.data.service,
         ...(row.path ? { adapter: 'sqlite-v1' as const, path: row.path }
-            : { adapter: 'postgres-v1' as const, database: prepared.databases.get(row.binding!.name)! }),
+            : { adapter: row.data.logicalBackup!.adapter === 'mysql-v1' ? 'mysql-v1' as const : 'postgres-v1' as const,
+                database: prepared.databases.get(row.binding!.name)! }),
     })) };
 }
 

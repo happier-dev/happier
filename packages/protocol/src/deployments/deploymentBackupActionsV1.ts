@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
-import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
+import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision, DeploymentDigestV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentTextV1Schema as text } from './storedAppInputV1.js';
 import { DeploymentBackupDestinationBindingIdentityV1Schema, environmentSecretBindingIdentityV1 } from './storedAppInputV1.js';
 import { BackupDestinationContributionV1Schema } from '../plugins/contributions/backupDestinations.js';
@@ -74,12 +74,25 @@ export function readDeploymentBackupMaintenanceFailureEvidenceV1(error: unknown)
   const { step, code, ...evidence } = parsed.data;
   return evidence;
 }
+export const DeploymentMysqlBackupObjectInventoryV1Schema = lazyZodSchema(() => z.strictObject({
+  tables: z.array(text), views: z.array(text), triggers: z.array(text),
+  procedures: z.array(text), functions: z.array(text), events: z.array(text),
+}));
+export const DeploymentMysqlBackupMetadataV1Schema = lazyZodSchema(() => z.strictObject({
+  family: z.enum(['mysql', 'mariadb']), version: text,
+  imageConfigDigest: DeploymentDigestV1Schema,
+  objects: DeploymentMysqlBackupObjectInventoryV1Schema,
+}));
+export type DeploymentMysqlBackupMetadataV1 = z.infer<typeof DeploymentMysqlBackupMetadataV1Schema>;
 export const DeploymentBackupManifestV1Schema = lazyZodSchema(() => z.strictObject({
   schemaVersion: z.literal(1), environmentId: id, sourceId: text, kind: z.enum(['dump', 'volume']),
   configRevision: revision, repositoryId: nativeDigest, snapshot: DeploymentBackupSnapshotV1Schema,
   totalBytesProcessed: processedCount, totalFilesProcessed: processedCount, producerChecksumSha256: z.optional(nativeDigest),
+  mysql: z.optional(DeploymentMysqlBackupMetadataV1Schema),
 }).check(z.refine(manifest => manifest.kind !== 'dump' || manifest.producerChecksumSha256 !== undefined,
-  { message: 'A dump manifest requires the successful producer checksum.' })));
+  { message: 'A dump manifest requires the successful producer checksum.' }),
+z.refine(manifest => manifest.mysql === undefined || manifest.kind === 'dump',
+  { message: 'MySQL producer evidence is only valid for a logical dump.' })));
 export type DeploymentBackupManifestV1 = z.infer<typeof DeploymentBackupManifestV1Schema>;
 
 /** Nonsecret configured destination; credentials remain with the native host. */
@@ -122,9 +135,19 @@ export const DeploymentSqliteBackupV1Schema = lazyZodSchema(() => z.strictObject
   repository: DeploymentPreMigrationBackupV1Schema.shape.repository,
 }));
 export type DeploymentSqliteBackupV1 = z.infer<typeof DeploymentSqliteBackupV1Schema>;
+/** A same-family private restore uses the source service and exact logical dump receipt. */
+export const DeploymentMysqlBackupV1Schema = lazyZodSchema(() => z.strictObject({
+  source: z.strictObject({ ...DeploymentBackupManifestV1Schema.shape, kind: z.literal('dump'),
+    producerChecksumSha256: nativeDigest, mysql: DeploymentMysqlBackupMetadataV1Schema }),
+  sourceFormat: z.literal('mysqlSql'),
+  target: z.strictObject({ service: text, adapter: z.literal('mysql-v1'), database: text }),
+  configuration: DeploymentBackupConfigurationV1Schema,
+  repository: DeploymentPreMigrationBackupV1Schema.shape.repository,
+}));
+export type DeploymentMysqlBackupV1 = z.infer<typeof DeploymentMysqlBackupV1Schema>;
 /** A volume retains the same repository/configuration custody as a logical dump. */
 export const DeploymentBackupRestoreCaptureV1Schema = lazyZodSchema(() => z.union([
-  DeploymentPreMigrationBackupV1Schema, DeploymentSqliteBackupV1Schema,
+  DeploymentPreMigrationBackupV1Schema, DeploymentSqliteBackupV1Schema, DeploymentMysqlBackupV1Schema,
   z.strictObject({ source: DeploymentBackupManifestV1Schema, sourceFormat: z.literal('volume'),
     target: z.strictObject({ service: text, adapter: z.literal('volume-v1'), volume: text }),
     configuration: DeploymentBackupConfigurationV1Schema,
@@ -177,7 +200,12 @@ export const DeploymentBackupInventoryResultV1Schema = lazyZodSchema(() => z.str
     snapshot: DeploymentBackupSnapshotV1Schema, totalBytesProcessed: z.optional(processedCount),
     source: z.nullable(z.strictObject({ sourceId: text, kind: z.enum(['dump', 'volume']) })),
     verification: z.discriminatedUnion('kind', [
-      z.strictObject({ kind: z.literal('verified'), backupOperationId: id, configRevision: revision }),
+      z.strictObject({ kind: z.literal('verified'), backupOperationId: id, configRevision: revision,
+        capture: z.optional(z.strictObject({
+          sourceFormat: DeploymentMysqlBackupV1Schema.shape.sourceFormat,
+          ...z.pick(DeploymentMysqlBackupV1Schema.shape.target, { service: true, database: true }).shape,
+        })),
+      }),
       z.strictObject({ kind: z.literal('unknown'), reason: z.enum(['captureReceiptUnavailable', 'manifestUnavailable']) }),
     ]),
   })),

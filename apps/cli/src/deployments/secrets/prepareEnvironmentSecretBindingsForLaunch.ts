@@ -85,11 +85,12 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         if (roles.size !== uses.length || !roles.has('repositoryPassword')
             || s3 && (!roles.has('accessKeyId') || !roles.has('secretAccessKey') || roles.has('sshPrivateKey'))
             || input.backupDestinationSftp && !roles.has('sshPrivateKey')) return missing();
-        const databases = input.backupDatabaseBindings ?? [];
-        for (const database of databases) {
-            if (database.purpose !== 'variable' || database.phase !== 'runtime' || database.source.kind === 'secret'
-                || !bindings.some(binding => isDeepStrictEqual(binding, database))) return missing();
-        }
+        const databases = (input.backupDatabaseBindings ?? []).map(database => {
+            const parsed = EnvironmentSecretBindingStoredReadV1Schema.safeParse(database);
+            if (!parsed.success || parsed.data.purpose !== 'variable' || parsed.data.phase !== 'runtime'
+                || parsed.data.source.kind === 'secret' || !bindings.some(binding => isDeepStrictEqual(binding, parsed.data))) return missing();
+            return parsed.data;
+        });
         selected = [...uses, ...databases];
     } else if (input.use) {
         if (input.phase || input.registryUses !== undefined) return missing();

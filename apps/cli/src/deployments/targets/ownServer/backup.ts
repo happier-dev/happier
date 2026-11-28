@@ -27,15 +27,17 @@ export async function executeOwnServerBackupForHost(request: OwnServerBackupRequ
             case 'deployments.backups.inventory': {
                 const evidence = request.verificationEvidence ?? [];
                 const result = await inventoryDeploymentBackupsV1({ ...common, verificationEvidence: evidence.map(row => row.manifest) });
-                const operations = new Map(evidence.map(row => [row.manifest.snapshot.snapshotId, row.backupOperationId]));
+                const operations = new Map(evidence.map(row => [row.manifest.snapshot.snapshotId, row]));
                 return { kind: 'inventory', environmentId: common.environmentId,
                     configRevision: operands.configuration.configRevision, repositoryId: result.repositoryId,
                     snapshots: result.entries.map(entry => {
-                        const backupOperationId = entry.verified ? operations.get(entry.snapshot.snapshotId) : undefined;
+                        const operation = entry.verified ? operations.get(entry.snapshot.snapshotId) : undefined;
+                        const target = operation?.capture?.sourceFormat === 'mysqlSql' ? operation.capture.target : undefined;
                         return { snapshot: entry.snapshot, source: { sourceId: entry.sourceId, kind: entry.kind },
                             ...(entry.totalBytesProcessed === undefined ? {} : { totalBytesProcessed: entry.totalBytesProcessed }),
-                            verification: backupOperationId && entry.manifest ? { kind: 'verified' as const, backupOperationId,
-                                configRevision: entry.manifest.configRevision }
+                            verification: operation && entry.manifest ? { kind: 'verified' as const, backupOperationId: operation.backupOperationId,
+                                configRevision: entry.manifest.configRevision,
+                                ...(target ? { capture: { sourceFormat: 'mysqlSql' as const, service: target.service, database: target.database } } : {}) }
                                 : { kind: 'unknown' as const, reason: 'captureReceiptUnavailable' as const } };
                     }) };
             }

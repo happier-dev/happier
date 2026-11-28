@@ -92,6 +92,28 @@ describe('database copy restore operands', () => {
 });
 
 describe('database backup capture choices', () => {
+  it('offers the exact verified MySQL capture for fresh recovery without offering it for preview copy', () => {
+    const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: createDeploymentTargetLinkHeaderV1() };
+    const target = deploymentDataTargetOperands(detail);
+    if (!target) throw new Error('Fixture requires an own-server data target');
+    const snapshotId = 'a'.repeat(64);
+    const inventory = DeploymentBackupInventoryResultV1Schema.parse({
+      kind: 'inventory', environmentId: target.environmentId, configRevision: 2, repositoryId: 'e'.repeat(64), snapshots: [{
+        snapshot: { snapshotId, treeId: 'f'.repeat(64), hostname: 'source', time: '2026-11-10T10:00:00Z', paths: ['dump'], tags: [] },
+        source: { kind: 'dump', sourceId: 'shop' },
+        verification: { kind: 'verified', backupOperationId: 'captured-mysql-run', configRevision: 1,
+          capture: { sourceFormat: 'mysqlSql', service: 'captured-mysql', database: 'captured-shop' } },
+      }],
+    });
+    const [choice] = deploymentBackupCaptureChoices({ inventory, target, deploymentId: 'current-deploy',
+      sourceId: 'shop', service: 'current-service', database: 'current-schema' });
+    expect(choice?.copyFrom).toBeNull();
+    expect(choice?.restore?.operands).toMatchObject({
+      source: { kind: 'repository', snapshotId, backupOperationId: 'captured-mysql-run' },
+      destination: { kind: 'freshDatabase', service: 'captured-mysql', database: 'captured-shop' },
+    });
+  });
+
   it('shares exact verified dump captures with preview intent while retaining ordinary recovery choices', () => {
     const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: createDeploymentTargetLinkHeaderV1() };
     const target = deploymentDataTargetOperands(detail);

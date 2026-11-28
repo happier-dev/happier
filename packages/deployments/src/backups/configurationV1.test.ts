@@ -28,6 +28,15 @@ function prepare(input: unknown): unknown {
 const input = { environmentId: 'environment-a', configuration, destination, bindings };
 
 describe('backup configuration preparation', () => {
+    it('offers logical backup for both MySQL-family template adapters', () => {
+        const data = [
+            { engine: 'mysql', service: 'mysql', logicalBackup: { adapter: 'mysql-v1' } },
+            { engine: 'mariadb', service: 'mariadb', logicalBackup: { adapter: 'mysql-v1' } },
+        ] as const;
+        expect(owners.createDeploymentLogicalBackupSourceChoicesV1([...data], ['mysql', 'mariadb']))
+            .toEqual(data.map(row => owners.createDeploymentDumpBackupSourceV1(row.service)));
+    });
+
     it('keeps review and configure aligned when the SQLite helper is unpublished', () => {
         const data = [{ engine: 'sqlite', service: 'db', logicalBackup: { adapter: 'sqlite-v1', path: '/data/database.sqlite' } }] as const;
         expect(owners.createDeploymentLogicalBackupSourceChoicesV1([...data], ['db'])).toEqual([]);

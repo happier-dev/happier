@@ -82,6 +82,7 @@ export async function withAdmittedServiceShellForHost<TTerminal>(capture: Comman
 }
 const commands = new WeakMap<AdmittedServiceExecContextV1, CommandCapture | Readonly<{
     producer: CommandCapture; consumer: CommandCapture;
+    beforeConsumerEof?(): Promise<void>;
 }>>();
 
 /** Docker Compose exec/run codec. Only the native generation owner supplies the prefix and service. */
@@ -110,6 +111,7 @@ export function admitNativeServiceCommandForHost(capture: CommandCapture): Admit
 /** Both already-admitted children belong to the same native parent. */
 export function admitServiceCommandStreamForHost(input: Readonly<{
     producer: AdmittedServiceExecContextV1; consumer: AdmittedServiceExecContextV1;
+    beforeConsumerEof?(): Promise<void>;
 }>): AdmittedServiceExecContextV1 {
     const producer = commands.get(input.producer);
     const consumer = commands.get(input.consumer);
@@ -118,7 +120,7 @@ export function admitServiceCommandStreamForHost(input: Readonly<{
         throw new PluginError({ code: 'service_admission_unavailable', message: 'Service stream admission is unavailable' });
     }
     const stream = Object.freeze({}) as AdmittedServiceExecContextV1;
-    commands.set(stream, { producer, consumer });
+    commands.set(stream, { producer, consumer, beforeConsumerEof: input.beforeConsumerEof });
     return stream;
 }
 

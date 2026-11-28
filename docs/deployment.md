@@ -4378,13 +4378,28 @@ Inventory admission follows Environment read access, including read-only Team vi
 it returns backup metadata without contents or credentials. The daemon compares
 the opened backup input's canonical digest and target projection with the signed
 admission before invoking the native owner.
-Run uses the existing PostgreSQL producer-success-gated stream or the named-volume
-adapter. Volume sources name the logical Compose volume and a declared writer;
+Run uses the producer-success-gated stream for logical database backups and the
+named-volume adapter for volume copies. Volume sources name the logical Compose volume and a declared writer;
 the native generation owner resolves the actual mount, stops its declared
 writers, mounts that volume read-only for restic, and resumes those writers after
 success, failure or cancellation. Verify reads the
 exact snapshot, tree and payload checksum, optionally running repository integrity
 checks; it never calls restore preparation, creates a safety backup, or stops writers.
+For the managed MySQL 8.4 and MariaDB 11.8 services, Run dumps the configured
+InnoDB schema through the app login. The native engine's backup guard uses the
+service's container-admin access for the inventory and dump window. Run reports
+typed refusals when that access, the app scope, or an object in the schema cannot
+support online backup. The verified Run receipt records the engine family, version,
+image and object inventory with the payload digest.
+
+Restoring one of those captures creates a private service with fresh storage and
+the original schema name. It uses a matching admitted image and schema-scoped
+app login. Binary logging and event scheduling start disabled on the fresh
+service. Restore reports the service and volume identities after verifying the
+payload, objects, table checks and foreign keys through the app login. The
+serving deployment keeps its bindings. A failed import can leave partial data
+on its private target, so a retry prepares a new target.
+
 Prune requires a matching successful verification from the existing operation owner
 and the person's unchanged configured policy. Restic owns the configured keep
 groups; Keep everything deletes nothing. Unsettled recovery captures and unresolved

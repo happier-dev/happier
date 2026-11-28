@@ -13,6 +13,7 @@ type ChildOutcome = Awaited<ReturnType<Child['handle']['wait']>>;
  * Stdout EOF alone never gives the consumer permission to commit a snapshot. */
 export async function executeServiceCommandStream(input: Readonly<{
     producer: NativeServiceCommandCaptureForHost; consumer: NativeServiceCommandCaptureForHost;
+    beforeConsumerEof?(): Promise<void>;
 }>): Promise<ServiceCommandResultV1> {
     const captures = [input.consumer, input.producer];
     const signals = captures.flatMap(capture => [capture.signal, capture.context.operation.signal].filter(
@@ -102,6 +103,7 @@ export async function executeServiceCommandStream(input: Readonly<{
         await producer.waitForSettlement();
         producerSettled = true;
         if (produced.termination.observed.exitCode !== 0) throw new Error('Service stream producer did not succeed');
+        await input.beforeConsumerEof?.();
         signal.throwIfAborted();
         await consumer.handle.closeStdin();
         const consumed = await Promise.race([consumerExit, cancelled]);

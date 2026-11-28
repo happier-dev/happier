@@ -1,4 +1,5 @@
 import type { DeploymentRestoreIntegrityUnavailableV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
+import type { DeploymentMysqlBackupMetadataV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { postgresqlBoundedLoginAuthoritySql } from '@happier-dev/deployment-protocol';
 import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupNativeFailureV1, type DeploymentRestoreStepV1, type DeploymentBackupManifestV1, type DeploymentRestoreUploadSourceV1, type DeploymentRestoreUploadFormatV1 } from '@happier-dev/deployments/contracts/v1';
 export { deploymentRestoreStepProgressV1, readDeploymentRestoreStepProgressV1 } from '@happier-dev/deployments/contracts/v1';
@@ -10,6 +11,8 @@ import { readBackupNativeFailureEvidenceV1, verifyDeploymentBackupV1 } from './v
 import { buildResticRequestV1, type ResticAccessV1, type ResticRequestV1 } from './resticExecutor.js';
 import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentRestoreRecoveryPointV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentRestoreMysqlDestinationV1 } from './deploymentBackupContracts.js';
+export type { DeploymentRestoreMysqlDestinationV1 } from './deploymentBackupContracts.js';
 
 /** Exact native identities and supported tools are captured by P41/P30 at admission.
  * Staging/recovery names belong to this operation, not a caller-selected live database. */
@@ -29,7 +32,8 @@ export type DeploymentRestoreSqliteDestinationV1 = Readonly<{
     environmentId: string; revision: number; service: string; adapter: 'sqlite-v1'; path: string;
     stagingVolume: string; hasMeaningfulData: boolean; writerServices: readonly string[];
 }>;
-export type DeploymentRestoreDestinationV1 = DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreVolumeDestinationV1 | DeploymentRestoreSqliteDestinationV1;
+export type DeploymentRestoreDestinationV1 = DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreVolumeDestinationV1
+    | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMysqlDestinationV1;
 /** These requests describe native IO, not lifecycle callbacks. P30 owns process,
  * stream checksum/EOF, cancellation and settlement; P41 owns exact service control,
  * supported engine integrity checks and service/app health. No adapter is supplied
@@ -52,6 +56,9 @@ export type DeploymentRestoreNativeRequestV1 =
         source: DeploymentBackupManifestV1 | DeploymentRestoreUploadSourceV1; operationId: string }>
     | Readonly<{ kind: 'sqlite'; operation: 'admitStage' | 'snapshotRecovery' | 'activate' | 'recover';
         destination: DeploymentRestoreSqliteDestinationV1; operationId: string }>
+    | Readonly<{ kind: 'mysqlFresh'; operation: 'restore'; destination: DeploymentRestoreMysqlDestinationV1; operationId: string;
+        producer: ResticRequestV1; metadata: DeploymentMysqlBackupMetadataV1;
+        expectedPayload: Readonly<{ checksumSha256: string; bytes: number }> }>
     | Readonly<{ kind: 'health'; service: string }>;
 export type DeploymentRestoreNativeResultV1 = Readonly<{ kind: 'outcome_unknown' }>
     | (Omit<Extract<DeploymentBackupNativeResultV1, { kind: 'completed' }>, 'producer'> & Readonly<{
@@ -63,7 +70,7 @@ type NativeExecute = (request: DeploymentRestoreNativeRequestV1) => Promise<Depl
 type RestoreCapture = Readonly<{
     source: DeploymentBackupManifestV1 | DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreDestinationV1;
     /** Captured by the source/tool preflight; a dump manifest alone does not prove format. */
-    sourceFormat: 'volume' | DeploymentRestoreUploadFormatV1;
+    sourceFormat: 'volume' | 'mysqlSql' | DeploymentRestoreUploadFormatV1;
     access?: ResticAccessV1; signal: AbortSignal; execute: NativeExecute;
     /** The existing Action operation pushes these closed native step facts. */
     onStep?(step: DeploymentRestoreStepV1): void;
@@ -84,7 +91,8 @@ export type DeploymentRestoreConfirmInputV1 = RestoreCapture & Readonly<{
     runProtectedStage<T>(effect: () => Promise<T>): Promise<T>;
 }>;
 type RestoreFailureCode = 'backup_required' | 'backup_failed' | 'backup_integrity_failed' | 'restore_failed'
-    | 'stale_input' | 'cancelled' | 'outcome_unknown' | 'unsupported_action';
+    | 'stale_input' | 'cancelled' | 'outcome_unknown' | 'unsupported_action' | 'service_admission_unavailable';
+type RestoreNotActivatedNextAction = 'none' | 'checkServiceHealth' | 'retryFreshDatabaseRestore';
 export type DeploymentRestoreResultV1 = Readonly<{
     source: DeploymentBackupManifestV1 | DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreDestinationV1;
     safetyBackup?: DeploymentBackupRunResultV1; code?: RestoreFailureCode; nativeFailure?: DeploymentBackupNativeFailureV1;
@@ -94,7 +102,7 @@ export type DeploymentRestoreResultV1 = Readonly<{
 }> & (Readonly<{ kind: 'restored'; verified: true; nextAction: 'none' }>
     | Readonly<{ kind: 'restored'; verified: false; nextAction: DeploymentRestoreIntegrityUnavailableV1['nextAction'];
         integrity: DeploymentRestoreIntegrityUnavailableV1 }>
-    | Readonly<{ kind: 'notActivated'; verified: false; nextAction: 'none' | 'checkServiceHealth' }>
+    | Readonly<{ kind: 'notActivated'; verified: false; nextAction: RestoreNotActivatedNextAction }>
     | Readonly<{ kind: 'rolledBack' | 'outcome_unknown' | 'recoveryRequired'; verified: false;
         nextAction: 'none' | 'inspectStagingDatabase' | 'observeDatabaseNames' | 'restoreRecoveryDatabase' | 'checkServiceHealth'
             | 'inspectStagingVolume' | 'restorePreviousVolume' }>);
@@ -105,7 +113,7 @@ function codeOf(error: unknown): RestoreFailureCode {
         const code = error.code;
         if (code === 'native_failed') return 'restore_failed';
         if (code === 'backup_required' || code === 'backup_failed' || code === 'backup_integrity_failed' || code === 'restore_failed'
-            || code === 'stale_input' || code === 'cancelled' || code === 'unsupported_action') return code;
+            || code === 'stale_input' || code === 'cancelled' || code === 'unsupported_action' || code === 'service_admission_unavailable') return code;
     }
     return 'outcome_unknown';
 }
@@ -188,6 +196,11 @@ function sameMembers(left: readonly string[], right: readonly string[]) {
     const leftSet = new Set(left), rightSet = new Set(right);
     return leftSet.size === rightSet.size && [...leftSet].every(member => rightSet.has(member));
 }
+function sameMysqlMetadata(left: DeploymentMysqlBackupMetadataV1 | undefined, right: DeploymentMysqlBackupMetadataV1 | undefined) {
+    if (!left || !right) return left === right;
+    return left.family === right.family && left.version === right.version && left.imageConfigDigest === right.imageConfigDigest
+        && Object.entries(left.objects).every(([kind, members]) => sameMembers(members, right.objects[kind as keyof typeof right.objects]));
+}
 function sameSource(left: RestoreCapture['source'], right: RestoreCapture['source']) {
     if (left.kind === 'upload' || right.kind === 'upload') return left.kind === 'upload' && right.kind === 'upload'
         && left.transferId === right.transferId && left.sizeBytes === right.sizeBytes && left.sha256 === right.sha256;
@@ -196,11 +209,18 @@ function sameSource(left: RestoreCapture['source'], right: RestoreCapture['sourc
         && left.snapshot.snapshotId === right.snapshot.snapshotId && left.snapshot.treeId === right.snapshot.treeId
         && left.snapshot.hostname === right.snapshot.hostname && left.snapshot.time === right.snapshot.time
         && sameMembers(left.snapshot.tags, right.snapshot.tags)
+        && sameMysqlMetadata(left.mysql, right.mysql)
         && left.producerChecksumSha256 === right.producerChecksumSha256 && left.totalBytesProcessed === right.totalBytesProcessed
         && left.totalFilesProcessed === right.totalFilesProcessed && left.snapshot.paths.length === right.snapshot.paths.length
         && left.snapshot.paths.every((path, index) => path === right.snapshot.paths[index]);
 }
 function sameDestination(left: DeploymentRestoreDestinationV1, right: DeploymentRestoreDestinationV1) {
+    if (left.adapter === 'mysql-v1' || right.adapter === 'mysql-v1') {
+        return left.adapter === 'mysql-v1' && right.adapter === 'mysql-v1'
+            && left.environmentId === right.environmentId && left.revision === right.revision && left.service === right.service
+            && left.database === right.database && left.family === right.family
+            && left.targetName === right.targetName && left.volumeName === right.volumeName;
+    }
     if (left.adapter === 'sqlite-v1' || right.adapter === 'sqlite-v1') {
         return left.adapter === 'sqlite-v1' && right.adapter === 'sqlite-v1'
             && left.environmentId === right.environmentId && left.revision === right.revision && left.service === right.service
@@ -241,10 +261,11 @@ export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepare
     steps.record('safety', 'running');
     try {
         cancelled(input.signal);
-        // Unsupported formats/engines are explicit; custom PostgreSQL archives alone
-        // have a staged semantic producer here. Upload admission remains transfer-owned.
         const { destination } = input;
-        if (destination.adapter === 'sqlite-v1') {
+        if (destination.adapter === 'mysql-v1') {
+            if (input.sourceFormat !== 'mysqlSql' || input.source.kind !== 'dump'
+                || input.source.mysql?.family !== destination.family) refuse('unsupported_action');
+        } else if (destination.adapter === 'sqlite-v1') {
             if (input.sourceFormat !== 'sqlite' || input.source.kind !== 'upload' && input.source.kind !== 'dump') refuse('unsupported_action');
             if (destination.hasMeaningfulData && (!input.safetyBackup || input.safetyBackup.environmentId !== destination.environmentId
                 || !input.safetyBackup.configuration.sources.some(source => source.kind === 'dump' && source.service === destination.service))) refuse('backup_required');
@@ -295,9 +316,9 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     if (destination.hasMeaningfulData && !prepare.safetyBackup) refuse('backup_required');
     let integrity: DeploymentRestoreIntegrityUnavailableV1 | undefined;
     const result = (...[kind, nextAction, code, error]:
-        | [kind: 'notActivated', nextAction: 'none' | 'checkServiceHealth', code?: RestoreFailureCode | undefined, error?: unknown]
+        | [kind: 'notActivated', nextAction: RestoreNotActivatedNextAction, code?: RestoreFailureCode | undefined, error?: unknown]
         | [kind: Exclude<DeploymentRestoreResultV1['kind'], 'notActivated'>,
-            nextAction: Exclude<DeploymentRestoreResultV1, { kind: 'restored' }>['nextAction'],
+            nextAction: Exclude<DeploymentRestoreResultV1, { kind: 'restored' | 'notActivated' }>['nextAction'],
             code?: RestoreFailureCode | undefined, error?: unknown]): DeploymentRestoreResultV1 => {
         const nativeFailure = readDeploymentBackupMaintenanceFailureEvidenceV1(error)?.nativeFailure;
         const evidence = { source: prepare.source, destination, steps: steps.snapshot(),
@@ -314,6 +335,22 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         cancelled(input.signal);
         return input.execute(request);
     };
+    if (destination.adapter === 'mysql-v1') {
+        const { source, access } = input;
+        if (!access || source.kind !== 'dump' || !source.mysql || !source.producerChecksumSha256) return refuse('backup_required');
+        const metadata = source.mysql;
+        const producer = buildResticRequestV1({ access, environmentId: source.environmentId,
+            command: { kind: 'dump', snapshotId: source.snapshot.snapshotId, path: source.snapshot.paths[0]! } });
+        const expectedPayload = { checksumSha256: source.producerChecksumSha256, bytes: source.totalBytesProcessed };
+        try {
+            await steps.run('restore', async () => completed(await execute({ kind: 'mysqlFresh', operation: 'restore',
+                destination, operationId: prepare.operationId, producer, metadata, expectedPayload })));
+            steps.record('health', 'completed');
+            return result('restored', 'none');
+        } catch (error) {
+            return result('notActivated', 'retryFreshDatabaseRestore', codeOf(error), error);
+        }
+    }
     if (destination.adapter === 'sqlite-v1') {
         let activationAttempted = false;
         const activate = async () => {

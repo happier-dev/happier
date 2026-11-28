@@ -10,7 +10,8 @@ export { DeploymentRestoreStepV1Schema, deploymentRestoreStepProgressV1, readDep
     type DeploymentRestoreStepV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import { DeploymentBackupManifestV1Schema, DeploymentBackupConfigurationV1Schema,
-    DeploymentPreMigrationBackupV1Schema, DeploymentSqliteBackupV1Schema, DeploymentBackupRestoreCaptureV1Schema,
+    DeploymentPreMigrationBackupV1Schema, DeploymentSqliteBackupV1Schema, DeploymentMysqlBackupV1Schema,
+    DeploymentMysqlBackupMetadataV1Schema, DeploymentBackupRestoreCaptureV1Schema,
     DeploymentBackupNativeFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 export { DeploymentBackupSourceV1Schema, DeploymentBackupRetentionV1Schema, DeploymentBackupSnapshotV1Schema,
     DeploymentBackupNativeFailureV1Schema, type DeploymentBackupNativeFailureV1,
@@ -19,6 +20,7 @@ export { DeploymentBackupSourceV1Schema, DeploymentBackupRetentionV1Schema, Depl
     DeploymentBackupConfigurationV1Schema, type DeploymentBackupConfigurationV1,
     DeploymentPreMigrationBackupV1Schema, type DeploymentPreMigrationBackupV1,
     DeploymentSqliteBackupV1Schema, type DeploymentSqliteBackupV1,
+    DeploymentMysqlBackupV1Schema, type DeploymentMysqlBackupV1, DeploymentMysqlBackupMetadataV1Schema, type DeploymentMysqlBackupMetadataV1,
     DeploymentBackupRestoreCaptureV1Schema, type DeploymentBackupRestoreCaptureV1,
     DeploymentBackupManifestV1Schema, type DeploymentBackupTestResultV1, type DeploymentBackupSourceV1, type DeploymentBackupRetentionV1,
     type DeploymentBackupSnapshotV1, type DeploymentBackupManifestV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -37,9 +39,17 @@ export const DeploymentEnvironmentBackupSetInputV1Schema = lazyZodSchema(() => z
 }));
 export type DeploymentEnvironmentBackupSetInputV1 = z.infer<typeof DeploymentEnvironmentBackupSetInputV1Schema>;
 
-/** Nonsecret evidence a restore prepare retains in its Action operation: the exact backup it checked, the
- * destination it will replace and, when that destination held data, the verified safety backup. The native
- * host writes it; the confirm and the person's sheet read the same shape. */
+/** The private native identities are selected at preparation and reused on confirmation. */
+export const DeploymentRestoreMysqlDestinationV1Schema = lazyZodSchema(() => z.strictObject({
+    ...DeploymentMysqlBackupV1Schema.shape.target.shape,
+    environmentId: DeploymentBackupManifestV1Schema.shape.environmentId,
+    revision: DeploymentBackupManifestV1Schema.shape.configRevision,
+    family: DeploymentMysqlBackupMetadataV1Schema.shape.family,
+    targetName: z.string(), volumeName: z.string(), hasMeaningfulData: z.literal(false),
+}));
+export type DeploymentRestoreMysqlDestinationV1 = Readonly<z.infer<typeof DeploymentRestoreMysqlDestinationV1Schema>>;
+
+/** The exact backup, destination and any verified safety backup retained for confirmation. */
 const restoreDestination = lazyZodSchema(() => z.union([z.strictObject({ ...DeploymentPreMigrationBackupV1Schema.shape.target.shape,
     environmentId: DeploymentBackupManifestV1Schema.shape.environmentId,
     revision: DeploymentBackupManifestV1Schema.shape.configRevision,
@@ -68,6 +78,11 @@ const restorePreparedFields = {
 export const DeploymentRestorePreparationV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ prepared: z.strictObject({ ...restorePreparedFields,
         source: DeploymentBackupManifestV1Schema, sourceFormat: z.enum(['postgresCustom', 'volume', 'sqlite']),
+        repository: DeploymentPreMigrationBackupV1Schema.shape.repository,
+    }), configuration: DeploymentBackupConfigurationV1Schema }),
+    z.strictObject({ prepared: z.strictObject({ ...restorePreparedFields,
+        destination: DeploymentRestoreMysqlDestinationV1Schema, source: DeploymentMysqlBackupV1Schema.shape.source,
+        sourceFormat: DeploymentMysqlBackupV1Schema.shape.sourceFormat,
         repository: DeploymentPreMigrationBackupV1Schema.shape.repository,
     }), configuration: DeploymentBackupConfigurationV1Schema }),
     z.strictObject({ prepared: z.strictObject({ ...restorePreparedFields,

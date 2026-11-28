@@ -75,6 +75,7 @@ import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
 import {
   deploymentBackupCaptureChoices,
+  deploymentRestoreDatabaseUploadDestination,
   deploymentRestoreOperands,
   retainedBackupFromSummary,
 } from './deploymentRestore';
@@ -356,12 +357,17 @@ export function DeploymentDatabasePage(
       sourceId: dump?.sourceId ?? null, backupSources: backupConfiguration?.sources,
       service: database.data.service, database: retainedBackup?.service === database.data.service ? retainedBackup.database : '', retainedChoice });
   } : null;
-  const uploadTarget: DeploymentRestoreSheetInput['uploadTarget'] = lifetime && target && activeId && database.kind === 'selfHosted'
-    ? { scope: lifetime.scope, operands: { ...target, deploymentId: activeId }, destinations: [{ kind: 'database', service: database.data.service,
-      ...(retainedBackup?.service === database.data.service ? { database: retainedBackup.database } : {}) },
+  const uploadDatabase = database.kind === 'selfHosted'
+    ? deploymentRestoreDatabaseUploadDestination(database.data.service, database.data.engine, retainedBackup)
+    : null;
+  const uploadDestinations: NonNullable<DeploymentRestoreSheetInput['uploadTarget']>['destinations'] = database.kind === 'selfHosted'
+    ? [...(uploadDatabase ? [uploadDatabase] : []),
       // This database's backed-up named volumes restore here too (owner 2026-11-17: Settings no longer offers restore).
       ...(backupConfiguration?.sources ?? []).flatMap(source => source.kind === 'volume' && source.service === database.data.service
-        ? [{ kind: 'volume' as const, service: source.service, volume: source.volume }] : [])] } : undefined;
+        ? [{ kind: 'volume' as const, service: source.service, volume: source.volume }] : [])]
+    : [];
+  const uploadTarget: DeploymentRestoreSheetInput['uploadTarget'] = lifetime && target && activeId && uploadDestinations.length
+    ? { scope: lifetime.scope, operands: { ...target, deploymentId: activeId }, destinations: uploadDestinations } : undefined;
   const restoreMachineId = restoreOperands?.machineId ?? target?.machineId ?? null;
   const openRestore = restoreAction && loadChoices && restoreMachineId ? () => showDeploymentRestoreSheet({
     serverId: detail.environment.serverId,

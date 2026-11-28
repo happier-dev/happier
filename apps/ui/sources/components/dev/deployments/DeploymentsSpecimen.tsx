@@ -32,6 +32,9 @@ import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testki
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { showDeploymentRestoreSheet } from '@/components/projects/deployments/DeploymentRestoreSheet';
+import { deploymentBackupCaptureChoices } from '@/components/projects/deployments/deploymentRestore';
+import { createDeploymentMysqlRestoreFixture } from '@/dev/testkit/fixtures/deploymentMysqlRestoreFixture';
 
 /**
  * Dev-only specimen of Project → Deployments (lab d1/d3) drawn through the real page over a fixture network
@@ -881,6 +884,25 @@ export function DeploymentsSpecimen(
   props: Readonly<{ state: string; receipt: string; deploy?: string; machine?: string; cancellable?: string; tabs?: string;
     restore?: string; preview?: string; removal?: string; telemetry?: string }>,
 ) {
+  const freshRestore = props.restore === 'mysql' || props.restore === 'mysql-failed' ? props.restore : null;
+  const ordinaryRestore = freshRestore ? undefined : props.restore;
+  React.useEffect(() => {
+    if (!freshRestore) return;
+    const target = { environmentId: 'staging', expectedRevision: 1, machineId: 'db-staging',
+      installationId: 'db-installation', targetLinkId: 'db-runtime' };
+    const fixture = createDeploymentMysqlRestoreFixture(target.environmentId, 'c'.repeat(64),
+      new Date(SPECIMEN_NOW - 0.5 * HOUR).toISOString());
+    showDeploymentRestoreSheet({
+      serverId: 'home', name: 'Staging', machine: 'Store staging',
+      loadChoices: async () => deploymentBackupCaptureChoices({
+        inventory: fixture.inventory(), target, deploymentId: 'store-staging', sourceId: null,
+        service: fixture.service, database: fixture.database,
+      }),
+      restore: async (input) => input.mode === 'prepare' ? fixture.prepared()
+        : freshRestore === 'mysql-failed' ? fixture.failed() : fixture.restored(),
+      onApproval: () => {},
+    });
+  }, [freshRestore]);
   useSpecimenRemoval(props.removal);
   React.useEffect(() => {
     if (props.state === 'railway-service-empty') {
@@ -903,8 +925,8 @@ export function DeploymentsSpecimen(
     return (match ?? [...named].sort((a, b) => b.name.length - a.name.length)[0])?.id ?? null;
   });
   const preview = React.useMemo(() => createSpecimenPreview(props.preview), [props.preview]);
-  const actions = React.useMemo(() => ({ ...specimenActions(props.deploy ?? 'unsupported', props.restore, props.tabs),
-    ...(preview ? specimenPreviewActions(preview) : {}) }), [props.deploy, props.restore, props.tabs, preview]);
+  const actions = React.useMemo(() => ({ ...specimenActions(props.deploy ?? 'unsupported', ordinaryRestore, props.tabs),
+    ...(preview ? specimenPreviewActions(preview) : {}) }), [props.deploy, ordinaryRestore, props.tabs, preview]);
   // Preview and Railway database specimens use the signed-in Account's installed deployment-target declarations; the
   // other Railway tabs keep the specimen's own current Account, like every sibling, so the fixture source stays theirs.
   // The database tab names its platform and offers Unlink or delete from the installed Railway declarations.
@@ -933,10 +955,10 @@ export function DeploymentsSpecimen(
           accountId: ACCOUNT,
           projectSourceId: 'source-app',
         },
-        transport: transportFor(props.state, receiptState, machineId, cancellable, props.tabs ?? 'populated', props.restore, preview,
+        transport: transportFor(props.state, receiptState, machineId, cancellable, props.tabs ?? 'populated', ordinaryRestore, preview,
           props.telemetry),
       }),
-    [props.state, receiptState, machineId, cancellable, props.tabs, props.restore, preview, props.telemetry],
+    [props.state, receiptState, machineId, cancellable, props.tabs, ordinaryRestore, preview, props.telemetry],
   );
   React.useEffect(() => () => controller.retire(), [controller]);
   // An Account without Machines gets one fixture collector in this Home's store, online or (`?telemetry=offline`) not

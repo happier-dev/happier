@@ -45,8 +45,12 @@ export const DeploymentBackupRestoreSourceV1Schema = z.discriminatedUnion('kind'
 export const DeploymentBackupRestoreDatabaseDestinationV1Schema = z.strictObject({
   kind: z.literal('database'), service: id, database: id,
 });
+export const DeploymentBackupRestoreFreshDatabaseDestinationV1Schema = z.strictObject({
+  kind: z.literal('freshDatabase'), service: id, database: id,
+});
 export const DeploymentBackupRestoreDestinationV1Schema = z.discriminatedUnion('kind', [
   DeploymentBackupRestoreDatabaseDestinationV1Schema,
+  DeploymentBackupRestoreFreshDatabaseDestinationV1Schema,
   z.strictObject({ kind: z.literal('volume'), service: id, volume: id }),
 ]);
 /** Uses the incumbent encrypted finite-transfer RPC, without a caller-selected path. */
@@ -80,6 +84,10 @@ export const DeploymentBackupRestoreInputV1Schema = lazyZodSchema(() => z.discri
 export type DeploymentBackupRestoreInputV1 = z.infer<typeof DeploymentBackupRestoreInputV1Schema>;
 /** One domain summary for present-user and agent approval of the exact reviewed restore. */
 export function summarizeDeploymentRestoreReviewV1(input: DeploymentBackupRestoreInputV1, unavailable?: DeploymentNativeSnapshotUnavailableV1 | null): string {
+  if (input.destination?.kind === 'freshDatabase') {
+    if (input.mode === 'prepare') return 'Check the exact backup for recovery into a new private database.';
+    if (input.mode === 'confirm') return 'Restore and verify the backup in a new private database. Existing services keep their current database.';
+  }
   if (input.mode === 'prepare') return 'Check the backup and take a safety backup first. Nothing is replaced yet.';
   if (input.mode === 'recover') return 'Reactivate the original volume preserved by this restore and check its services. The running code stays as it is.';
   const offer = input.snapshotReview;
@@ -144,7 +152,7 @@ export const DeploymentBackupRestoreResultV1Schema = lazyZodSchema(() => z.union
     z.strictObject({ kind: z.literal('prepared'), operationId: id, evidence: StrictJsonValueSchema, ...restoreSteps() }),
     z.strictObject({ kind: z.literal('restored'), verified: z.literal(true), nextAction: z.string(), evidence: StrictJsonValueSchema, ...restoreSteps() }),
     z.strictObject({ kind: z.literal('notActivated'), verified: z.literal(false),
-      nextAction: z.enum(['none', 'checkServiceHealth']), evidence: StrictJsonValueSchema, ...restoreSteps() }),
+      nextAction: z.enum(['none', 'checkServiceHealth', 'retryFreshDatabaseRestore']), evidence: StrictJsonValueSchema, ...restoreSteps() }),
     z.strictObject({ kind: z.literal('rolledBack'), verified: z.literal(false), nextAction: z.string(), evidence: StrictJsonValueSchema, ...restoreSteps() }),
     z.strictObject({ kind: z.literal('outcome_unknown'), verified: z.literal(false), nextAction: z.string(), evidence: StrictJsonValueSchema, ...restoreSteps() }),
     z.strictObject({ kind: z.literal('recoveryRequired'), verified: z.literal(false), nextAction: z.string(), evidence: StrictJsonValueSchema, ...restoreSteps(), ...restoreRecovery() }),

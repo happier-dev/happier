@@ -1,5 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DeploymentBackupSnapshotV1Schema, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupConfigurationV1, type DeploymentBackupSourceV1, type DeploymentEnvironmentContentV1, type DeploymentPreMigrationBackupV1, type DeploymentBackupRestoreCaptureV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentBackupSnapshotV1Schema, DeploymentMysqlBackupMetadataV1Schema, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupConfigurationV1, type DeploymentBackupSourceV1, type DeploymentEnvironmentContentV1, type DeploymentPreMigrationBackupV1, type DeploymentBackupRestoreCaptureV1, type DeploymentMysqlBackupMetadataV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { buildResticRequestV1, RESTIC_VOLUME_SOURCE_PATH_V1, type ResticAccessV1, type ResticCommandV1, type ResticRequestV1 } from '../backups/resticExecutor.js';
 import { readResticBackupManifestV1, readResticBackupSummaryV1,
@@ -13,6 +13,7 @@ export type DeploymentBackupNativeResultV1 = Readonly<{ kind: 'outcome_unknown' 
     stderr?: string; stderrTruncated?: boolean;
     producer?: Readonly<{ exitCode: number; checksumSha256: string }>;
     stdoutChecksumSha256?: string; stdoutBytes?: number;
+    mysql?: DeploymentMysqlBackupMetadataV1;
 }>;
 export type DeploymentBackupRunResultV1 = Readonly<{ kind: 'verified'; manifests: readonly BackupManifestV1[];
     restoreCaptures?: readonly DeploymentBackupRestoreCaptureV1[] }>;
@@ -117,11 +118,19 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
             const producerChecksumSha256 = source.kind === 'dump' ? await backupOperationStepV1('producer', () =>
                 DeploymentBackupSnapshotV1Schema.shape.snapshotId.parse(backup.producer!.checksumSha256)) : undefined;
             const inventory = await execute({ kind: 'snapshots', snapshotId: summary.snapshotId });
-            const manifest = await backupOperationStepV1('snapshot', () => readResticBackupManifestV1({ summary,
+            const resticManifest = await backupOperationStepV1('snapshot', () => readResticBackupManifestV1({ summary,
                 snapshots: readResticSnapshotsV1(inventory.stdout, inventory.exitCode, inventory.stdoutTruncated),
                 environmentId: input.environmentId, sourceId: source.sourceId,
                 configRevision: input.configuration.configRevision, repositoryId,
                 ...(source.kind === 'dump' ? { kind: 'dump', producerChecksumSha256: producerChecksumSha256! } : { kind: 'volume' }) }), inventory);
+            const mysqlTarget = source.kind === 'dump' && data?.logicalBackup?.adapter === 'mysql-v1'
+                ? input.restoreTargets?.find(target => target.service === source.service && target.adapter === 'mysql-v1') : undefined;
+            const mysql = data?.logicalBackup?.adapter === 'mysql-v1'
+                ? DeploymentMysqlBackupMetadataV1Schema.safeParse(backup.mysql) : undefined;
+            if (mysql && (!mysql.success || !mysqlTarget || !producerChecksumSha256 || mysql.data.family !== data?.engine)) {
+                return refuse('backup_integrity_failed', 'producer');
+            }
+            const manifest = mysql?.success ? { ...resticManifest, mysql: mysql.data } : resticManifest;
             manifests.push(manifest);
             await readBackDeploymentBackupManifestV1({ ...input, manifest });
             if (source.kind === 'volume') {
@@ -132,6 +141,9 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
                 restoreCaptures.push({ source: manifest, sourceFormat: 'sqlite',
                     target: { service: source.service, adapter: 'sqlite-v1', path: data.logicalBackup.path! },
                     configuration: input.configuration, repository });
+            } else if (mysql?.success && mysqlTarget?.adapter === 'mysql-v1' && producerChecksumSha256) {
+                restoreCaptures.push({ source: { ...manifest, kind: 'dump', producerChecksumSha256, mysql: mysql.data },
+                    sourceFormat: 'mysqlSql', target: mysqlTarget, configuration: input.configuration, repository });
             } else {
                 const target = recording?.target.service === source.service ? recording.target
                     : input.restoreTargets?.find(target => target.service === source.service);

@@ -9,6 +9,13 @@ import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployment
 import { resolveRemoteInstalledFirstPartyBinaryPath } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
 
 describe('bundled data-service registry source', () => {
+  it.each(['mysql', 'mariadb'])('declares the scoped %s backup database', async itemId => {
+    const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
+      apps: { itemId: string; app: unknown }[];
+    };
+    const app = DeploymentTemplateV1Schema.parse(catalog.apps.find(entry => entry.itemId === itemId)?.app);
+    expect(app.data?.logicalBackup).toEqual({ adapter: 'mysql-v1', database: app.data?.variables?.database });
+  });
   it('gives fresh MySQL storage time to initialize without accepting socket-only readiness', async () => {
     const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
       apps: { itemId: string; app: unknown }[];
@@ -64,9 +71,9 @@ describe('bundled data-service registry source', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
   it('declares the inert packaged data source through the shared registry', () => {
-    expect(PLUGIN_MANIFEST.contributes).toMatchObject({ registrySources: [{
+    expect(PLUGIN_MANIFEST.contributes?.registrySources).toContainEqual(expect.objectContaining({
       id: 'data-services', format: 'happier-catalog', kinds: ['app'],
       packageContent: { path: 'resources/registry/apps.json' },
-    }] });
+    }));
   });
 });

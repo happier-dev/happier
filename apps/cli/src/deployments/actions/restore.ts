@@ -47,7 +47,7 @@ function restoreHasRemoteEngineSelector(selection: Readonly<{ prefix: readonly s
     return !!host && !/^(?:unix|npipe):/iu.test(host);
 }
 
-/** Public restore consumes its retained prepare Action and the incumbent native lifecycle. */
+/** Public restore admits the source and consumes the retained native preparation. */
 export function createDeploymentRestoreActionForHost(host: Readonly<{
     serverId: string;
     machineId: string;
@@ -67,6 +67,7 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
         input: Confirm, context: ActionExecutorContext): Promise<DatabaseOperationResultV1>;
 }>) {
     const readRecovery = async (input: Recover, context: ActionExecutorContext) => {
+        if (input.destination?.kind === 'freshDatabase') return failure('unsupported_action');
         // The existing operation reader enforces requester and Machine custody.
         const operation = await host.readPreparation?.(input.operationId, context);
         const result = DeploymentBackupRestoreResultV1Schema.safeParse(operation?.result);
@@ -154,6 +155,9 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
                 || readInstallationIdentityIfExistsSync()?.installationId !== input.installationId) return refuse('target_mismatch');
             const acceptance = context.operationAcceptance;
             if (!acceptance || acceptance.actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return refuse('service_operation_unavailable');
+            const freshDatabase = input.destination?.kind === 'freshDatabase';
+            if (freshDatabase && (input.source.kind !== 'repository' || input.source.origin || input.source.backup !== undefined))
+                return refuse('unsupported_action');
             const projectResult = (result: Exclude<Awaited<ReturnType<typeof host.restore>>, { kind: 'prepared' }>) => {
                 if ('evidence' in result) return DeploymentBackupRestoreResultV1Schema.parse(result);
                 const recovery = result.kind === 'recoveryRequired' ? buildDeploymentRestoreRecoveryActionV1(input,
@@ -188,9 +192,12 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
                     const manifest = result.success && result.data.operationId === source.backupOperationId
                         ? result.data.manifests.find(item => item.snapshot.snapshotId === source.snapshotId) : undefined;
                     if (!manifest) return refuse('backup_required');
+                    if (manifest.mysql && !freshDatabase) return refuse('unsupported_action');
                     const capture = result.success ? result.data.restoreCaptures?.find(item => isDeepStrictEqual(item.source, manifest)) : undefined;
                     backup = { manifest, ...(capture ? { capture } : {}), ...(carried ? { carried: true as const } : {}) };
                 }
+                // Fresh MySQL admission requires proof from the current Environment's scoped Run history.
+                if (freshDatabase && backup?.capture?.sourceFormat !== 'mysqlSql') return refuse('backup_required');
                 let offer: DeploymentNativeSnapshotOfferV1 | null = null;
                 let snapshotUnavailable: DeploymentNativeSnapshotUnavailableV1 | undefined;
                 const result = await host.restore({ input, context, ...(backup ? { backup } : {}), ...(upload ? { upload: upload.source } : {}),

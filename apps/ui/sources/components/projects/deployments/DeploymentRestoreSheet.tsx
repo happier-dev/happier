@@ -32,7 +32,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { randomUUID } from '@/platform/randomUUID';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
-import type { DeploymentBackupSourceV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentRestoreMysqlDestinationV1Schema, type DeploymentBackupSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentUiRestoreInput } from './deploymentActions';
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
@@ -46,7 +46,7 @@ import {
 
 export type DeploymentRestoreSheetInput = Readonly<{
   serverId: string;
-  /** The Environment whose data is replaced, by name. */
+  /** The Environment the selected backup belongs to, by name. */
   name: string;
   /** Where the restore runs, by name. */
   machine: string;
@@ -165,9 +165,7 @@ function backupLabel(
 }
 
 /**
- * Restore a backup (L3B public restore): replace one Environment's database with a backup a deploy kept before
- * its migration. Two presses, each one Action step: Check backup verifies it and saves the current data first,
- * so nothing is replaced yet; Replace data then applies exactly that check. The running code never changes.
+ * Check the exact selected backup, then confirm its prepared restore through the same Action.
  */
 function DeploymentRestoreSheet(
   props: DeploymentRestoreSheetInput & CustomModalInjectedProps,
@@ -175,6 +173,7 @@ function DeploymentRestoreSheet(
   const [step, setStep] = React.useState<Step>({ kind: props.loadChoices ? 'choose' : 'check' });
   const [target, setTarget] = React.useState<Readonly<{ backup: DeploymentRetainedBackup | null; operands: DeploymentRestoreOperands }> | null>(
     props.backup && props.operands ? { backup: props.backup, operands: props.operands } : null);
+  const freshRestore = target?.operands.destination?.kind === 'freshDatabase';
   const uploadTarget = props.uploadTarget ?? null;
   const [uploadDestinationIndex, setUploadDestinationIndex] = React.useState(0);
   const uploadDestination = uploadTarget?.destinations[uploadDestinationIndex];
@@ -287,7 +286,7 @@ function DeploymentRestoreSheet(
     } catch { if (!controller.signal.aborted) setRefusal({ code: 'restore_upload_unavailable', stale: false }); }
     finally { uploadController.current = null; setBusy(false); }
   };
-  const uploadForm = uploadTarget && step.kind !== 'settled' && step.kind !== 'prepared' ? (
+  const uploadForm = uploadTarget && !freshRestore && step.kind !== 'settled' && step.kind !== 'prepared' ? (
     <ItemGroup title={t('projects.deployments.settingsSections.restoreExtended.uploadTitle')}>
       {uploadTarget.destinations.length > 1 ? uploadTarget.destinations.map((destination, index) => (
         // Each choice says what it replaces in the words Backups uses for what it copies ("postgres-data on database").
@@ -333,10 +332,10 @@ function DeploymentRestoreSheet(
           <RoundButton
             testID="project-deployments.restore.confirm"
             size="normal"
-            display="destructive"
+            display={freshRestore ? undefined : 'destructive'}
             loading={busy}
             disabled={busy}
-            title={t('projects.deployments.restoreConfirm')}
+            title={t(freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshConfirm' : 'projects.deployments.restoreConfirm')}
             onPress={() => {
               void replace();
             }}
@@ -371,11 +370,14 @@ function DeploymentRestoreSheet(
       : backup ? backupLabel(backup, takenAtMs) : t('projects.deployments.restoreBackupRetained') },
     destination.adapter === 'volume-v1'
       ? { key: 'volume', label: t('projects.deployments.settingsSections.restoreExtended.volume'), value: `${destination.service} · ${destination.volume}` }
-      : { key: 'database', label: t('projects.deployments.restoreDatabase'), value: t('projects.deployments.restoreDatabaseValue', {
-        service: destination.service, database: destination.adapter === 'sqlite-v1' ? destination.path : destination.database,
+      : { key: 'database', label: t(destination.adapter === 'mysql-v1' ? 'projects.deployments.settingsSections.restoreExtended.freshTarget'
+        : freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshSource' : 'projects.deployments.restoreDatabase'),
+        value: t('projects.deployments.restoreDatabaseValue', {
+        service: destination.adapter === 'mysql-v1' ? destination.targetName : destination.service,
+        database: destination.adapter === 'sqlite-v1' ? destination.path : destination.database,
       }) },
     { key: 'machine', label: t('projects.deployments.machine'), value: props.machine },
-    ...(preparation ? [{ key: 'safety', label: t('projects.deployments.restoreSafety'), value: preparation.safetyBackup
+    ...(preparation && !freshRestore ? [{ key: 'safety', label: t('projects.deployments.restoreSafety'), value: preparation.safetyBackup
       ? preparation.safetyBackup.savedAtMs === null ? t('projects.deployments.restoreSafetySavedNow')
         : t('projects.deployments.restoreSafetySaved', { time: formatAsOfTime(preparation.safetyBackup.savedAtMs) })
       : t('projects.deployments.restoreSafetyNotNeeded') }] : []),
@@ -451,12 +453,14 @@ function DeploymentRestoreSheet(
                   ? t('projects.deployments.backupSourceVolume', { service: source.service, volume: source.volume })
                   : kind;
               const chosen = choice.restore;
+              const description = chosen?.operands.destination?.kind === 'freshDatabase'
+                ? t('projects.deployments.settingsSections.restoreExtended.freshChoice', { backup: label }) : label;
               return (
                 <Item
                   key={choice.snapshotId}
                   testID={`project-deployments.restore.choice.${choice.snapshotId}`}
                   title={formatAsOfTime(choice.takenAtMs)}
-                  subtitle={chosen ? label : t('projects.deployments.restorePointNotYet', { kind: label })}
+                  subtitle={chosen ? description : t('projects.deployments.restorePointNotYet', { kind: label })}
                   disabled={!chosen}
                   {...(chosen ? { onPress: () => { setTarget(chosen); setStep({ kind: 'check' }); } } : { mode: 'info' as const })}
                 />
@@ -476,8 +480,12 @@ function DeploymentRestoreSheet(
     const integrityUnavailable = restored && !result.verified;
     const superseded = result.kind === 'superseded';
     const evidence = isRecord(result.evidence) ? result.evidence : null;
+    const freshTarget = freshRestore && restored ? DeploymentRestoreMysqlDestinationV1Schema.safeParse(evidence?.destination) : null;
     const code = typeof evidence?.code === 'string' ? evidence.code : result.kind;
-    const fallbackReason = t(integrityUnavailable ? 'projects.deployments.restoreIntegrityUnavailable' : 'projects.deployments.restoreCodeUnchanged');
+    const fallbackReason = freshRestore
+      ? [freshTarget?.success ? t('projects.deployments.settingsSections.restoreExtended.freshVerifiedTarget', { target: freshTarget.data.targetName }) : '',
+        t('projects.deployments.settingsSections.restoreExtended.freshConnections')].filter(Boolean).join(' ')
+      : t(integrityUnavailable ? 'projects.deployments.restoreIntegrityUnavailable' : 'projects.deployments.restoreCodeUnchanged');
     const failureCause = ActionFailureCauseV1Schema.safeParse(evidence?.failureCause);
     const failure = restored || superseded ? null : presentActionFailureOutcome({
       errorCode: code, error: code, details: result.evidence,
@@ -486,12 +494,17 @@ function DeploymentRestoreSheet(
     const testID = `project-deployments.restore.result.${result.kind}`;
     const attention = result.kind === 'notActivated' || result.kind === 'outcome_unknown' || result.kind === 'recoveryRequired';
     const title = result.kind === 'restored'
-      ? t('projects.deployments.restoreRestored', { name: props.name })
+      ? freshRestore ? t('projects.deployments.settingsSections.restoreExtended.freshVerified')
+        : t('projects.deployments.restoreRestored', { name: props.name })
       : t(result.kind === 'superseded' ? 'projects.deployments.restoreSuperseded'
         : result.kind === 'rolledBack' ? 'projects.deployments.restoreRolledBack'
         : result.kind === 'notActivated' ? 'projects.deployments.restoreNotActivated'
-        : result.kind === 'outcome_unknown' ? 'projects.deployments.restoreUnknown'
+        : result.kind === 'outcome_unknown' ? freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshUnknown'
+          : 'projects.deployments.restoreUnknown'
         : 'projects.deployments.restoreRecoveryRequired');
+    const nextStep = result.kind === 'notActivated' ? result.nextAction === 'checkServiceHealth'
+      ? t('projects.deployments.restoreCheckWriters') : result.nextAction === 'retryFreshDatabaseRestore'
+        ? t('projects.deployments.settingsSections.restoreExtended.freshRetry') : undefined : undefined;
     const technicalDetails = failure?.technicalDetails.map(line => `${line.label}: ${line.value}`);
     return (
       <ListPresentationProvider value="page" pageInsets="contained">
@@ -501,8 +514,7 @@ function DeploymentRestoreSheet(
               testID={testID}
               title={title}
               description={result.kind === 'notActivated' && failure?.reason === fallbackReason ? undefined : failure?.reason}
-              points={result.kind === 'notActivated' && result.nextAction === 'checkServiceHealth'
-                ? [[t('projects.deployments.restoreCheckWriters')]] : undefined}
+              points={nextStep ? [[nextStep]] : undefined}
               details={technicalDetails}
               tone="danger"
               announce="alert"
@@ -531,7 +543,9 @@ function DeploymentRestoreSheet(
     <ListPresentationProvider value="page" pageInsets="contained">
       <View testID="project-deployments.restore" style={deploymentSheetStyles.body}>
         <Text style={deploymentSheetStyles.lead}>
-          {preparation
+          {freshRestore
+            ? t(preparation ? 'projects.deployments.settingsSections.restoreExtended.freshReady' : 'projects.deployments.settingsSections.restoreExtended.freshLead')
+            : preparation
             ? preparation.safetyBackup
               ? t('projects.deployments.restoreReadyLead', { name: props.name })
               : t('projects.deployments.restoreReadyLeadEmpty', {

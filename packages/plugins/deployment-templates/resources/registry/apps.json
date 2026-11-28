@@ -213,7 +213,7 @@
       "app": {
         "schemaVersion": 1,
         "title": "MySQL",
-        "description": "A MySQL database with internal connectivity. Backups and restore are not supported in Happier yet.",
+        "description": "A MySQL database with internal connectivity, logical backups, and verified restore to a fresh private service.",
         "category": "database",
         "documentationUrl": "https://dev.mysql.com/doc/refman/8.4/en/",
         "compose": {
@@ -331,6 +331,7 @@
           "version": "8.4",
           "service": "mysql",
           "port": 3306,
+          "logicalBackup": { "adapter": "mysql-v1", "database": "MYSQL_APP_DATABASE" },
           "variables": {
             "username": "MYSQL_APP_USER",
             "password": "MYSQL_APP_PASSWORD",
@@ -552,7 +553,7 @@
       "app": {
         "schemaVersion": 1,
         "title": "MariaDB",
-        "description": "A MariaDB database with internal connectivity. Backups and restore are not supported in Happier yet.",
+        "description": "A MariaDB database with internal connectivity, logical backups, and verified restore to a fresh private service.",
         "category": "database",
         "documentationUrl": "https://mariadb.com/docs/server",
         "compose": {
@@ -670,6 +671,7 @@
           "version": "11.8",
           "service": "mariadb",
           "port": 3306,
+          "logicalBackup": { "adapter": "mysql-v1", "database": "MARIADB_APP_DATABASE" },
           "variables": {
             "username": "MARIADB_APP_USER",
             "password": "MARIADB_APP_PASSWORD",
