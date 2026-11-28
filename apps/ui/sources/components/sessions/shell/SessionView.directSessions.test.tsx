@@ -106,7 +106,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture,
   installProviderConnectionsCatalogHttpBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { SessionArmedAgentContinuation } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
@@ -1099,7 +1099,7 @@ describe('SessionView (direct sessions)', () => {
       sourceRevision: 'source-1', availability: 'available',
     };
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-      id: selection.resourceId, teamId: selection.teamId, displayName: 'Shared provider',
+      id: selection.resourceId, teamId: selection.teamId, displayName: teamCredentialDisplayNameFixture('Shared provider'),
       resourceRevision: selection.expectedResourceRevision, readiness: { kind: 'available' }, recoveryAction: null,
       mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
       sessionUsePolicy: 'personal_allowed', providerModels: [model], connectedServiceSelections: [],
@@ -5546,13 +5546,20 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('marks only the applied Team share current and keeps a withdrawn Team favorite in Search', async () => {
+    const { buildCommandPaletteCommands } = await import('@/components/appShell/commandPalette/buildCommandPaletteCommands');
     const { readSessionComposerModelFavorites } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
-    const agentTargetKey = 'agent:happier.agent.muse/muse';
-    const modelId = 'meta/muse-spark-1.3-contributor';
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const modelId = 'team-model';
     const native = { agentTargetKey, providerConnectionId: null, modelId };
-    const ref = { source: 'team_resource' as const, teamId: 'team', resourceId: 'share',
+    const ref = { source: 'team_resource' as const, teamId: 'team-1', resourceId: 'share',
       expectedResourceRevision: 1, deliveryMode: 'brokered' as const, agentTargetKey, modelId };
     const { source: _source, ...team } = ref;
+    const teamCredentialModel = { kind: 'team_credential_provider_model' as const, ...team };
+    await installTeamModelSelectionHome(teamCredentialModel);
+    const directory = createDeferred<void>();
+    homes.answer(canonicalDraftScope.serverId, '/v1/teams/list', { body: {
+      items: [teamSummaryFixture({ id: ref.teamId, capabilities: teamCapabilitiesFixture({}) })], nextCursor: null,
+    }, respondAfter: directory.promise });
     const runtimeState = buildSessionRunnerRuntimeStatus({ sessionId: 's1', machineId: 'machine-1', versionState: 'current' });
     const runner = { pid: runtimeState.runner.pid!, processStartTimeMs: 2_000 };
     getSessionRunnerRuntimeStatusSpy.mockResolvedValue({ state: runtimeState, runnerProcessIdentity: runner });
@@ -5563,23 +5570,44 @@ describe('SessionView (direct sessions)', () => {
     ] };
     const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
     storageState.sessions.s1 = { ...storageState.sessions.s1, accessLevel: 'owner', access: createSessionAccessFixture('owner'), metadata: {
-      ...metadata, flavor: 'muse',
+      ...metadata, flavor: 'codex',
       modelSelectionIntentV1: { v: 1, updatedAt: 10, selection: native },
-      sessionModelsV1: { v: 1, agentId: 'muse', updatedAt: 11, currentModelId: modelId,
-        availableModels: [{ id: modelId, name: 'Muse Spark' }],
+      sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 11, currentModelId: modelId,
+        availableModels: [{ id: modelId, name: 'Team model' }],
         activeSelectionV1: { v: 2, source: 'runtime_apply', runner,
-          selection: native, teamCredentialModel: { kind: 'team_credential_provider_model', ...team } },
+          selection: native, teamCredentialModel },
       },
     } };
 
     await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
-    const favorites = readSessionComposerModelFavorites({ sessionId: 's1', serverId: 'server-route-1' });
+    const address = { sessionId: 's1', serverId: 'server-route-1' };
+    const readFavorites = () => readSessionComposerModelFavorites(address);
+    const readCurrent = () => readFavorites().find(entry => entry.label === 'Applied Team favorite');
+    expect.soft(readCurrent()).toMatchObject({ current: true, unavailableReason: 'teams.directory.loading' });
+    await act(async () => { directory.resolve(); });
+    await waitForHomeGovernance(() => expect(readCurrent()?.unavailableReason).toBeUndefined());
+    const favorites = readFavorites();
     expect(favorites.find(entry => entry.label === 'Native favorite')).toMatchObject({ current: false, requiresRestart: true });
     expect(favorites.find(entry => entry.label === 'Applied Team favorite')).toMatchObject({ current: true, requiresRestart: false });
+    const command = buildCommandPaletteCommands({
+      sessionsById: {}, activeSessionId: address.sessionId, activeSessionServerId: address.serverId,
+      isDev: false, features: { executionRunsEnabled: false, voiceEnabled: false },
+      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      actions: { execute: async () => ({ ok: true, result: {} }) }, alert: async () => {},
+      sessionModelFavorites: favorites,
+    }).find(entry => entry.id === `session.model.favorite:${readCurrent()?.key}`);
+    if (!command) throw new Error('Expected a Search command for the applied Team favorite');
+    await act(async () => { await command.action(); });
+    expect(modalAlertSpy).toHaveBeenCalledWith('Applied Team favorite', 'commandPalette.commands.favoriteModelCurrent');
+    expect(actionExecuteSpy.mock.calls.filter(([id]) => id === 'session.model.set')).toEqual([]);
+
     const withdrawn = favorites.find(entry => entry.label === 'Withdrawn Team favorite');
-    expect(withdrawn).toMatchObject({ current: false, unavailableReason: expect.any(String) });
+    expect(withdrawn).toMatchObject({ current: false, unavailableReason: 'teams.credentials.detail.notFound' });
     const executeOrdinaryChildAction = vi.fn();
-    expect(await withdrawn?.invokeAction?.({ executeOrdinaryChildAction })).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(await readCurrent()?.invokeAction?.({ executeOrdinaryChildAction }))
+      .toEqual({ ok: true, result: { status: 'already_active' } });
+    expect(await withdrawn?.invokeAction?.({ executeOrdinaryChildAction }))
+      .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     expect(executeOrdinaryChildAction).not.toHaveBeenCalled();
   });
 

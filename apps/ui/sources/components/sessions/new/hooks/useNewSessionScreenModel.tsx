@@ -2989,13 +2989,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamNameById: teamCredentialCatalog.teamNameById,
         homeNameByTeamId: teamCredentialCatalog.homeNameByTeamId,
         teamCredentialResourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
+        teamCredentialCatalogCondition: teamCredentialCatalog.condition,
         selectedTeamCredentialModel,
         modelAttribution: modelIsManagedDefault ? { agentTargetKey: selectedBackendTargetKey,
             label: describeInheritedDefaultSource(modelSource, inheritedSourceNames) } : null,
         onSelectTeamCredentialModel: (selection) => { void selectDraftTeamModel(selection); },
         onSelectOtherModel: clearTeamCredentialModel,
     }), [clearTeamCredentialModel, inheritedSourceNames, modelIsManagedDefault, modelSource, selectDraftTeamModel, selectedBackendTargetKey, selectedTeamCredentialModel,
-        teamCredentialCatalog.resourceStatusByKey, teamCredentialCatalog.homeNameByTeamId,
+        teamCredentialCatalog.resourceStatusByKey, teamCredentialCatalog.homeNameByTeamId, teamCredentialCatalog.condition,
         teamCredentialCatalog.displayNames, teamCredentialCatalog.resources, teamCredentialCatalog.teamNameById]);
     const {
         agentPickerOptions,
@@ -4707,6 +4708,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             teamNameById: teamCredentialCatalog.teamNameById,
             homeNameByTeamId: teamCredentialCatalog.homeNameByTeamId,
             teamCredentialResourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
+            teamCredentialCatalogCondition: teamCredentialCatalog.condition,
             selectedTeamCredentialModel,
             onSelectTeamCredentialModel: selectDraftTeamModel,
             providerModelGroups: providersFeatureEnabled

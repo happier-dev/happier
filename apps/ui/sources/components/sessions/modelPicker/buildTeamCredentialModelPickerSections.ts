@@ -1,4 +1,5 @@
 import { createElement } from 'react';
+import { teamsUnavailableHomeReason, type TeamsDirectoryUnavailableHome } from '@/components/settings/teams/teamsDirectoryViewState';
 import { teamCredentialCatalogStatusLabel } from '@/components/settings/teams/credentials/catalogStatusPresentation';
 import type { TeamCredentialResourceStatus } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import type { TeamCredentialProviderModelSelectionV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
@@ -57,12 +58,14 @@ export function teamCredentialUnavailableReason(
 /** A saved share can outlive its catalog row or the person's membership. */
 export function retainedTeamModelUnavailableReason(
     ref: Extract<FavoriteModelRef, { source: 'team_resource' }>,
-    input: Pick<Parameters<typeof buildSessionModelPickerSections>[0], 'teamCredentialResources' | 'teamCredentialResourceStatusByKey'>,
+    input: Pick<Parameters<typeof buildSessionModelPickerSections>[0], 'teamCredentialResources' | 'teamCredentialResourceStatusByKey'>
+        & Readonly<{ teamCredentialCatalogCondition?: Pick<TeamsDirectoryUnavailableHome, 'reason'> | null }>,
 ): string {
     const status = input.teamCredentialResourceStatusByKey?.get(`${ref.teamId}:${ref.resourceId}`);
     const resource = input.teamCredentialResources?.find(candidate => candidate.teamId === ref.teamId && candidate.id === ref.resourceId);
     return (status && teamCredentialCatalogStatusLabel(status))
         ?? (resource ? teamCredentialUnavailableReason(resource, ref.deliveryMode) : null)
+        ?? (input.teamCredentialCatalogCondition ? teamsUnavailableHomeReason(input.teamCredentialCatalogCondition) : null)
         ?? t(resource ? 'settingsProviders.models.connectionUnavailable' : 'teams.credentials.detail.notFound');
 }
 

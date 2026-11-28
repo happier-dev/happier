@@ -187,6 +187,7 @@ export interface NewSessionWizardAgentProps {
     teamNameById?: React.ComponentProps<typeof NewSessionModelSelectionContent>['teamNameById'];
     homeNameByTeamId?: React.ComponentProps<typeof NewSessionModelSelectionContent>['homeNameByTeamId'];
     teamCredentialResourceStatusByKey?: React.ComponentProps<typeof NewSessionModelSelectionContent>['teamCredentialResourceStatusByKey'];
+    teamCredentialCatalogCondition?: React.ComponentProps<typeof NewSessionModelSelectionContent>['teamCredentialCatalogCondition'];
     teamCredentialServerId?: React.ComponentProps<typeof NewSessionModelSelectionContent>['teamCredentialServerId'];
     selectedTeamCredentialModel?: React.ComponentProps<typeof NewSessionModelSelectionContent>['selectedTeamCredentialModel'];
     onSelectTeamCredentialModel?: React.ComponentProps<typeof NewSessionModelSelectionContent>['onSelectTeamCredentialModel'];
@@ -496,6 +497,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         teamNameById,
         homeNameByTeamId,
         teamCredentialResourceStatusByKey,
+        teamCredentialCatalogCondition,
         teamCredentialServerId,
         selectedTeamCredentialModel,
         onSelectTeamCredentialModel,
@@ -1132,6 +1134,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     teamNameById={teamNameById}
                                                     homeNameByTeamId={homeNameByTeamId}
                                                     teamCredentialResourceStatusByKey={teamCredentialResourceStatusByKey}
+                                                    teamCredentialCatalogCondition={teamCredentialCatalogCondition}
                                                     teamCredentialServerId={teamCredentialServerId}
                                                     selectedTeamCredentialModel={selectedTeamCredentialModel}
                                                     onSelectTeamCredentialModel={onSelectTeamCredentialModel}

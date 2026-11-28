@@ -3668,6 +3668,9 @@ identifies the Agent, Team, share and model. The current Team catalog supplies
 the selection and its availability. Withdrawal or lost membership leaves the
 favorite visible with the unavailable reason. Search and the Agent palette
 compare the favorite with the applied source when marking it Current.
+Search uses the Team catalog’s loading and availability states. Choosing
+the available Team favorite already applied to the running Session confirms
+it as Current when no model transition is pending.
 A favorite targeting the native source from a running brokered Session shows
 the native source and the existing restart label.
 

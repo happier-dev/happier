@@ -77,6 +77,7 @@ export type NewSessionModelSelectionContentProps = Readonly<{
     teamNameById?: Readonly<Record<string, string>>;
     homeNameByTeamId?: Readonly<Record<string, string>>;
     teamCredentialResourceStatusByKey?: TeamCredentialResourceStatusByKey;
+    teamCredentialCatalogCondition?: React.ComponentProps<typeof SessionModelPicker>['teamCredentialCatalogCondition'];
     teamCredentialServerId?: string | null;
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     providerProjectionAuthoritative: boolean;
@@ -260,6 +261,7 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             teamNameById={props.teamNameById}
             homeNameByTeamId={props.homeNameByTeamId}
             teamCredentialResourceStatusByKey={props.teamCredentialResourceStatusByKey}
+            teamCredentialCatalogCondition={props.teamCredentialCatalogCondition}
             selectedTeamCredentialModel={selectedTeamCredentialModel}
             providerProjectionAuthoritative={props.providerProjectionAuthoritative}
             providerProjectionResolving={props.providerProjectionResolving}

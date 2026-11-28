@@ -212,6 +212,7 @@ export type SessionModelPickerProps = Readonly<{
     teamNameById?: Readonly<Record<string, string>>;
     homeNameByTeamId?: Readonly<Record<string, string>>;
     teamCredentialResourceStatusByKey?: TeamCredentialResourceStatusByKey;
+    teamCredentialCatalogCondition?: Parameters<typeof retainedTeamModelUnavailableReason>[1]['teamCredentialCatalogCondition'];
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     providerProjectionAuthoritative: boolean;
     /** The active source projection is still acquiring its first answer for this read. */
@@ -646,7 +647,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 return options.length > 0 ? [{ ...section, options }] : [];
             }),
         ];
-    }, [props.favoriteEntries, props.teamCredentialResources, props.teamCredentialResourceStatusByKey, reportedModelPresentation.sections]);
+    }, [props.favoriteEntries, props.teamCredentialResources, props.teamCredentialResourceStatusByKey, props.teamCredentialCatalogCondition, reportedModelPresentation.sections]);
     // "Built-in" only tells the agent's own models apart from provider and team groups; over the
     // only group it is noise (0.2 had none). A selected account/pool is identity and stays visible.
     // Browsing one source, the scope bar already names it, so

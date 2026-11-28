@@ -286,9 +286,10 @@ existing session saves the model's Connected Account source or its Team and
 shared credential reference. If the Team share is withdrawn or you leave the
 Team, the favorite stays visible with an unavailable reason. A native favorite for that
 same model shows **Restart required** when it would switch the running session
-away from the brokered source. Running it switches the session's model the
-same way choosing that model in the session's model picker does, through the
-`session.model.set` Action. Favorites don't appear while the query is empty.
+away from the brokered source. Choose an available Team favorite marked
+**Current** to confirm the model the session already uses. Other model
+changes use the same `session.model.set` Action as the session’s model picker.
+Favorites don’t appear while the query is empty.
 
 ## Removing favorites
 

@@ -4355,6 +4355,7 @@ export function useSessionComposerController({
                         teamNameById={teamCredentialCatalog.teamNameById}
                         homeNameByTeamId={teamCredentialCatalog.homeNameByTeamId}
                         teamCredentialResourceStatusByKey={teamCredentialCatalog.resourceStatusByKey}
+                        teamCredentialCatalogCondition={teamCredentialCatalog.condition}
                         providerProjectionAuthoritative={providerModelProjection.status === 'success'}
                         providerProjectionResolving={providerModelProjection.status === 'pending'}
                         projectionError={providersFeatureEnabled ? providerModelProjection.error : null}
@@ -4822,12 +4823,7 @@ export function useSessionComposerController({
     // request until this surface is focused and presented again.
     const hasComposerActionChip = (chipKey: string): boolean => chipKey === SESSION_MODEL_PICKER_CHIP_KEY
         ? canSelectModel : composerActionChipKeysRef.current.has(chipKey);
-    // Search's "Use favorite model …" commands: the account's favourites for this Session's Agent, read when Search
-    // opens, each switched to exactly as the model picker's row does.
-    const readModelFavorites = (): readonly SessionComposerModelFavorite[] => {
-        if (!canSelectModel || !modelPickerAgentTargetKey) return [];
-        const { settings, settingsScope } = storage.getState();
-        if (!areServerAccountScopesEqual(settingsScope, sessionAccountScope)) return [];
+    const readFavoriteModelKey = () => {
         const requested = pickerTeamCredentialModel ?? selectedConnectedAccount
             ?? resolveCanonicalNativeModelSelectionRef(existingSessionNativeModels, existingSessionSelectedModelRef);
         const applied = sessionModelPickerValueFromRef(appliedRoute);
@@ -4836,51 +4832,102 @@ export function useSessionComposerController({
         const currentModel = session.active === true && sourceBound
             ? sessionModelPickerValueFromRef(modelSelectionDisposition?.activeRouteSelection)
             : requested;
-        const selectedKey = favoriteModelPickerKey(currentModel);
-        const entries = projectFavoriteModelEntries(settings.currentFavoriteModelSelectionsV1 ?? [],
-            { backendTargetKey: modelPickerAgentTargetKey });
-        const teamInput = { agentTargetKey: modelPickerAgentTargetKey, declarationContext,
+        return favoriteModelPickerKey(currentModel);
+    };
+    const readTeamFavoriteRows = () => {
+        const input = {
+            agentTargetKey: modelPickerAgentTargetKey ?? '',
+            declarationContext,
             teamCredentialResources: teamCredentialCatalog.resources,
             teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
             teamCredentialResourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
-            teamNameById: teamCredentialCatalog.teamNameById, homeNameByTeamId: teamCredentialCatalog.homeNameByTeamId };
-        const teamRows = entries.some(({ ref }) => 'source' in ref && ref.source === 'team_resource')
-            ? new Map(buildTeamCredentialModelPickerSections(teamInput).flatMap(section => section.options.map(row => [favoriteModelPickerKey(row.value), row] as const)))
-            : null;
+            teamCredentialCatalogCondition: teamCredentialCatalog.condition,
+            teamNameById: teamCredentialCatalog.teamNameById,
+            homeNameByTeamId: teamCredentialCatalog.homeNameByTeamId,
+        };
+        const rows = new Map(buildTeamCredentialModelPickerSections(input)
+            .flatMap(section => section.options.map(row => [favoriteModelPickerKey(row.value), row] as const)));
+        return (key: string, ref: Parameters<typeof retainedTeamModelUnavailableReason>[0]) => {
+            const row = rows.get(key);
+            const selection = row?.value ?? null;
+            const sourceLabel = row?.source?.label ?? t('teams.credentials.title');
+            if (isTeamCredentialProviderModelPickerValue(selection) && row?.availability === 'available') {
+                return { sourceLabel, selection, reason: undefined };
+            }
+            return { sourceLabel, selection: null, reason: row?.unavailableReason ?? retainedTeamModelUnavailableReason(ref, input) };
+        };
+    };
+
+    // A Search row may outlive a catalog refresh or a runner change. Activation
+    // reads the same choice from the mounted composer before using it.
+    const readLiveTeamFavorite = useEventCallback((
+        address: typeof sessionComposerAddress,
+        accountLifetime: typeof sessionAccountLifetime,
+        key: string,
+        ref: Parameters<typeof retainedTeamModelUnavailableReason>[0],
+    ) => {
+        if (!composerPresentationMountedRef.current || address !== sessionComposerAddress
+            || accountLifetime !== sessionAccountLifetime
+            || !accountLifetime?.isCurrent() || !canSelectModel) return null;
+        const choice = readTeamFavoriteRows()(key, ref);
+        return {
+            ...choice,
+            alreadyActive: session.active === true && key === readFavoriteModelKey()
+                && !effectiveModelTransitionActionRequired && !modelSelectionDisposition?.selectionTransitionPending,
+            apply: publishTeamCredentialModelSelection,
+        };
+    });
+
+    // Search reads the Account favorites for this Session's Agent as it opens.
+    const readModelFavorites = (): readonly SessionComposerModelFavorite[] => {
+        if (!canSelectModel || !modelPickerAgentTargetKey) return [];
+        const { settings, settingsScope } = storage.getState();
+        if (!areServerAccountScopesEqual(settingsScope, sessionAccountScope)) return [];
+        const applied = sessionModelPickerValueFromRef(appliedRoute);
+        const selectedKey = readFavoriteModelKey();
+        const entries = projectFavoriteModelEntries(settings.currentFavoriteModelSelectionsV1 ?? [],
+            { backendTargetKey: modelPickerAgentTargetKey });
+        let readTeamFavorite: ReturnType<typeof readTeamFavoriteRows> | undefined;
         return entries.map((entry): SessionComposerModelFavorite => {
-            if ('source' in entry.ref && entry.ref.source === 'team_resource') {
-                const row = teamRows?.get(entry.key);
-                const ref = row?.value;
-                const available = ref && isTeamCredentialProviderModelPickerValue(ref) && row?.availability === 'available'
-                    ? ref : null;
-                const unavailableReason = available ? undefined : row?.unavailableReason ?? retainedTeamModelUnavailableReason(entry.ref, teamInput);
+            const savedRef = entry.ref;
+            if ('source' in savedRef && savedRef.source === 'team_resource') {
+                readTeamFavorite ??= readTeamFavoriteRows();
+                const choice = readTeamFavorite(entry.key, savedRef);
                 const current = entry.key === selectedKey;
+                const readLive = () => readLiveTeamFavorite(sessionComposerAddress, sessionAccountLifetime, entry.key, savedRef);
                 return {
                     key: entry.key,
                     label: entry.label,
-                    sourceLabel: row?.source?.label ?? t('teams.credentials.title'),
+                    sourceLabel: choice.sourceLabel,
                     current,
-                    requiresRestart: session.active === true && !current && Boolean(available),
-                    unavailableReason,
+                    requiresRestart: session.active === true && !current && Boolean(choice.selection),
+                    unavailableReason: choice.reason,
                     apply: async () => {
-                        if (unavailableReason) {
-                            Modal.alert(t('common.unavailable'), unavailableReason);
+                        const live = readLive();
+                        if (!live?.selection) {
+                            Modal.alert(t('common.unavailable'), live?.reason ?? t('common.unavailable'));
                             return false;
                         }
-                        return available ? publishTeamCredentialModelSelection(available) : false;
+                        if (live.alreadyActive) {
+                            Modal.alert(entry.label, t('commandPalette.commands.favoriteModelCurrent'));
+                            return true;
+                        }
+                        return live.apply(live.selection);
                     },
                     invokeAction: async ({ executeOrdinaryChildAction, serverId }) => {
                         if (!executeOrdinaryChildAction || (serverId && serverId !== sessionRouteServerId)) {
                             return { ok: false, errorCode: 'unsupported_action', error: 'command_palette_entry_unavailable' };
                         }
-                        if (!available) return { ok: false, errorCode: 'target_unavailable', error: unavailableReason ?? 'model_selection_unavailable' };
+                        const live = readLive();
+                        if (!live?.selection) return { ok: false, errorCode: 'target_unavailable', error: live?.reason ?? 'model_selection_unavailable' };
+                        if (live.alreadyActive) return { ok: true, result: { status: 'already_active' } };
                         return executeOrdinaryChildAction('session.model.set', buildExistingSessionModelActionInput({
-                            sessionId, teamCredentialModel: available,
+                            sessionId, teamCredentialModel: live.selection,
                         }));
                     },
                 };
             }
-            const ref = resolveCanonicalNativeModelSelectionRef(existingSessionNativeModels, entry.ref);
+            const ref = resolveCanonicalNativeModelSelectionRef(existingSessionNativeModels, savedRef);
             const effort = entry.reasoningEffort;
             const current = sessionModelSelectionKey(ref) === selectedKey;
             const requiresRestart = session.active === true && !current && (isTeamCredentialProviderModelPickerValue(applied) || (applied !== null && 'source' in applied) || 'source' in ref);
