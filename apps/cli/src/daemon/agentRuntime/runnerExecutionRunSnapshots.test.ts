@@ -69,11 +69,13 @@ describe('runner execution-run snapshot SCM preparation', () => {
       expect(selected.runnerAgent).toMatchObject({ backendTarget: parentTarget, binding: retainedAgent });
       const { binding, descriptor } = selected.agent!;
       expect(AgentSessionRunnerBindingV1Schema.safeParse(binding).success).toBe(false);
+      const agentDeclaration = descriptor.agentDeclaration;
+      if (!agentDeclaration) throw new Error('retained descriptor must carry its Agent declaration');
       const leaf = await loadRetainedAgentRuntimeLeaf({
         paths: resolvePluginStorePaths({ happyHomeDir: runtime.happyHomeDir }),
         binding,
         developmentOccurrenceId: descriptor.occurrenceId,
-        admittedBundledDevelopmentAgent: descriptor.agentDeclaration.definition,
+        admittedBundledDevelopmentAgent: agentDeclaration.definition,
       });
       try {
         const signal = new AbortController().signal;
