@@ -497,6 +497,22 @@ identity merely because its presentation becomes neutral.
 
 Initial landing is optional: when the consumer supplies visit memory, items are ready and the measured mode is split, the model chooses the last visited available item, otherwise the first. Overview indexes may omit this policy. A draft uses a separate key and title store; it is not silently persisted as a real item.
 
+### Workflow selection (unreleased 0.3 development)
+
+Workflow Library and Runs pages and columns use the shared selection owner, with
+separate selections for saved definitions and runs. Owned saved definitions can
+be deleted through their existing Action confirmation for each definition.
+Cancellable runs use `occurrenceRunActions` with each run's observed revision.
+The catalog Action presenter reports failures per target; successful items leave
+the selection, while failed or unavailable items remain selected. Filtering
+retains eligible hidden picks; changing Account, Home or Workflow space clears
+them. Built-ins, Account trigger settings, disclosures and paging controls are
+not saved definitions and are excluded. Workflow selected targets are private UI
+context; palette contextual binding for Workflow targets is not available yet.
+The shared Collection retains its touch selection control while the first rows
+load, so their arrival does not shift the section heading or row geometry.
+
+
 In 0.3 development source, a group's optional `membership` declares either `{ kind: 'derived' }` (the default) or `{ kind: 'assignable', target: { targetId, input? } }`. Board columns mount that existing public `DropTarget` across the column, including an empty retained column. Collection owns the group identity and meaning; the declared DnD target owns admission, gestures, preview, cancellation and settlement, and invokes the domain's existing Action. Collection adds no writer or confirmation. Triage's task status columns bind the selected source's single field-free native transition; ambiguous, read-only or field-requiring choices remain in the status menu. PR, Session and review groups remain derived. The same transition Action remains available to agents.
 
 In 0.3 development source, `CapabilityAddBody` uses that initial-key resolver

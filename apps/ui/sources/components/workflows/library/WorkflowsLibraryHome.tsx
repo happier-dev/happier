@@ -78,6 +78,7 @@ import { useWorkflowLibraryView, workflowLibraryRowTitle as rowTitle, type Workf
 import { resolveSessionSectionDisplayTitle } from '@/sync/domains/session/organization/sections';
 import { useWorkflowLibrarySpaceHeader } from './useWorkflowLibrarySpaceHeader';
 import { WorkflowLibraryFreshness } from './WorkflowLibraryFreshness';
+import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
 
 /**
  * The Collection's rows: saved and Account Workflows (one Library, Q7), shared and plugin workflows.
@@ -129,6 +130,7 @@ const LIBRARY_GROUPS = {
 };
 
 const readRowKey = (row: LibraryRow) => row.key;
+const isOwnedSavedWorkflow = (row: LibraryRow) => 'definition' in row && row.definition.access === 'owner';
 
 /**
  * The Workflows library home (FIN 04 §3.3, 07 S2, lab `nav-N1` as corrected): what the column lacks,
@@ -222,6 +224,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         };
     }, [display.groupBy, libraryLoading, projects, rows, workflowSections]);
     const model = useHappierCollection<LibraryRow>({
+        selection: 'multiple',
         items: rows,
         keyOf: readRowKey,
         groups,
@@ -404,11 +407,18 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 minDetailWidth={LIBRARY_MIN_WIDTH_PX}
                                 preferredListRatio={1}
                                 useRowActions={useLibraryRowActions}
-                                {...(focusRequest === undefined ? {} : { selection: { focusRequest } })}
+                                selection={{ ...(focusRequest === undefined ? {} : { focusRequest }), multiple: {
+                                    store: model.selectionStore!,
+                                    isItemSelectable: isOwnedSavedWorkflow,
+                                    retainedSelectionKeys: library.definitions.filter(definition => definition.access === 'owner').map(definition => definition.definitionId),
+                                } }}
                                 {...(retainedRowKeys === undefined ? {} : { retainedRowKeys })}
                                 loading={libraryLoading}
                                 empty={empty}
                             />
+                        <WorkflowCollectionSelection kind="workflowDefinition" store={model.selectionStore!}
+                            spaceId={libraryView.selectedSpaceId}
+                            rows={library.definitions.filter(definition => definition.access === 'owner')} lifetime={libraryView.lifetime} />
                         <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} />
                         <AddressedAccountTriggersSlot />
                         <WorkflowBuiltinsSection isVisible={libraryView.isVisible} />

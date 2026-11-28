@@ -207,6 +207,10 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
         if (target.pathname === '/v3/automations/runs' && params.automationRuns) return params.automationRuns(target, init);
         if (target.pathname === '/v3/automations/runs/workflow-storage') {
             const operation = record(JSON.parse(String(init?.body)));
+            if (operation.operation === 'cancel') {
+                const { operation: _operation, ...control } = operation;
+                return json(await reply('workflow.run.cancel', control));
+            }
             const input = record(operation.request);
             if (operation.operation === 'summaries') return json(await reply('workflow.run.summaries', input));
             if (operation.operation !== 'list') throw new Error(`Unexpected Run storage operation ${operation.operation}`);

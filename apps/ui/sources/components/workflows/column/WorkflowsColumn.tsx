@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { WorkflowCollectionSelection, workflowSelectionScopeKey } from '../library/WorkflowCollectionSelection';
 
 import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -312,6 +314,8 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
     />;
 });
 
+const DefinitionSelectionContext = React.createContext<ListMultiSelectionStore | undefined>(undefined);
+
 const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinitions(props: Readonly<{
     libraryView: WorkflowLibraryViewController;
     /** The kind's one Group by, shared with the page (scene 8 D3). */
@@ -350,6 +354,18 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
         : groupWorkflowRowsByProject<WorkflowLibraryItem>([...visibleLibraryRows, ...split.sharedWithYou, ...split.fromPlugins],
             props.libraryView.projectsByWorkflow),
     [props.groupBy, props.libraryView.projectsByWorkflow, split, visibleLibraryRows]);
+    const ownedDefinitions = React.useMemo(() => library.definitions.filter(row => row.access === 'owner'), [library.definitions]);
+    const ownedKeys = React.useMemo(() => ownedDefinitions.map(row => row.definitionId), [ownedDefinitions]);
+    const visibleKeys = React.useMemo(() => {
+        const eligible = new Set(ownedKeys);
+        return [...sectioned.flatMap(section => section.rows),
+            ...(projectGroups ? projectGroups.flatMap(group => group.rows) : [...visibleLibraryRows, ...split.sharedWithYou])]
+            .map(row => row.key).filter(key => eligible.has(key));
+    }, [ownedKeys, projectGroups, sectioned, split.sharedWithYou, visibleLibraryRows]);
+    const selection = useListMultiSelectionController({
+        scopeKey: workflowSelectionScopeKey('workflowDefinition', props.libraryView.lifetime, props.libraryView.selectedSpaceId),
+        visibleOrderedKeys: visibleKeys, eligibleKeys: ownedKeys,
+    });
     const firstLoad = empty && props.libraryView.inventoryPending;
     const libraryFailed = empty && !firstLoad && library.status === 'failed' && !homeUnavailable;
     // The Account half failed while saved workflows show: said once, under the rows, so they never move.
@@ -360,7 +376,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
             action={{ label: t('workflows.retry'), onPress: library.retry, testID: 'workflows-column:library:failed:retry' }}
             accessibilitySemantics="alert" /></View>
     ) : null;
-    return <>
+    return <DefinitionSelectionContext.Provider value={selection}>
         {homeUnavailable ? <View style={styles.freshness}><HomeReachabilityGate variant="line">{null}</HomeReachabilityGate></View> : null}
         {sectioned.map((section, sectionIndex) => <React.Fragment key={section.key}>
             <CollectionListGroupLabel testID={`workflows-column:group:section:${section.key}`} title={section.title}
@@ -457,7 +473,9 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
             </ColumnRowWindow></CollectionRowOrder>)}
         </> : null}
         </>}
-    </>;
+        <WorkflowCollectionSelection kind="workflowDefinition" store={selection} rows={ownedDefinitions}
+            lifetime={props.libraryView.lifetime} spaceId={props.libraryView.selectedSpaceId} />
+    </DefinitionSelectionContext.Provider>;
 });
 
 /**
@@ -479,11 +497,13 @@ const ColumnDefinitionRow = React.memo(function ColumnDefinitionRow(props: Reado
     const { row, href, onOpen } = props;
     const onPress = React.useCallback(() => onOpen(href), [onOpen, href]);
     const { definition } = row;
+    const selection = React.useContext(DefinitionSelectionContext);
     return <WorkflowColumnRow row={row} title={formatWorkflowDefinitionLibraryTitle(definition)}
         fallbackLine={definition.contentStatus === 'unavailable'
             ? formatWorkflowDefinitionContentUnavailableReason(definition.contentUnavailableReason) : null}
         href={`/workflows/${encodeURIComponent(definition.definitionId)}`}
         testID={`${props.testIDPrefix ?? 'workflows-column:library'}:${definition.definitionId}`}
+        multiSelection={selection && definition.access === 'owner' ? { store: selection, key: row.key } : undefined}
         selected={props.selected} onPress={onPress} />;
 });
 

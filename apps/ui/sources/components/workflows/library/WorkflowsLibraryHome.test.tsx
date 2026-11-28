@@ -512,6 +512,98 @@ describe('workflow library page anatomy', () => {
         }
     });
 
+    it.each([['page', false], ['column', false], ['page', true], ['column', true]] as const)('bulk deletes saved definitions after existing confirmation (%s, partial=%s)', async (surface, partial) => {
+        const ids = ['10000000-0000-4000-8000-000000000071', '10000000-0000-4000-8000-000000000072'];
+        const deleted = new Set<string>();
+        execute.mockImplementation(async (actionId: string, input: Record<string, unknown>) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: ids.filter(id => !deleted.has(id)).map(definitionId => ({
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: definitionId }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            })) } };
+            if (actionId === 'workflow.definition.delete') {
+                if (partial && input.definitionId === ids[1]) return { ok: false, errorCode: 'artifact_not_found', error: 'Artifact not found' };
+                deleted.add(String(input.definitionId));
+                return { ok: true, result: { definitionId: input.definitionId, deleted: true } };
+            }
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
+        const { WorkflowCollectionSelection } = await import('./WorkflowCollectionSelection');
+        const screen = await renderScreen(surface === 'page' ? <WorkflowsLibraryHome /> : <WorkflowsColumn surface="column" />, { wrapper: Wrapper });
+        try {
+            const collection = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflows-home:collection')!;
+            await vi.waitFor(() => expect(surface === 'page' ? collection()?.props.model.keys.length : screen.findHostByTestId(`workflows-column:library:${ids[0]}`) !== null).toBe(surface === 'page' ? 2 : true));
+            const store = screen.findAllByType(WorkflowCollectionSelection)[0]?.props.store;
+            expect(store).toBeDefined();
+            await act(async () => { store.selectAllVisible(); });
+            expect([...store.getSnapshot().selectedKeys]).toEqual(ids);
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const action = createDefaultActionExecutor();
+            const scope = storage.getState().profileScope!;
+            const context = { surface: 'agent' as const, serverId: scope.serverId };
+            await act(async () => { await action.execute('workflow.library.view.set', { searchQuery: ids[0] }, context); });
+            await vi.waitFor(() => expect(store.getSnapshot().visibleOrderedKeys).toEqual([ids[0]]));
+            expect([...store.getSnapshot().selectedKeys]).toEqual(ids);
+            await act(async () => { await action.execute('workflow.library.view.reset', {}, context); });
+            await act(async () => {
+                storage.setState({ profileScope: { ...scope, accountId: 'account-b' } });
+                await httpBoundary!.refreshAccount();
+            });
+            await vi.waitFor(() => expect(store.getSnapshot().count).toBe(0));
+            await act(async () => {
+                storage.setState({ profileScope: scope });
+                await httpBoundary!.refreshAccount();
+            });
+            await vi.waitFor(() => expect(store.getSnapshot().visibleOrderedKeys).toEqual(ids));
+            await act(async () => { store.selectAllVisible(); });
+            await screen.pressByTestIdAsync('workflows-home:selection:delete');
+            expect(deleted.size).toBe(0);
+            await confirmDeletion(screen);
+            await vi.waitFor(() => expect(deleted.size).toBe(1));
+            await confirmDeletion(screen);
+            await vi.waitFor(() => expect([...deleted]).toEqual(partial ? [ids[0]] : ids));
+            await vi.waitFor(() => expect([...store.getSnapshot().selectedKeys]).toEqual(partial ? [ids[1]] : []));
+            if (partial) expect(screen.getTextContent()).toContain(ids[1]);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['page', 'column'] as const)('bulk cancels Runs with each observed revision (%s)', async surface => {
+        const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const runs = [3, 9].map((revision, index) => createWorkflowRunSummaryFixture({ id: `bulk-run-${index}`, revision, ownerAccountId: 'account-a', origin: { kind: 'direct' } }));
+        const cancelled: unknown[] = [];
+        execute.mockImplementation(async (actionId: string, input: Record<string, unknown>) => {
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs, metadataByRunId: {} } };
+            if (actionId === 'workflow.run.cancel') { cancelled.push(input); return { ok: true, result: { run: runs.find(run => run.id === input.runId), intent: 'cancel_requested' } }; }
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const { WorkflowRunsColumnRows } = await import('../column/WorkflowRunsColumnRows');
+        const { useWorkflowRunCollection } = await import('./useWorkflowRunCollection');
+        const { WorkflowCollectionSelection } = await import('./WorkflowCollectionSelection');
+        function Column() {
+            const model = useWorkflowRunCollection(true);
+            return <WorkflowRunsColumnRows model={model} selectedRunId={null} testIDPrefix="bulk-runs-column" />;
+        }
+        const screen = await renderScreen(surface === 'page' ? <WorkflowRunsHome /> : <Column />, { wrapper: Wrapper });
+        try {
+            const collection = () => screen.findAllByType(HostCollection).find(node => node.props.testID === 'workflow-runs:collection')!;
+            await vi.waitFor(() => expect(surface === 'page' ? collection()?.props.model.keys.length : screen.findHostByTestId(`bulk-runs-column:row:${runs[0]!.id}`) !== null).toBe(surface === 'page' ? 2 : true));
+            const store = screen.findAllByType(WorkflowCollectionSelection)[0]?.props.store;
+            expect(store).not.toBeNull();
+            await act(async () => { store.selectAllVisible(); });
+            await screen.pressByTestIdAsync('workflow-runs:selection:cancel');
+            await vi.waitFor(() => expect(cancelled).toEqual(runs.map(run => ({ runId: run.id, expectedRevision: run.revision }))));
+            await vi.waitFor(() => expect(store.getSnapshot().count).toBe(0));
+        } finally { await screen.unmount(); }
+    });
+
     it('returns focus to the moved New action after the last workflow is deleted on a wide page', async () => {
         const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
         const definitionId = '10000000-0000-4000-8000-000000000081';

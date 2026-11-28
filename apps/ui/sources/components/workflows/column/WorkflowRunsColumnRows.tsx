@@ -2,6 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { WorkflowCollectionSelection, workflowSelectionScopeKey } from '../library/WorkflowCollectionSelection';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -69,16 +71,24 @@ export const WorkflowRunsColumnRows = React.memo(
         return rows ? [{ key: group.key, title: group.title, rows }] : [];
       });
     }, [model.filter, model.groups, model.rows]);
+    const visibleKeys = React.useMemo(() => sections.flatMap(section => section.rows.map(row => row.key)), [sections]);
+    const eligibleKeys = React.useMemo(() => model.runs.rows.map(row => row.id), [model.runs.rows]);
+    const selection = useListMultiSelectionController({
+      scopeKey: workflowSelectionScopeKey('workflowRun', model.runs.accountLifetime, model.binding.selectedSpaceId),
+      visibleOrderedKeys: visibleKeys, eligibleKeys,
+    });
+    const selectionBar = <WorkflowCollectionSelection kind="workflowRun" store={selection} rows={model.runs.rows}
+      lifetime={model.runs.accountLifetime} spaceId={model.binding.selectedSpaceId} />;
     if (model.rows.length === 0 && model.runs.status === 'loading')
       return <CollectionSkeletonRows count={3} />;
     if (sections.length === 0) {
-      return model.runs.status === 'loaded' ? (
+      return <>{model.runs.status === 'loaded' ? (
         <EmptyState
           testID={`${props.testIDPrefix}:empty`}
           layout="line"
           title={t('workflows.destination.runsEmpty')}
         />
-      ) : null;
+      ) : null}{selectionBar}</>;
     }
     let index = 0;
     return (
@@ -115,6 +125,7 @@ export const WorkflowRunsColumnRows = React.memo(
                   >
                     <WorkflowRunColumnRow
                       row={row}
+                      selection={selection}
                       selected={selected}
                       time={time}
                       display={rowDisplay}
@@ -127,6 +138,7 @@ export const WorkflowRunsColumnRows = React.memo(
             })}
           </React.Fragment>
         ))}
+        {selectionBar}
       </>
     );
   },
@@ -135,6 +147,7 @@ export const WorkflowRunsColumnRows = React.memo(
 const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   props: Readonly<{
     row: WorkflowRunCollectionRow;
+    selection: ListMultiSelectionStore;
     selected: boolean;
     time: Intl.DateTimeFormat;
     display: RunRowDisplay;
@@ -168,6 +181,7 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   const stateWord = status?.word ?? row.result;
   return (
     <CollectionNavigationRow
+      multiSelection={{ store: props.selection, key: row.key }}
       testID={props.testID}
       title={row.title}
       {...(line ? { subtitle: line } : {})}

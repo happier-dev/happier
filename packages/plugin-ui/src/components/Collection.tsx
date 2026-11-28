@@ -3223,7 +3223,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   useCollectionCreateKey(props.create, rootRef);
   // A header render places the search in the caller's row, at the toolbar's bounded width; else it stays in the pane.
   const headerPlacesSearch = typeof props.header === 'function';
-  const selectionMode = useListSelectionModeControl(multipleStore, selectableKeys.length > 0);
+  // Keep the touch control's row in place while the first selectable rows are loading.
+  const selectionMode = useListSelectionModeControl(multipleStore, selectableKeys.length > 0 || props.loading === true);
   const pageChrome = useHappierPageChromeInternal();
   // The page sheet edge, less what the page's column already draws (a plugin page's column owns it, so the
   // toolbar above and the sheets below share one edge instead of the sheets insetting a second time).

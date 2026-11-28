@@ -37,6 +37,9 @@ import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { flattenItemGroupElementChildren } from '@/components/ui/lists/ItemGroup.dividers';
 import { useHeaderControlMetrics, type HeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
+import { useCollectionRowSelection } from './useCollectionRowSelection';
+import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ITEM_ROW_WITH_SUBTITLE_PADDING_VERTICAL_PX, ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
@@ -570,6 +573,7 @@ export function CollectionListGroupLabel(props: Omit<React.ComponentProps<typeof
  * the row discloses children.
  */
 export type CollectionNavigationRowProps = Readonly<{
+    multiSelection?: Readonly<{ store: ListMultiSelectionStore; key: string }>;
     /** A navigable destination: workspace menu, pointer and drag intent share the workspace owner. */
     href?: string | null;
     testID: string;
@@ -657,7 +661,8 @@ export type CollectionNavigationRowProps = Readonly<{
     rowMenu?: React.ReactNode;
     /** An independently actionable request stays outside row navigation. */
     rightElementOutsidePressable?: boolean;
-    onPress: () => void;
+    onPress: NonNullable<ItemProps['onPress']>;
+    onLongPress?: () => void;
 }>;
 
 export const CollectionNavigationRow = React.memo(function CollectionNavigationRow(props: CollectionNavigationRowProps) {
@@ -682,6 +687,8 @@ const DESCRIBED_ROW_MENU_BAND = {
 } as const;
 
 const CollectionColumnRow = React.memo(function CollectionColumnRow(props: CollectionNavigationRowProps) {
+    const selection = useCollectionRowSelection(props.multiSelection?.store, props.multiSelection?.key ?? '');
+    const selected = selection.isSelectionMode ? selection.isSelected : props.selected;
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
     const onPlane = props.surface !== 'page';
@@ -689,7 +696,7 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
     const rowRole = props.rowRole ?? 'item';
     const needsYou = Boolean(props.needsYouStatus) || props.needsYou === true;
     const needsYouFacts = React.useMemo(() => needsYou
-        ? { unopened: !props.selected, visible: true } : null, [needsYou, props.selected]);
+        ? { unopened: !selected, visible: true } : null, [needsYou, selected]);
     // A disclosure's count speaks for rows it hides: while it is open its rows are listed and the count says
     // nothing more, so the end column keeps only what the row adds ("+", a state) (owner 11-01).
     // A state that needs the person is the reason to look at the row: the count gives way to it, while the name keeps
@@ -781,7 +788,7 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
     const webTreeItem = Platform.OS === 'web' ? props.treeItem ?? null : null;
     const [treeRingVisible, setTreeRingVisible] = React.useState(false);
     const accessibilityLabel = props.subtitle ? [props.accessibilityLabel ?? props.title, props.subtitle].join('. ') : props.accessibilityLabel;
-    const basePressableStyle = props.selected && onPlane && props.selectedFill !== false
+    const basePressableStyle = selected && onPlane && props.selectedFill !== false
         ? [HAPPIER_COLLECTION_LIST_ROW_STYLE, selectedFill] : HAPPIER_COLLECTION_LIST_ROW_STYLE;
     const treeRing = webTreeItem && treeRingVisible ? happierFocusRingStyle({ visible: true, color: theme.colors.border.focus, placement: 'inset' }) : null;
     const row = (
@@ -812,7 +819,7 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
             {...(webTreeItem ? WEB_TREE_ROW_PRESS_PROPS : props.treeItem)}
             {...(webTreeItem ? null : treeFocus)}
             subtitleStyle={props.subtitleMono ? styles.monoSubtitle : undefined}
-            {...(treeLead
+            {...(selection.isSelectionMode ? { leftElement: <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} /> } : treeLead
                 ? treeLead
                 : props.leftElement
                 ? { leftElement: props.leftElement, leftElementWhenHovered: props.leftElementWhenHovered }
@@ -823,12 +830,12 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
             accessibilityLabel={accessibilityLabel}
             detail={props.status || hasCount ? undefined : props.detail}
             density="compact"
-            selected={props.selected}
+            selected={selected}
             {...(props.selectedFill === false ? { selectedFill: false } : {})}
             showChevron={false}
             pressableStyle={treeRing ? [basePressableStyle, treeRing] : basePressableStyle}
-            titleStyle={props.selected && onPlane || props.unread ? styles.navigationRowTitleSelected : undefined}
-            dimmed={props.dimmed === true && !(props.selected && onPlane)}
+            titleStyle={selected && onPlane || props.unread ? styles.navigationRowTitleSelected : undefined}
+            dimmed={props.dimmed === true && !(selected && onPlane)}
             style={resolveHappierCollectionListRowPadding(indentPx)}
             showDivider={false}
             // Further lines stand right under the description, on its edge and at its pitch.
@@ -838,10 +845,14 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
                     {line.end ? <Text style={styles.detailLineEnd} numberOfLines={1}>{line.end}</Text> : null}
                 </View>)}
             </View> } : null)}
-            onPress={props.onPress}
+            onPress={event => { if (!selection.selectOnPress(event)) props.onPress(event); }}
+            onLongPress={props.multiSelection ? selection.onLongPress : props.onLongPress}
+            {...(props.multiSelection ? { onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
+                accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
+                accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}
         />
     );
-    const rowNode = props.href ? <WorkspaceDestinationRow href={props.href}>{actions => React.cloneElement(row, { onLongPress: actions.openMenu })}</WorkspaceDestinationRow> : row;
+    const rowNode = props.href && !props.multiSelection ? <WorkspaceDestinationRow href={props.href}>{actions => React.cloneElement(row, { onLongPress: actions.openMenu })}</WorkspaceDestinationRow> : row;
     if (!webTreeItem) return rowNode;
     // The treeitem's own focus, not focus moving onto a control inside it (its disclosure, its menu).
     const ownFocus = (event?: { target?: unknown; currentTarget?: unknown }) => !event || event.target === event.currentTarget;
@@ -852,7 +863,7 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
         'aria-posinset': webTreeItem.accessibilityPositionInSet,
         'aria-setsize': webTreeItem.accessibilitySetSize,
         'aria-expanded': webTreeItem.accessibilityExpanded ?? (props.disclosure ? props.disclosure.expanded : undefined),
-        'aria-selected': props.selected,
+        'aria-selected': selected,
         'aria-label': accessibilityLabel ?? props.title,
         onKeyDown: webTreeItem.onKeyDown,
         onFocus: (event?: { target?: unknown; currentTarget?: unknown }) => {

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { CollectionNavigationRow } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionNavigationRow, type CollectionNavigationRowProps } from '@/components/ui/lists/collection/CollectionList';
 import { StatusWord } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 
@@ -51,6 +51,7 @@ export const WorkflowColumnRow = React.memo(function WorkflowColumnRow(
     fallbackLine?: string | null;
     href?: string;
     selected: boolean;
+    multiSelection?: CollectionNavigationRowProps['multiSelection'];
     dimmed?: boolean;
     testID: string;
     onPress: () => void;
@@ -103,6 +104,7 @@ export const WorkflowColumnRow = React.memo(function WorkflowColumnRow(
   );
   return (
     <CollectionNavigationRow
+      multiSelection={props.multiSelection}
       {...(props.href === undefined ? {} : { href: props.href })}
       testID={props.testID}
       title={props.title}

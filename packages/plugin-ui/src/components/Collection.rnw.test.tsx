@@ -7931,6 +7931,17 @@ describe("the search in the caller's header row", () => {
     }
   });
 
+  it('keeps the touch selection control mounted while the first rows load', async () => {
+    const store = createListMultiSelectionStore({ scopeKey: 'entries', visibleOrderedKeys: [] });
+    const view = mount({ items: [], loading: true, selection: { multiple: { store } } });
+    view.measure(390);
+    const control = view.query('happier-list-selection-mode');
+    expect(control).not.toBeNull();
+    await view.update({ items: entries, loading: false });
+    expect(view.query('happier-list-selection-mode')).toBe(control);
+    view.unmount();
+  });
+
   it('keeps the touch selection control on the search row and enters and exits selection through it', async () => {
     const store = createListMultiSelectionStore({
       scopeKey: 'entries',

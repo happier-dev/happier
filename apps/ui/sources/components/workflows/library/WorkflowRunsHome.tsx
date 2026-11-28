@@ -38,6 +38,7 @@ import {
   type WorkflowRunCollectionRow,
 } from './useWorkflowRunCollection';
 import { WorkflowRunsNowForCollection } from './WorkflowRunsNowSections';
+import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
 
 /** How long a finished run took; a run still going has no "took" yet. */
 export function readWorkflowRunTook(
@@ -144,6 +145,7 @@ export function WorkflowRunsPage(props: Readonly<{
     [router, model.rows],
   );
   const collection = useHappierCollection<WorkflowRunCollectionRow>({
+    selection: 'multiple',
     items: model.rows,
     keyOf: readKey,
     groups: model.groups,
@@ -276,6 +278,8 @@ export function WorkflowRunsPage(props: Readonly<{
           <Collection<WorkflowRunCollectionRow>
             testID="workflow-runs:collection"
             model={collection}
+            selection={{ multiple: { store: collection.selectionStore!,
+              retainedSelectionKeys: model.runs.rows.map(row => row.id) } }}
             anatomy={anatomy}
             accessibilityLabel={t('workflows.tabs.runs')}
             presentation="table"
@@ -287,6 +291,9 @@ export function WorkflowRunsPage(props: Readonly<{
             preferredListRatio={1}
             empty={empty}
           />
+          <WorkflowCollectionSelection kind="workflowRun" store={collection.selectionStore!}
+            spaceId={model.binding.selectedSpaceId}
+            rows={model.runs.rows} lifetime={model.runs.accountLifetime} />
         </PageContentColumn>
       </CoreCollectionScope>
     </ItemList>
