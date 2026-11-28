@@ -181,6 +181,32 @@ async function answerTeardownController(machineId: string, execute: TeardownCont
 
 const shown = { mounted: true, visible: true, focused: true };
 
+it('opens just the missing Railpack start override in the failed deployment card', async () => {
+  const { createDeploymentActions } = await import('./deploymentActions');
+  const base = environmentDetailForHome();
+  const detail = environmentDetailForHome({ content: { ...base.content,
+    definition: { kind: 'repository', ref: 'main', railpack: { root: 'apps/web', port: 3000 } },
+  } });
+  const failed = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+    id: 'railpack-failed', targetLinkId: detail.environment.runtimeTargetLinkId!, state: 'failed', operation: 'deploy',
+  }) });
+  const receipt = { ...failed, content: DeploymentOwnServerContentV1Schema.parse({ ...failed.content,
+    failure: { code: 'railpack_missing_start', phase: 'build' },
+  }) };
+  const { controller } = controllerFor({ detail, history: [receipt] });
+  const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+    demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false}
+    deploy={createDeploymentActions(lifetime, scope.projectSourceId).deploy} review={noReview}
+    onOpenReceipt={() => {}} lifetime={lifetime} />);
+  try {
+    await waitForContent(screen, 'project-deployments.environment.run');
+    const start = 'project-deployments.environment.run.railpack.start';
+    expect(screen.findByTestId(start)?.props.autoFocus).toBe(true);
+    expect(screen.findByTestId('project-deployments.environment.run.railpack.port')).toBeNull();
+  } finally { await screen.unmount(); controller.retire(); }
+});
+
 it.each([{ phone: false, receiptPage: false, stored: false }, { phone: true, receiptPage: false, stored: false },
   { phone: false, receiptPage: true, stored: false }, { phone: true, receiptPage: true, stored: false },
   { phone: true, receiptPage: true, stored: true }])(

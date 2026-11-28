@@ -26,16 +26,18 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { readStoreAppTemplate } from '@/components/store/presets/storePresetDoor';
 import { useRegistryItem } from '@/registries/useRegistryItem';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
+import type { DeploymentRailpackPreparation } from '../deployments/DeploymentRailpackFields';
 
 /**
  * What Deploy an app deploys once its source step is answered: a Project's repository, a stored definition, or a
  * catalog app (its exact pin read from the registry). `targetId` pre-selects Where; the person can still change it.
  */
 export type NewAppDeploySource =
-  | Readonly<{ kind: 'repository'; projectSourceId: string; projectName?: string; createdProjectName?: string }>
+  | Readonly<{ kind: 'repository'; projectSourceId: string; projectName?: string; createdProjectName?: string;
+      prepareRailpack?: DeploymentRailpackPreparation }>
   | Readonly<{
       kind: 'definition';
       definitionKind: DeploymentNewDefinitionKind;
@@ -60,7 +62,8 @@ export function NewAppDeploySteps(
     onLeave: () => void;
   }>,
 ) {
-  const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+  const railpackScope = props.source.kind === 'repository' ? props.source.prepareRailpack?.scope : undefined;
+  const { binding } = useServerCredentialAccountScopeBinding(railpackScope?.serverId ?? props.serverId);
   if (!binding)
     return (
       <SurfaceStateCard
@@ -70,12 +73,16 @@ export function NewAppDeploySteps(
         title={t('common.loading')}
       />
     );
+  if (railpackScope && !areServerAccountScopesEqual(railpackScope, binding.scope)) {
+    return <SurfaceStateCard kind="unavailable" layout="inline" title={t('common.unavailable')} />;
+  }
   return props.source.kind === 'repository' ? (
     <RepositoryDeploy
       key={`${binding.scope.serverId}:${binding.scope.accountId}`}
       {...props}
       lifetime={binding}
       projectSourceId={props.source.projectSourceId}
+      prepareRailpack={props.source.prepareRailpack}
     />
   ) : props.source.kind === 'catalogApp' ? (
     <CatalogAppDeploy
@@ -127,7 +134,7 @@ function useDeployExits(props: BoundProps) {
 }
 
 function RepositoryDeploy(
-  props: BoundProps & Readonly<{ projectSourceId: string }>,
+  props: BoundProps & Readonly<{ projectSourceId: string; prepareRailpack?: React.ComponentProps<typeof DeploymentEnvironmentDraft>['prepareRailpack'] }>,
 ) {
   const { lifetime, projectSourceId } = props;
   const actions = React.useMemo(
@@ -143,6 +150,7 @@ function RepositoryDeploy(
       actions={actions}
       platformAvailable
       initialMachineId={props.machineId}
+      prepareRailpack={props.prepareRailpack}
       steps={props.steps}
       onApprovalRequested={onApprovalRequested}
       onDiscard={props.onLeave}

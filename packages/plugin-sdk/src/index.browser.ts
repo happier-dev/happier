@@ -34,7 +34,7 @@ export type { ComposerStagedMediaContentV1 } from './composer.js';
 export type { ComposerValueSchema } from './composer.js';
 export type { ContributionOperationContracts } from './targetedContributionAuthoring.js';
 export type { ContributionSurfaceHandles } from './targetedContributionAuthoring.js';
-export { DOCKER_ENGINE_RECIPE_REF_V1 } from './machineSetup.js';
+export { DOCKER_ENGINE_RECIPE_REF_V1, RAILPACK_RECIPE_REF_V1 } from './machineSetup.js';
 export type { DatabaseEngineConnectionV1 } from './databaseEngines.js';
 export type { DatabaseEnginesServiceV1 } from './databaseEngines.js';
 export type { DefinePluginInput } from './definePlugin.js';

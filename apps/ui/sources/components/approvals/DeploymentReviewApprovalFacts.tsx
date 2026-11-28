@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DeploymentRailpackReviewFacts } from '@/components/projects/deployments/DeploymentRailpackReviewFacts';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentPreviewProvenanceV1Schema } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { DeploymentEnvironmentUpdatePatchV1Schema, type DeploymentEnvironmentUpdateInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -684,6 +685,8 @@ const ReviewFields = React.memo(function ReviewFields(props: Readonly<{
           : isRemoval(props.approval.review) ? 'projects.deployments.review.removalWhatTitle'
           : readRollbackData(props.approval.review) ? 'projects.deployments.review.rollbackWhatChanges'
             : 'projects.deployments.review.whatTitle')} testID={`${props.testID}.fields`} />
+      {'buildStrategy' in props.approval.review && props.approval.review.buildStrategy
+        ? <DeploymentRailpackReviewFacts strategy={props.approval.review.buildStrategy} testID={`${props.testID}.railpack`} /> : null}
       {/* Kept data is its own section: listed under "What gets deleted" it read as deleted (R19-D6). */}
       {kept ? <ActionApprovalFieldsCard presentation={kept} anatomy="page" serverId={props.serverId}
         title={t('projects.deployments.review.removalKeptTitle')} testID={`${props.testID}.kept`} /> : null}

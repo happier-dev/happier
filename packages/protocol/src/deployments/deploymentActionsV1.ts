@@ -1,3 +1,4 @@
+import { DeploymentRailpackReviewV1Schema } from './deploymentReviewV1.js';
 import { DeploymentEnvironmentTelemetrySetInputV1Schema, DeploymentEnvironmentTelemetrySetSuccessV1Schema,
   DeploymentTelemetryTokenHashV1Schema } from './deploymentTelemetryV1.js';
 export * from './deploymentTelemetryV1.js';
@@ -850,6 +851,7 @@ export const DeploymentEnvironmentCreationReviewV1Schema = lazyZodSchema(() => z
   deploymentTemplates.DeploymentTemplateInstantiationReviewV1Schema, { creationDefaultsBasis: true }), {
   creationDefaults: z.nonoptional(deploymentTemplates.DeploymentTemplateInstantiationReviewV1Schema.shape.creationDefaults),
   definitionCommitment: DeploymentEnvironmentCreateInputV1Schema.shape.copyIntentCommitment,
+  buildStrategy: z.optional(DeploymentRailpackReviewV1Schema),
   template: z.optional(deploymentTemplates.DeploymentTemplateInstantiationReviewV1Schema),
   copy: z.optional(DeploymentEnvironmentCopyReviewV1Schema),
   folder: z.optional(DeploymentFolderReviewRevisionV1Schema),

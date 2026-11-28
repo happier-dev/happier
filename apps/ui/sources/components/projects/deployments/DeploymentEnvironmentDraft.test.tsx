@@ -51,6 +51,50 @@ const repository = ProjectSourceRepositorySelectorV1Schema.parse({
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 describe('Environment draft Machine Home', () => {
+  it('reviews selected Railpack overrides through Environment create and preserves the Compose alternative', async () => {
+    const serverId = await homes.addHome({ name: 'Railpack', serverUrl: 'https://draft-railpack.test', accountId: 'alice',
+      serverIdentityId: `srv_${'1'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const definitions: unknown[] = [];
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
+        id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+        createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: raw => {
+          const { definition, mode: _mode, name: _name, firstTargetLink: _link, ...selectors } =
+            DeploymentEnvironmentCreateIntentInputV1Schema.parse(raw);
+          definitions.push(definition);
+          return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors,
+            controllerMachineId: 'runtime', contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
+            review: { creationDefaults: { values: { controllerMachineId: 'runtime' }, sources: { controllerMachineId: 'explicit' } } } });
+        } });
+      const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
+        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')}
+        onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+      try {
+        const draft = 'project-deployments.draft';
+        const header = () => screen.findAllByType(PageHeader)[0]!;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${draft}.compose`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${draft}.buildStrategy:railpack`);
+        expect(screen.findByTestId(`${draft}.compose`)).toBeNull();
+        await act(async () => {
+          header().props.titleEditor.onChangeText('App');
+          screen.changeTextByTestId(`${draft}.railpack.start`, 'npm run serve');
+          screen.changeTextByTestId(`${draft}.railpack.port`, '8080');
+        });
+        expect(definitions).toEqual([]);
+        await act(async () => header().props.primaryAction.onPress());
+        await waitForHomeGovernance(() => expect(definitions).toEqual([
+          { from: 'repository', ref: 'main', railpack: { start: 'npm run serve', port: 8080 } },
+        ]));
+      } finally { await screen.unmount(); }
+    } finally { account.dispose(); storage.setState(previous); }
+  });
+
   it('keeps the Machine name together in the New app review title', async () => {
     const serverId = await homes.addHome({ name: 'New app', serverUrl: 'https://draft-review-machine-name.test',
       accountId: 'alice', serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: true });

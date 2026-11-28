@@ -43,17 +43,20 @@ export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
         const signal = input.context.signal ?? new AbortController().signal;
         const source = await port.materialize({ environmentId: environment.environment.id, deploymentId: runtime.source.deploymentId }, signal ? { signal } : undefined);
         try {
+            const intent = runtime.sourceIntent;
+            const railpack = intent.kind === 'repository' ? intent.railpack : undefined;
             const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'build', signal,
                 isCurrent: () => !signal?.aborted,
                 prepare: ({ phase }: Readonly<{ phase: 'build' | 'runtime'; signal: AbortSignal }>) => prepareEnvironmentSecretBindingsForLaunch({ ...runtime.secrets,
                     environmentId: environment.environment.id, machineId: input.machineId, installationId: source.installationId,
-                    phase, bindings: environment.content.bindings, assertCurrent: runtime.assertCurrent }),
+                    phase, bindings: environment.content.bindings, assertCurrent: runtime.assertCurrent,
+                    ...(railpack === undefined ? {} : { railpack: true, buildVariableAliases: new Map() }) }),
             });
-            const intent = runtime.sourceIntent;
             const compose = intent.kind === 'stored' ? { ...intent, path: 'compose.yaml' } : intent.compose;
             const project = createNativeComposeLifecycle({ kind: 'environmentProject', phase: 'build', exec: runtime.exec, envPort, source,
                 ...(runtime.buildExecutionDirectory ? { executionDirectory: runtime.buildExecutionDirectory } : {}),
                 files: [compose.path], profiles: compose.profiles, services: input.services ?? compose.services, sourceKind: intent.kind,
+                ...(railpack === undefined ? {} : { railpack }),
                 images: [], imageAcquisition: createOwnServerNativeImageAcquisition({ runtime, source,
                     environment: environment.content, targetLinkId: link.id, operation: 'deploy', signal,
                     assertCurrent: runtime.assertCurrent }), storage: { runtimeMachineCount: link.machines.length },

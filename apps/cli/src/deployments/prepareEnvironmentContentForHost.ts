@@ -138,11 +138,20 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 if (bindingPatch?.set.some(binding => binding.source.kind === 'secret' && binding.source.ref === 'person_selects'))
                     return { ok: false, errorCode: 'client_required', error: 'client_required' };
                 const desiredBindings = bindingPatch ? applyEnvironmentSecretBindingsPatchV1(previous.content.bindings,
-                    { set: bindingPatch.set, remove: bindingPatch.remove }, randomUUID)
+                    bindingPatch, randomUUID, { railpack: definitionInput === undefined
+                        && previousDefinition.kind === 'repository' && previousDefinition.railpack !== undefined })
                     : previous.content.bindings;
                 if (bindingPatch) {
                     if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                     candidate = { ...candidate, content: { ...candidate.content, bindings: desiredBindings } };
+                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                }
+                const railpack = request.input.patch?.railpack;
+                if (railpack !== undefined) {
+                    if (!currentReference || definitionInput !== undefined
+                        || previousDefinition.kind !== 'repository' || previousDefinition.railpack === undefined)
+                        return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                    candidate = { ...candidate, content: { ...candidate.content, definition: { ...previousDefinition, railpack } } };
                     preparedContent = { input: request.input, owner: loaded.environment.owner };
                 }
                 const ingress = request.input.patch?.ingress;

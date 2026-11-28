@@ -2440,6 +2440,17 @@ The command does not restart services or change a global sysctl. A different
 Happier home/executable path needs its own profile; run the command using the same
 Happier home as the browser runtime. Retry browser open after installation.
 
+### Railpack on build Machines (0.3 development)
+
+The Railpack Machine Setup recipe is a cold declaration. Its reviewed Apply
+uses the existing administrator interpreter and pinned-archive installer to
+verify and install Railpack 0.44.0 on Linux x64 or arm64. The executable and
+its managed version and checksum live under the root-owned
+`/var/lib/happier/railpack/current` directory. The daemon checks that installation
+before admitting Railpack builds. It reports missing, incompatible, or untrusted
+installations through the deployment review. Opening the recipe or selecting the
+strategy does not download the executable.
+
 ### Optional CLI payloads (0.3 development)
 
 Binary CLI packaging separates local semantic-memory inference, native voice

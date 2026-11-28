@@ -64,6 +64,8 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
     // Retain an acknowledged save until the opened Environment receives its echo.
     const draft = scoped && (dirty || detail === null || detail.environment.revision < scoped.base.environment.revision) ? scoped : null;
     const base = draft?.base ?? detail;
+    const definition = base?.content.definition;
+    const railpack = options.bindingTarget !== 'previewTemplate' && definition?.kind === 'repository' && definition.railpack !== undefined;
     const bindings = draft?.bindings ?? bindingsOf(detail, options.bindingTarget);
     const providerChoices = draft?.providerChoices ?? NO_PROVIDER_CHOICES;
     const conflict = dirty && detail !== null && scoped !== null
@@ -77,7 +79,7 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
         : detail?.environment.capabilities.manageBindings === true);
     const current = React.useRef({ options, scope, base, bindings, providerChoices, dirty, conflict, canEdit });
     current.current = { options, scope, base, bindings, providerChoices, dirty, conflict, canEdit };
-    const editor = useEnvironmentSecretBindingsEditor({ bindings, scopeKey: scope, readOnly: !canEdit || saving,
+    const editor = useEnvironmentSecretBindingsEditor({ bindings, scopeKey: scope, readOnly: !canEdit || saving, railpack,
         environmentOwner: detail?.environment.owner ?? base?.environment.owner,
         isCurrent: () => readCurrent() && flight.current?.scope !== scope,
         managedIdentities: options.managedIdentities,
@@ -171,7 +173,7 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
         setSavingScope(scope);
         return promise;
     }
-    return { editor, dirty, conflict, saving, canEdit,
+    return { editor, dirty, conflict, saving, canEdit, railpack,
         canSave: canEdit && options.setBindings !== null && dirty && !conflict && !saving && editor.bulk === null,
         providerChoices, chooseProviderVariable,
         status: isCurrent ? options.snapshot.status : 'idle' as const,

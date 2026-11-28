@@ -6641,6 +6641,17 @@ reference address or guessed file/line location enters this fact. Unused extensi
 are excluded after native expansion. The existing native interpolation-reference scanner also
 protects secret build arguments; escaped `$$` remains literal in both consumers.
 
+For repository Environments with an explicit Railpack definition, the selected
+root, framework, start command and port overrides are bound in the canonical
+approval-preparation digest, along with the resolved source and effective
+build and runtime variable names. An Environment edit makes the old approval
+stale. Plain variables default to both phases and can select either phase
+explicitly. Private bindings are runtime-only. Native image preparation invokes
+the pinned builder once per selected platform and records the plan steps,
+secret names and verified image digest on the existing own-server receipt.
+Missing start or port is a typed refusal with override recovery in the
+Environment settings.
+
 Reference address changes are compared with the serving receipt by the existing materialization
 owner at deploy review. The review carries the binding name, phase and observed route when
 available. A running release keeps its recorded address until a person deploys again.

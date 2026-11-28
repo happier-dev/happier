@@ -36,11 +36,13 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
         if (job.machineId !== host.machineId || identity?.installationId !== job.installationId) return refuse('target_mismatch');
         let environment = preparedEnvironment;
         if (!environment) {
-            const settledSet = 'set' in job.input ? job.input.set.filter(isSettledEnvironmentSecretBindingV1) : [];
-            if ('set' in job.input && settledSet.length !== job.input.set.length) return refuse('client_required');
+            if ('set' in job.input && job.input.set.some(binding => binding.source.kind === 'secret' && binding.source.ref === 'person_selects'))
+                return refuse('client_required');
             const current = await host.readEnvironment({ environmentId: job.input.environmentId, targetLinkId: job.targetLinkId, context });
+            const definition = current.content.definition;
             const candidate = 'set' in job.input ? { ok: true as const, content: { ...current.content,
-                bindings: applyEnvironmentSecretBindingsPatchV1(current.content.bindings, { set: settledSet, remove: job.input.remove }, randomUUID) } }
+                bindings: applyEnvironmentSecretBindingsPatchV1(current.content.bindings, job.input, randomUUID,
+                    { railpack: definition.kind === 'repository' && definition.railpack !== undefined }) } }
                 : readDeploymentEnvironmentArtifactV1(job.input, await host.open(job.input.contentArtifactId, context));
             if (!candidate.ok) return refuseDeploymentArtifactRead(candidate);
             environment = { ...current, content: candidate.content };
@@ -69,7 +71,8 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
     const prepare: PrepareDataRoleBindingsForHost = async request => {
         const { input, environment, content, previousContent, context, runtimeInstallations } = request;
         const roles = content.bindings.filter(isServiceRole);
-        const selected = 'set' in input ? input.set.filter(isSettledEnvironmentSecretBindingV1).filter(isServiceRole)
+        const selected = 'set' in input ? input.set.filter(binding => binding.purpose === 'dataRole')
+            .filter(isSettledEnvironmentSecretBindingV1).filter(isServiceRole)
             : roles.filter(use => !previousContent.bindings.some(previous => isDeepStrictEqual(previous, use)));
         const link = environment.targetLinks.find(row => row.id === environment.environment.runtimeTargetLinkId);
         if (selected.length && (!link || link.targetKind !== 'ownServer' || !link.activeDeploymentId || !runtimeInstallations.length)) return refuse('service_unavailable');

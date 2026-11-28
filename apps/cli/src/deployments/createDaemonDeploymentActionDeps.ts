@@ -1044,6 +1044,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     ...(buildMachineId === undefined ? {} : { buildMachineId }) }, sources: defaults.sources },
                     ...(defaults.reviewBasis ? { creationDefaultsBasis: defaults.reviewBasis } : {}),
                     ...(definitionCommitment ? { definitionCommitment } : {}),
+                    ...(plan.content.definition.kind === 'repository' && plan.content.definition.railpack !== undefined
+                        ? { buildStrategy: { kind: 'railpack', overrides: plan.content.definition.railpack, bindingPhases: [] } } : {}),
                     ...(copy.review ? { copy: copy.review } : {}),
                     ...(folder ? { folder } : {}),
                     ...(preview.provenance && preview.templateEnvironmentName ? { previewCreate: {

@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_008fc4aa50175919, ActionDtoShape_018437f8f05070dd, ActionDtoShape_0320584ffd6049cf, ActionDtoShape_1a22d276909b7092, ActionDtoShape_1b2eb3767de35ee2, ActionDtoShape_2e7ff9d4c96cbcf6, ActionDtoShape_30997af1eca16e36, ActionDtoShape_338d01fdaa14048d, ActionDtoShape_35dbca9b1a7aae24, ActionDtoShape_4564ecd07263851c, ActionDtoShape_548d1d3794336e82, ActionDtoShape_5a392adb71490b24, ActionDtoShape_5f3dbf3d6ccd0479, ActionDtoShape_6c3d9b3193aa8afd, ActionDtoShape_6c48906f648f2f5c, ActionDtoShape_6ea5395eb7bfa696, ActionDtoShape_765d37687891704a, ActionDtoShape_76b7b65f319795f5, ActionDtoShape_7f1a4f1c93c14edb, ActionDtoShape_875f945b72f785e4, ActionDtoShape_88af1857d3fdd169, ActionDtoShape_90b861d015d745ac, ActionDtoShape_964ce6373ebb5217, ActionDtoShape_96c45db62f01ff0c, ActionDtoShape_96db6bb5ea80a7be, ActionDtoShape_97cce9e0cd1ae864, ActionDtoShape_990e9ea08a665e3a, ActionDtoShape_9db675f71a04db42, ActionDtoShape_a533c664dedf9813, ActionDtoShape_a7306727a7466e3c, ActionDtoShape_b23deda4778049d3, ActionDtoShape_b3f991d747f9b23e, ActionDtoShape_b694d6562eb378d0, ActionDtoShape_bad61b27064df191, ActionDtoShape_bcb05a15fbc484b3, ActionDtoShape_c1cce9fd6219c69a, ActionDtoShape_c912f5a5d5ab95c9, ActionDtoShape_ced0351403049665, ActionDtoShape_e6baf715f8008d97, ActionDtoShape_ec3d938d82ac1079, ActionDtoShape_ecb6bc217d030927 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_008fc4aa50175919, ActionDtoShape_018437f8f05070dd, ActionDtoShape_0320584ffd6049cf, ActionDtoShape_1a22d276909b7092, ActionDtoShape_1b2eb3767de35ee2, ActionDtoShape_2e7ff9d4c96cbcf6, ActionDtoShape_338d01fdaa14048d, ActionDtoShape_35dbca9b1a7aae24, ActionDtoShape_4564ecd07263851c, ActionDtoShape_548d1d3794336e82, ActionDtoShape_5a392adb71490b24, ActionDtoShape_5f3dbf3d6ccd0479, ActionDtoShape_6c3d9b3193aa8afd, ActionDtoShape_6c48906f648f2f5c, ActionDtoShape_6ea5395eb7bfa696, ActionDtoShape_765d37687891704a, ActionDtoShape_76b7b65f319795f5, ActionDtoShape_7f1a4f1c93c14edb, ActionDtoShape_875f945b72f785e4, ActionDtoShape_88af1857d3fdd169, ActionDtoShape_90b861d015d745ac, ActionDtoShape_964ce6373ebb5217, ActionDtoShape_96c45db62f01ff0c, ActionDtoShape_96db6bb5ea80a7be, ActionDtoShape_97cce9e0cd1ae864, ActionDtoShape_990e9ea08a665e3a, ActionDtoShape_9db675f71a04db42, ActionDtoShape_a533c664dedf9813, ActionDtoShape_a7306727a7466e3c, ActionDtoShape_b23deda4778049d3, ActionDtoShape_b3f991d747f9b23e, ActionDtoShape_b694d6562eb378d0, ActionDtoShape_bad61b27064df191, ActionDtoShape_bcb05a15fbc484b3, ActionDtoShape_bd8f87f65c464d9b, ActionDtoShape_c1cce9fd6219c69a, ActionDtoShape_c912f5a5d5ab95c9, ActionDtoShape_ced0351403049665, ActionDtoShape_e6baf715f8008d97, ActionDtoShape_ec3d938d82ac1079, ActionDtoShape_ecb6bc217d030927 } from './pluginActionDtoShapes.generated.js';
 import type { InputPredicate, PluginJsonSchemaV2 } from './pluginActionDtoSupport.generated.js';
 
 export type DiscoveryActionInputById = {
@@ -148,7 +148,7 @@ export type DiscoveryActionResultById = {
                 revision: string;
                 title: ActionDtoShape_008fc4aa50175919;
                 inputSchema: PluginJsonSchemaV2;
-                steps: (ActionDtoShape_30997af1eca16e36)[];
+                steps: (ActionDtoShape_bd8f87f65c464d9b)[];
                 description?: ActionDtoShape_ec3d938d82ac1079;
                 icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'check' | 'close' | 'commit' | 'conversations' | 'copy' | 'database' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'forward' | 'generate' | 'globe' | 'heart' | 'info' | 'issue' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
                 software?: true | undefined;
@@ -210,7 +210,7 @@ export type DiscoveryActionResultById = {
                     requiredFacts?: ActionDtoShape_96c45db62f01ff0c;
                     review?: ActionDtoShape_b3f991d747f9b23e;
                 })[] | undefined;
-                removeSteps?: (ActionDtoShape_30997af1eca16e36)[] | undefined;
+                removeSteps?: (ActionDtoShape_bd8f87f65c464d9b)[] | undefined;
                 appliesWhen?: undefined | {
                     posture: 'publicSshOpen';
                 };

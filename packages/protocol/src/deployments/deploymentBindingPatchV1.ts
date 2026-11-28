@@ -6,7 +6,8 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentTelemetryCapabilitiesV1Schema, DeploymentTelemetryCollectorPinV1Schema } from './deploymentTelemetryV1.js';
-import { EnvironmentSecretBindingInputV1Schema, EnvironmentSecretBindingIdentityV1Schema, EnvironmentSecretBindingV1Schema,
+import { DeploymentPlainVariableBindingSourceV1Schema, EnvironmentVariableBindingInputV1Schema,
+    EnvironmentSecretBindingInputV1Schema, EnvironmentSecretBindingIdentityV1Schema, EnvironmentSecretBindingV1Schema,
     EnvironmentVariableBindingGrantReferenceV1Schema, DeploymentBackupDestinationBindingIdentityV1Schema,
     environmentSecretBindingIdentityV1, type EnvironmentSecretBindingIdentityV1,
     type EnvironmentSecretBindingInputV1, type EnvironmentSecretBindingV1 } from './storedAppInputV1.js';
@@ -142,14 +143,65 @@ export function isOwnServerDataRoleBindingRemovalV1(
     return sameStrictJsonValue(retained, candidate);
 }
 
-/** Applies a settled patch and gives a new variable one opaque Machine-grant reference exactly once. */
+type VariableBinding = Extract<EnvironmentSecretBindingV1, { purpose: 'variable' }>;
+type BindingPhaseOptions = Readonly<{ railpack?: boolean }>;
+
+export function defaultEnvironmentPlainVariablePhasesV1(options: BindingPhaseOptions): readonly VariableBinding['phase'][] {
+    return options.railpack ? Object.values(EnvironmentVariableBindingInputV1Schema.shape.phase.def.entries) : ['runtime'];
+}
+
+/** Uses the same admitted phase for name-only review and host-private materialization. */
+export function selectEnvironmentVariableBindingsForPhaseV1(bindings: readonly EnvironmentSecretBindingV1[],
+    phase: VariableBinding['phase'], options: BindingPhaseOptions = {}): VariableBinding[] {
+    return bindings.filter((binding): binding is VariableBinding => binding.purpose === 'variable' && binding.phase === phase
+        && isEnvironmentVariableBindingPhaseAllowedV1(binding, options));
+}
+
+export function isEnvironmentVariableBindingPhaseAllowedV1(binding: Pick<VariableBinding, 'phase'> & {
+    source: { kind: VariableBinding['source']['kind'] };
+}, options: BindingPhaseOptions): boolean {
+    return !options.railpack || binding.phase === 'runtime' || binding.source.kind !== 'secret';
+}
+
+const unphasedPlainBindingSchema = lazyZodSchema(() => z.strictObject({
+    purpose: EnvironmentVariableBindingInputV1Schema.shape.purpose,
+    name: EnvironmentVariableBindingInputV1Schema.shape.name,
+    source: DeploymentPlainVariableBindingSourceV1Schema,
+}));
+const bindingPatchSetEntrySchema = lazyZodSchema(() => z.union([EnvironmentSecretBindingInputV1Schema, unphasedPlainBindingSchema]));
+type BindingPatchSetEntry = z.infer<typeof bindingPatchSetEntrySchema>;
+
+function isUnphasedPlainBinding(binding: BindingPatchSetEntry): binding is z.infer<typeof unphasedPlainBindingSchema> {
+    return binding.purpose === 'variable' && !('phase' in binding);
+}
+
+/** Applies a settled patch and gives a new variable one opaque Machine-grant reference per phase. */
 export function applyEnvironmentSecretBindingsPatchV1(bindings: readonly EnvironmentSecretBindingV1[], patch: Readonly<{
-    set: readonly EnvironmentSecretBindingInputV1[];
+    set: readonly BindingPatchSetEntry[];
     remove: readonly EnvironmentSecretBindingIdentityV1[];
-}>, createVariableGrantReference: () => string, options: Readonly<{ upgradeRetainedVariableRefs?: boolean }> = {}): EnvironmentSecretBindingV1[] {
+}>, createVariableGrantReference: () => string, options: BindingPhaseOptions & Readonly<{ upgradeRetainedVariableRefs?: boolean }> = {}): EnvironmentSecretBindingV1[] {
     const current = new Map(bindings.map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
-    const replacements = new Map(patch.set.map(value => {
-        const binding = EnvironmentSecretBindingInputV1Schema.parse(value);
+    const removed = new Set(patch.remove.map(environmentSecretBindingIdentityV1));
+    const explicit = new Map<string, EnvironmentSecretBindingInputV1>();
+    const defaults: z.infer<typeof unphasedPlainBindingSchema>[] = [];
+    for (const binding of patch.set.map(value => bindingPatchSetEntrySchema.parse(value))) {
+        if (isUnphasedPlainBinding(binding)) {
+            if (!options.railpack) refuseInvalidBindingPhase();
+            defaults.push(binding);
+        } else {
+            if (binding.purpose === 'variable' && !isEnvironmentVariableBindingPhaseAllowedV1(binding, options)) refuseInvalidBindingPhase();
+            explicit.set(environmentSecretBindingIdentityV1(binding), binding);
+        }
+    }
+    const phases = defaultEnvironmentPlainVariablePhasesV1(options);
+    for (const binding of defaults) {
+        for (const phase of phases) {
+            const phased = { ...binding, phase };
+            const identity = environmentSecretBindingIdentityV1(phased);
+            if (!explicit.has(identity) && !removed.has(identity)) explicit.set(identity, phased);
+        }
+    }
+    const replacements = new Map([...explicit.values()].map(binding => {
         const identity = environmentSecretBindingIdentityV1(binding);
         const previous = current.get(identity);
         if (binding.purpose !== 'variable') return [identity, EnvironmentSecretBindingV1Schema.parse(binding)] as const;
@@ -157,7 +209,6 @@ export function applyEnvironmentSecretBindingsPatchV1(bindings: readonly Environ
             : EnvironmentVariableBindingGrantReferenceV1Schema.parse(createVariableGrantReference());
         return [identity, EnvironmentSecretBindingV1Schema.parse({ ...binding, grantRef })] as const;
     }));
-    const removed = new Set(patch.remove.map(environmentSecretBindingIdentityV1));
     const result: EnvironmentSecretBindingV1[] = [];
     for (const binding of bindings) {
         const identity = environmentSecretBindingIdentityV1(binding);
@@ -172,12 +223,18 @@ export function applyEnvironmentSecretBindingsPatchV1(bindings: readonly Environ
     return result;
 }
 
+function refuseInvalidBindingPhase(): never {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' });
+}
+
 const bindingPatchShape = () => ({
-    set: z.array(EnvironmentSecretBindingInputV1Schema), remove: z.array(EnvironmentSecretBindingIdentityV1Schema),
+    set: z.array(bindingPatchSetEntrySchema), remove: z.array(EnvironmentSecretBindingIdentityV1Schema),
 });
-const uniqueBindingPatchIdentities = (input: { set: readonly EnvironmentSecretBindingIdentityV1[];
+const uniqueBindingPatchIdentities = (input: { set: readonly BindingPatchSetEntry[];
     remove: readonly EnvironmentSecretBindingIdentityV1[] }) => {
-    const identities = [...input.set, ...input.remove].map(environmentSecretBindingIdentityV1);
+    const authored = input.set.map(binding => isUnphasedPlainBinding(binding)
+        ? JSON.stringify([binding.purpose, binding.name]) : environmentSecretBindingIdentityV1(binding));
+    const identities = [...authored, ...input.remove.map(environmentSecretBindingIdentityV1)];
     return new Set(identities).size === identities.length;
 };
 /** One ordinary binding patch also participates in a reviewed Environment definition update. */
@@ -217,7 +274,7 @@ export const DeploymentBindingsSetInputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type DeploymentBindingsSetInputV1 = z.infer<typeof DeploymentBindingsSetInputV1Schema>;
 
-export function isManagedDeploymentDataRoleBindingV1<T extends EnvironmentSecretBindingIdentityV1>(binding: T):
+export function isManagedDeploymentDataRoleBindingV1<T extends Pick<EnvironmentSecretBindingIdentityV1, 'purpose'>>(binding: T):
     binding is Extract<T, { purpose: 'dataRole'; targetLinkId: string }> {
     return binding.purpose === 'dataRole' && 'targetLinkId' in binding;
 }

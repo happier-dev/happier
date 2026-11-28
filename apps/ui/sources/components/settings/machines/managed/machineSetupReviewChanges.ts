@@ -158,6 +158,9 @@ function visitMachineSetupTargetChanges(target: MachineSetupReviewChangeTarget,
                     add('packages', line(`${step.manager} · ${step.packages.map(item => [item.version ? `${item.name} ${item.version}` : item.name, item.kind, item.source, item.scope].filter(Boolean).join(' · ')).join(', ')}`),
                         step.packages.length);
                     break;
+                case 'railpackArchive':
+                    add('packages', line(`Railpack ${step.version}`));
+                    break;
                 case 'packageSource':
                     // Where packages come from, listed with them but not one to install.
                     add('packages', line(`${step.manager} · ${step.url}${step.manager === 'apt' ? ` ${step.suite}` : ''}`), 0);

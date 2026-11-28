@@ -70,7 +70,11 @@ import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
 import { openDeploymentFolderWorkspace } from './prepareDeploymentSourceCheckout';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-import { DeploymentPreparationEntry } from './DeploymentPreparation';
+import { DeploymentPreparationEntry, useRecognizedApplications } from './DeploymentPreparation';
+import type { RecognizedRepositoryRead } from './DeploymentPreparationRecognized';
+import { useOwnSourceCheckout } from './DeploymentSourceCheckoutRow';
+import { DeploymentRailpackFields, EMPTY_RAILPACK_FIELDS, readDeploymentRailpackDraft, useOpenDeploymentRailpackSetup,
+  type DeploymentRailpackPreparation } from './DeploymentRailpackFields';
 import { DeploymentManagedDataProvisionEditor, type ManagedDataProvisionDraft } from './DeploymentManagedData';
 
 import type { createDeploymentActions } from './deploymentActions';
@@ -175,6 +179,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       onDiscard: () => void;
       /** The Machine the door already chose (Deploy an app here); the person's own choice still wins. */
       initialMachineId?: string | null;
+      prepareRailpack?: DeploymentRailpackPreparation;
       /**
        * Hosted as steps (Deploy an app): Where, then Configure, then Review, each framed by the host (title, summary,
        * footer) from the published frame. The same instance walks every step, so nothing typed is lost between them.
@@ -229,6 +234,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [platformProvider, setPlatformProvider] = React.useState<PreparedPlatformTargetLink | null>(null);
     const [platformWaitingFor, setPlatformWaitingFor] = React.useState<string | null>(null);
     const [composePath, setComposePath] = React.useState(DEFAULT_COMPOSE_PATH);
+    const [repositoryBuild, setRepositoryBuild] = React.useState<'compose' | 'railpack'>(props.prepareRailpack ? 'railpack' : 'compose');
+    const [railpackBuilderId, setRailpackBuilderId] = React.useState<string | null>(null);
+    const [railpackFields, setRailpackFields] = React.useState(EMPTY_RAILPACK_FIELDS);
+    const openRailpackSetup = useOpenDeploymentRailpackSetup();
     const [composeDocument, setComposeDocument] = React.useState('');
     const [imageName, setImageName] = React.useState('');
     const [imagePort, setImagePort] = React.useState('');
@@ -332,6 +341,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     const suggestion = stepped ? resolvePublishTargetRecommendation(recommendationInput) : recommendation;
     const offeredPlatformTargets = platformTargets.filter(target => recommendation.offeredTargetIds.includes(target.key));
     const onPlatform = recommendation.target?.targetClass === 'platform';
+    const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
+      && source?.repository != null;
+    const railpackBuilder = railpack ? machines.find(machine => machine.id === (railpackBuilderId ?? chosen?.id)) ?? null : null;
+    const railpackDraft = readDeploymentRailpackDraft(railpackFields);
     const platformStatus = platforms.state.status;
     const platformDefinitionAccepted = recommendation.offeredTargetIds.includes(targetKey);
     const selectedPlatformUnavailable = onPlatform && !platformDefinitionAccepted
@@ -380,7 +393,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         ? folderPath !== null && composePath.trim().length > 0
         : storedDefinition
         ? composeDocument.trim().length > 0
-        : branch !== null && (onPlatform || composePath.trim().length > 0)));
+        : branch !== null && (onPlatform || (railpack ? railpackBuilder !== null && railpackDraft.overrides !== null : composePath.trim().length > 0))));
     const { actions, onSaved, onApprovalRequested } = props;
     const openSavedEnvironment = (environmentId: string, projectSourceId: string | null | undefined, tab?: DeploymentEnvironmentTabV1) => {
       if (projectSourceId) onSaved(environmentId, { projectSourceId, ...(tab ? { tab } : {}) });
@@ -395,7 +408,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     React.useEffect(() => {
       setPrepared(null);
       answerStepConfirmation(false);
-    }, [answerStepConfirmation, projectSelection, name, chosen?.id, branch, composePath, composeDocument, imageName, imagePort, folderPath, folderEnvFiles, storedDefinition, domainChoices, templateChoices, production, deployerMode, deployerPrincipals, retention, onPlatform, copyChoices, platformProvider, provisionDrafts]);
+    }, [answerStepConfirmation, projectSelection, name, chosen?.id, branch, composePath, composeDocument, imageName, imagePort, folderPath, folderEnvFiles, storedDefinition, domainChoices, templateChoices, production, deployerMode, deployerPrincipals, retention, onPlatform, copyChoices, platformProvider, provisionDrafts, repositoryBuild, railpackFields, railpackBuilder?.id]);
     // A folder reads home-relative on its own Machine, as Open and the path browser show it.
     const folderLabel = (path: string) => formatPathRelativeToHome(path, chosen?.metadata?.homeDir ?? null);
     const pickFolder = async () => {
@@ -451,7 +464,9 @@ export const DeploymentEnvironmentDraft = React.memo(
               ...(folderEnvFiles ? { includeEnvFiles: true as const } : {}),
             } : storedDefinition ? {
               from: 'compose', document: composeDocument, profiles: [], services: [],
-            } : onPlatform ? { from: 'repository', ref: branch! } : {
+            } : onPlatform ? { from: 'repository', ref: branch! } : railpack ? {
+              from: 'repository', ref: branch!, railpack: railpackDraft.overrides!,
+            } : {
               from: 'repository', ref: branch!,
               compose: { path: composePath.trim(), profiles: [], services: [] },
             } }),
@@ -463,6 +478,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             deployerPrincipals: [...deployerPrincipals],
             // A platform Environment still deploys from a Machine: the chosen one is its controller.
             ...(folderWorkspaceId !== null ? { controllerMachineId: chosen.id, buildMachineId: chosen.id } : {}),
+            ...(railpackBuilder ? { buildMachineId: railpackBuilder.id } : {}),
             ...(onPlatform ? { controllerMachineId: chosen.id } : {
               firstTargetLink: { machines: [{ machineId: chosen.id, installationId: chosen.installationId }] },
               ...deploymentManagedRetention(retention),
@@ -541,6 +557,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       { id: OWN_SERVER_TARGET, icon: 'hard-drives', title: t('projects.deployments.platformLink.onMachine'),
         subtitle: t(catalogProvidesCompose ? 'newApp.deploy.whereCatalogCompose'
           : generatesComposeFromImage ? 'newApp.deploy.whereImageCompose'
+          : railpack ? 'projects.deployments.preparation.railpack.chooseRailpack'
           : ownServerWhere && rootCompose === 'absent' ? 'newApp.deploy.whereNoRootCompose'
           : 'projects.deployments.whereDescription') },
       ...offeredPlatformTargets.map((target): SelectionTile<string> => ({
@@ -626,6 +643,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const configureWaitingFor = draftStep !== 'configure' ? null
       : imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
       : imageDraft && !imagePortValid ? t('newApp.deploy.configureNeeds.port')
+      : railpack && railpackDraft.invalidField === 'port' ? t('newApp.deploy.configureNeeds.port')
+      : railpack && railpackDraft.overrides === null ? t('errors.invalidFormat')
       : props.projectChoice && projectSelection == null ? t('newApp.deploy.configureNeeds.project')
       : onPlatform && platformProvider === null ? platformWaitingFor : null;
     const pressStep = useEventCallback(() => {
@@ -1055,12 +1074,13 @@ export const DeploymentEnvironmentDraft = React.memo(
               stands only when it carries the app's addresses (DESIGN-ACCEPT C6, lab catCfg). */}
           {catalogDomains?.length === 0 ? null : <ItemGroup
             title={t('projects.deployments.whatRunsTitle')}
-            description={props.copyFrom || storedDefinition || props.catalogApp ? undefined : onPlatform
+            description={props.copyFrom || storedDefinition || props.catalogApp || railpack ? undefined : onPlatform
               ? t('projects.deployments.platformLink.platformBuilds')
               : t('projects.deployments.whatRunsDescription')}
           >
             {/* What the copy runs, named for itself, not the section's title again (PAGE-ACCEPT-176 R11-D7). */}
-            {props.copyFrom ? <Item title={deploymentDefinitionLabel(props.copyFrom.content) ?? t('projects.deployments.composeFile')}
+            {props.copyFrom ? <Item title={copiedDefinition?.kind === 'repository' && copiedDefinition.railpack
+              ? 'Railpack' : deploymentDefinitionLabel(props.copyFrom.content) ?? t('projects.deployments.composeFile')}
               subtitle={props.copyFrom.content.name} mode="info" /> : catalogDomains ? (
                 <DeploymentTemplateDomainRows domains={catalogDomains} testIDPrefix="project-deployments.draft.domain"
                   hostname={key => domainHostnames[key] ?? ''} invalidKeys={domainChoices?.invalidKeys} focusKey={refusedDomainKey}
@@ -1111,7 +1131,20 @@ export const DeploymentEnvironmentDraft = React.memo(
                   onChangeText={setComposeDocument} multiline growWithText monospace autoCapitalize="none" autoComplete="off" />}
               />
             ) : <>
-            {onPlatform ? null : <FieldValueItem
+            {!onPlatform && source?.repository ? <SegmentedChoiceItem
+              title={t('projects.deployments.preparation.railpack.buildStrategy')}
+              testIDPrefix="project-deployments.draft.buildStrategy" value={repositoryBuild} onChange={setRepositoryBuild}
+              options={[{ id: 'compose', label: t('projects.deployments.compose') }, { id: 'railpack', label: 'Railpack' }]} /> : null}
+            {railpack ? <>
+              <SessionMachineField testID="project-deployments.draft.railpack.builder" title={t('projects.deployments.buildsOn')}
+                serverId={props.lifetime?.scope.serverId ?? ''} machines={machines} machineId={railpackBuilder?.id ?? null}
+                onSelectMachine={machine => setRailpackBuilderId(machine.id)} disabled={saving} />
+              <DeploymentRailpackAuthorFields lifetime={props.lifetime} sourceId={sourceId ?? ''}
+                value={railpackFields} hint={props.prepareRailpack?.recognized ?? null}
+                onChange={setRailpackFields} disabled={saving} invalidField={railpackDraft.invalidField} />
+              {railpackBuilder && props.lifetime ? <Item title={t('projects.deployments.preparation.railpack.reviewSetup')}
+                testID="project-deployments.draft.railpack.setup" onPress={() => openRailpackSetup(props.lifetime!.scope, railpackBuilder.id)} /> : null}
+            </> : onPlatform ? null : <FieldValueItem
               testID="project-deployments.draft.compose"
               title={t('projects.deployments.composeFile')}
               value={composePath}
@@ -1146,7 +1179,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 subtitle={t('projects.deployments.preparation.askAgentBody')} subtitleLines={0}
                 showChevron={false} accessoryLayout={props.phone ? 'stacked' : 'adaptive'}
                 rightElement={<View style={styles.agentEntries}>
-                  <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={source.id} mode="prepare" emphasis="secondary" />
+                  <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={source.id} mode="prepare" emphasis="secondary" inDraft />
                   <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={source.id} mode="import" emphasis="plain" />
                 </View>} />
             ) : null}
@@ -1338,6 +1371,14 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
   },
 );
+
+function DeploymentRailpackAuthorFields({ lifetime, sourceId, hint, ...fields }: Omit<
+  React.ComponentProps<typeof DeploymentRailpackFields>, 'testID' | 'recognized'
+> & Readonly<{ lifetime: ServerAccountScopeLifetime | null; sourceId: string; hint: RecognizedRepositoryRead | null }>) {
+  const checkout = useOwnSourceCheckout(sourceId, lifetime?.scope.serverId ?? '');
+  const recognized = useRecognizedApplications(lifetime, checkout, hint === null);
+  return <DeploymentRailpackFields {...fields} testID="project-deployments.draft.railpack" recognized={hint ?? recognized.read} />;
+}
 
 type DraftCopyDataChoice = Exclude<DeploymentEnvironmentCopyChoicesV1['data'][number], { kind: 'createEmpty' }>
   | Readonly<{ targetLinkId: string; kind: 'createEmpty'; provision?: ManagedDataProvisionDraft }>;

@@ -100,6 +100,11 @@ function buildReview(variant: string, machineId: string): DeploymentApprovalRevi
   const desktop = machineReview({ target: { engine: 'dockerDesktop', requiresAwakeComputerAndDockerDesktop: true, domains: 'unavailableDockerDesktop' } });
   const review = variant === 'desktop' ? desktop : own;
   const aggregate = { ...review, runtimeMachines: [{ machineId, review }] };
+  if (variant === 'railpack') return { ...aggregate, buildStrategy: { kind: 'railpack',
+    overrides: { root: 'apps/web', start: 'npm start', port: 3000 }, bindingPhases: [
+      { name: 'VITE_PUBLIC_URL', phase: 'build' }, { name: 'VITE_PUBLIC_URL', phase: 'runtime' },
+      { name: 'DATABASE_URL', phase: 'runtime' },
+    ] } };
   if (variant === 'multi') return { ...own, runtimeMachines: [{ machineId, review: own }, { machineId: 'machine-edge', review: desktop }] };
   if (variant === 'promotion') {
     return { deployment: aggregate, promotion: { artifact: 'image', previousDocument: 'services:\n  web:\n    image: web:38\n', candidateDocument: 'services:\n  web:\n    image: web:39\n' } };
@@ -125,7 +130,8 @@ export function DeployReviewSpecimen(props: Readonly<{ variant: string; machineI
   const scope = useActiveServerAccountScope();
   const create = props.variant === 'railway-create' || props.variant === 'vercel-create' ? props.variant : null;
   const teardown = props.variant === 'railway-delete';
-  const artifactId = create ? `${ARTIFACT_ID}-${create}` : teardown ? `${ARTIFACT_ID}-railway-delete` : ARTIFACT_ID;
+  const artifactId = create ? `${ARTIFACT_ID}-${create}` : teardown ? `${ARTIFACT_ID}-railway-delete`
+    : props.variant === 'railpack' ? `${ARTIFACT_ID}-railpack` : ARTIFACT_ID;
   const present = useArtifact(artifactId) !== null;
   // The Home's artifact sync can replace the store's rows, so the stored approval is seeded again whenever it is missing.
   React.useEffect(() => {

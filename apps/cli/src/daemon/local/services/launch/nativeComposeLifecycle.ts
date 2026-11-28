@@ -1,4 +1,4 @@
-import type { DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { projectDeploymentRailpackComposeSelectionV1, type DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { DeploymentFailureRecoveryV1Schema, projectDeploymentFailureRecoveryV1,
     type DeploymentNativeActivationFailureV1, type DeploymentNativeComposeFailureV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -49,6 +49,7 @@ import { createManagedServiceAccountingRead } from '@/plugins/runtime/invocation
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { createNativeComposeImagePreparation, NativeComposeBakeFailure, type NativeComposePrepareImagesOptions, type NativeComposeBuildDescription,
     type NativeComposeBuildSelection, type NativeComposePreparedImages } from './nativeComposeImagePreparation';
+import { createNativeRailpackComposeModel, type NativeRailpackOverrides } from './nativeComposeRailpack';
 import type { NativeComposeImageArchive } from './nativeComposeImageIdentity';
 import { admitNativeServiceCommandForHost, nativeServiceCommandArgs } from './serviceCommand';
 import { assertServiceOutputRedactionForHost } from './serviceOutputRedaction';
@@ -148,6 +149,11 @@ export type NativeComposeEnvironmentProjectInput = Readonly<{
     source: DeploymentSourceMaterializationV1;
     files: readonly string[];
     sourceKind?: DeploymentSourceIntentV1['kind'];
+    railpack?: NativeRailpackOverrides;
+    /** Port observed by build when the reviewed override left detection to Railpack. */
+    railpackRuntimePort?: number;
+    /** P42 supplies the runtime-phase inventory; its values stay in the native carrier. */
+    railpackRuntimeVariableNames?: readonly string[];
     profiles?: readonly string[];
     services: readonly string[];
     health?: OwnServerDeploymentInputBasisV1['health'];
@@ -914,6 +920,8 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
     const removeDirectory = async () => { if (root) { const owned = root; root = undefined; await rm(owned, { recursive: true, force: true }); } };
     const authorizedPrefixes = new WeakMap<HostAuthorizedPluginExecLaunch, Readonly<{
         prefix: readonly string[]; env: Readonly<Record<string, string>> }>>();
+    const isBuildCommand = (args: readonly string[]) => args[0] === 'buildx'
+        && (args[1] === 'build' || args[1] === 'bake' && !args.includes('--print'));
     const authorize = async (args: readonly string[], signal?: AbortSignal, registry?: NativeComposeRegistryAcquisition | null,
         sourceNormalization = false, deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1) => {
         await assertCurrent(signal);
@@ -922,7 +930,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         // These owner-authored commands consume no application inputs in either
         // phase. One classifier keeps discovery/image inspection on the genuine
         // host tuple; runtime projection is separately consumed below.
-        const consumesBuildInputs = input.phase === 'build' && args[0] === 'buildx' && args[1] === 'bake';
+        const consumesBuildInputs = input.phase === 'build' && args[0] === 'buildx' && (args[1] === 'bake' || args[1] === 'build');
         const inputFree = sourceNormalization || registry === undefined && args[0] !== 'compose' && !consumesBuildInputs
             || args[0] === 'compose' && args[1] === 'version';
         const attachment = inputFree && !deploymentRuntimeProjection ? undefined : registry === null
@@ -1002,7 +1010,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                     : socketFailure);
             }
             const nativeOutput = output.stdout + '\n' + stderr;
-            if (args[0] === 'buildx' && args[1] === 'bake' && !args.includes('--print')) {
+            if (isBuildCommand(args)) {
                 throw new NativeComposeBakeFailure(output.exitCode, nativeOutput, authority ? true : undefined);
             }
             const registryReference = registryInspect || args[0] === 'pull' ? args.at(-1) : undefined;
@@ -1020,14 +1028,14 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         const launch = await authorize(args, signal, registry);
         try {
             const output = await runAuthorized(launch, signal, checkExit, authority);
-            if (output.exitCode === 0 && args[0] === 'buildx' && args[1] === 'bake' && !args.includes('--print')) {
+            if (output.exitCode === 0 && isBuildCommand(args)) {
                 input.onReferenceAddresses?.(launch.deploymentReferenceAddresses ?? []);
             }
             return output;
         }
         finally { await launch.release(); }
     };
-    const composeDirectory = files[0] ? dirname(resolve(input.source.rootPath, files[0])) : input.source.rootPath;
+    const composeDirectory = !input.railpack && files[0] ? dirname(resolve(input.source.rootPath, files[0])) : input.source.rootPath;
     const base = ['compose', '--project-name', projectName, '--project-directory', composeDirectory,
         ...profiles.flatMap(profile => ['--profile', profile])];
     const pin = (service: string) => {
@@ -1102,6 +1110,15 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
     };
     const normalize = async (signal?: AbortSignal, definitionReview = false) => {
         const toolVersion = (await run(['compose', 'version', '--short'], signal)).stdout.trim();
+        if (input.railpack) {
+            // The source has no Compose file. Only the existing native runtime
+            // projection resolves this model against separately admitted bindings.
+            const model = createNativeRailpackComposeModel({ projectName, sourceRoot: input.source.rootPath, overrides: input.railpack,
+                runtimePort: input.railpackRuntimePort, runtimeVariableNames: input.railpackRuntimeVariableNames ?? [] });
+            const { root, framework, start, port } = input.railpack;
+            const digest = `sha256:${createHash('sha256').update(JSON.stringify({ strategy: 'railpack', root, framework, start, port })).digest('hex')}`;
+            return { model, configInputDigests: [{ path: projectDeploymentRailpackComposeSelectionV1().path, digest }], toolVersion };
+        }
         const configInputDigests: { path: string; digest: string }[] = [];
         for (const file of files) {
             const bytes = await readNativeComposeSourceBytes(input.source.rootPath, file);
@@ -1123,6 +1140,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         } finally { await launch.release(); }
     };
     const imagePreparation = createNativeComposeImagePreparation({ source: input.source, images: input.images, imageAcquisition: input.imageAcquisition, phase: input.phase ?? 'runtime',
+        ...(input.railpack ? { railpack: { overrides: input.railpack, runPlanner: input.io.run } } : {}),
         executionDirectory: input.executionDirectory, services: selected, projectName, composeArgs: base, normalize, parseComposeModel: nativeModel,
         directory, assertCurrent, run: (args, signal, checkExit, registry, authority) => run(args, signal, registry, checkExit, authority),
         async withOutput(args, signal, visit, runtimeModel) {

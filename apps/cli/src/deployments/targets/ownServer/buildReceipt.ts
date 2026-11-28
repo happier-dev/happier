@@ -4,6 +4,8 @@ import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '../..
 import { configuration } from '@/configuration';
 import { DeploymentOwnServerContentV1Schema, type DeploymentEnvironmentDetailV1, type DeploymentOwnServerContentV1, type DeploymentImageV1, type OwnServerDeploymentDetailsV1 } from '@happier-dev/deployments/contracts/v1';
 import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nativeComposeLifecycle';
+import { nativeRailpackBuildVariableAliases } from '@/daemon/local/services/launch/nativeComposeRailpack';
+import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { normalizeNativeComposePlatform, resolveNativeComposeImageDistributionRegistry } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
@@ -58,6 +60,12 @@ export function isOwnServerBuildReceiptComplete(content: DeploymentOwnServerCont
     if ((!buildServices.length && revisions.length) || new Set(revisions.map(row => row.service)).size !== revisions.length
         || revisions.some(row => row.machineId !== content.buildMachineId || row.installationId !== revisions[0]?.installationId)
         || buildServices.some(service => !revisions.some(row => row.service === service))) return false;
+    if (content.sourceIntent.kind === 'repository' && content.sourceIntent.railpack !== undefined && buildServices.length) {
+        if (ownServer.railpackBuilds?.length !== content.images.length || content.images.some(image =>
+            ownServer.railpackBuilds?.filter(build => build.service === image.service
+                && normalizeNativeComposePlatform(build.platform) === normalizeNativeComposePlatform(image.platform)
+                && build.manifestDigest === image.manifestDigest).length !== 1)) return false;
+    }
     const archiveImages = imagesForArchiveDistribution(content.images, basis);
     if (!archiveImages.length) return true;
     // Older receipts may also retain registry image archives. Those are not
@@ -178,11 +186,17 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                 }
                 const registryUses = initial.environment.content.bindings.flatMap(binding =>
                     binding.purpose === 'registry' && binding.targetLinkId === initial.link.id ? [binding] : []);
+                const railpack = initial.content.sourceIntent.kind === 'repository' ? initial.content.sourceIntent.railpack : undefined;
+                const railpackBuildVariableNames = railpack === undefined ? undefined : selectEnvironmentVariableBindingsForPhaseV1(
+                    initial.basis.bindings, 'build', { railpack: true }).map(binding => binding.name);
+                const buildVariableAliases = railpackBuildVariableNames === undefined
+                    ? undefined : nativeRailpackBuildVariableAliases(railpackBuildVariableNames);
                 const envPort = createDeploymentExecEnvPortForHost({ source, phase: 'build',
                     signal, isCurrent: () => !signal.aborted,
                     prepare: ({ phase }: Readonly<{ phase: 'build' | 'runtime' }>) => prepareEnvironmentSecretBindingsForLaunch({ ...runtime.secrets,
                         environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
-                        phase, bindings: initial.environment.content.bindings, registryUses, assertCurrent }) });
+                        phase, bindings: initial.environment.content.bindings, registryUses, assertCurrent,
+                        ...(railpack === undefined ? {} : { railpack: true, buildVariableAliases }) }) });
                 const compose = initial.content.sourceIntent.kind === 'stored' ? { ...initial.content.sourceIntent, path: 'compose.yaml' }
                     : initial.content.sourceIntent.compose;
                 await stageOutput.beginStep({ stepId: 'build' });
@@ -194,6 +208,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                         }
                     },
                     executionDirectory: runtime.buildExecutionDirectory, exec: runtime.exec, envPort, source,
+                    ...(railpack === undefined ? {} : { railpack }),
                     files: [compose.path], profiles: compose.profiles, services: initial.basis.services,
                     physicalProjectName: initial.basis.physicalProjectName, sourceKind: initial.content.sourceIntent.kind, images: initial.content.images,
                     imageAcquisition: createOwnServerNativeImageAcquisition({ runtime, source,
@@ -202,8 +217,8 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                 try {
                     const servicePlatforms = requiredServicePlatforms(initial.basis);
                     const described = await project.describeBuild({ servicePlatforms, signal });
-                    const buildBindings = initial.environment.content.bindings.filter(binding =>
-                        binding.purpose === 'variable' && binding.phase === 'build' && binding.source.kind === 'secret');
+                    const buildBindings = selectEnvironmentVariableBindingsForPhaseV1(initial.environment.content.bindings, 'build',
+                        { railpack: railpack !== undefined }).filter(binding => binding.source.kind === 'secret');
                     const revisions: BuildSecretRevision[] = described.buildSecretVariables.map(({ service, names }) => ({ service,
                         machineId: source.machineId, installationId: source.installationId,
                         bindings: orderBindings(buildBindings.flatMap(binding => binding.purpose === 'variable'
@@ -223,12 +238,14 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                     }
                     const noCacheServices = revisions.filter(row => previous.has(row.service)
                         ? !isDeepStrictEqual(orderBindings(previous.get(row.service)!.bindings), row.bindings) : row.bindings.length > 0).map(row => row.service);
-                    const { images, imageArchives } = await machineNativeEffectAdmission.run({
+                    const { images, imageArchives, railpackBuilds } = await machineNativeEffectAdmission.run({
                         operation: { operationId: initial.receipt.deployment.actionOperationId, kind: request.actionId, signal },
                         keys: described.keys, settleNative: project.settleNative,
                     }, async context => {
-                        const { images } = await project.prepareImages({ servicePlatforms,
-                            build: { noCacheServices, secretVariableNames: buildBindings.flatMap(binding => binding.purpose === 'variable' ? [binding.name] : []) },
+                        const { images, railpackBuilds } = await project.prepareImages({ servicePlatforms,
+                            build: { noCacheServices, secretVariableNames: buildBindings.map(binding => binding.name),
+                                ...(railpackBuildVariableNames === undefined ? {} : { railpackBuildVariableNames,
+                                    railpackBuildBindingRevision: String(initial.basis.environmentRevision) }) },
                             signal, context });
                         for (const image of images) {
                             if (described.buildServices.includes(image.service)) continue;
@@ -239,10 +256,11 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
                         const archives = await project.exportImages({ images: imagesForArchiveDistribution(images, initial.basis), signal, context });
                         const imageArchives = await adoptOwnServerImageArchives({ archives, admission: runtime.source,
                             serverId: expectedIdentity.homeServerIdentityId, signal, assertCurrent });
-                        return { images, imageArchives };
+                        return { images, imageArchives, railpackBuilds };
                     });
                     const content = DeploymentOwnServerContentV1Schema.parse({ ...initial.content, images, ownServer: {
                         ...initial.content.ownServer, imageArchives, buildSecretRevisions: revisions,
+                        ...(railpackBuilds === undefined ? {} : { railpackBuilds }),
                         ...(referenceAddresses.length ? { referenceAddresses } : {}) } });
                     if (!isOwnServerBuildReceiptComplete(content)) refuse('deployment_image_unavailable');
                     await assertCurrent();

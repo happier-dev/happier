@@ -319,6 +319,7 @@
 | `.` | `PublicProfileSnapshotV1` | type | any |
 | `.` | `PublicProfileViewV1` | type | any |
 | `.` | `PublicUsageFactsV1` | type | any |
+| `.` | `RAILPACK_RECIPE_REF_V1` | value | any |
 | `.` | `ReadonlyAuthorDeclaration` | type | any |
 | `.` | `SFTP_BACKUP_DESTINATION_REF_V1` | value | any |
 | `.` | `SavedHealthCheckSelectorV1` | type | any |

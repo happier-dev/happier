@@ -181,9 +181,17 @@ For a repository-backed Project, open its **Deployments** tab and choose
 **Deploy**. The Project must first be saved as a Source; follow the page's prompt
 if it is not.
 
-If the repository has no Compose file, including a repository with only a
-Dockerfile, choose **Prepare with an agent** in the Project's **Deployments**
-tab. Choose a workspace checkout. Before starting the Session, review what
+In 0.3 development, a repository without a Compose file can use **Railpack**
+as its **Build strategy**. In **Prepare**, review the detected facts and set
+any needed root, framework, start command or port override. Choose a Linux
+x64 or arm64 Machine with Docker and Buildx to build the image. Use
+**Review setup** on that Machine to review and install Railpack before deploying.
+Review the strategy and variable names before approving Deploy. Plain variables
+default to build and runtime. Private values are supplied only at runtime.
+The build receipt records the Railpack plan and image digest.
+
+For repository changes, choose **Prepare with an agent** in the Project's
+**Deployments** tab. Choose a workspace checkout. Before starting the Session, review what
 Happier recognized, including the framework, runtime, listening port, health
 path, and whether the checkout has a Dockerfile, Compose file or `.env.example`.
 Facts the inspection cannot establish appear as **Unknown**. In the resulting

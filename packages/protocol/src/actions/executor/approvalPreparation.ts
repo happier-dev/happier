@@ -28,6 +28,7 @@ import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema, Deployme
   DeploymentDeployIntentInputV1Schema, DeploymentRollbackIntentInputV1Schema, DeploymentPromoteIntentInputV1Schema,
   DeploymentTeardownAuthoredInputV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { DeploymentTemplateInstantiationReviewV1Schema } from '../../deployments/deploymentTemplateInstantiationV1.js';
+import { DeploymentRailpackReviewV1Schema } from '../../deployments/deploymentReviewV1.js';
 import { WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1 } from '../../widgets/actionsV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import type { ActionExecuteFailure } from './types.js';
@@ -164,6 +165,10 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
     const authored = parsed.data;
     const candidate = reviewed.data;
     const values = review.data.creationDefaults.values;
+    const railpack = authored.definition?.from === 'repository' ? authored.definition.railpack : undefined;
+    if (authored.definition?.from === 'repository' && !sameStrictJsonValue(review.data.buildStrategy ?? null,
+      railpack === undefined ? null : { kind: 'railpack', overrides: railpack, bindingPhases: [] }))
+      return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
     const { provenance: _provenance, headSha: _headSha, ...previewReference } = authored.preview ?? {};
     if (candidate.serverId !== authored.serverId || candidate.projectSourceId !== authored.projectSourceId
       || !sameStrictJsonValue(candidate.newProject ?? null, authored.newProject ?? null)
@@ -266,6 +271,15 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
     : actionId === 'deployments.rollback' ? DeploymentRollbackInputV1Schema : DeploymentPromoteInputV1Schema).safeParse(prepared.input);
   if (!reviewed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
   if (context.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+  const deploymentPreview = readRecord(prepared.preview);
+  const strategy = deploymentPreview.buildStrategy;
+  if (strategy !== undefined) {
+    const parsedStrategy = DeploymentRailpackReviewV1Schema.safeParse(strategy);
+    if (!parsedStrategy.success) return { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    return { input: reviewed.data, preview: projectNativeJsonValueForTransport({
+      ...deploymentPreview, buildStrategy: parsedStrategy.data,
+    }), ...(prepared.hostReviewedChildren ? { hostReviewedChildren: prepared.hostReviewedChildren } : {}) };
+  }
   return { input: reviewed.data, preview: prepared.preview,
     ...(prepared.hostReviewedChildren ? { hostReviewedChildren: prepared.hostReviewedChildren } : {}) };
 }

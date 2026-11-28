@@ -118,10 +118,26 @@ export const DeploymentStoredDefinitionV1Schema = lazyZodSchema(() => z.strictOb
 export const DeploymentRepositoryComposeV1Schema = lazyZodSchema(() => z.strictObject({
     path: ScmRepositoryContainedSubdirV1Schema, ...DeploymentComposeSelectorsV1Schema.shape,
 }));
+export const DeploymentRailpackOverridesV1Schema = lazyZodSchema(() => z.strictObject({
+    root: z.optional(ScmRepositoryContainedSubdirV1Schema),
+    framework: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_-]*$/u))),
+    start: z.optional(DeploymentTextV1Schema),
+    port: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(65535))),
+}));
+export type DeploymentRailpackOverridesV1 = z.infer<typeof DeploymentRailpackOverridesV1Schema>;
+
+/** Own-server activation consumes this host-generated selection through the native lifecycle. */
+export function projectDeploymentRailpackComposeSelectionV1(): z.infer<typeof DeploymentRepositoryComposeV1Schema> {
+    return { path: '.happier/railpack.compose.json', profiles: [], services: ['web'], primaryService: 'web' };
+}
+
 /** Repository selection provenance shares one persisted owner. */
 export const DeploymentRepositoryDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('repository'), ref: DeploymentTextV1Schema, compose: z.optional(DeploymentRepositoryComposeV1Schema),
-}));
+    railpack: z.optional(DeploymentRailpackOverridesV1Schema),
+}).check(z.refine(value => value.railpack === undefined || value.compose === undefined, {
+    path: ['compose'], message: 'Select one repository build strategy.',
+})));
 export type DeploymentRepositoryDefinitionV1 = z.infer<typeof DeploymentRepositoryDefinitionV1Schema>;
 
 const deploymentFolderSelectionV1 = {
@@ -150,7 +166,7 @@ export const DeploymentStoredDefinitionInputV1Schema = lazyZodSchema(() => z.dis
 export type DeploymentStoredDefinitionInputV1 = z.infer<typeof DeploymentStoredDefinitionInputV1Schema>;
 export const DeploymentRepositorySourceIntentV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('repository'), projectSourceId: id, sourceRevision: revision, sha: ScmCommitOidSchema,
-    compose: z.optional(DeploymentRepositoryComposeV1Schema), pullRequestHead: z.optional(z.strictObject({ number: revision })),
+    compose: z.optional(DeploymentRepositoryComposeV1Schema), railpack: z.optional(DeploymentRailpackOverridesV1Schema), pullRequestHead: z.optional(z.strictObject({ number: revision })),
 }));
 export const DeploymentFolderSourceIntentV1Schema = lazyZodSchema(() => z.extend(DeploymentFolderDefinitionV1Schema,
     DeploymentFolderReviewRevisionV1Schema.shape));
@@ -216,7 +232,7 @@ export const DeploymentSecretBindingSourceV1Schema = lazyZodSchema(() => z.stric
     kind: z.literal('secret'), ...SharedSavedSecretReferenceSelectionV1Schema.shape,
 }));
 export type DeploymentSecretBindingSourceV1 = z.infer<typeof DeploymentSecretBindingSourceV1Schema>;
-const publicValue = lazyZodSchema(() => z.strictObject({ kind: z.literal('value'), value: z.string() }));
+export const DeploymentPlainVariableBindingSourceV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('value'), value: z.string() }));
 export const DeploymentReferenceSourceV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('reference'), environmentId: id, export: DeploymentTextV1Schema, via: z.enum(['auto', 'privateNetwork', 'public']),
     component: z.optional(z.enum(['host', 'port'])),
@@ -227,7 +243,7 @@ const deploymentVariableDomainFact = z.enum(['domainUrl']);
 export const DeploymentVariableFactOptionsV1 = [...deploymentVariableFact.options, ...deploymentVariableDomainFact.options] as const;
 export type DeploymentVariableFactV1 = typeof DeploymentVariableFactOptionsV1[number];
 export const DeploymentNonSecretVariableBindingSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    publicValue,
+    DeploymentPlainVariableBindingSourceV1Schema,
     DeploymentReferenceSourceV1Schema,
     z.discriminatedUnion('fact', [
         z.strictObject({ kind: z.literal('deploymentFact'), fact: deploymentVariableFact }),
@@ -352,7 +368,7 @@ export const DeploymentTemplateRefV1Schema = lazyZodSchema(() => z.strictObject(
 export type DeploymentTemplateRefV1 = z.infer<typeof DeploymentTemplateRefV1Schema>;
 export const StoredAppPresetBindingV1Schema = lazyZodSchema(() => z.strictObject({
     ...authoredVariableIdentity(), source: z.discriminatedUnion('kind', [
-        publicValue, DeploymentSecretBindingSourceV1Schema,
+        DeploymentPlainVariableBindingSourceV1Schema, DeploymentSecretBindingSourceV1Schema,
         // The pinned descriptor owns the generator profile. Saving selects a key, never a value or seed.
         z.strictObject({ kind: z.literal('generated'), key: DeploymentTextV1Schema }),
     ]),

@@ -16,6 +16,7 @@ import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { isReviewedDeploymentChild, readReviewedDeploymentDeployInput } from '@/api/externalActionExecutionAuthorization';
 import { assertReviewedDeploymentSource } from './reviewedSource';
+import { matchesDeploymentRepositoryBuildSelection } from './deploymentSourceAdmission';
 import type { DaemonDeploymentCandidateRequest, DaemonDeploymentCandidateResult } from './createDaemonDeploymentActionDeps';
 import { buildOwnServerDeploymentReceipt } from './targets/ownServer/buildReceipt';
 import { readStoredPromotionCandidateForHost } from './storedPromotionCandidate';
@@ -110,7 +111,7 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
                 const definition = environment.content.definition;
                 if (semanticRoot.sha && (definition.kind !== 'repository' || content.sourceIntent?.kind !== 'repository'
                     || content.sourceIntent.projectSourceId !== environment.environment.projectSourceId
-                    || !isDeepStrictEqual(content.sourceIntent.compose, definition.compose))) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+                    || !matchesDeploymentRepositoryBuildSelection(definition, content.sourceIntent))) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
             };
             if (job.kind === 'prepare') {
                 const environment = await host.readEnvironment({ environmentId: job.input.environmentId, context });

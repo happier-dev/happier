@@ -1,4 +1,5 @@
 import type { DeploymentOwnServerContentV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentRailpackBuildV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import * as React from 'react';
 import {
   createDeploymentReadControllerV1,
@@ -17,6 +18,7 @@ import { createTelemetryCaptureFixtureInvoke, TelemetryCaptureFixtureProvider } 
 import { showDeploymentDispositionSheet, type DeploymentDispositionSheetInput } from '@/components/projects/deployments/DeploymentDispositionSheet';
 import { deploymentSheetStyles, showDeploymentSheet } from '@/components/projects/deployments/deploymentSheet';
 import { DeploymentPreparationRecognized } from '@/components/projects/deployments/DeploymentPreparationRecognized';
+import { DeploymentRailpackFields, EMPTY_RAILPACK_FIELDS } from '@/components/projects/deployments/DeploymentRailpackFields';
 import { DeploymentAddServiceMatches } from '@/components/approvals/DeploymentAddPortsFacts';
 import { OperationsOutcomeGroup } from '@/components/workflows/run/OperationsOutcomeGroup';
 import { createInvestigationOutcomeFixture } from '@/dev/testkit/fixtures/investigationOutcomeFixture';
@@ -63,6 +65,12 @@ const SPECIMEN_COLLECTOR_ID = 'machine-collector';
 const HOUR = 3_600_000;
 const SPECIMEN_NOW = Date.now();
 const SHOWN = Object.freeze({ mounted: true, visible: true, focused: true });
+const RAILPACK_BUILD: DeploymentRailpackBuildV1 = {
+  service: 'web', platform: 'linux/amd64', root: 'apps/web', framework: 'node', start: 'npm start', port: 3000,
+  railpackVersion: '0.44.0', frontend: 'ghcr.io/railwayapp/railpack-frontend:v0.44.0',
+  manifestDigest: `sha256:${'4'.repeat(64)}`,
+  plan: { steps: ['install', 'build', 'start'].map(name => ({ name, secretNames: [] })), secretNames: [] },
+};
 
 type ReceiptState = DeploymentReceiptHeaderV1['state'];
 
@@ -496,6 +504,7 @@ function transportFor(
   telemetry?: string,
 ): DeploymentReadTransportV1 {
   const base = createDeploymentEnvironmentDetailV1();
+  const railpack = state === 'railpack';
   const railway = railwayTabs(tabs);
   const incumbentServes = receiptState === 'running' || receiptState === 'queued' || receiptState === 'skipped';
   const baseHeader = createDeploymentEnvironmentHeaderV1({
@@ -510,6 +519,7 @@ function transportFor(
   // `?state=reader`: a reader sees everything but Deploy; `?state=plugin`: a target with no Deploy producer.
   const staging = createDeploymentEnvironmentDetailV1({
     content: { ...base.content, name: 'Staging', bindings: SPECIMEN_BINDINGS,
+      ...(railpack ? { definition: { kind: 'repository' as const, ref: 'main', railpack: { root: RAILPACK_BUILD.root } } } : {}),
       ...(fixtures.backup ? { backup: fixtures.backup } : {}),
       // A collector Environment records every capability (lab p7Setup-waiting): Exceptions, App LLM calls and Metrics.
       ...(telemetry ? { telemetry: { metrics: true, appLlmCost: true, exceptions: true } } : {}) },
@@ -572,10 +582,18 @@ function transportFor(
     receiptFor('deployment-c', 'failed', 30, 'deploy', 'deployment-d', RECEIPT_TITLES[2]),
     receiptFor('deployment-d', 'succeeded', 52, 'rollback', null, undefined),
   ];
-  const delivered = (receipt: (typeof receiptFixtures)[number]) => telemetry ? { ...receipt, content: { ...receipt.content,
+  const delivered = (receipt: (typeof receiptFixtures)[number]) => telemetry || railpack ? { ...receipt, content: { ...receipt.content,
     // The serving deploy delivered the collector's credential, so the tab reads the collector's status.
-    machineResults: receipt.content.machineResults.map(result => ({ ...result,
-      telemetryMachineId: stagingHeader.telemetryMachineId, telemetryTokenHash: '7'.repeat(64) })) } } : receipt;
+    ...(telemetry ? { machineResults: receipt.content.machineResults.map(result => ({ ...result,
+      telemetryMachineId: stagingHeader.telemetryMachineId, telemetryTokenHash: '7'.repeat(64) })) } : {}),
+    ...(railpack && receipt.deployment.state === 'succeeded' && receipt.content.ownServer ? {
+      ownServer: { ...receipt.content.ownServer, railpackBuilds: [RAILPACK_BUILD] },
+    } : {}),
+    ...(railpack && receipt.deployment.state === 'failed' ? { failure: { code: 'railpack_missing_start', phase: 'build' as const },
+      steps: receipt.content.steps.map(step => step.id === 'build' ? { ...step, state: 'failed' as const }
+        : step.id === 'sync' ? step : { ...step, state: 'skipped' as const }),
+    } : {}),
+  } } : receipt;
   const receipts = onMachine(railway ? receiptFixtures.map(railwayReceipt) : receiptFixtures.map(delivered), machineId);
   const latestAttempt = receipts[receiptState === 'skipped' ? 1 : 0]!;
   const never = new Promise<never>(() => {});
@@ -996,6 +1014,7 @@ export function DeploymentsSpecimen(
       } }} />
     </ListPresentationProvider>;
   }
+  if (props.state.startsWith('prepare-railpack')) return <RailpackPrepareSpecimen state={props.state} />;
   const view = (
     <ProjectDeploymentsView
       controller={controller}
@@ -1011,4 +1030,20 @@ export function DeploymentsSpecimen(
   return telemetryInvoke
     ? <TelemetryCaptureFixtureProvider invoke={telemetryInvoke}>{view}</TelemetryCaptureFixtureProvider>
     : view;
+}
+
+function RailpackPrepareSpecimen({ state }: Readonly<{ state: string }>) {
+  const [value, setValue] = React.useState(EMPTY_RAILPACK_FIELDS);
+  const loading = state === 'prepare-railpack-loading';
+  const partial = state === 'prepare-railpack-partial';
+  return <ListPresentationProvider value="page" pageInsets="contained">
+    <ItemGroup title={t('projects.deployments.preparation.railpack.buildStrategy')}>
+      <Item title="Railpack" mode="info" showChevron={false} />
+      <DeploymentRailpackFields value={value} onChange={setValue} testID="project-deployments.draft.railpack"
+        recognized={loading ? { status: 'loading' } : { status: 'ready', facts: { partial,
+          applications: [{ file: 'apps/web/package.json', framework: 'next', runtime: { name: 'node', version: '22' },
+            port: partial ? null : 3000, build: null, start: null }],
+        } }} />
+    </ItemGroup>
+  </ListPresentationProvider>;
 }

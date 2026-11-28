@@ -1,4 +1,4 @@
-import { definePlugin, DOCKER_ENGINE_RECIPE_REF_V1 } from '@happier-dev/plugin-sdk';
+import { definePlugin, DOCKER_ENGINE_RECIPE_REF_V1, RAILPACK_RECIPE_REF_V1 } from '@happier-dev/plugin-sdk';
 import { binfmtQemu } from './binfmtQemu.js';
 import { installPackage } from './installPackage.js';
 import { googleChrome } from './googleChrome.js';
@@ -6,6 +6,7 @@ import { browserBot } from './browserBot.js';
 import { BACKUP_RECEIVER_RECIPE } from './backupReceiver.js';
 import { JOURNAL_READER_RECIPE } from './journalReader.js';
 import { dockerEngine } from './dockerEngine.js';
+import { railpack } from './railpack.js';
 import { coolify } from './coolify.js';
 import { dokploy } from './dokploy.js';
 import { caddy } from './caddy.js';
@@ -33,6 +34,7 @@ export const MACHINE_RECIPES_PLUGIN = definePlugin({
     'bounded-journal': boundedJournal,
     'tailscale-server': tailscaleServer,
     [DOCKER_ENGINE_RECIPE_REF_V1.recipeId]: dockerEngine,
+    [RAILPACK_RECIPE_REF_V1.recipeId]: railpack,
     coolify,
     dokploy,
     caddy,

@@ -4,6 +4,7 @@ import type { NativeComposeRuntimeReview } from '@/workspaces/projectSetup/nativ
 import { projectDeploymentDowntimeClassV1, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { DeploymentReferenceAddressV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { environmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { projectNativeComposeBuildSupport } from '@/daemon/local/services/launch/nativeComposeImagePreparation';
 
 function referenceAddressesByBinding(addresses: readonly DeploymentReferenceAddressV1[]) {
@@ -36,7 +37,12 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
     const downtime = projectDeploymentDowntimeClassV1(environment.content.ownServer?.rollout, servingReceipt !== null);
     const buildPlatforms = (inputBasis.servicePlatforms ?? []).filter(pair => inputBasis.buildServices?.includes(pair.service))
         .map(pair => pair.platform);
-    const secretBindingNames = [...new Set(inputBasis.bindings.flatMap(binding => binding.purpose === 'variable'
+    const railpack = inputBasis.sourceIntent.kind === 'repository' ? inputBasis.sourceIntent.railpack : undefined;
+    const railpackBindings = railpack === undefined ? undefined : [
+        ...(inputBasis.buildServices?.length ? selectEnvironmentVariableBindingsForPhaseV1(inputBasis.bindings, 'build', { railpack: true }) : []),
+        ...selectEnvironmentVariableBindingsForPhaseV1(inputBasis.bindings, 'runtime', { railpack: true }),
+    ];
+    const secretBindingNames = [...new Set((railpackBindings ?? inputBasis.bindings).flatMap(binding => binding.purpose === 'variable'
         && binding.source.kind === 'secret' && (binding.phase === 'runtime' || inputBasis.buildServices?.length)
         ? [binding.name] : []))];
     const runningReferences = referenceAddressesByBinding(servingReceipt?.content.ownServer?.referenceAddresses ?? []);
@@ -63,6 +69,8 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
         replaces: servingReceipt ? { deploymentId: servingReceipt.deployment.id,
             revision: projectDeploymentReviewRevisionV1(servingReceipt.content.sourceIntent, servingReceipt.content.commitSubject) } : null,
         secretBindingNames,
+        ...(railpack === undefined ? {} : { buildStrategy: { kind: 'railpack', overrides: railpack,
+            bindingPhases: railpackBindings!.map(({ name, phase }) => ({ name, phase })) } }),
         ...(buildPlatforms.length ? { buildSupport: projectNativeComposeBuildSupport(buildPlatforms) } : {}),
         ...(referenceChanges.length ? { referenceChanges } : {}),
         ...(input.onFailure === undefined ? {} : { onFailure: input.onFailure }),

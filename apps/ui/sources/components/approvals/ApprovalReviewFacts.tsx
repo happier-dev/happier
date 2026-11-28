@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DeploymentRailpackReviewFacts } from '@/components/projects/deployments/DeploymentRailpackReviewFacts';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { MachineDeploymentReferencesResultV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
@@ -316,6 +317,7 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
         {folderRows}
         {defaultsRows}
       </ItemGroup>}
+      {review.buildStrategy ? <DeploymentRailpackReviewFacts strategy={review.buildStrategy} testID={`${testID}.railpack`} /> : null}
       {copyIncluded.length ? <ItemGroup title={t('projects.deployments.copy.include')}>
         {copyIncluded.map(value => <Item key={value} mode="info" title={deploymentCopyReviewLabel(value)} />)}
       </ItemGroup> : null}

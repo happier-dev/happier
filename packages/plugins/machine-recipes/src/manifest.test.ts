@@ -12,6 +12,18 @@ it('publishes the Docker recipe under the reference used to prepare a deployment
     .toMatchObject({ id: DOCKER_ENGINE_RECIPE_REF_V1.recipeId, revision: DOCKER_ENGINE_RECIPE_REF_V1.revision, software: true });
 });
 
+it('offers Railpack as cold software with one reviewed native archive install', () => {
+  const parsed = parsePluginManifest(PLUGIN_MANIFEST);
+  if (!parsed.ok) throw new Error('First-party recipe declaration was refused');
+  expect(parsed.manifest.entrypoints?.daemon).toBeUndefined();
+  const recipe = parsed.manifest.contributes.machineRecipes?.find(entry => entry.id === 'railpack');
+  expect(recipe).toMatchObject({ software: true, steps: [{ kind: 'railpackArchive', version: '0.44.0' }] });
+  if (!recipe) throw new Error('Railpack recipe is absent');
+  const validator = compilePluginJsonSchema(recipe.inputSchema);
+  expect(isValidPluginJsonSchemaValue(validator, {})).toBe(true);
+  expect(isValidPluginJsonSchemaValue(validator, { url: 'https://example.com/archive.tar.gz' })).toBe(false);
+});
+
 it('publishes both server installers with literal reviewed bodies, native first-presence footprints and scoped removals', () => {
   const parsed = parsePluginManifest(PLUGIN_MANIFEST);
   if (!parsed.ok) throw new Error('First-party recipe declaration was refused');

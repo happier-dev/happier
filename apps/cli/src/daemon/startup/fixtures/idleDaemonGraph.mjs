@@ -6,11 +6,13 @@ import { registerHooks } from 'node:module';
 const archiveModules = new Set();
 const htmlParserModules = new Set();
 let machineSecurityLoaded = false;
+let railpackArchiveLoaded = false;
 registerHooks({
     load(url, context, nextLoad) {
         if (url.includes('/node_modules/@zip.js/zip.js/')) archiveModules.add(url);
         if (url.includes('/node_modules/parse5/')) htmlParserModules.add(url);
         if (url.endsWith('/machines/security/projectMachineSecurity.ts')) machineSecurityLoaded = true;
+        if (url.endsWith('/packagedRuntime/installables/sourceAdapters/railpack.ts')) railpackArchiveLoaded = true;
         return nextLoad(url, context);
     },
 });
@@ -19,6 +21,7 @@ await import('../../startDaemon.ts');
 const idleArchiveModules = archiveModules.size;
 const idleHtmlParserModules = htmlParserModules.size;
 const idleMachineSecurity = machineSecurityLoaded;
+const idleRailpackArchive = railpackArchiveLoaded;
 
 // Demand the real canonical archive owner to prove both the observer and the
 // deferred producer/consumer remain reachable after daemon startup imports.
@@ -46,10 +49,20 @@ const security = projectMachineSecurity({
 });
 assert.equal(security.grade.kind, 'incomplete');
 assert(machineSecurityLoaded, 'Security demand did not reach the daemon projection');
+const { createRailpackArchiveEffects } = await import('../../../machines/setup/railpackArchiveEffects.ts');
+const { RAILPACK_RECIPE_REF_V1 } = await import(
+    '../../../../../../packages/protocol/src/machines/setup/machineRecipeReferenceV1.ts'
+);
+const railpack = await createRailpackArchiveEffects({ platform: 'darwin' }).observe({
+    id: 'install-railpack', kind: 'railpackArchive', version: RAILPACK_RECIPE_REF_V1.revision,
+});
+assert.equal(railpack.status, 'unsupported');
+assert(railpackArchiveLoaded, 'Railpack Setup demand did not reach the archive adapter');
 const idleGraphs = [
     ...(idleArchiveModules > 0 ? ['zip-archive'] : []),
     ...(idleHtmlParserModules > 0 ? ['html-parser'] : []),
     ...(idleMachineSecurity ? ['machine-security'] : []),
+    ...(idleRailpackArchive ? ['railpack-archive'] : []),
 ];
 process.stdout.write(`${JSON.stringify({
     idleGraphs,

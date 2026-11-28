@@ -138,6 +138,7 @@ export type NewAppScreenProps = Partial<
     suggestion?: NewAppSuggestionContext | null;
     /** An empty state's "Describe your app": the dialog opens on the describe step (journey-deploy S1). */
     startOn?: 'describe' | null;
+    prepareRailpack?: Extract<NewAppDeploySource, { kind: 'repository' }>['prepareRailpack'] | null;
   }>;
 
 function readMachineHomeDir(
@@ -184,7 +185,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const [query, setQuery] = React.useState('');
   // A pasted repository link is read by Your code, not searched for: starters and the catalog stay as they were.
   const search = isRepositoryAddressCandidate(query) ? '' : query.trim();
-  const [step, setStep] = React.useState<Step>(props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
+  const startsWithRailpack = Boolean(props.prepareRailpack && props.projectSourceId);
+  const [step, setStep] = React.useState<Step>(startsWithRailpack ? 'deploy'
+    : props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
   // Keep the selected starter available when its gallery stops reading or a search hides its tile.
   const [pickedStarter, setPickedStarter] = React.useState<RegistryCatalogItemSummary | null>(null);
   const [appliedSuggestion, setAppliedSuggestion] = React.useState<NewAppAutoChosen | null>(props.suggestion ?? null);
@@ -216,7 +219,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // Saving the pasted repository as this Home's Source, on Continue; the step stays until it is kept.
   const [savingSource, setSavingSource] = React.useState(false);
   // What the deploy steps deploy, once the source step is answered; the draft frames each of its steps here.
-  const [deploySource, setDeploySource] = React.useState<NewAppDeploySource | null>(null);
+  const [deploySource, setDeploySource] = React.useState<NewAppDeploySource | null>(() => props.prepareRailpack && props.projectSourceId
+    ? { kind: 'repository', projectSourceId: props.projectSourceId, prepareRailpack: props.prepareRailpack } : null);
   const [deployFrame, setDeployFrame] = React.useState<DeploymentDraftFrame | null>(null);
   const leaveDeploy = React.useCallback(() => {
     setStep('start');

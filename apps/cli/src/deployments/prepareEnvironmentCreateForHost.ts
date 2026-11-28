@@ -143,7 +143,8 @@ export async function resolveEnvironmentCreatePreviewForHost(
         }
         return { input: { ...input, name: `pr-${preview.provenance.pullRequestNumber}`,
             definition: { from: 'repository', ref: preview.headSha,
-                compose: template.content.definition.compose },
+                ...(template.content.definition.compose === undefined ? {} : { compose: template.content.definition.compose }),
+                ...(template.content.definition.railpack === undefined ? {} : { railpack: template.content.definition.railpack }) },
             firstTargetLink: { machines: runtime.members.map(member => ({ machineId: member.machineId, installationId: member.installationId })) },
             controllerMachineId: template.environment.controllerMachineId,
             ...(template.environment.buildMachineId === undefined ? {} : { buildMachineId: template.environment.buildMachineId }) },
@@ -200,7 +201,9 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                 ? { kind: input.definition.from, workspaceId: input.definition.workspaceId,
                     ...(input.definition.compose === undefined ? {} : { compose: input.definition.compose }),
                     ...(input.definition.includeEnvFiles === undefined ? {} : { includeEnvFiles: input.definition.includeEnvFiles }) }
-                : input.definition.from === 'repository' ? { kind: input.definition.from, ref: input.definition.ref, compose: input.definition.compose }
+                : input.definition.from === 'repository' ? { kind: input.definition.from, ref: input.definition.ref,
+                    ...(input.definition.compose === undefined ? {} : { compose: input.definition.compose }),
+                    ...(input.definition.railpack === undefined ? {} : { railpack: input.definition.railpack }) }
                     : await normalizeStoredComposeDefinitionInput(input.definition);
             const content = DeploymentEnvironmentContentV1Schema.parse({ name: input.name,
                 retainPreviousDeployments: input.retainPreviousDeployments, definition, bindings: [],

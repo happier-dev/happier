@@ -815,6 +815,19 @@ export const DeploymentReceiptDetail = React.memo(
             )}
             <DeploymentUploadProvenance testID="project-deployments.receipt.upload"
               provenance={content.platform?.observation.uploadProvenance} />
+            {content.ownServer?.railpackBuilds?.length ? <ItemGroup testID="project-deployments.receipt.railpack"
+              title={t('projects.deployments.preparation.railpack.buildPlan')}>
+              {content.ownServer.railpackBuilds.map(build => <React.Fragment key={`${build.service}:${build.platform}`}>
+                <Item mode="info" title={`${build.service} · ${build.platform}`}
+                  subtitle={`Railpack ${build.railpackVersion} · ${build.frontend}`} detail={build.manifestDigest} />
+                <Item mode="info" title={t('projects.deployments.preparation.railpack.root')} detail={build.root} />
+                {build.framework ? <Item mode="info" title={t('projects.deployments.preparation.framework')} detail={build.framework} /> : null}
+                <Item mode="info" title={t('projects.deployments.preparation.railpack.start')} detail={build.start} />
+                <Item mode="info" title={t('projects.deployments.preparation.listeningPort')} detail={String(build.port)} />
+                {build.plan.steps.map((step, index) => <Item key={`${step.name}:${index}`} mode="info" title={step.name}
+                  subtitle={step.secretNames.length > 0 ? step.secretNames.join(', ') : undefined} />)}
+              </React.Fragment>)}
+            </ItemGroup> : null}
             {content.sourceIntent ? <DeploymentVersionComparison source={content.sourceIntent}
               revision={facts.source}
               current={environmentValue?.content.definition ?? null} workspaceRef={props.workspaceRef}

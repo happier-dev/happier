@@ -1,4 +1,5 @@
 import { rethrowDeploymentSourceAcquisitionFailure } from './deploymentFailure';
+import { projectDeploymentRailpackComposeSelectionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -310,7 +311,9 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             }
             if (!sha) return refuse('deployment_source_unavailable');
             intent = { kind: 'repository', projectSourceId: sourceId, sourceRevision,
-                ...(definition.compose === undefined ? {} : { compose: definition.compose }),
+                ...(definition.railpack !== undefined ? { railpack: definition.railpack,
+                    compose: projectDeploymentRailpackComposeSelectionV1() }
+                    : definition.compose === undefined ? {} : { compose: definition.compose }),
                 ...(previewHead ? { pullRequestHead: previewHead } : {}), sha };
         }
     }

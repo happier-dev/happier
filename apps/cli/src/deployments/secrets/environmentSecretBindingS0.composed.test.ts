@@ -46,6 +46,59 @@ describe('S0 exact installation secret custody', () => {
         });
     }
 
+    it('opens plain build values for Railpack while lending legacy private values only to their admitted runtime', async () => {
+        const selected = [
+            ...bindings,
+            variable('S0_SECRET', 'build', { kind: 'secret', ref, resourceRevision: 1 }),
+            variable('NEXT_PUBLIC_SITE', 'build', { kind: 'value', value: 'build-value' }),
+        ];
+        const prepared = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: selected,
+            previousBindings: [], runtimeInstallations: [installation], buildInstallation: installation,
+            existingGrants: [], materializer: materializer(), assertCurrent });
+        const launch = { environmentId: 'staging', machineId: installation.machineId, installationId: installation.installationId,
+            installationPrivateSeed: seed, bindings: selected, grants: prepared.grants, assertCurrent };
+        const composeBuild = await prepareEnvironmentSecretBindingsForLaunch({ ...launch, phase: 'build' });
+        const railpackBuild = await prepareEnvironmentSecretBindingsForLaunch({ ...launch, phase: 'build', railpack: true,
+            buildVariableAliases: new Map([['NEXT_PUBLIC_SITE', 'HAPPIER_RAILPACK_BUILD_ENV_0']]) });
+        const railpackRuntime = await prepareEnvironmentSecretBindingsForLaunch({ ...launch, phase: 'runtime', railpack: true });
+        try {
+            expect(composeBuild.env).toEqual({ NEXT_PUBLIC_SITE: 'build-value', S0_SECRET: secret });
+            expect(railpackBuild.env).toEqual({ HAPPIER_RAILPACK_BUILD_ENV_0: 'build-value' });
+            expect(railpackBuild.secretValues).toEqual(['build-value']);
+            expect(railpackBuild.refs).toEqual([]);
+            expect(railpackRuntime.env).toEqual({ PORT: '3000', S0_SECRET: secret });
+        } finally {
+            composeBuild.dispose();
+            railpackBuild.dispose();
+            railpackRuntime.dispose();
+        }
+    });
+
+    it('lends only requested Railpack build values under their host aliases and redacts them', async () => {
+        const selected = [
+            variable('DOCKER_HOST', 'build', { kind: 'value', value: 'application-endpoint' }),
+            variable('EMPTY', 'build', { kind: 'value', value: '' }),
+            variable('UNREQUESTED', 'build', { kind: 'value', value: 'unrequested' }),
+            variable('PRIVATE', 'build', { kind: 'secret', ref, resourceRevision: 1 }),
+        ];
+        const prepared = await prepareEnvironmentSecretBindings({ environmentId: 'staging', bindings: selected.slice(0, 2),
+            previousBindings: [], runtimeInstallations: [installation], buildInstallation: installation,
+            existingGrants: [], assertCurrent });
+        const launch = { environmentId: 'staging', machineId: installation.machineId, installationId: installation.installationId,
+            installationPrivateSeed: seed, phase: 'build' as const, railpack: true, bindings: selected, grants: prepared.grants, assertCurrent };
+        const build = await prepareEnvironmentSecretBindingsForLaunch({ ...launch, buildVariableAliases: new Map([
+            ['DOCKER_HOST', 'HAPPIER_RAILPACK_BUILD_ENV_0'], ['EMPTY', 'HAPPIER_RAILPACK_BUILD_ENV_1'],
+        ]) });
+        try {
+            expect(build.env).toEqual({ HAPPIER_RAILPACK_BUILD_ENV_0: 'application-endpoint', HAPPIER_RAILPACK_BUILD_ENV_1: '' });
+            expect(build.secretValues).toEqual(['application-endpoint']);
+        } finally { build.dispose(); }
+        await expect(prepareEnvironmentSecretBindingsForLaunch({ ...launch,
+            buildVariableAliases: new Map([['PRIVATE', 'HAPPIER_RAILPACK_BUILD_ENV_0']]) }))
+            .rejects.toMatchObject({ data: { code: 'secret_missing' } });
+        await expect(prepareEnvironmentSecretBindingsForLaunch(launch)).rejects.toMatchObject({ data: { code: 'secret_missing' } });
+    });
+
     it('projects required secret uses from binding phase and current destinations, independently of stored resource grants', async () => {
         const second = { machineId: 'second-runtime', installationId: 'second-installed',
             publicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38)).publicKey };

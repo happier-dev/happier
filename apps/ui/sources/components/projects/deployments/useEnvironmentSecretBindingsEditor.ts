@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { EnvironmentSecretBindingInputV1Schema, environmentSecretBindingIdentityV1, type DeploymentEnvironmentHeaderV1, type EnvironmentSecretBindingInputV1, type EnvironmentSecretBindingV1, type EnvironmentVariableBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { projectEnvironmentSecretBindingsV1, type EnvironmentSecretBindingProjectionV1 } from '@happier-dev/deployments';
-import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { applyEnvironmentSecretBindingsPatchV1, defaultEnvironmentPlainVariablePhasesV1,
+    isEnvironmentVariableBindingPhaseAllowedV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { projectEnvironmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { randomUUID } from '@/platform/randomUUID';
 
@@ -26,6 +27,7 @@ type BulkRow = Readonly<{
     value: string;
     source: VariableSource | null;
     classification: 'secret' | 'plain';
+    defaultPhase: boolean;
 }>;
 type BulkState = Readonly<{ scopeKey: unknown; rows: readonly BulkRow[]; removed: readonly string[]; replaced: readonly string[] }>;
 type BulkInput = Readonly<{
@@ -85,6 +87,7 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
     environmentOwner?: DeploymentEnvironmentHeaderV1['owner'];
     scopeKey?: unknown;
     readOnly?: boolean;
+    railpack?: boolean;
     isCurrent?: () => boolean;
     managedIdentities?: ReadonlySet<string>;
     onChangeBindings(bindings: readonly EnvironmentSecretBindingV1[]): void;
@@ -128,6 +131,8 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
         const changed = new Map<string, EnvironmentSecretBindingInputV1>();
         for (const binding of set) {
             if (!EnvironmentSecretBindingInputV1Schema.safeParse(binding).success) return { ok: false, error: 'invalid_binding' };
+            if (binding.purpose === 'variable' && !isEnvironmentVariableBindingPhaseAllowedV1(binding, current.current))
+                return { ok: false, error: 'invalid_binding' };
             const identity = environmentSecretBindingIdentityV1(binding);
             if (changed.has(identity)) return { ok: false, error: 'duplicate_identity' };
             if (managedIdentities?.has(identity)) return { ok: false, error: 'managed' };
@@ -171,8 +176,9 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
     function put(binding: EnvironmentSecretBindingInputV1, originalIdentity?: string): EditResult {
         return apply([binding], originalIdentity === undefined ? [] : [originalIdentity]);
     }
-    function setVariable(input: Readonly<{ name: string; phase: 'build' | 'runtime' | 'both'; source: EnvironmentVariableBindingV1['source']; originalIdentity?: string }>, commit = true): EditResult {
-        const phases = input.phase === 'both' ? ['build', 'runtime'] as const : [input.phase];
+    function setVariable(input: Readonly<{ name: string; phase?: BulkPhase; source: VariableSource; originalIdentity?: string }>, commit = true): EditResult {
+        const phases = input.phase !== undefined ? phasesOf(input.phase) : input.source.kind === 'value'
+            ? defaultEnvironmentPlainVariablePhasesV1(current.current) : ['runtime'] as const;
         return apply(phases.map(phase => ({ purpose: 'variable', name: input.name, phase, source: input.source })),
             input.originalIdentity === undefined ? [] : [input.originalIdentity], commit);
     }
@@ -183,7 +189,8 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
         return entries.map(entry => {
             const kept = token(entry.source, label);
             const rhs = kept ?? (entry.source.kind === 'value' ? entry.source.value : '');
-            const note = entry.phase === 'build' ? 'build' : entry.phase === 'both' ? 'build + runtime' : null;
+            const note = entry.phase === 'build' ? 'build' : entry.phase === 'both' ? 'build + runtime'
+                : current.current.railpack && entry.source.kind === 'value' ? 'runtime' : null;
             return `${entry.name.padEnd(width)} = ${rhs}${note ? `   # ${note}` : ''}`;
         }).join('\n');
     }
@@ -191,21 +198,26 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
      * Reads the edited file against the current bindings: a kept ‹reference› stays the same source, a literal
      * is a new value, a missing name is removed. Only the difference is staged; nothing is bound until apply.
      */
-    function stageBulk(text: string, phase: 'build' | 'runtime' = 'runtime',
+    function literalBulkPhase(classification: BulkRow['classification']): BulkPhase {
+        return classification === 'plain' && defaultEnvironmentPlainVariablePhasesV1(current.current).length > 1 ? 'both' : 'runtime';
+    }
+    function stageBulk(text: string, phase?: 'build' | 'runtime',
         label: EnvironmentBulkSourceLabel = defaultEnvironmentBulkSourceLabel): EditResult {
         if (!canWrite()) return { ok: false, error: 'unavailable' };
         const bindings = current.current.bindings;
         const variables = bindings.filter((binding): binding is VariableBinding => binding.purpose === 'variable');
         const currentById = new Map(variables.map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
         const tokens = new Map<string, VariableSource[]>();
+        const previousSources = new Map<string, VariableSource>();
         for (const binding of variables) {
+            if (!previousSources.has(binding.name)) previousSources.set(binding.name, binding.source);
             const kept = token(binding.source, label);
             if (kept === null) continue;
             const list = tokens.get(kept) ?? [];
             if (!list.some(source => sameSource(source, binding.source))) list.push(binding.source);
             tokens.set(kept, list);
         }
-        const parsed: Array<{ name: string; phase: BulkPhase; value: string; source: VariableSource | null }> = [];
+        const parsed: BulkRow[] = [];
         const desired = new Set<string>();
         const secretLiterals = new Set<string>();
         for (const line of text.split(/\r?\n/u)) {
@@ -215,7 +227,6 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
             const name = line.slice(0, separator).trim();
             let rhs = line.slice(separator + 1);
             const note = PHASE_NOTE.exec(rhs);
-            const entryPhase: BulkPhase = note ? (note[1] === 'build + runtime' ? 'both' : note[1] as 'build' | 'runtime') : phase;
             if (note) rhs = rhs.slice(0, note.index);
             rhs = rhs.trim();
             let source: VariableSource | null = null;
@@ -231,6 +242,11 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
                 const quoted = /^(["'])(.*)\1$/u.exec(rhs);
                 if (quoted) value = quoted[2]!;
             }
+            const previous = previousSources.get(name);
+            const recognized = source ?? previous;
+            const classification = (recognized ? recognized.kind === 'secret' : SECRET_NAME.test(name)) ? 'secret' : 'plain';
+            const explicit = note ? (note[1] === 'build + runtime' ? 'both' : note[1] as 'build' | 'runtime') : phase;
+            const entryPhase = explicit ?? (source ? 'runtime' : literalBulkPhase(classification));
             for (const entry of phasesOf(entryPhase)) {
                 const binding = { purpose: 'variable' as const, name, phase: entry, source: source ?? { kind: 'value' as const, value } };
                 if (!EnvironmentSecretBindingInputV1Schema.safeParse(binding).success) return { ok: false, error: 'invalid_binding' };
@@ -238,7 +254,8 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
                 if (desired.has(identity)) return { ok: false, error: 'duplicate_identity' };
                 desired.add(identity);
             }
-            parsed.push({ name, phase: entryPhase, value, source });
+            parsed.push({ name, phase: entryPhase, value, source, change: previous ? 'changed' : 'added',
+                classification, defaultPhase: explicit === undefined && source === null });
         }
         const names = new Set(parsed.map(entry => entry.name));
         const lostIdentity = (name: string) => variables.some(binding => binding.name === name
@@ -249,10 +266,7 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
             const identities = phasesOf(entry.phase).map(entryPhase =>
                 environmentSecretBindingIdentityV1({ purpose: 'variable', name: entry.name, phase: entryPhase }));
             const was = identities.map(identity => currentById.get(identity));
-            const previous = variables.find(binding => binding.name === entry.name)?.source;
-            const classification = entry.source ? (entry.source.kind === 'secret' ? 'secret' as const : 'plain' as const)
-                : previous ? (previous.kind === 'secret' ? 'secret' as const : 'plain' as const)
-                    : SECRET_NAME.test(entry.name) ? 'secret' as const : 'plain' as const;
+            const { classification } = entry;
             const desiredSource: VariableSource | null = entry.source
                 ?? (classification === 'plain' ? { kind: 'value', value: entry.value } : null);
             const unchanged = desiredSource !== null && was.every(binding => binding && sameSource(binding.source, desiredSource))
@@ -263,8 +277,7 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
                 secretLiterals.add(entry.name);
             }
             replaced.push(...identities.filter(identity => currentById.has(identity)));
-            rowsOut.push({ name: entry.name, phase: entry.phase, change: previous ? 'changed' : 'added',
-                value: entry.value, source: entry.source, classification });
+            rowsOut.push(entry);
         }
         const removed = [...new Set(variables.filter(binding => !names.has(binding.name)).map(binding => binding.name))];
         for (const [identity] of currentById) {
@@ -282,7 +295,14 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
             const source = row.source ?? (row.classification === 'plain' ? { kind: 'value' as const, value: row.value }
                 : selected ?? (!commit ? { kind: 'value' as const, value: row.value } : undefined));
             if (!source) return { ok: false, error: 'selection_required' };
-            for (const phase of phasesOf(row.phase)) set.push({ purpose: 'variable', name: row.name, phase, source });
+            for (const phase of phasesOf(row.phase)) {
+                // Check the intended source before a Saved Secret has been created.
+                if (row.source === null && row.classification === 'secret' && source.kind === 'value'
+                    && !isEnvironmentVariableBindingPhaseAllowedV1({ phase, source: { kind: 'secret' } }, current.current)) {
+                    return { ok: false, error: 'invalid_binding' };
+                }
+                set.push({ purpose: 'variable', name: row.name, phase, source });
+            }
         }
         const result = apply(set, staged.replaced, commit);
         if (commit && result.ok && currentBulk.current === bulkState) publishBulk(null);
@@ -308,7 +328,7 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
             if (previous !== null && previous.scopeKey === scopeKey
                 && previous.rows.some(row => row.name === name && row.source === null && row.classification !== classification)) {
                 publishBulk({ ...previous, rows: previous.rows.map(row => row.name === name && row.source === null
-                    ? { ...row, classification } : row) });
+                    ? { ...row, classification, phase: row.defaultPhase ? literalBulkPhase(classification) : row.phase } : row) });
             }
         },
     };

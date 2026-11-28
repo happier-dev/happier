@@ -26,6 +26,7 @@ export type MachineSetupSecretGrantMaterial = Readonly<{
 }>;
 type FileStep = Extract<MachineRecipeStepV1, { kind: 'file' }>;
 type DirectoryStep = Extract<MachineRecipeStepV1, { kind: 'directory' }>;
+type RailpackArchiveStep = Extract<MachineRecipeStepV1, { kind: 'railpackArchive' }>;
 type Identity = Readonly<{ uid: number; gid: number }> | Readonly<{ missingIdentity: string[] }>;
 
 function assertPortableFileTarget(path: string) {
@@ -104,6 +105,10 @@ export function createMachineSetupNativeBackend(options: Readonly<{
     /** Root invokes only user-owned package commands through this verified OS boundary. */
     runAsDaemonUser?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>;
     materializeSecretGrant?: (grantRef: string) => Promise<MachineSetupSecretGrantMaterial>;
+    railpackArchive?: Readonly<{
+        observe(step: RailpackArchiveStep): Promise<MachineSetupStepObservationV1>;
+        apply(step: RailpackArchiveStep): Promise<void>;
+    }>;
 }> = {}): MachineSetupBackend {
     const invocationFiles = new Map<string, Uint8Array>();
     const run = (executable: string, args: readonly string[], env?: Readonly<Record<string, string>>, inputBytes?: Uint8Array, discardOutput?: boolean) => {
@@ -288,6 +293,7 @@ export function createMachineSetupNativeBackend(options: Readonly<{
                 const missing = await prerequisites(step);
                 if (missing) return missing;
                 if (step.kind === 'firewall') { await requireProtectedDaemon(); return await firewall.observe(step); }
+                if (step.kind === 'railpackArchive' && options.railpackArchive) return await options.railpackArchive.observe(step);
                 if (step.kind === 'command') return await inspectCommand(step);
                 if (step.kind === 'workspaceAccess' || step.kind === 'pathTraversal') return await workspace.observe(step);
                 if (step.kind === 'file') return await inspectFile(step);
@@ -331,6 +337,7 @@ export function createMachineSetupNativeBackend(options: Readonly<{
             const missing = await prerequisites(step);
             if (missing) throw new MachineSetupEffectError(missing.reason === 'needs_admin_to_check' ? 'needs_admin_to_check' : 'required_fact_unavailable');
             if (step.kind === 'firewall') { await requireProtectedDaemon(); await firewall.apply(step); return; }
+            if (step.kind === 'railpackArchive' && options.railpackArchive) return options.railpackArchive.apply(step);
             if (step.kind === 'command' && 'kind' in step.check) {
                 const observation = await inspectCommand(step);
                 if (observation.status === 'satisfied') return;

@@ -1,5 +1,204 @@
 import type { SupportedLanguage } from '../_all';
 
+type RailpackCopy = Readonly<{
+  buildStrategy: string;
+  chooseRailpack: string;
+  root: string;
+  start: string;
+  foundInRepo: string;
+  buildPlan: string;
+  reviewSetup: string;
+  startNeeded: string;
+  portNeeded: string;
+  setupNeeded: string;
+  builderUnsupported: string;
+  editOverride: string;
+  installConflict: string;
+}>;
+
+const railpackTranslations = {
+  en: {
+    buildStrategy: 'Build with',
+    chooseRailpack: 'Prepare with Railpack',
+    root: 'Repository folder',
+    start: 'Start command',
+    foundInRepo: 'Found in repo',
+    buildPlan: 'Build plan',
+    reviewSetup: 'Review Railpack setup',
+    startNeeded: 'Railpack needs a start command. Set one and deploy again.',
+    portNeeded: 'Railpack needs a listening port. Set one and deploy again.',
+    setupNeeded: 'Install Railpack on the builder, then deploy again.',
+    builderUnsupported: 'Choose a Linux x64 or arm64 builder for Railpack.',
+    editOverride: 'Edit build settings',
+    installConflict: 'The Railpack installation on the builder needs attention. Review setup.',
+  },
+  ru: {
+    buildStrategy: 'Способ сборки',
+    chooseRailpack: 'Подготовить с Railpack',
+    root: 'Папка в репозитории',
+    start: 'Команда запуска',
+    foundInRepo: 'Найдено в репозитории',
+    buildPlan: 'План сборки',
+    reviewSetup: 'Проверить настройку Railpack',
+    startNeeded: 'Укажите команду запуска Railpack и повторите развёртывание.',
+    portNeeded: 'Укажите порт Railpack и повторите развёртывание.',
+    setupNeeded: 'Установите Railpack на машине сборки и повторите развёртывание.',
+    builderUnsupported: 'Выберите машину сборки Linux x64 или arm64.',
+    editOverride: 'Изменить параметры сборки',
+    installConflict: 'Проверьте установленную версию Railpack на машине сборки.',
+  },
+  pl: {
+    buildStrategy: 'Metoda kompilacji',
+    chooseRailpack: 'Przygotuj z Railpack',
+    root: 'Folder w repozytorium',
+    start: 'Polecenie uruchomienia',
+    foundInRepo: 'Znaleziono w repozytorium',
+    buildPlan: 'Plan kompilacji',
+    reviewSetup: 'Sprawdź konfigurację Railpack',
+    startNeeded: 'Ustaw polecenie uruchomienia dla Railpack i wdróż ponownie.',
+    portNeeded: 'Ustaw port nasłuchiwania dla Railpack i wdróż ponownie.',
+    setupNeeded: 'Zainstaluj Railpack na maszynie kompilującej i wdróż ponownie.',
+    builderUnsupported: 'Wybierz maszynę Linux x64 lub arm64 dla Railpack.',
+    editOverride: 'Edytuj ustawienia kompilacji',
+    installConflict: 'Sprawdź instalację Railpack na maszynie kompilującej.',
+  },
+  es: {
+    buildStrategy: 'Compilar con',
+    chooseRailpack: 'Preparar con Railpack',
+    root: 'Carpeta del repositorio',
+    start: 'Comando de inicio',
+    foundInRepo: 'Encontrado en el repositorio',
+    buildPlan: 'Plan de compilación',
+    reviewSetup: 'Revisar la configuración de Railpack',
+    startNeeded: 'Define un comando de inicio para Railpack y vuelve a desplegar.',
+    portNeeded: 'Define un puerto de escucha para Railpack y vuelve a desplegar.',
+    setupNeeded: 'Instala Railpack en la máquina de compilación y vuelve a desplegar.',
+    builderUnsupported: 'Elige una máquina Linux x64 o arm64 para Railpack.',
+    editOverride: 'Editar la configuración de compilación',
+    installConflict: 'Revisa la instalación de Railpack en la máquina de compilación.',
+  },
+  fr: {
+    buildStrategy: 'Compiler avec',
+    chooseRailpack: 'Préparer avec Railpack',
+    root: 'Dossier du dépôt',
+    start: 'Commande de démarrage',
+    foundInRepo: 'Trouvé dans le dépôt',
+    buildPlan: 'Plan de compilation',
+    reviewSetup: 'Vérifier la configuration de Railpack',
+    startNeeded: 'Indiquez une commande de démarrage pour Railpack, puis redéployez.',
+    portNeeded: 'Indiquez un port d’écoute pour Railpack, puis redéployez.',
+    setupNeeded: 'Installez Railpack sur la machine de compilation, puis redéployez.',
+    builderUnsupported: 'Choisissez une machine Linux x64 ou arm64 pour Railpack.',
+    editOverride: 'Modifier les paramètres de compilation',
+    installConflict: 'Vérifiez l’installation de Railpack sur la machine de compilation.',
+  },
+  it: {
+    buildStrategy: 'Compila con',
+    chooseRailpack: 'Prepara con Railpack',
+    root: 'Cartella del repository',
+    start: 'Comando di avvio',
+    foundInRepo: 'Trovato nel repository',
+    buildPlan: 'Piano di compilazione',
+    reviewSetup: 'Esamina la configurazione di Railpack',
+    startNeeded: 'Imposta un comando di avvio per Railpack e ripeti il deploy.',
+    portNeeded: 'Imposta una porta di ascolto per Railpack e ripeti il deploy.',
+    setupNeeded: 'Installa Railpack sulla macchina di compilazione e ripeti il deploy.',
+    builderUnsupported: 'Scegli una macchina Linux x64 o arm64 per Railpack.',
+    editOverride: 'Modifica le impostazioni di compilazione',
+    installConflict: 'Controlla l’installazione di Railpack sulla macchina di compilazione.',
+  },
+  pt: {
+    buildStrategy: 'Compilar com',
+    chooseRailpack: 'Preparar com Railpack',
+    root: 'Pasta do repositório',
+    start: 'Comando de início',
+    foundInRepo: 'Encontrado no repositório',
+    buildPlan: 'Plano de compilação',
+    reviewSetup: 'Rever a configuração do Railpack',
+    startNeeded: 'Defina um comando de início para o Railpack e implemente de novo.',
+    portNeeded: 'Defina uma porta de escuta para o Railpack e implemente de novo.',
+    setupNeeded: 'Instale o Railpack na máquina de compilação e implemente de novo.',
+    builderUnsupported: 'Escolha uma máquina Linux x64 ou arm64 para o Railpack.',
+    editOverride: 'Editar as definições de compilação',
+    installConflict: 'Verifique a instalação do Railpack na máquina de compilação.',
+  },
+  ca: {
+    buildStrategy: 'Compila amb',
+    chooseRailpack: 'Prepara amb Railpack',
+    root: 'Carpeta del repositori',
+    start: 'Ordre d’inici',
+    foundInRepo: 'Trobat al repositori',
+    buildPlan: 'Pla de compilació',
+    reviewSetup: 'Revisa la configuració de Railpack',
+    startNeeded: 'Defineix una ordre d’inici per a Railpack i torna a desplegar.',
+    portNeeded: 'Defineix un port d’escolta per a Railpack i torna a desplegar.',
+    setupNeeded: 'Instal·la Railpack a la màquina de compilació i torna a desplegar.',
+    builderUnsupported: 'Tria una màquina Linux x64 o arm64 per a Railpack.',
+    editOverride: 'Edita la configuració de compilació',
+    installConflict: 'Revisa la instal·lació de Railpack a la màquina de compilació.',
+  },
+  de: {
+    buildStrategy: 'Erstellen mit',
+    chooseRailpack: 'Mit Railpack vorbereiten',
+    root: 'Ordner im Repository',
+    start: 'Startbefehl',
+    foundInRepo: 'Im Repository gefunden',
+    buildPlan: 'Build-Plan',
+    reviewSetup: 'Railpack-Einrichtung prüfen',
+    startNeeded: 'Lege einen Startbefehl für Railpack fest und stelle erneut bereit.',
+    portNeeded: 'Lege einen Port für Railpack fest und stelle erneut bereit.',
+    setupNeeded: 'Installiere Railpack auf der Build-Maschine und stelle erneut bereit.',
+    builderUnsupported: 'Wähle eine Linux-Maschine mit x64 oder arm64 für Railpack.',
+    editOverride: 'Build-Einstellungen bearbeiten',
+    installConflict: 'Prüfe die Railpack-Installation auf der Build-Maschine.',
+  },
+  'zh-Hans': {
+    buildStrategy: '构建方式',
+    chooseRailpack: '用 Railpack 准备',
+    root: '仓库文件夹',
+    start: '启动命令',
+    foundInRepo: '在仓库中找到',
+    buildPlan: '构建计划',
+    reviewSetup: '检查 Railpack 设置',
+    startNeeded: '请为 Railpack 设置启动命令，然后重新部署。',
+    portNeeded: '请为 Railpack 设置监听端口，然后重新部署。',
+    setupNeeded: '请在构建机器上安装 Railpack，然后重新部署。',
+    builderUnsupported: '请为 Railpack 选择 Linux x64 或 arm64 构建机器。',
+    editOverride: '编辑构建设置',
+    installConflict: '请检查构建机器上的 Railpack 安装。',
+  },
+  'zh-Hant': {
+    buildStrategy: '建置方式',
+    chooseRailpack: '用 Railpack 準備',
+    root: '儲存庫資料夾',
+    start: '啟動指令',
+    foundInRepo: '在儲存庫中找到',
+    buildPlan: '建置計畫',
+    reviewSetup: '檢查 Railpack 設定',
+    startNeeded: '請為 Railpack 設定啟動指令，再重新部署。',
+    portNeeded: '請為 Railpack 設定監聽連接埠，再重新部署。',
+    setupNeeded: '請在建置機器上安裝 Railpack，再重新部署。',
+    builderUnsupported: '請為 Railpack 選擇 Linux x64 或 arm64 建置機器。',
+    editOverride: '編輯建置設定',
+    installConflict: '請檢查建置機器上的 Railpack 安裝。',
+  },
+  ja: {
+    buildStrategy: 'ビルド方法',
+    chooseRailpack: 'Railpack で準備',
+    root: 'リポジトリのフォルダー',
+    start: '起動コマンド',
+    foundInRepo: 'リポジトリで検出',
+    buildPlan: 'ビルド計画',
+    reviewSetup: 'Railpack のセットアップを確認',
+    startNeeded: 'Railpack の起動コマンドを設定して、再デプロイしてください。',
+    portNeeded: 'Railpack の待ち受けポートを設定して、再デプロイしてください。',
+    setupNeeded: 'ビルドマシンに Railpack をインストールして、再デプロイしてください。',
+    builderUnsupported: 'Railpack 用に Linux x64 または arm64 のビルドマシンを選んでください。',
+    editOverride: 'ビルド設定を編集',
+    installConflict: 'ビルドマシンの Railpack インストールを確認してください。',
+  },
+} satisfies Record<SupportedLanguage, RailpackCopy>;
+
 type PreparationCopy = Readonly<{
   resultTitle: string; operationsTitle: string; unverified: string; unverifiedHint: string;
   prepare: string; import: string; importLead: string;
@@ -10,10 +209,12 @@ type PreparationCopy = Readonly<{
   framework: string; runtime: string; listeningPort: string; healthPath: string; filePresent: string; fileAbsent: string;
   addsDockerfile: string; addsCompose: string; addsHealth: string; addsHealthDetail: string;
   addsVariables: string; addsVariablesDetail: string; askAgent: string; askAgentBody: string;
+  railpack: RailpackCopy;
 }>;
 
 export const deploymentPreparationTranslations: Record<SupportedLanguage, PreparationCopy> = {
   en: {
+    railpack: railpackTranslations.en,
     framework: "Framework", runtime: "Runtime", listeningPort: "Listening port", healthPath: "Health path", filePresent: "Found", fileAbsent: "Absent",
     resultTitle: "Preparation session",
     operationsTitle: "Session operations",
@@ -42,6 +243,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     noWorkspace: 'Open this Project on a Machine first, then choose its checkout here.',
   },
   ru: {
+    railpack: railpackTranslations.ru,
     framework: "Фреймворк", runtime: "Среда выполнения", listeningPort: "Порт", healthPath: "Путь проверки состояния", filePresent: "Найден", fileAbsent: "Отсутствует",
     resultTitle: "Сессия подготовки",
     operationsTitle: "Операции сессии",
@@ -70,6 +272,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     noWorkspace: 'Сначала откройте этот проект на машине, затем выберите здесь его рабочую копию.',
   },
   pl: {
+    railpack: railpackTranslations.pl,
     framework: "Framework", runtime: "Środowisko uruchomieniowe", listeningPort: "Port nasłuchiwania", healthPath: "Ścieżka kontroli stanu", filePresent: "Znaleziono", fileAbsent: "Brak",
     resultTitle: "Sesja przygotowania",
     operationsTitle: "Operacje sesji",
@@ -98,6 +301,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     noWorkspace: 'Najpierw otwórz ten projekt na maszynie, a potem wybierz tutaj jego kopię roboczą.',
   },
   es: {
+    railpack: railpackTranslations.es,
     framework: "Framework", runtime: "Entorno de ejecución", listeningPort: "Puerto de escucha", healthPath: "Ruta de comprobación de estado", filePresent: "Encontrado", fileAbsent: "Ausente",
     resultTitle: "Sesión de preparación",
     operationsTitle: "Operaciones de la sesión",
@@ -126,6 +330,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     noWorkspace: 'Primero abre este proyecto en una máquina y luego elige aquí su copia de trabajo.',
   },
   fr: {
+    railpack: railpackTranslations.fr,
     framework: "Framework", runtime: "Environnement d’exécution", listeningPort: "Port d’écoute", healthPath: "Chemin de contrôle de santé", filePresent: "Trouvé", fileAbsent: "Absent",
     resultTitle: "Session de préparation",
     operationsTitle: "Opérations de la session",
@@ -154,6 +359,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     noWorkspace: 'Ouvrez d’abord ce projet sur une machine, puis choisissez sa copie de travail ici.',
   },
   it: {
+    railpack: railpackTranslations.it,
     framework: "Framework", runtime: "Ambiente di esecuzione", listeningPort: "Porta di ascolto", healthPath: "Percorso di controllo dello stato", filePresent: "Trovato", fileAbsent: "Assente",
     resultTitle: "Sessione di preparazione",
     operationsTitle: "Operazioni della sessione",
@@ -182,6 +388,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     noWorkspace: 'Prima apri questo progetto su una macchina, poi scegli qui la sua copia di lavoro.',
   },
   pt: {
+    railpack: railpackTranslations.pt,
     framework: "Framework", runtime: "Ambiente de execução", listeningPort: "Porta de escuta", healthPath: "Caminho da verificação de integridade", filePresent: "Encontrado", fileAbsent: "Ausente",
     resultTitle: "Sessão de preparação",
     operationsTitle: "Operações da sessão",
@@ -210,6 +417,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     noWorkspace: 'Primeiro abra este projeto em uma máquina e depois escolha sua cópia de trabalho aqui.',
   },
   ca: {
+    railpack: railpackTranslations.ca,
     framework: "Entorn de treball", runtime: "Entorn d’execució", listeningPort: "Port d’escolta", healthPath: "Camí de comprovació d’estat", filePresent: "Trobat", fileAbsent: "Absent",
     resultTitle: "Sessió de preparació",
     operationsTitle: "Operacions de la sessió",
@@ -238,6 +446,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     noWorkspace: 'Primer obre aquest projecte en una màquina i després tria aquí la seva còpia de treball.',
   },
   de: {
+    railpack: railpackTranslations.de,
     framework: "Framework", runtime: "Laufzeit", listeningPort: "Lauschport", healthPath: "Pfad der Zustandsprüfung", filePresent: "Gefunden", fileAbsent: "Fehlt",
     resultTitle: "Vorbereitungssitzung",
     operationsTitle: "Vorgänge der Sitzung",
@@ -266,6 +475,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     noWorkspace: 'Öffne dieses Projekt zuerst auf einer Maschine und wähle dann hier seine Arbeitskopie.',
   },
   'zh-Hans': {
+    railpack: railpackTranslations['zh-Hans'],
     framework: "框架", runtime: "运行时", listeningPort: "监听端口", healthPath: "健康检查路径", filePresent: "已找到", fileAbsent: "不存在",
     resultTitle: "准备会话",
     operationsTitle: "会话操作",
@@ -293,6 +503,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     workspace: '代理的工作位置', tool: '现有工具', paths: '配置文件路径', noWorkspace: '请先在一台机器上打开此项目，然后在这里选择工作副本。',
   },
   'zh-Hant': {
+    railpack: railpackTranslations['zh-Hant'],
     framework: "框架", runtime: "執行環境", listeningPort: "監聽連接埠", healthPath: "健康檢查路徑", filePresent: "已找到", fileAbsent: "不存在",
     resultTitle: "準備工作階段",
     operationsTitle: "工作階段操作",
@@ -320,6 +531,7 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
     workspace: '代理的工作位置', tool: '現有工具', paths: '設定檔路徑', noWorkspace: '請先在一台機器上開啟此專案，再在這裡選擇工作副本。',
   },
   ja: {
+    railpack: railpackTranslations.ja,
     framework: "フレームワーク", runtime: "ランタイム", listeningPort: "待受ポート", healthPath: "ヘルスチェックのパス", filePresent: "検出済み", fileAbsent: "なし",
     resultTitle: "準備セッション",
     operationsTitle: "セッションの操作",

@@ -6,7 +6,7 @@ import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revis
 import { DeploymentTemplateRefV1Schema, DeploymentDigestV1Schema, DeploymentComposeSelectorsV1Schema, DeploymentStoredDefinitionV1Schema,
   StoredAppPresetInputV1Schema, StoredAppPresetBindingsV1Schema, EnvironmentVariableBindingInputV1Schema, DeploymentSecretBindingSourceV1Schema,
   DeploymentNewProjectV1Schema, hasOneDeploymentProjectV1, DeploymentTargetManagedRetentionV1Schema,
-  DeploymentTextV1Schema, DeploymentStoredDefinitionInputV1Schema, DeploymentCatalogAppDefinitionInputV1Schema, DeploymentRepositoryComposeV1Schema, DeploymentFolderDefinitionInputV1Schema,
+  DeploymentTextV1Schema, DeploymentStoredDefinitionInputV1Schema, DeploymentCatalogAppDefinitionInputV1Schema, DeploymentRepositoryComposeV1Schema, DeploymentRailpackOverridesV1Schema, DeploymentFolderDefinitionInputV1Schema,
   DeploymentTemplateDomainBindingsV1Schema, type EnvironmentVariableBindingInputV1 } from './storedAppInputV1.js';
 import { SharedSavedSecretCreateInputV1Schema } from '../account/settings/savedSecretResourceActionsV1.js';
 import { DeploymentTemplateV1Schema, DeploymentTemplateSecretProfileV1Schema } from '../plugins/contributions/deploymentTemplates.js';
@@ -263,7 +263,9 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
   })),
   mode: z.optional(z.enum(['preview', 'apply'])),
   definition: z.optional(z.union([DeploymentStoredDefinitionInputV1Schema, DeploymentCatalogAppDefinitionInputV1Schema, DeploymentFolderDefinitionInputV1Schema,
-    z.strictObject({ from: z.literal('repository'), ref: DeploymentTextV1Schema, compose: z.optional(DeploymentRepositoryComposeV1Schema) })])),
+    z.strictObject({ from: z.literal('repository'), ref: DeploymentTextV1Schema, compose: z.optional(DeploymentRepositoryComposeV1Schema),
+      railpack: z.optional(DeploymentRailpackOverridesV1Schema) }).check(z.refine(value =>
+        value.railpack === undefined || value.compose === undefined, { path: ['compose'], message: 'Select one repository build strategy.' }))])),
   copyFrom: z.optional(DeploymentEnvironmentCopyFromV1Schema),
   controllerMachineId: z.optional(id), buildMachineId: z.optional(id),
   retainPreviousDeployments: z.optional(DeploymentRetainPreviousDeploymentsV1Schema),
@@ -285,8 +287,9 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
   z.refine(input => input.definition?.from === 'catalogApp'
     || input.bindings === undefined && input.generatedSecretAudience === undefined && input.domainBindings === undefined,
     actionInputRefinementMessage('Catalog variables and generation are prepared by the template owner.')),
-  z.refine(input => input.firstTargetLink === undefined || input.definition?.from !== 'repository' || input.definition.compose !== undefined,
-    actionInputRefinementMessage('An own-server first target requires repository Compose selectors.')),
+  z.refine(input => input.firstTargetLink === undefined || input.definition?.from !== 'repository'
+    || input.definition.compose !== undefined || input.definition.railpack !== undefined,
+    actionInputRefinementMessage('An own-server first target requires repository Compose selectors or Railpack overrides.')),
   z.refine(input => input.preview !== undefined || input.copyFrom !== undefined || input.definition !== undefined,
   actionInputRefinementMessage('Create selects an authored definition or an exact source copy.'))));
 export type DeploymentEnvironmentCreateIntentInputV1 = z.infer<typeof DeploymentEnvironmentCreateIntentInputV1Schema>;

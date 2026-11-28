@@ -24,6 +24,7 @@ import { attachDeploymentServiceHealthNotices } from '@/deployments/deploymentSe
 import { createDeploymentSettlementNotices, createBackupSettlementNotices, readEnvironmentAlertDeliveryForHost } from '@/deployments/deploymentSettlementNotices';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { DeploymentNativeCleanupWarningV1Schema, type DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
@@ -317,6 +318,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             admitOwnServerDeploymentSource(environment, sourceIntent);
         }
         const compose = sourceIntent.kind === 'stored' ? { path: 'compose.yaml', ...sourceIntent } : sourceIntent.compose;
+        const railpack = sourceIntent.kind === 'repository' ? sourceIntent.railpack : undefined;
         const materializationId = request.materialization.kind === 'review' ? request.materialization.contentArtifactId
             : request.materialization.kind === 'restoration' ? request.materialization.sourceDeploymentId : request.materialization.deploymentId;
         const runtime = await host.runtime.acquire(request, { environment, content, readReferenceEnvironment: host.readEnvironment,
@@ -364,10 +366,14 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     prepare: async ({ phase }: Readonly<{ phase: 'build' | 'runtime' }>) => secretMaterial = await prepareEnvironmentSecretBindingsForLaunch({ ...runtime.secrets,
                         environmentId: environment.environment.id, machineId: host.machineId, installationId: source.installationId,
                         phase, requirements: manifest?.status === 'valid' ? manifest.manifest.environmentVariables : [],
-                        bindings: environment.content.bindings, assertCurrent }),
+                        bindings: environment.content.bindings, railpack: railpack !== undefined, assertCurrent }),
                 });
                 const referenceAddresses: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['referenceAddresses']> = [];
+                const railpackRuntimePort = content.ownServer?.railpackBuilds?.[0]?.port;
                 const project = createNativeComposeLifecycle({ kind: 'environmentProject', exec: runtime.exec, envPort, source,
+                    ...(railpack === undefined ? {} : { railpack, railpackRuntimePort,
+                        railpackRuntimeVariableNames: selectEnvironmentVariableBindingsForPhaseV1(
+                            environment.content.bindings, 'runtime', { railpack: true }).map(binding => binding.name) }),
                     onTelemetryProjection: facts => {
                         telemetrySampling = facts.flatMap(({ service, samplingProvenance, usesOwnCollector }) =>
                             samplingProvenance || usesOwnCollector ? [{

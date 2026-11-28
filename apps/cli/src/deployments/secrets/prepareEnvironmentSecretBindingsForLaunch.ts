@@ -4,6 +4,7 @@ import { encodeTelemetryAuthorizationHeaderV1 } from '@happier-dev/deployments/t
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { EnvironmentSecretBindingStoredReadV1Schema, environmentSecretBindingIdentityV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
+import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { openMachineSecretGrant, type MachineSecretGrantReadContentV1 } from './machineSecretGrant';
@@ -31,6 +32,10 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     installationId: string;
     installationPrivateSeed: Uint8Array;
     phase?: 'build' | 'runtime';
+    /** From the admitted source intent for a deployment phase. */
+    railpack?: boolean;
+    /** Host-owned names for the selected Railpack build arguments. */
+    buildVariableAliases?: ReadonlyMap<string, string>;
     requirements?: ProjectSecretReferenceEnvironmentInput['requirements'];
     /** An exact host-admitted non-variable row; never an application variable alias. */
     use?: Exclude<EnvironmentSecretBindingV1, { purpose: 'variable' }>;
@@ -55,6 +60,9 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         }>>;
 }>) {
     await input.assertCurrent();
+    const aliases = input.buildVariableAliases;
+    const aliasesRequired = input.railpack === true && input.phase === 'build';
+    if (aliasesRequired !== (aliases !== undefined)) return missing();
     const bindings = input.bindings.map(binding => {
         const parsed = EnvironmentSecretBindingStoredReadV1Schema.safeParse(binding);
         return parsed.success ? parsed.data : missing();
@@ -102,7 +110,10 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             const use = admitUse(value);
             return use.purpose === 'registry' ? use : missing();
         });
-        selected = [...(input.phase ? bindings.filter(binding => binding.purpose === 'variable' && binding.phase === input.phase) : []), ...registryUses];
+        const phaseBindings = input.phase ? selectEnvironmentVariableBindingsForPhaseV1(bindings, input.phase, input) : [];
+        const variables = aliases ? phaseBindings.filter(binding => aliases.has(binding.name)) : phaseBindings;
+        if (aliases && variables.length !== aliases.size) return missing();
+        selected = [...variables, ...registryUses];
     }
     const grants = new Map(input.grants.map(grant => [machineSecretGrantSubjectKey(grant), grant]));
     const openedGrants = new Map<string, MachineSecretGrantReadContentV1>();
@@ -112,6 +123,12 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     const env: Record<string, string> = Object.create(null);
     const operationalValues = new Map<string, string>();
     const secretValues: string[] = [];
+    const redactedValues = new Set<string>();
+    const redact = (value: string) => {
+        if (redactedValues.has(value)) return;
+        redactedValues.add(value);
+        secretValues.push(value);
+    };
     let telemetryTokenHash: string | undefined;
     const telemetryEnvironmentNames = selected.flatMap(binding => binding.purpose === 'variable' && binding.managedBy === 'telemetry'
         ? [binding.name] : []);
@@ -128,6 +145,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         finally {
             for (const name of Object.keys(env)) delete env[name];
             secretValues.length = 0;
+            redactedValues.clear();
             openedGrants.clear();
             definitions.clear();
             operationalValues.clear();
@@ -214,15 +232,19 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
                 if (binding.managedBy === 'telemetry' && binding.valueFormat === 'otelAuthorizationHeader') {
                     telemetryTokenHash = createHash('sha256').update(value).digest('hex');
                 }
-                if (delivered !== value && !secretValues.includes(delivered)) secretValues.push(delivered);
+                if (delivered !== value) redact(delivered);
             }
             else operationalValues.set(environmentSecretBindingIdentityV1(binding), value);
-            if (!secretValues.includes(value)) secretValues.push(value);
+            redact(value);
         } else if (binding.purpose === 'variable') {
             const definition = definitions.get(environmentSecretBindingIdentityV1(binding)) ?? missing();
             // A database operand never occupies the destination credential env,
             // including when its binding key happens to be an AWS/restic name.
-            if (!backupConfigRequested) env[definition.name] = definition.value;
+            if (!backupConfigRequested) {
+                const name = aliases ? aliases.get(definition.name) ?? missing() : definition.name;
+                env[name] = definition.value;
+                if (aliases && definition.value.length > 0) redact(definition.value);
+            }
         }
         else return missing();
     }
@@ -239,7 +261,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
                     credential: operationalValues.get(environmentSecretBindingIdentityV1(use)) ?? missing() })),
             });
             Object.assign(env, registryConfig.env);
-            secretValues.push(...registryConfig.redactionValues.filter(value => value.length > 0 && !secretValues.includes(value)));
+            for (const value of registryConfig.redactionValues) if (value.length > 0) redact(value);
         } finally { operationalValues.clear(); }
     }
     if (backupConfigRequested) {

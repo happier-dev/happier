@@ -49,6 +49,7 @@ export type DeploymentCardRun = Readonly<{
   band: (placement: StyleProp<ViewStyle>) => React.ReactNode;
   action: DeploymentCardAction;
   secondaryAction?: DeploymentCardAction | null;
+  recovery?: React.ReactNode;
 }>;
 
 /**
@@ -160,6 +161,7 @@ export const DeploymentServingReceipt = React.memo(
               </View>
             ) : null}
             {run.band(styles.band)}
+            {run.recovery}
           </Reanimated.View>
         ) : (
           <Reanimated.View key="serving" entering={entering} exiting={exiting}>
@@ -196,7 +198,8 @@ export const DeploymentServingReceipt = React.memo(
                 {built.glyph ? <WorkStatusGlyph status={built.glyph} testIDSuffix="deployment-serving-built" /> : null}
                 <Text variant="meta" numberOfLines={1} style={styles.receiptText}>{`${built.text} ·`}</Text>
                 <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
-                  label={t('projects.deployments.deployLog')} onPress={props.onOpenReceipt} />
+                  label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}
+                  onPress={props.onOpenReceipt} />
               </View>
             ) : null}
           </Reanimated.View>
@@ -261,9 +264,12 @@ function RunActions(props: Readonly<{ run: DeploymentCardRun }>) {
 function receiptLine(receipt: DeploymentServingReceiptValue, platformTitle: string | null) {
   const steps = receipt.content.steps;
   const caption = deploymentStepCaption(steps);
+  const railpack = receipt.content.ownServer?.railpackBuilds?.[0];
   const builtServices = receipt.content.images.filter((image) => image.registryReference === undefined)
     .map((image) => image.service);
-  const parts = [
+  const parts = railpack ? [
+    `Railpack ${railpack.railpackVersion}`, railpack.framework, railpack.manifestDigest.replace(/^sha256:/u, '').slice(0, 12),
+  ].filter(Boolean) : [
     caption,
     builtServices.length > 0
       ? t('projects.deployments.overviewStatus.builtServices', { services: [...new Set(builtServices)].join(', ') })
@@ -274,6 +280,7 @@ function receiptLine(receipt: DeploymentServingReceiptValue, platformTitle: stri
   return {
     text: parts.join(' · '),
     glyph: passed ? deploymentStepWorkStatus(steps[steps.length - 1]!) : null,
+    railpack: railpack !== undefined,
   };
 }
 

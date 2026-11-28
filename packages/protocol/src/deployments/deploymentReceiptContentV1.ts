@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { DeploymentRailpackBuildV1Schema } from './deploymentReceiptEventsV1.js';
 import { ActionActorV1Schema } from '../actions/actionActorV1.js';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
@@ -133,6 +134,7 @@ export const OwnServerDeploymentDetailsV1Schema = z.strictObject({
     preMigrationBackup: z.optional(DeploymentPreMigrationBackupV1Schema),
     sources: z.optional(z.array(OwnServerDeploymentSourceV1Schema)),
     imageArchives: z.optional(z.array(OwnServerDeploymentImageArchiveV1Schema)),
+    railpackBuilds: z.optional(z.array(DeploymentRailpackBuildV1Schema)),
     stageLogs: z.optional(DeploymentStageLogsV1Schema),
     /** Display snapshot of the incumbent already admitted by the rollout owner; not rollback authorization. */
     rollbackTarget: z.optional(z.nullable(z.strictObject({ deploymentId: id, revision: DeploymentReviewRevisionV1Schema }))),

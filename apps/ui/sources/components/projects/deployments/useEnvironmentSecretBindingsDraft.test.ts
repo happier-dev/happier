@@ -30,6 +30,42 @@ beforeEach(() => { installHomeGovernanceBoundaries(homes); });
 afterEach(async () => { await standardCleanup(); for (const account of accounts.splice(0)) account.dispose(); await homes.reset(); });
 
 describe('Environment Variables consumer draft', () => {
+    it.each(['railpack', 'compose'] as const)('authors default plain phases and keeps private Variables runtime-only for Railpack (%s)', async strategy => {
+        const serverId = await homes.addHome({ name: 'Variables phases', serverUrl: 'https://variables-phases.test', accountId: 'owner', currentAccount: true });
+        const lifetime = (await captureAccount(serverId)).accountLifetime;
+        const base = createDeploymentEnvironmentDetailV1();
+        const detail: DeploymentEnvironmentDetailV1 = strategy === 'compose' ? base : { ...base, content: { ...base.content,
+            definition: { kind: 'repository', ref: 'main', railpack: {} },
+        } };
+        const hook = await renderHook(() => useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id,
+            lifetime, snapshot: ready(detail), setBindings: null }));
+        const value = { kind: 'value' as const, value: 'https://api.example.test' };
+        await act(async () => {
+            expect(hook.getCurrent().editor.setVariable({ name: 'NEXT_PUBLIC_ORIGIN', source: value })).toEqual({ ok: true });
+        });
+        const phases = hook.getCurrent().editor.rows.flatMap(({ binding }) => binding.purpose === 'variable'
+            && binding.name === 'NEXT_PUBLIC_ORIGIN' ? [binding.phase] : []);
+        expect(phases).toEqual(strategy === 'railpack' ? ['build', 'runtime'] : ['runtime']);
+        const secret = createDeploymentSecretVariableBindingV1({ name: 'PRIVATE_KEY', phase: 'build', resourceId: 'private', resourceRevision: 1 });
+        await act(async () => {
+            const result = hook.getCurrent().editor.put(secret);
+            expect(result.ok).toBe(strategy === 'compose');
+        });
+        await act(async () => {
+            const editor = hook.getCurrent().editor;
+            expect(editor.stageBulk(`${editor.bulkText()}\nVITE_PUBLIC_ORIGIN=${value.value}\nONLY_RUNTIME=runtime # runtime`)).toEqual({ ok: true });
+        });
+        expect(hook.getCurrent().editor.bulk?.map(({ name, phase }) => [name, phase])).toEqual([
+            ['VITE_PUBLIC_ORIGIN', strategy === 'railpack' ? 'both' : 'runtime'], ['ONLY_RUNTIME', 'runtime'],
+        ]);
+        await act(async () => {
+            const editor = hook.getCurrent().editor;
+            expect(editor.stageBulk(`${editor.bulkText()}\nSERVICE_TOKEN=token # build`)).toEqual({ ok: true });
+        });
+        expect(hook.getCurrent().editor.validateBulk()).toEqual(strategy === 'railpack'
+            ? { ok: false, error: 'invalid_binding' } : { ok: true });
+    });
+
     it('edits preview blueprints without reading or changing the parent bindings', async () => {
         const serverId = await homes.addHome({ name: 'Preview variables', serverUrl: 'https://preview-vars.test', accountId: 'owner', currentAccount: true });
         const lifetime = (await captureAccount(serverId)).accountLifetime;

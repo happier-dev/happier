@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { create as createTar } from 'tar';
 import nacl from 'tweetnacl';
 import type { DeploymentImageV1, EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
@@ -11,6 +11,7 @@ import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk'
 import { environmentSecretBindingIdentityV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { projectDeploymentRailpackComposeSelectionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindings } from '@/deployments/secrets/environmentSecretBindingService';
@@ -26,6 +27,7 @@ import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/preparePro
 import { createNativeComposeLifecycle, type NativeComposeEnvironmentProject, type NativeComposeEnvironmentProjectInput, type NativeComposeProjectRender } from './nativeComposeLifecycle';
 import { machineNativeEffectAdmission, type MachineNativeEffectContext } from './machineNativeEffectAdmission';
 import { readNativeComposeArchiveTransportIdentity, resolveNativeComposeDeploymentImageReferences } from './nativeComposeImageIdentity';
+import { nativeRailpackBuildVariableAliases } from './nativeComposeRailpack';
 
 /** The launch phase the canonical secret-binding owner accepts. */
 type LaunchPhase = NonNullable<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0]['phase']>;
@@ -51,11 +53,14 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
     requests: Parameters<ProjectNativeToolchainIo['run']>[0][];
     expected: ReadonlyMap<string, Readonly<{ configDigest: string; manifestDigest: string }>>;
     runtimeMachineIds: readonly string[];
-    readRuntimeProjection(input?: Readonly<{ machineId?: string; images?: readonly DeploymentImageV1[] }>): Promise<NativeComposeProjectRender>;
+    readRuntimeProjection(input?: Readonly<{ machineId?: string; images?: readonly DeploymentImageV1[]; railpackRuntimePort?: number }>): Promise<NativeComposeProjectRender>;
     withApprovedImages(images: readonly DeploymentImageV1[], visit: (project: NativeComposeEnvironmentProject) => Promise<void>): Promise<void>;
 }>) => Promise<void>, options?: Readonly<{ environmentInstanceId?: string; secretArgument?: boolean; corruptArchive?: boolean; dynamicSecretName?: boolean;
     prebuilt?: boolean; prebuiltIndex?: boolean; preapprovalIndex?: boolean; extensionSecret?: boolean; selectedSubset?: boolean;
     missingBuildx?: boolean; subdirectoryCompose?: boolean;
+    railpack?: Readonly<{ root?: string; framework?: string; start?: string; port?: number }>;
+    railpackMissingStart?: boolean;
+    railpackDetectedPort?: number;
     sourceCompose?: Readonly<{ document: string; services: readonly string[] }>;
     bakeFailure?: 'unsupportedPlatform' | 'execFormat' | 'buildFailed';
     bakeFailurePlatform?: string;
@@ -92,12 +97,19 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
             } : {}),
         }, secrets: { token: { environment: options?.dynamicSecretName ? '${BUILD_SECRET_ENV_NAME:?required}' : 'BUILD_SECRET' }, runtime: { environment: 'RUNTIME_SECRET' } },
         configs: { runtime: { content: '${RUNTIME_SECRET:?required}' } } });
-        const composeFile = options?.subdirectoryCompose ? 'nested/compose.yaml' : 'compose.yaml';
+        const composeFile = options?.railpack ? projectDeploymentRailpackComposeSelectionV1().path
+            : options?.subdirectoryCompose ? 'nested/compose.yaml' : 'compose.yaml';
         const contextDirectory = options?.subdirectoryCompose ? join(repository, 'nested/backend') : repository;
         await mkdir(contextDirectory, { recursive: true });
-        await writeFile(join(repository, composeFile),
-            options?.sourceCompose?.document ?? JSON.stringify(model(options?.subdirectoryCompose ? './backend' : '.')));
-        await writeFile(join(contextDirectory, 'Dockerfile'), 'FROM scratch AS release\n');
+        if (options?.railpack) {
+            await mkdir(join(repository, 'application'), { recursive: true });
+            await writeFile(join(repository, 'application/package.json'), '{"scripts":{"start":"node server.cjs"}}');
+            await writeFile(join(repository, 'application/railpack.json'), '{"deploy":{"variables":{"REPOSITORY_INPUT":"preserved"}}}');
+        } else {
+            await writeFile(join(repository, composeFile),
+                options?.sourceCompose?.document ?? JSON.stringify(model(options?.subdirectoryCompose ? './backend' : '.')));
+            await writeFile(join(contextDirectory, 'Dockerfile'), 'FROM scratch AS release\n');
+        }
         await writeFile(join(repository, '.env'), 'UNREVIEWED=${RUNTIME_SECRET:?runtime-only}\n');
         const git = (...args: string[]) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
         git('init', '--quiet'); git('config', 'user.name', 'Native Build Fixture'); git('config', 'user.email', 'native-build@example.test');
@@ -212,7 +224,8 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
             isCurrent: () => true, prepare: ({ phase }: Readonly<{ phase: LaunchPhase }>) => prepareEnvironmentSecretBindingsForLaunch({ phase, environmentId: source.environmentId,
                 machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
                 registryUses: hasRegistry && !options?.preapprovalIndex ? [registryUse] : [], registryConfigBaseDir: join(root, 'registry-configs'),
-                bindings, grants: prepared.grants, assertCurrent: source.assertCurrent }) });
+                bindings, grants: prepared.grants, assertCurrent: source.assertCurrent,
+                ...(options?.railpack ? { railpack: true, buildVariableAliases: nativeRailpackBuildVariableAliases(['BUILD_PUBLIC']) } : {}) }) });
         const registryEnvPort = createDeploymentExecEnvPortForHost({ bindingIdentity: environmentSecretBindingIdentityV1(registryUse), signal,
             isCurrent: () => true, prepare: () => prepareEnvironmentSecretBindingsForLaunch({ use: registryUse, environmentId: source.environmentId,
                 machineId: source.machineId, installationId: source.installationId, installationPrivateSeed: seed,
@@ -229,6 +242,46 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
         const configurationDocker = await createOwnServerDockerBoundary(join(root, 'configuration-docker'));
         const io: ProjectNativeToolchainIo = { async resolveTool() { return null; }, async run(request) {
             requests.push(request);
+            const argument = (flag: string) => request.args[request.args.indexOf(flag) + 1]!;
+            if (options?.railpack && request.args[0] === 'prepare') {
+                const app = join(source.rootPath, 'application');
+                assert.equal(request.args.at(-1), app);
+                assert.equal(request.env.BUILD_PUBLIC, 'happier-railpack-build-input');
+                assert.equal(Object.hasOwn(request.env, 'BUILD_SECRET'), false);
+                assert.equal(Object.hasOwn(request.env, 'RUNTIME_SECRET'), false);
+                assert.equal(request.args.includes('visible-build-value'), false);
+                if (options.railpack.framework) assert.deepEqual(JSON.parse(await readFile(resolve(app, argument('--config-file')), 'utf8')),
+                    { provider: options.railpack.framework, deploy: { variables: { REPOSITORY_INPUT: 'preserved' } } });
+                const hasStart = !options.railpackMissingStart || request.args.includes('--start-cmd');
+                await writeFile(argument('--info-out'), JSON.stringify(hasStart
+                    ? { success: true, railpackVersion: '0.44.0', detectedProviders: ['node'] }
+                    : { success: false, logs: [{ Level: 'error', Msg: 'No start command detected. PRIVATE_PROCESS_SENTINEL' }] }));
+                if (hasStart) await writeFile(argument('--plan-out'), JSON.stringify({
+                    steps: [{ name: 'build', secrets: ['BUILD_PUBLIC'], variables: { NODE_ENV: 'production' } }],
+                    secrets: ['BUILD_PUBLIC'], deploy: { startCommand: request.args.includes('--start-cmd') ? argument('--start-cmd') : 'node server.cjs',
+                        ...(options.railpackDetectedPort === undefined ? {} : { variables: { PORT: String(options.railpackDetectedPort) } }) },
+                }));
+                return { exitCode: hasStart ? 0 : 1, stdout: 'PRIVATE_PROCESS_SENTINEL' };
+            }
+            if (options?.railpack && request.args[0] === 'buildx' && request.args[1] === 'build') {
+                const plan = await readFile(argument('--file'), 'utf8');
+                assert.ok(!plan.includes('visible-build-value') && !plan.includes('runtime-only-fixture-secret'));
+                assert.equal(Object.hasOwn(request.env, 'BUILD_SECRET'), false);
+                assert.equal(Object.hasOwn(request.env, 'RUNTIME_SECRET'), false);
+                const slot = argument('--secret').split(',').find(entry => entry.startsWith('env='))!.slice(4);
+                assert.equal(request.env[slot], 'visible-build-value');
+                if (request.output) {
+                    const sanitizer = request.output.redaction.createStreamingSanitizer();
+                    const redacted = sanitizer.push(Buffer.from(`building image with ${request.env[slot]}\n`)) + sanitizer.flush();
+                    request.output.onChunk('stdout', Buffer.from(redacted));
+                }
+                const reference = argument('--tag');
+                const platform = argument('--platform');
+                const { configDigest, manifestDigest } = await writeArchive('web', platform, argument('--output').split('dest=')[1], reference);
+                await writeFile(argument('--metadata-file'), JSON.stringify({ 'containerimage.config.digest': configDigest,
+                    'containerimage.digest': manifestDigest, 'containerimage.descriptor': { digest: manifestDigest, mediaType: 'application/vnd.oci.image.manifest.v1+json' } }));
+                return { exitCode: 0, stdout: '' };
+            }
             if (options?.missingBuildx && request.args[0] === 'buildx') {
                 return { exitCode: 125, stdout: '', stderr: 'unknown flag: --raw\nprivate-registry-sentinel' };
             }
@@ -449,8 +502,9 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
             await writeFile(request.args[request.args.indexOf('--metadata-file') + 1], JSON.stringify(metadata));
             return { exitCode: 0, stdout: '' };
         } };
+        const strategy = options?.railpack ? { railpack: options.railpack, railpackRuntimeVariableNames: ['RUNTIME_SECRET'] } : {};
         const createProject = (images: readonly DeploymentImageV1[]) => createNativeComposeLifecycle({ kind: 'environmentProject', phase: 'build', executionDirectory, exec, envPort, source,
-            files: [composeFile], services: options?.sourceCompose?.services ?? (options?.selectedSubset ? ['web'] : ['web', 'worker']), images,
+            ...strategy, files: [composeFile], services: options?.sourceCompose?.services ?? (options?.selectedSubset || options?.railpack ? ['web'] : ['web', 'worker']), images,
             ...(options?.publication ? { imageAcquisition: createOwnServerNativeImageAcquisition({ source,
                 runtime: { exec, buildExecutionDirectory: executionDirectory, secrets: { installationPrivateSeed: seed,
                     grants: prepared.grants, registryConfigBaseDir: join(root, 'registry-configs') } },
@@ -466,7 +520,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
             const queued = createProject(images);
             try { await visit(queued); } finally { await queued.dispose(); }
         };
-        const readRuntimeProjection = async (selection?: Readonly<{ machineId?: string; images?: readonly DeploymentImageV1[] }>) => {
+        const readRuntimeProjection = async (selection?: Readonly<{ machineId?: string; images?: readonly DeploymentImageV1[]; railpackRuntimePort?: number }>) => {
             const installation = runtimeInstallations.find(value => value.machineId === (selection?.machineId ?? runtimeInstallations[0]!.machineId));
             assert.ok(installation, 'Runtime must use a prepared installation');
             const runtimeSource = { ...source, machineId: installation.machineId, installationId: installation.installationId };
@@ -486,7 +540,8 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
                 return { image, ...transport, async acquire() { return { path, ...transport }; } };
             }));
             const runtime = createNativeComposeLifecycle({ kind: 'environmentProject', exec, envPort: runtimeEnvPort, source: runtimeSource,
-                files: [composeFile], services: options?.selectedSubset ? ['web'] : ['web', 'worker'], images: selection?.images ?? [],
+                ...strategy, railpackRuntimePort: selection?.railpackRuntimePort,
+                files: [composeFile], services: options?.selectedSubset || options?.railpack ? ['web'] : ['web', 'worker'], images: selection?.images ?? [],
                 ...(archives.length ? { imageAcquisition: { operation: 'deploy', archives } } : {}), io, async settleNative() {} });
             try {
                 const render = await runtime.render();

@@ -132,6 +132,8 @@ import { privateServiceExportReachLabel } from './DeploymentPrivateServiceExport
 import { projectDeploymentConnections, type DeploymentConnection } from './deploymentConnections';
 import { DeploymentPermissionsPanel } from './DeploymentPermissionsPanel';
 import { DeploymentServingReceipt, type DeploymentCardRun } from './DeploymentServingReceipt';
+import { DeploymentRailpackFields, readDeploymentRailpackDraft, readDeploymentRailpackRecovery, useOpenDeploymentRailpackSetup } from './DeploymentRailpackFields';
+import type { DeploymentRailpackOverridesV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentStepStrip } from './DeploymentStepStrip';
 import { DeploymentActivityTimeline } from './DeploymentActivityTimeline';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -321,6 +323,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       ? [item.content.hostname] : []);
     const maintenanceOn = ownDomains.some((item) => item.content.maintenancePage === true);
     const maintenanceChange = useDeploymentChangePress(props.review, domains.retry);
+    const openRailpackSetup = useOpenDeploymentRailpackSetup();
     const runtime = detail?.runtimeTargetLink ?? null;
     const activeId = runtime?.activeDeploymentId ?? null;
     const active = useDeploymentReceipt(
@@ -583,6 +586,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     // Where a name is only a fact or a clause, an unknown Machine drops out instead of reading "a machine".
     const knownMachine = (machineId: string | undefined) => (machineId ? machineNames[machineId] ?? null : null);
     const definition = deploymentDefinitionLabel(detail.content);
+    const railpack = detail.content.definition.kind === 'repository' ? detail.content.definition.railpack : undefined;
     const ciHome = getServerProfileById(props.serverId);
     const ciInput = detail.content.definition.kind === 'repository' && detail.environment.capabilities.deploy && props.lifetime && ciHome
       ? { environmentId: detail.environment.id, name: detail.content.name, protection: detail.environment.protection,
@@ -591,7 +595,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const platformName = platform?.title ?? null;
     const platformResourceName = readPlatformResourceName(runtimeContent);
     // Where it runs, what defines it, then where people reach it (lab d1 header): vps-2 · Compose · compose.yaml · address.
-    const composeHosted = runtime ? runtime.source.kind === 'host' : definition !== null;
+    const ownServerHosted = runtime ? runtime.source.kind === 'host' : definition !== null || railpack !== undefined;
     const meta: PageHeaderMetaFact[] = [
       ...(platformName ? [{ key: 'platform', text: platformName }] : []),
       ...(platformResourceName && !isSameDeploymentName(platformResourceName, detail.content.name)
@@ -605,8 +609,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       ...(props.project ? [{ key: 'project', text: props.project.name, testID: 'project-deployments.environment.project',
         accessibilityLabel: t('projects.deployments.overviewStatus.openProject', { project: props.project.name }),
         onPress: props.project.onOpen }] : []),
-      ...(composeHosted ? [{ key: 'compose', text: t('projects.deployments.compose') }] : []),
-      ...(composeHosted && definition ? [{ key: 'definition', text: definition, mono: true }] : []),
+      ...(ownServerHosted ? [{ key: 'strategy', text: railpack ? 'Railpack' : t('projects.deployments.compose') }] : []),
+      ...(ownServerHosted && (railpack?.root ?? definition) ? [{ key: 'definition', text: railpack?.root ?? definition!, mono: true }] : []),
       // Overview's live row says the address once it serves; elsewhere the header still names where it is reached.
       ...(domainHost && !(liveUrl && tab === 'overview') ? [{ key: 'domain', text: domainHost, icon: 'globe' as const }] : []),
       ...(maintenanceOn ? [{ key: 'maintenance', text: t('projects.deployments.maintenance.meta'), icon: 'warning' as const }] : []),
@@ -1029,6 +1033,29 @@ export const DeploymentEnvironmentDetail = React.memo(
           run: () => domainActions.verifyDomain({ environmentId, domainId: liveDomain.id,
             expectedRevision: detail.environment.revision, expectedDomainRevision: liveDomain.revision }) } : null} />
     );
+    const railpackRecovery = (code: string | undefined, id: string) => {
+      if (!railpack) return null;
+      const remedy = readDeploymentRailpackRecovery(code);
+      if (!remedy) return null;
+      if (remedy.kind === 'override') return { text: remedy.text,
+        editor: previewActions && detail.environment.capabilities.manage && ready ? (
+          <RailpackOverrideRecovery key={`${id}:${detail.environment.revision}`} field={remedy.field} saved={railpack}
+            review={review} machine={machineLabel} onChanged={environment.refresh}
+            onSave={overrides => previewActions.updateEnvironment(detail.environment, { railpack: overrides })}
+            onDeploy={pressDeploy} />
+        ) : null, action: null };
+      const setup = remedy.kind === 'setup';
+      const builder = buildMachineId ?? controllerMachineId;
+      const scope = props.lifetime?.scope;
+      const onPress = setup
+        ? scope && builder ? () => openRailpackSetup(scope, builder) : null
+        : detail.environment.capabilities.manage ? () => openTab('settings', 'servers-build') : null;
+      return { text: remedy.text, editor: null, action: onPress ? {
+        label: t(setup ? 'projects.deployments.preparation.railpack.reviewSetup'
+          : 'projects.deployments.preparation.railpack.editOverride'),
+        testID: 'project-deployments.environment.run.railpack.fix', onPress,
+      } : null };
+    };
     // The deploy the card carries (lab siaR3 Q8, owner 11-28): what the attention owner calls running or the latest
     // failure. Its title, cause and ways forward are the ones History and the failure banner said (R15-D6, R16-D2).
     const cardRun = ((): DeploymentCardRun | null => {
@@ -1058,17 +1085,19 @@ export const DeploymentEnvironmentDetail = React.memo(
         };
       }
       // The cause's own fix when the receipt names one, else the receipt.
-      const cause = failure ? readDeploymentRefusalRecovery(failure.code, failure) : null;
+      const railpackFix = railpackRecovery(failure?.code, runId);
+      const cause = failure && !railpackFix ? readDeploymentRefusalRecovery(failure.code, failure) : null;
       const fix = cause && banner.openRecovery && cause.nextAction.destination !== 'logs'
         && cause.nextAction.destination !== 'deploy' ? cause.nextAction : null;
       return {
-        kind: 'failed', band, lead, steps: latest?.steps ?? NO_RUN_STEPS, startedAtMs: null,
+        kind: 'failed', band, lead: railpackFix?.text ?? lead, steps: latest?.steps ?? NO_RUN_STEPS, startedAtMs: null,
         title: latest?.operation === 'rollback' ? t('projects.deployments.rollbackFailedTitle')
           : latest?.operation === 'deploy' ? t('projects.deployments.deployFailedTitle')
             : t('projects.deployments.overviewStatus.latestFailedTitle'),
-        action: fix ? { label: fix.label, testID: 'project-deployments.environment.run.fix', onPress: () => banner.openRecovery?.(fix.destination,
-          fix.openProject ? { openProject: fix.openProject } : { deploymentId: runId, statefulService: fix.statefulService }) } : openRun,
-        secondaryAction: fix ? openRun : null,
+        action: railpackFix?.action ?? (fix ? { label: fix.label, testID: 'project-deployments.environment.run.fix', onPress: () => banner.openRecovery?.(fix.destination,
+          fix.openProject ? { openProject: fix.openProject } : { deploymentId: runId, statefulService: fix.statefulService }) } : openRun),
+        secondaryAction: railpackFix?.action || fix ? openRun : null,
+        recovery: railpackFix?.editor,
       };
     })();
     const attentionNotice = (() => {
@@ -1135,12 +1164,19 @@ export const DeploymentEnvironmentDetail = React.memo(
             />
           );
         case 'actionRefused':
-        case 'approvalWaiting':
+        case 'approvalWaiting': {
+          const fix = outcome?.kind === 'refused' ? railpackRecovery(outcome.code, outcome.code) : null;
+          if (fix) return <>
+            <AttentionBanner testID="project-deployments.outcome.railpack" tone="warning"
+              title={t('projects.deployments.deployFailedTitle')} description={fix.text} action={fix.action ?? undefined} />
+            {fix.editor}
+          </>;
           return outcome ? (
             <DeployOutcomeBanner controller={banner}
               machine={runtime?.source.kind === 'plugin' ? null : machineLabel}
               machineId={runtime?.source.kind === 'plugin' || machineIds.length !== 1 ? null : machineIds[0]} />
           ) : null;
+        }
         case 'latestUnknown': {
           // The rail says "Unconfirmed"; the Overview says the same once, with what to check and the receipt (R18-D2).
           const unknownId = attention.deploymentId;
@@ -1380,9 +1416,9 @@ export const DeploymentEnvironmentDetail = React.memo(
                       testID="project-deployments.environment.serving.none"
                       title={t('projects.deployments.nothingDeployedTitle')}
                       // The linked target decides what deploys it; only an unlinked Environment falls back to its definition.
-                      subtitle={(runtime ? runtime.source.kind === 'plugin' : !definition)
+                      subtitle={(runtime ? runtime.source.kind === 'plugin' : !ownServerHosted)
                         ? t('projects.deployments.platformLink.nothingDeployedBody')
-                        : knownMachine(machineIds[0])
+                        : railpack ? undefined : knownMachine(machineIds[0])
                           ? t('projects.deployments.nothingDeployedBody', { machine: keepNamesWhole(knownMachine(machineIds[0])!) })
                           : t('projects.deployments.nothingDeployedBodyAny')}
                       mode="info"
@@ -1752,6 +1788,33 @@ export type DeploymentReviewHandle = Readonly<{
   /** Shared with every press and modal sheet; the page owns destination navigation. */
   openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1, at?: DeploymentRecoveryTarget) => void;
 }>;
+
+function RailpackOverrideRecovery(props: Readonly<{
+  field: 'start' | 'port';
+  saved: DeploymentRailpackOverridesV1;
+  machine: string | null;
+  review: DeploymentReviewHandle;
+  onChanged: () => void;
+  onSave: (overrides: DeploymentRailpackOverridesV1) => ReturnType<ReturnType<typeof createDeploymentActions>['updateEnvironment']>;
+  onDeploy: () => Promise<void>;
+}>) {
+  const [draft, setDraft] = React.useState(() => ({ root: props.saved.root ?? '', framework: props.saved.framework ?? '',
+    start: props.saved.start ?? '', port: String(props.saved.port ?? '') }));
+  const change = useDeploymentChangePress(props.review, props.onChanged);
+  const { overrides, invalidField } = readDeploymentRailpackDraft(draft);
+  const testID = 'project-deployments.environment.run.railpack';
+  const onPress = async () => {
+    if (!overrides || overrides[props.field] === undefined) return;
+    if (await change.press(() => props.onSave(overrides))) await props.onDeploy();
+  };
+  return <>
+    <DeploymentRailpackFields testID={testID} value={draft} onChange={setDraft} focus={props.field}
+      invalidField={invalidField} disabled={change.running} />
+    <Item title={t('projects.deployments.deployAgain')} testID={`${testID}.redeploy`} onPress={onPress}
+      disabled={change.running || overrides?.[props.field] === undefined} />
+    {change.outcome ? <DeployOutcomeBanner controller={change.banner} machine={props.machine} copy="setting" placement="inline" /> : null}
+  </>;
+}
 
 /**
  * What the last Deploy, Roll back or Cancel press led to, in one banner: a review still open, accepted work, or a

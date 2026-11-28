@@ -207,12 +207,16 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 : readDeploymentEnvironmentArtifactV1(loaded.environment, currentDocument);
             if (!current.ok) return refuseDeploymentArtifactRead(current);
             const { telemetryCollector: _previousPin, ...unpinned } = current.content;
+            const definition = current.content.definition;
             const candidate = request.bindingContent ? { ok: true as const, content: request.bindingContent.nextContent }
                 : 'set' in input ? { ok: true as const, content: { ...(input.telemetryCollector === undefined ? current.content
                 : input.telemetryCollector === null ? unpinned : { ...current.content, telemetryCollector: input.telemetryCollector }),
                 ...(input.telemetry === undefined ? {} : { telemetry: input.telemetry }),
                 bindings: applyEnvironmentSecretBindingsPatchV1(current.content.bindings,
-                    { set: input.set, remove: input.remove }, randomUUID, { upgradeRetainedVariableRefs: !managedPlatformBindings }) } }
+                    { set: input.set, remove: input.remove }, randomUUID, {
+                        railpack: definition.kind === 'repository' && definition.railpack !== undefined,
+                        upgradeRetainedVariableRefs: !managedPlatformBindings,
+                    }) } }
                 : readDeploymentEnvironmentArtifactV1(input, candidateDocument);
             if (!candidate.ok) return refuseDeploymentArtifactRead(candidate);
             if (request.environmentUpdate ? false : request.buildMachineId ? !isDeepStrictEqual(current.content.bindings, candidate.content.bindings)

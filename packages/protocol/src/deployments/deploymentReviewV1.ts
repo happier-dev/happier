@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { DeploymentTemplateV1Schema } from '../plugins/contributions/deploymentTemplates.js';
 import { DeploymentReviewServiceV1Schema } from '../local/services/nativeRuntimeFactsV1.js';
-import { DeploymentIngressV1Schema, DeploymentOnFailureV1Schema, EnvironmentVariableBindingV1Schema } from './storedAppInputV1.js';
+import { DeploymentIngressV1Schema, DeploymentOnFailureV1Schema, DeploymentRailpackOverridesV1Schema, EnvironmentVariableBindingV1Schema } from './storedAppInputV1.js';
 import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { EnvVarRequirementSchema } from '../profiles/environmentVariables.js';
 import { DeploymentReferenceAddressV1Schema } from './deploymentReadsV1.js';
@@ -65,7 +65,16 @@ export type DeploymentReviewRiskKindV1 = z.infer<
  */
 const environmentReview = z.strictObject({ id, name: z.string(), ingress: z.optional(DeploymentIngressV1Schema) });
 const replacedDeployment = z.nullable(z.strictObject({ deploymentId: id, revision: DeploymentReviewRevisionV1Schema }));
+export const DeploymentRailpackReviewV1Schema = z.strictObject({
+  kind: z.literal('railpack'),
+  overrides: DeploymentRailpackOverridesV1Schema,
+  bindingPhases: z.array(z.strictObject({ name: EnvironmentVariableBindingV1Schema.shape.name,
+    phase: EnvironmentVariableBindingV1Schema.shape.phase })),
+});
+export type DeploymentRailpackReviewV1 = z.infer<typeof DeploymentRailpackReviewV1Schema>;
+
 const machineReview = {
+  buildStrategy: z.optional(DeploymentRailpackReviewV1Schema),
   health: DeploymentTemplateV1Schema.shape.health,
   machineId: z.optional(id),
   environment: z.optional(environmentReview),

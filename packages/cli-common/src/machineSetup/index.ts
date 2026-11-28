@@ -27,6 +27,7 @@ export { MANAGED_SUDOERS_PATH, resolveManagedSudoersPath, buildManagedSudoersSte
 export { assertAgentIsolationLaunchPrincipal, buildAgentIsolationBootstrapSteps, buildAgentIsolationToolsRootStep } from './agentIsolationBootstrap.js';
 export { buildUserManagerGroupRefreshStep } from './userManagerGroups.js';
 export { machineStateRootStep } from './stateRoot.js';
+export { assertProtectedNativeTarget, inspectNativeAncestors, isMissingNativeFile } from './nativeFileSafety.js';
 
 /** Both declarations can change the daemon account's supplementary groups. */
 export function machineSetupStepChangesDaemonGroupsV1(step: MachineRecipeStepV1, daemonUsername: string): boolean {
@@ -99,6 +100,7 @@ export function readMachineSetupStepExecutionUserV1(step: MachineRecipeStepV1 | 
         case 'firewall':
         case 'kernel':
         case 'reboot':
+        case 'railpackArchive':
             return 'administrator';
         default: {
             const exhaustive: never = step;

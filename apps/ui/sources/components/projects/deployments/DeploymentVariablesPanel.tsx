@@ -7,6 +7,7 @@ import {
   type CollectionAnatomy,
 } from '@happier-dev/plugin-ui';
 import { DeploymentVariableFactOptionsV1, type DeploymentVariableFactV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { isEnvironmentVariableBindingPhaseAllowedV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import type { DeploymentEnvironmentReadDetailV1, EnvironmentSecretBindingProjectionV1 } from '@happier-dev/deployments';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -162,6 +163,7 @@ export const DeploymentVariablesPanel = React.memo(
     const { theme } = useUnistyles();
     const router = useRouter();
     const { draft } = props;
+    const { railpack } = draft;
     const editor = draft.editor;
     const provider = useDeploymentProviderVariables({ lifetime: props.lifetime, active: props.providerVariablesActive, projectSourceId: props.projectSourceId,
       environmentId: props.environmentId, targetLinkId: props.providerTargetLinkId });
@@ -189,7 +191,8 @@ export const DeploymentVariablesPanel = React.memo(
     const rotated = React.useMemo(() => rotatedSecrets(props.secretRevisions ?? null), [props.secretRevisions]);
     // Rows still bound to an older revision than the newest one saved: "Use the new revision" re-binds them here.
     const stale = React.useMemo(() => rows.filter(row => row.binding.source.kind === 'secret'
-      && (rowRotation(row, rotated) ?? 0) > row.binding.source.resourceRevision), [rotated, rows]);
+      && (row.phase === 'both' || isEnvironmentVariableBindingPhaseAllowedV1(row.binding, { railpack }))
+      && (rowRotation(row, rotated) ?? 0) > row.binding.source.resourceRevision), [railpack, rotated, rows]);
     const [disclosedKey, setDisclosedKey] = React.useState<string | null>(null);
     const disclosedRow = rows.find(row => JSON.stringify([props.environmentId, row.key]) === disclosedKey);
     const disclosedRef = disclosedRow?.binding.source.kind === 'secret' ? disclosedRow.binding.source.ref : null;
@@ -206,7 +209,8 @@ export const DeploymentVariablesPanel = React.memo(
         const revision = rowRotation(row, rotated);
         if (source.kind !== 'secret' || revision === null) continue;
         const phases = row.phase === 'both' ? (['build', 'runtime'] as const) : [row.phase];
-        bindings.push(...phases.map(phase => ({ ...row.binding, phase, source: { ...source, resourceRevision: revision } })));
+        bindings.push(...phases.filter(phase => isEnvironmentVariableBindingPhaseAllowedV1({ phase, source }, { railpack }))
+          .map(phase => ({ ...row.binding, phase, source: { ...source, resourceRevision: revision } })));
         identities.push(...row.identities);
       }
       editor.putMany(bindings, identities);
@@ -278,6 +282,7 @@ export const DeploymentVariablesPanel = React.memo(
       const phaseControl = (row: VariableRow) => (
         <PhaseMenu
           row={row}
+          railpack={railpack}
           disabled={!editable}
           onSelect={(phase) => setPhase(row, phase)}
         />
@@ -289,6 +294,7 @@ export const DeploymentVariablesPanel = React.memo(
         return (
         <VariableRowMenu
           row={row}
+          railpack={railpack}
           disabled={!editable}
           withPhase={withPhase}
           onPhase={(phase) => setPhase(row, phase)}
@@ -387,6 +393,7 @@ export const DeploymentVariablesPanel = React.memo(
       draft.providerChoices,
       draft.chooseProviderVariable,
       providerColumn,
+      railpack,
       props.environmentName,
       secretName,
       remove,
@@ -687,7 +694,6 @@ export const DeploymentVariablesPanel = React.memo(
               }
               const result = editor.setVariable({
                 name,
-                phase: 'runtime',
                 source: { kind: 'value', value },
               });
               if (result.ok) setAdding(null);
@@ -776,6 +782,7 @@ export const DeploymentVariablesPanel = React.memo(
 function PhaseMenu(
   props: Readonly<{
     row: VariableRow;
+    railpack: boolean;
     disabled: boolean;
     onSelect: (phase: Phase) => void;
   }>,
@@ -783,7 +790,7 @@ function PhaseMenu(
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
   const id = `project-deployments.environment.variable.${props.row.name}.phase`;
-  const items = React.useMemo(() => phaseItems(props.row, id), [id, props.row]);
+  const items = React.useMemo(() => phaseItems(props.row, id, props.railpack), [id, props.row, props.railpack]);
   if (props.disabled)
     return (
       <Text style={styles.phase} numberOfLines={1}>
@@ -832,6 +839,7 @@ function PhaseMenu(
 function VariableRowMenu(
   props: Readonly<{
     row: VariableRow;
+    railpack: boolean;
     disabled: boolean;
     withPhase: boolean;
     onPhase: (phase: Phase) => void;
@@ -847,7 +855,7 @@ function VariableRowMenu(
     (): readonly DropdownMenuItem[] => [
       // The three phases lead the menu as its first group, each saying what it means.
       ...(props.withPhase && !props.disabled
-        ? phaseItems(props.row, `${id}.phase`).map((item) => ({ ...item, category: 'phase' }))
+        ? phaseItems(props.row, `${id}.phase`, props.railpack).map((item) => ({ ...item, category: 'phase' }))
         : []),
       ...(props.onReveal ? [{ id: 'reveal', category: 'operations', testID: `${id}.reveal`,
         title: t('secretsSettings.revealValue') }] : []),
@@ -862,7 +870,7 @@ function VariableRowMenu(
         icon: <Icon name="x" size={16} color={theme.colors.text.secondary} />,
       }] : []),
     ],
-    [id, props.row, props.withPhase, props.disabled, props.onReveal, props.onRotate, theme.colors.text.secondary],
+    [id, props.row, props.withPhase, props.disabled, props.railpack, props.onReveal, props.onRotate, theme.colors.text.secondary],
   );
   if (items.length === 0) return null;
   return (
@@ -894,8 +902,10 @@ function VariableRowMenu(
   );
 }
 
-function phaseItems(row: VariableRow, idPrefix: string): DropdownMenuItem[] {
-  return PHASES.map((phase) => ({
+function phaseItems(row: VariableRow, idPrefix: string, railpack: boolean): DropdownMenuItem[] {
+  return PHASES.filter(phase => isEnvironmentVariableBindingPhaseAllowedV1({
+    phase: phase === 'both' ? 'build' : phase, source: row.binding.source,
+  }, { railpack })).map((phase) => ({
     id: phase,
     testID: `${idPrefix}.${phase}`,
     title: phaseLabel(phase),
@@ -904,7 +914,7 @@ function phaseItems(row: VariableRow, idPrefix: string): DropdownMenuItem[] {
   }));
 }
 
-/** Add → Value: a name and its plain value, used at Runtime until the row's own control says otherwise. */
+/** Add → Value: a name and its plain value. The row's phase menu can override the strategy default. */
 function AddValueVariable(
   props: Readonly<{
     taken: readonly VariableRow[];
@@ -1316,7 +1326,7 @@ function BulkEditor(
   const { stageBulk, classifyBulk } = editor;
   React.useEffect(() => {
     editor.setBulkInput(input);
-    const result = stageBulk(text, 'runtime', label);
+    const result = stageBulk(text, undefined, label);
     setError(result.ok ? null : result.error);
     setFailure(null);
     if (result.ok) for (const [name, kind] of Object.entries(kinds)) classifyBulk(name, kind);

@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentVolumeRemovalOutcomeV1Schema } from './deploymentVolumeRemovalV1.js';
-import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision,
+import { DeploymentDigestV1Schema, DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision,
   DeploymentTimestampV1Schema as timestamp } from './deploymentIdentifiersV1.js';
 import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetRoleFailureV1Schema, DeploymentTargetRoleResultV1Schema,
   type DeploymentTargetRoleResultV1 } from '../plugins/contributions/deploymentTargetRolesV1.js';
@@ -66,6 +66,24 @@ export const DeploymentReceiptFailureV1Schema = lazyZodSchema(() => z.strictObje
   effectAttempted: z.optional(z.boolean()),
 }));
 export type DeploymentReceiptFailureV1 = z.infer<typeof DeploymentReceiptFailureV1Schema>;
+
+/** Build-owned facts from Railpack's prepared graph, with only step and input names. */
+export const DeploymentRailpackBuildV1Schema = lazyZodSchema(() => z.strictObject({
+  service: id,
+  platform: id,
+  root: z.string(),
+  framework: z.string(),
+  start: z.string(),
+  port: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),
+  railpackVersion: id,
+  frontend: z.string(),
+  manifestDigest: DeploymentDigestV1Schema,
+  plan: z.strictObject({
+    steps: z.array(z.strictObject({ name: z.string(), secretNames: z.array(z.string()) })),
+    secretNames: z.array(z.string()),
+  }),
+}));
+export type DeploymentRailpackBuildV1 = z.infer<typeof DeploymentRailpackBuildV1Schema>;
 
 /** Structural failure facts exposed by the exact receipt reader; private content stays host-owned. */
 export const DeploymentReceiptFailureSummaryV1Schema = lazyZodSchema(() => z.strictObject({

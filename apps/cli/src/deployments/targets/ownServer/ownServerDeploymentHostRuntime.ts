@@ -635,6 +635,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 project = createNativeComposeLifecycle({ kind: 'environmentDefinition', phase: 'build',
                     exec: native.exec, io: native.nativeIo, settleNative: native.settleNative, source,
                     sourceKind: intent.kind, files: [compose.path],
+                    ...(intent.kind === 'repository' && intent.railpack !== undefined ? { railpack: intent.railpack } : {}),
                     profiles: compose.profiles, services: compose.services });
                 const review = await project.reviewDefinition({ signal });
                 const choices = createDeploymentLogicalBackupSourceChoicesV1(environment.content.template?.data,

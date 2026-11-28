@@ -69,14 +69,24 @@ while (rootOffset < nativeArgs.length) {
     break;
 }
 const args = nativeArgs.slice(rootOffset);
+function appendFixtureLog(name, entry) {
+    // Observers can finish while the test removes the fixture. Never recreate
+    // its logs after the owning temporary directory has started closing.
+    try {
+        fs.appendFileSync(path.join(__dirname, name), JSON.stringify(entry) + '\n',
+            { flag: fs.constants.O_WRONLY | fs.constants.O_APPEND });
+    } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+    }
+}
 process.on('uncaughtExceptionMonitor', error => {
     // Preserve a secret-free reason from the substituted native executable.
     // Arguments, source documents and environment values stay private.
-    fs.appendFileSync(path.join(__dirname, 'docker-failures.jsonl'), JSON.stringify({
+    appendFixtureLog('docker-failures.jsonl', {
         command: args[0], operation: args[0] === 'compose'
             ? ['config', 'create', 'up', 'start'].find(operation => args.includes(operation)) : args[1],
         errorClass: error?.name, fixtureCode: /^fixture_[a-z_]+/.exec(error?.message || '')?.[0],
-    }) + '\n');
+    });
 });
 const statePath = path.join(__dirname, 'docker-state.json');
 const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
@@ -84,10 +94,10 @@ const files = args.flatMap((arg, index) => arg === '--file' ? [{ path: args[inde
     content: fs.readFileSync(args[index + 1] === '-' ? 0 : args[index + 1], 'utf8') }] : []);
 const observedHost = explicitHost || (explicitContext && explicitContext !== 'default'
     ? state.contextEndpoints?.[explicitContext] : process.env.DOCKER_HOST);
-fs.appendFileSync(path.join(__dirname, 'docker-invocations.jsonl'), JSON.stringify({ args: nativeArgs, cwd: process.cwd(),
+appendFixtureLog('docker-invocations.jsonl', { args: nativeArgs, cwd: process.cwd(),
     environmentKeys: Object.keys(process.env).sort(), files: files.map(file => file.path === '-'
         ? { path: '-', content: '[private native stdin omitted]' } : file),
-    ...(state.expectedDockerHost !== undefined ? { dockerHostMatchesExpected: observedHost === state.expectedDockerHost } : {}) }) + '\n');
+    ...(state.expectedDockerHost !== undefined ? { dockerHostMatchesExpected: observedHost === state.expectedDockerHost } : {}) });
 const write = value => process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value));
 if (args[0] === 'context' && args[1] === 'inspect') {
     write(JSON.stringify(observedHost || 'unix:///var/run/docker.sock')); process.exit(0);
@@ -452,6 +462,27 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     }
     write(args.includes('--no-interpolate') ? model : JSON.stringify(model).replaceAll('$', () => '$$'));
     }
+} else if (args[0] === 'buildx' && args[1] === 'build') {
+    const plan = files.length === 1 && JSON.parse(files[0].content);
+    const planSecretNames = args.flatMap((arg, index) => arg === '--secret' ? [args[index + 1].match(/^id=([^,]+),env=/)?.[1]] : []);
+    if (!plan || !Array.isArray(plan.steps) || !plan.deploy?.startCommand || !Array.isArray(plan.secrets)
+        || JSON.stringify(planSecretNames) !== JSON.stringify(plan.secrets)
+        || !args.includes('--provenance=false') || !args.includes('linux/amd64'))
+        throw new Error('fixture_railpack_plan_unavailable');
+    if (!fs.statSync(path.join(args.at(-1), 'index.html')).isFile()
+        || fs.existsSync(path.join(args.at(-1), 'compose.yaml'))) throw new Error('fixture_bare_railpack_source_required');
+    const reference = args[args.indexOf('--tag') + 1];
+    const output = args[args.indexOf('--output') + 1];
+    const image = imageFor(state.buildImages?.web);
+    if (!reference || !output?.startsWith('type=docker,dest=') || !image) throw new Error('fixture_build_output_unavailable');
+    const configurationFile = image.image.configDigest.slice('sha256:'.length) + '.json';
+    fs.writeFileSync(path.join(image.archiveDirectory, 'manifest.json'), JSON.stringify([
+        { Config: configurationFile, RepoTags: [reference], Layers: [] }]));
+    tar.c({ cwd: image.archiveDirectory, file: output.slice('type=docker,dest='.length), sync: true }, [configurationFile, 'manifest.json']);
+    fs.writeFileSync(args[args.indexOf('--metadata-file') + 1], JSON.stringify({
+        'containerimage.config.digest': image.image.configDigest, 'containerimage.digest': image.image.manifestDigest,
+        'containerimage.descriptor': { digest: image.image.manifestDigest, mediaType: 'application/vnd.oci.image.manifest.v1+json' },
+    }));
 } else if (args[0] === 'buildx' && args[1] === 'bake') {
     if (files.length !== 1) throw new Error('fixture_bake_projection_required');
     const projection = JSON.parse(files[0].content);

@@ -1,0 +1,78 @@
+import { rename, symlink } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { withNativeComposeBuildAdmission as admitted, withNativeComposeBuildFixture as withBuilder } from './nativeComposeBuild.testkit';
+import { projectDeploymentException } from '@/deployments/deploymentFailure';
+
+const platforms = ['linux/amd64', 'linux/arm64'];
+// Managed root-owned binary discovery is the OS boundary. The native planner
+// and Docker process requests are exercised by the existing CLI testkit IO.
+vi.mock('@/packagedRuntime/installables/sourceAdapters/railpack', async importOriginal => ({
+    ...await importOriginal<typeof import('@/packagedRuntime/installables/sourceAdapters/railpack')>(),
+    resolveRailpackExecutable: async () => ({ ok: true, executablePath: '/railpack' }),
+}));
+
+const build = { noCacheServices: [], secretVariableNames: ['BUILD_SECRET'], railpackBuildVariableNames: ['BUILD_PUBLIC'],
+    railpackBuildBindingRevision: '1' };
+
+describe('admitted Railpack source builds', () => {
+    it('carries one structured plan and its immutable archive per effective platform from a bare repository', async () => {
+        const log: string[] = [];
+        await withBuilder(async ({ project, requests, readRuntimeProjection }) => {
+            await expect(project.prepareImages({ planOnly: true })).resolves.toEqual({ images: [] });
+            await expect(project.describeBuild()).resolves.toMatchObject({ services: ['web'], buildServices: ['web'],
+                buildSecretVariables: [{ service: 'web', names: [] }] });
+            expect(requests.some(request => request.args[0] === 'prepare' || request.args.includes('bake'))).toBe(false);
+
+            const result = await admitted(project, async context => {
+                const result = await project.prepareImages({ context, platforms, build });
+                await expect(project.exportImages({ context, images: result.images })).resolves.toHaveLength(2);
+                return result;
+            });
+            const prepares = requests.filter(request => request.args[0] === 'prepare');
+            const builds = requests.filter(request => request.args[0] === 'buildx' && request.args[1] === 'build');
+            expect(prepares).toHaveLength(2);
+            expect(builds).toHaveLength(2);
+            expect(new Set(prepares.map(request => request.args[request.args.indexOf('--plan-out') + 1])).size).toBe(2);
+            expect(builds.every(request => request.args.some(arg => /^secrets-hash=.+:1$/u.test(arg)))).toBe(true);
+            expect(result).toMatchObject({
+                buildSupport: { status: 'built', builtPlatforms: platforms },
+                railpackBuilds: platforms.map((platform, index) => ({ service: 'web', platform, root: 'application',
+                    framework: 'node', start: 'node server.cjs', port: 3000, railpackVersion: '0.44.0',
+                    manifestDigest: result.images[index]!.manifestDigest,
+                    plan: { steps: [{ name: 'build', secretNames: ['BUILD_PUBLIC'] }], secretNames: ['BUILD_PUBLIC'] } })),
+            });
+            expect(JSON.stringify(result)).not.toMatch(/visible-build-value|PRIVATE_PROCESS_SENTINEL|NODE_ENV|runtime-only-fixture-secret/u);
+            expect(log.join('')).toContain('building image with');
+            expect(log.join('')).not.toContain('visible-build-value');
+            await expect(readRuntimeProjection({ images: result.images, railpackRuntimePort: result.railpackBuilds?.[0]?.port }))
+                .resolves.toMatchObject({ services: ['web'] });
+        }, { railpack: { root: 'application', framework: 'node', start: 'node server.cjs' }, railpackDetectedPort: 3000,
+            stageOutput: { appendRedacted: (_stream, chunk) => log.push(Buffer.from(chunk).toString()), assertWritten() {} } });
+    });
+
+    it.each([
+        [{ railpack: { root: 'application', port: 3000 }, railpackMissingStart: true }, 'railpack_missing_start'],
+        [{ railpack: { root: 'application' } }, 'railpack_missing_port'],
+    ] as const)('settles a typed recovery before starting Buildx when the planned runtime input is missing', async (fixture, code) => {
+        await withBuilder(async ({ project, requests }) => {
+            const error = await admitted(project, context => project.prepareImages({ context, platforms, build })).catch((failure: unknown) => failure);
+            const failure = projectDeploymentException(error, { phase: 'deployment.native.railpack.prepare' });
+            expect(failure).toMatchObject({ errorCode: code });
+            expect(requests.filter(request => request.args[0] === 'prepare')).toHaveLength(1);
+            expect(requests.some(request => request.args[0] === 'buildx' && request.args[1] === 'build')).toBe(false);
+            expect(JSON.stringify(failure)).not.toContain('PRIVATE_PROCESS_SENTINEL');
+        }, fixture);
+    });
+
+    it.skipIf(process.platform === 'win32')('refuses a selected root replaced by a symlink outside the retained source', async () => {
+        await withBuilder(async ({ project, source, requests }) => {
+            const root = join(source.rootPath, 'application');
+            await rename(root, join(source.rootPath, 'previous-application'));
+            await symlink(dirname(source.rootPath), root, 'dir');
+            await expect(admitted(project, context => project.prepareImages({ context, platforms, build })))
+                .rejects.toMatchObject({ code: 'deployment_source_unavailable' });
+            expect(requests.some(request => request.args[0] === 'prepare')).toBe(false);
+        }, { railpack: { root: 'application', port: 3000 } });
+    });
+});

@@ -34,6 +34,7 @@ import { t } from '@/text';
 import { buildProjectSourceOpenRoute } from '../activation/projectOpenRoute.mjs';
 import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
 import { useProjectSource } from '../sources/useProjectSources';
+import { useOpenNewApp } from '../starters/newAppPresentation';
 import { createDeploymentActions } from './deploymentActions';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { DeploymentPreparationResult } from './DeploymentPreparationResult';
@@ -68,12 +69,12 @@ function PreparationProposal() {
 }
 
 /** Lab f1prep: what the checkout's own files declare (projects.inspect), read once per chosen checkout. Never a guess. */
-function useRecognizedApplications(lifetime: ServerAccountScopeLifetime, workspace: WorkspaceRefV1 | null, enabled: boolean) {
+export function useRecognizedApplications(lifetime: ServerAccountScopeLifetime | null, workspace: WorkspaceRefV1 | null, enabled: boolean) {
     const [read, setRead] = React.useState<(RecognizedRepositoryRead & Readonly<{ workspaceId: string }>) | null>(null);
     const [retry, setRetry] = React.useState(0);
     const workspaceId = enabled ? workspace?.id ?? null : null;
     React.useEffect(() => {
-        if (!workspace || !workspaceId) return;
+        if (!lifetime || !workspace || !workspaceId) return;
         const cancellation = new AbortController();
         setRead(previous => previous?.workspaceId === workspaceId && previous.status === 'ready' ? previous : { status: 'loading', workspaceId });
         readDeploymentPreparationFacts(lifetime, { configure: { name: '' }, workspace: { serverId: workspace.serverId, workspaceId,
@@ -100,6 +101,8 @@ export function DeploymentPreparationEntry(props: DeploymentPreparationContext &
      * this emphasis, so the row reads as one set of buttons (PAGE-ACCEPT-176 R3-D1). Absent, it is a section action.
      */
     emphasis?: 'primary' | 'secondary' | 'plain';
+    /** A draft already offers Railpack in What runs. This button stays the agent PR path there. */
+    inDraft?: boolean;
 }>) {
     const [handoff, setHandoff] = React.useState<(DeploymentPreparationContext & Readonly<{
         mode: PreparationMode; session: SessionAddress; recognized: RecognizedRepositoryRead | null;
@@ -111,9 +114,10 @@ export function DeploymentPreparationEntry(props: DeploymentPreparationContext &
         && handoff.environmentId === props.environmentId && props.lifetime.isCurrent()
         ? handoff : null;
     const title = t(`projects.deployments.preparation.${props.mode}`);
-    const { emphasis, ...context } = props;
+    const { emphasis, inDraft, ...context } = props;
     const open = () => showDeploymentSheet({ component: DeploymentPreparationSheet,
-        props: { ...context, onSessionAvailable: (session, recognized) => setHandoff({ ...context, session, recognized }) },
+        props: { ...context, allowRailpack: !inDraft && !context.environmentId,
+            onSessionAvailable: (session, recognized) => setHandoff({ ...context, session, recognized }) },
         title, testID: `project-deployments.${props.mode}.dialog`, closeOnBackdrop: false });
     return <>
         {emphasis ? (
@@ -131,7 +135,7 @@ function failureCode(error: unknown): string {
 }
 
 /** Opened only on the person's gesture: Source and Account rows retain their existing readers. */
-function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readonly<{ mode: PreparationMode;
+function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readonly<{ mode: PreparationMode; allowRailpack: boolean;
     onSessionAvailable(session: SessionAddress, recognized: RecognizedRepositoryRead | null): void }> & CustomModalInjectedProps) {
     const { lifetime, projectSourceId } = props;
     const sourceRead = useProjectSource(lifetime, projectSourceId);
@@ -176,6 +180,7 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
     const authoring = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => authoring.current?.abort(), []);
     const router = useRouter();
+    const openNewApp = useOpenNewApp();
     const navigateToProjectOpen = useNavigateToProjectOpen();
     const title = t(`projects.deployments.preparation.${props.mode}`);
     const readAtHandoff = recognized.read?.status === 'ready' ? recognized.read : null;
@@ -225,6 +230,12 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
     };
     const footer = <ModalCardFooterActions cancel={{ onPress: props.onClose, disabled: busy,
         testID: 'project-deployments.prepare.cancel' }}>
+        {props.mode === 'prepare' && props.allowRailpack && repository ? <RoundButton
+            testID="project-deployments.prepare.railpack" display="secondary"
+            title={t('projects.deployments.preparation.railpack.chooseRailpack')} disabled={busy} onPress={() => {
+                props.onClose();
+                openNewApp(null, null, { projectSourceId, prepareRailpack: { scope: lifetime.scope, recognized: readAtHandoff } });
+            }} /> : null}
         <RoundButton testID="project-deployments.prepare.confirm"
             title={props.mode === 'prepare' ? t('projects.deployments.preparation.askAgent') : title} loading={busy}
             disabled={busy || !chosen || !repository || (props.mode === 'import' && (!tool.trim() || configurationPaths.length === 0))}

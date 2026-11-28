@@ -130,7 +130,9 @@ export async function resolveEnvironmentCreateCopyForHost(
         }
         const definition = source.content.definition;
         const authoredDefinition: NonNullable<DeploymentEnvironmentCreateIntentInputV1['definition']> = definition.kind === 'repository'
-            ? { from: 'repository', ref: definition.ref, compose: definition.compose }
+            ? { from: 'repository', ref: definition.ref,
+                ...(definition.compose === undefined ? {} : { compose: definition.compose }),
+                ...(definition.railpack === undefined ? {} : { railpack: definition.railpack }) }
             : definition.kind === 'folder'
                 ? { from: 'folder', workspaceId: definition.workspaceId,
                     ...(definition.includeEnvFiles === undefined ? {} : { includeEnvFiles: definition.includeEnvFiles }),

@@ -7,6 +7,7 @@ import { DeploymentImageResolutionFailureV1Schema } from '@happier-dev/protocol/
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBuildSupportV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import type { DeploymentRailpackBuildV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
 import { isDeploymentSourceUnchangedManifestInput } from '@/deployments/targets/ownServer/exactCommitRelease';
 import { createNativeComposeImageIdentity, resolveNativeComposeDeploymentOwnedImageTag, normalizeNativeComposePlatform,
@@ -15,6 +16,8 @@ import { createNativeComposeImageIdentity, resolveNativeComposeDeploymentOwnedIm
 import { nativeComposeReferencesAnyVariable as referencesSecret } from '@/workspaces/projectSetup/nativeComposeInterpolation';
 import { publishNativeComposeImages } from './nativeComposeImagePublication';
 import { classifyNativeComposeFailure, NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE } from './nativeComposeFailure';
+import { createNativeRailpackBuilder, type NativeRailpackOverrides } from './nativeComposeRailpack';
+import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 
 export type NativeComposeBuildSelection = Readonly<{
     signal?: AbortSignal;
@@ -26,7 +29,8 @@ export type NativeComposePrepareImagesOptions = NativeComposeBuildSelection & Re
     platforms?: readonly string[];
     /** Preapproval discovers prebuilt images and declares source builds without executing them. */
     planOnly?: boolean;
-    build?: Readonly<{ noCacheServices: readonly string[]; secretVariableNames: readonly string[] }>;
+    build?: Readonly<{ noCacheServices: readonly string[]; secretVariableNames: readonly string[];
+        railpackBuildVariableNames?: readonly string[]; railpackBuildBindingRevision?: string }>;
     /** Only the native lifecycle supplies this from its admitted engine keys. */
     authority?: NativeComposeEffectAuthority;
 }>;
@@ -35,6 +39,7 @@ export type NativeComposePreparedImages = Readonly<{
     images: readonly DeploymentImageV1[];
     /** Present only for source builds; prebuilt acquisition establishes no engine build support. */
     buildSupport?: DeploymentBuildSupportV1;
+    railpackBuilds?: readonly DeploymentRailpackBuildV1[];
 }>;
 
 export type NativeComposeBuildDescription = Readonly<{
@@ -124,6 +129,7 @@ export function createNativeComposeImagePreparation(input: Readonly<{
     images: readonly DeploymentImageV1[];
     imageAcquisition?: NativeComposeImageAcquisition;
     phase: 'build' | 'runtime';
+    railpack?: Readonly<{ overrides: NativeRailpackOverrides; runPlanner: ProjectNativeToolchainIo['run'] }>;
     executionDirectory?: string;
     services: readonly string[];
     projectName: string;
@@ -258,6 +264,20 @@ export function createNativeComposeImagePreparation(input: Readonly<{
             return visit(evaluated.services, redact);
         }, input.phase === 'runtime' ? model : undefined);
     };
+    const runBuild = async (args: readonly string[], options: NativeComposePrepareImagesOptions,
+        requestedPlatforms: readonly string[], builtPlatforms: readonly string[]) => {
+        try { await input.run(args, options.signal, true, undefined, options.authority); }
+        catch (error) {
+            if (!(error instanceof NativeComposeBakeFailure)) throw error;
+            const buildSupport = projectNativeComposeBuildSupport(requestedPlatforms, { builtPlatforms, failure: error });
+            const code = error.observedCause === 'runtime_platform_unsupported' ? 'build_platform_unsupported' : 'native_build_failed';
+            const failureCause: ActionFailureCauseV1 = { phase: `deployment.native.build.${error.observedCause}`, errorClass: 'Error',
+                errorCode: error.diagnosticCode, httpStatus: null };
+            throw new PluginError({ code, message: 'The native image build failed',
+                details: { buildSupport }, failureCause }, { cause: { ok: false, errorCode: code, error: code,
+                details: { buildSupport }, failureCause, ...(error.effectAttempted ? { effectAttempted: true } : {}) } });
+        }
+    };
     return {
         async describeBuild(options?: NativeComposeBuildSelection): Promise<NativeComposeBuildDescription> {
             if (input.phase !== 'build') return refuse('deployment_build_phase_required');
@@ -266,7 +286,9 @@ export function createNativeComposeImagePreparation(input: Readonly<{
             const builds = services.filter(({ definition }) => definition.build !== undefined);
             const allBuilds = selectedServices(model).filter(({ definition }) => definition.build !== undefined);
             let variables: NativeComposeBuildDescription['buildSecretVariables'] = [];
-            if (builds.length) {
+            if (input.railpack) {
+                variables = builds.map(({ service }) => ({ service, names: [] }));
+            } else if (builds.length) {
                 const platforms = await selectedPlatforms(options?.servicePlatforms?.map(item => item.platform), options?.signal);
                 const uses = new Map<string, Set<string>>();
                 for (const [index, platform] of platforms.entries()) {
@@ -309,6 +331,7 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                 needsPlatform(item.service, platform, options?.servicePlatforms)));
             const builtPlatforms: string[] = [];
             const images: DeploymentImageV1[] = [];
+            const railpackBuilds: DeploymentRailpackBuildV1[] = [];
             let localSourceReferences: ReadonlyMap<string, string> | undefined;
             const localSourceReference = async (service: string) => {
                 localSourceReferences ??= await withPrebuiltModel(prebuilt, signal, async definitions => new Map(prebuilt.map(({ service }) => {
@@ -418,7 +441,24 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                     }
                 });
             }
-            if (selectedBuilds.length) {
+            if (input.railpack && selectedBuilds.length) {
+                if (input.phase !== 'build' || !input.executionDirectory || !options?.build || !options.authority) return refuse('deployment_build_phase_required');
+                const build = options.build;
+                const railpack = await createNativeRailpackBuilder({ ...input.railpack, source: input.source, projectName: input.projectName,
+                    buildVariableNames: build.railpackBuildVariableNames ?? [], buildBindingRevision: build.railpackBuildBindingRevision,
+                    directory: await input.directory(), exporter, assertCurrent: () => input.assertCurrent(signal), signal,
+                    runBuild: args => runBuild(args, options, requestedBuildPlatforms, builtPlatforms) });
+                for (const platform of requestedBuildPlatforms) {
+                    for (const { service } of selectedBuilds.filter(item => needsPlatform(item.service, platform, options.servicePlatforms))) {
+                        const variant = await railpack({ service, platform, tag: ownedTag(service, platform),
+                            index: railpackBuilds.length, noCache: build.noCacheServices.includes(service) });
+                        const image = await identity.resolveBuildArchive({ ...variant, service, platform });
+                        images.push(image);
+                        railpackBuilds.push({ ...variant.facts, manifestDigest: image.manifestDigest });
+                    }
+                    builtPlatforms.push(platform);
+                }
+            } else if (selectedBuilds.length) {
                 if (input.phase !== 'build' || !input.executionDirectory || !options?.build) return refuse('deployment_build_phase_required');
                 const secretNames = new Set(options.build.secretVariableNames);
                 const verifiedLocalInputs = new Set<string>();
@@ -448,18 +488,7 @@ export function createNativeComposeImagePreparation(input: Readonly<{
                         ...built.flatMap(target => options.build!.noCacheServices.includes(target.service)
                             ? ['--set', `${target.target}.no-cache=true`] : []),
                         ...selections.map(selection => selection.target)];
-                    try { await input.run(args, signal, true, undefined, options.authority); }
-                    catch (error) {
-                        if (!(error instanceof NativeComposeBakeFailure)) throw error;
-                        const buildSupport = projectNativeComposeBuildSupport(requestedBuildPlatforms, { builtPlatforms, failure: error });
-                        const code = error.observedCause === 'runtime_platform_unsupported' ? 'build_platform_unsupported' : 'native_build_failed';
-                        const failureCause: ActionFailureCauseV1 = { phase: `deployment.native.build.${error.observedCause}`, errorClass: 'Error',
-                            errorCode: error.diagnosticCode, httpStatus: null };
-                        throw new PluginError({ code, message: 'The native image build failed',
-                            details: { buildSupport }, failureCause }, { cause: { ok: false, errorCode: code, error: code,
-                            details: { buildSupport }, failureCause,
-                            ...(error.effectAttempted ? { effectAttempted: true } : {}) } });
-                    }
+                    await runBuild(args, options, requestedBuildPlatforms, builtPlatforms);
                     const metadata: unknown = JSON.parse(await readFile(metadataPath, 'utf8'));
                     if (!record(metadata)) return refuse('deployment_image_identity_unavailable');
                     for (const output of outputs) images.push(await identity.resolveBuildArchive({ service: output.service, platform,
@@ -474,7 +503,7 @@ export function createNativeComposeImagePreparation(input: Readonly<{
             images.splice(0, images.length, ...published);
             await input.assertCurrent(signal);
             for (const image of images) prepared.add(imageKey(image));
-            return { images, ...(selectedBuilds.length ? {
+            return { images, ...(railpackBuilds.length ? { railpackBuilds } : {}), ...(selectedBuilds.length ? {
                 buildSupport: projectNativeComposeBuildSupport(requestedBuildPlatforms, { builtPlatforms }),
             } : {}) };
         },

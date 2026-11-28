@@ -264,6 +264,16 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_DBW_TELE
     }, 180_000);
 });
 
+const railpackOs = vi.hoisted(() => ({ executable: undefined as string | undefined }));
+// Substitute the machine's protected filesystem discovery; the installed SDK,
+// native Railpack process invocation, BuildKit, and receipt path stay composed.
+vi.mock('@/packagedRuntime/installables/sourceAdapters/railpack', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/packagedRuntime/installables/sourceAdapters/railpack')>();
+    return { ...actual, resolveRailpackExecutable: (...args: Parameters<typeof actual.resolveRailpackExecutable>) => railpackOs.executable
+        ? Promise.resolve({ ok: true, executablePath: railpackOs.executable } as const)
+        : actual.resolveRailpackExecutable(...args) };
+});
+
 const isolationOs = vi.hoisted(() => ({ agentUid: process.getuid?.() === 999 ? 998 : 999, home: '', shimEntry: '', tsx: '', tsconfig: '' }));
 const observationSchema = z.object({ uid: z.number().int(), descendantPid: z.number().int().positive(),
     home: z.string(), user: z.string(), umask: z.number().int(),
@@ -858,7 +868,7 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
             } });
     });
     afterAll(async () => { if (home) await home.close(); });
-    it.each(['stored', 'repository', 'folder-git', 'folder-plain'] as const)('prepares a native deployment through MCP from %s without caller Machine custody or managed enrollment', async sourceKind => {
+    it.each(['stored', 'repository', 'folder-git', 'folder-plain', 'railpack'] as const)('prepares a native deployment through MCP from %s without caller Machine custody or managed enrollment', async sourceKind => {
         const cleanup: Array<() => Promise<void>> = [];
         try {
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
@@ -883,8 +893,29 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
             const directory = join(home.baseDir, `mcp-native-boundary-${sourceKind}`);
             const docker = await createOwnServerDockerBoundary(directory);
             vi.stubEnv('PATH', `${directory}${delimiter}${process.env.PATH ?? ''}`);
-            const image = await docker.registerImage('web', 'A');
+            const isRailpack = sourceKind === 'railpack';
+            const image = isRailpack ? await docker.registerBuildResult('web', 'A') : await docker.registerImage('web', 'A');
             const document = JSON.stringify({ services: { web: { image: image.registryReference } } });
+            const plannerCalls = join(directory, 'railpack-invocations.jsonl');
+            if (isRailpack) {
+                const executable = join(directory, 'railpack');
+                await writeFile(executable, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const value = name => args[args.indexOf(name) + 1];
+if (args[0] !== 'prepare' || !args.includes('--error-missing-start')) process.exit(2);
+const secrets = args.flatMap((argument, index) => argument === '--env' ? [args[index + 1]] : []);
+const info = { success: true, railpackVersion: '0.44.0', detectedProviders: ['staticfile'] };
+const startCommand = args.includes('--start-cmd') ? value('--start-cmd') : 'caddy run --config Caddyfile';
+const plan = { deploy: { startCommand }, steps: [{ name: 'build', secrets }], secrets };
+fs.appendFileSync(${JSON.stringify(plannerCalls)}, JSON.stringify(plan) + '\\n');
+fs.writeFileSync(value('--info-out'), JSON.stringify(info));
+fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
+`, { mode: 0o755 });
+                railpackOs.executable = executable;
+                cleanup.push(async () => { railpackOs.executable = undefined; });
+            }
+            const isRepository = sourceKind === 'repository' || isRailpack;
             const isGitFolder = sourceKind === 'folder-git';
             const isFolder = isGitFolder || sourceKind === 'folder-plain';
             const trackedContent = 'tracked working file';
@@ -898,23 +929,33 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
             let sha: string | undefined;
             if (sourceKind !== 'stored') {
                 await mkdir(repositoryPath);
-                await writeFile(join(repositoryPath, 'compose.yaml'), document);
+                if (isRailpack) {
+                    await writeFile(join(repositoryPath, 'index.html'), 'Happier bare repository\n');
+                } else {
+                    await writeFile(join(repositoryPath, 'compose.yaml'), document);
+                }
             }
-            if (sourceKind === 'repository' || sourceKind === 'folder-git') {
+            if (isRepository || isGitFolder) {
                 git('init', '--quiet', '--initial-branch=main');
                 git('config', 'user.name', 'Deployment Fixture'); git('config', 'user.email', 'deployment@example.test');
                 if (isGitFolder) {
                     await writeFile(join(repositoryPath, 'tracked.txt'), 'committed version');
                     await writeFile(join(repositoryPath, 'deleted.txt'), 'removed from the working tree');
                 }
-                git('add', '.'); git('commit', '--quiet', '-m', 'A');
+                if (isRailpack) {
+                    const blob = git('hash-object', '-w', 'index.html');
+                    git('update-index', '--add', '--cacheinfo', `100644,${blob},index.html`);
+                } else {
+                    git('add', '.');
+                }
+                git('commit', '--quiet', '-m', 'A');
                 if (isGitFolder) {
                     await writeFile(join(repositoryPath, '.gitignore'), gitIgnoreRules);
                     await writeFile(join(repositoryPath, 'tracked.txt'), trackedContent);
                     await rm(join(repositoryPath, 'deleted.txt'));
                     await writeFile(join(repositoryPath, 'ignored.txt'), 'untracked ignored file');
                 }
-                if (sourceKind === 'repository') sha = git('rev-parse', 'HEAD');
+                if (isRepository) sha = git('rev-parse', 'HEAD');
             }
             if (isFolder) {
                 await writeFile(join(repositoryPath, 'compose.yaml'), editedDocument);
@@ -932,6 +973,7 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
                     resolveRuntimeRegistry: async () => mounted.registry,
                 }), signal: lifetime.signal });
             const daemon = await createS0DeploymentDaemonIngress({ home,
+                resolveDeploymentRequesterIdentity: sourceRequesterForHome(home),
                 createDeploymentActionDeps: requester => createDaemonDeploymentActionDeps({
                     resolveRequesterIdentity: sourceRequesterForHome(home), credentials: requester?.credentials ?? credentials,
                     serverId: home.serverId, serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? home.baseUrl,
@@ -955,14 +997,14 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
             const sourceResponse = await fetch(`${home.baseUrl}/v1/projects/sources`, {
                 method: 'POST', headers: { Authorization: `Bearer ${home.token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ serverId: home.serverId, requestKey: randomUUID(), name: 'MCP native source', audience: [],
-                    ...(sourceKind === 'repository' ? { repository: {
+                    ...(isRepository ? { repository: {
                         provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                         repository: { nameWithOwner: 's0/app', cloneUrl: 'https://github.com/s0/app.git' }, protocol: 'https',
                     } } : {}) }),
             });
             const source = ProjectSourcesCreateOutputV1Schema.parse(await sourceResponse.json());
             if (!source.ok) throw new Error(source.error);
-            if (sourceKind === 'repository' || isFolder) {
+            if (isRepository || isFolder) {
                 const checkout = await runWithServerHttpBaseUrl(home.baseUrl, () => createProjectAccountSnapshotMutation({
                     credentials, serverId: home.serverId,
                 })(snapshot => ({ ...snapshot, workspaceRefs: [...snapshot.workspaceRefs, {
@@ -988,6 +1030,11 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
                     definition: { from: 'folder', workspaceId,
                         compose: { path: 'compose.yaml', profiles: [], services: ['web'] } },
                     firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }] },
+                } : isRailpack ? {
+                    name: 'Railpack bare repository',
+                    retainPreviousDeployments: 1,
+                    definition: { from: 'repository', ref: 'main', railpack: { framework: 'staticfile', port: 8080 } },
+                    firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }] },
                 } : {
                     ...await prepare(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { name: 'MCP native', retainPreviousDeployments: 1,
                         definition: sourceKind === 'repository' ? { kind: 'repository', ref: 'main',
@@ -1011,16 +1058,71 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
             const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
             cleanup.push(async () => { await client.close(); await mcp.close(); });
             await mcp.connect(serverTransport); await client.connect(clientTransport);
-            const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: {
-                actionId: 'deployments.deploy', input: { serverId: home.serverId,
-                    environmentId: environment.environmentId, targetLinkId: detail.environment.runtimeTargetLinkId,
-                    requestKey: randomUUID(), ...(sha ? { sha } : {}) },
-            } }));
-            expect(result.isError, JSON.stringify(result)).not.toBe(true);
-            const content = result.content.find(item => item.type === 'text');
-            if (!content || content.type !== 'text') throw new Error('Deployment review is missing');
-            const approval = ActionApprovalRequestCreatedResultSchema.parse(JSON.parse(content.text));
-            expect(approval.actionId).toBe('deployments.deploy');
+            const requestDeploymentReview = async () => {
+                const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: {
+                    actionId: 'deployments.deploy', input: { serverId: home.serverId,
+                        environmentId: environment.environmentId, targetLinkId: detail.environment.runtimeTargetLinkId,
+                        requestKey: randomUUID(), ...(sha ? { sha } : {}) },
+                } }));
+                expect(result.isError, JSON.stringify(result)).not.toBe(true);
+                const content = result.content.find(item => item.type === 'text');
+                if (!content || content.type !== 'text') throw new Error('Deployment review is missing');
+                const approval = ActionApprovalRequestCreatedResultSchema.parse(JSON.parse(content.text));
+                expect(approval.actionId).toBe('deployments.deploy');
+                return approval;
+            };
+            const approval = await requestDeploymentReview();
+            if (isRailpack) {
+                const readReview = (artifactId: string) => invoke('approval.request.get', { artifactId });
+                expect(await readReview(approval.artifactId)).toMatchObject({ request: { preview: { deploymentReview: {
+                    buildStrategy: { kind: 'railpack', overrides: { framework: 'staticfile', port: 8080 }, bindingPhases: [] },
+                } } } });
+                const publicValue = 'railpack-public-setting';
+                const start = 'caddy run --config Caddyfile --adapter caddyfile';
+                await invoke('deployments.environments.update', { serverId: home.serverId, environmentId: environment.environmentId,
+                    expectedRevision: detail.environment.revision, contentArtifactId: detail.environment.contentArtifactId,
+                    contentHeaderVersion: detail.environment.contentHeaderVersion, contentBodyVersion: detail.environment.contentBodyVersion,
+                    patch: { railpack: { framework: 'staticfile', start, port: 8081 },
+                        bindings: { set: [{ purpose: 'variable', name: 'BUILD_PUBLIC', source: { kind: 'value', value: publicValue } }], remove: [] } },
+                });
+                const stale = await settlePublicApproval(invokeRaw, { ok: true, result: approval });
+                expect(stale).toMatchObject({ ok: false, errorCode: expect.stringMatching(/^(approval_stale|deployment_conflict)$/u) });
+                await expect(readFile(plannerCalls)).rejects.toMatchObject({ code: 'ENOENT' });
+                const current = await requestDeploymentReview();
+                const read = await readReview(current.artifactId);
+                expect(read).toMatchObject({ request: { preview: { deploymentReview: {
+                    buildStrategy: { kind: 'railpack', overrides: { framework: 'staticfile', start, port: 8081 },
+                        bindingPhases: [{ name: 'BUILD_PUBLIC', phase: 'build' }, { name: 'BUILD_PUBLIC', phase: 'runtime' }] },
+                } } } });
+                expect(JSON.stringify(read)).not.toContain(publicValue);
+                const settled = await settlePublicApproval(invokeRaw, { ok: true, result: current });
+                if (!settled.ok) throw new Error(`Railpack deploy refused: ${settled.errorCode} (${settled.failureCause?.phase ?? 'unknown phase'})`);
+                const result = DeploymentReceiptResultV1Schema.parse(settled.result);
+                expect(result).toMatchObject({ ok: true, state: 'succeeded' });
+                if (!result.ok) throw new Error(result.error);
+                const receipt = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                    serverId: home.serverId, environmentId: environment.environmentId, deploymentId: result.deploymentId,
+                }));
+                if (!receipt.ok) throw new Error(receipt.error);
+                const stored = await nativeDeploymentArtifacts(home).read(receipt.deployment.contentArtifactId);
+                if (!stored || typeof stored.body !== 'string') throw new Error('The Railpack build receipt is missing');
+                const opened = DeploymentContentV1Schema.parse(JSON.parse(stored.body));
+                expect(opened).toMatchObject({ sourceIntent: { kind: 'repository', sha }, ownServer: {
+                    railpackBuilds: [{ framework: 'staticfile', start, port: 8081,
+                        plan: { steps: [{ name: 'build', secretNames: ['BUILD_PUBLIC'] }], secretNames: ['BUILD_PUBLIC'] },
+                        manifestDigest: image.manifestDigest }],
+                }, images: [expect.objectContaining({ manifestDigest: image.manifestDigest, configDigest: image.configDigest })] });
+                const planned = (await readFile(plannerCalls, 'utf8')).trim().split('\n');
+                const invocations = await docker.readInvocations();
+                const built = invocations.filter(call => call.args.includes('buildx') && call.args.includes('build'));
+                expect(planned).toHaveLength(1);
+                expect(built).toHaveLength(1);
+                expect(built[0]?.files[0]?.content).toBe(planned[0]);
+                expect(planned[0]).not.toContain(publicValue);
+                expect(built[0]?.environmentKeys).toContain('HAPPIER_RAILPACK_BUILD_ENV_0');
+                expect(await docker.readRuntimeEnvironment('web')).toMatchObject({ BUILD_PUBLIC: publicValue });
+                expect(invocations.some(call => call.args.includes('compose') && call.args.includes('up'))).toBe(true);
+            }
             if (isFolder) {
                 const opened = await invoke('approval.request.get', { artifactId: approval.artifactId });
                 expect(opened).toMatchObject({ request: { preview: { deploymentReview: { revision: {

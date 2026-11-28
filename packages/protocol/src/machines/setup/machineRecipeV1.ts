@@ -221,12 +221,14 @@ export const MachineRecipeFirewallStepV1Schema =
     }).strict();
 // Host-built concrete effect only; recipes cannot declare reboot.
 export const MachineRecipeRebootStepV1Schema = z.object({ ...Step, kind: z.literal('reboot') }).strict();
+const RailpackArchiveStep = z.object({ ...Step, kind: z.literal('railpackArchive'),
+    version: z.string().min(1) }).strict();
 export const MachineRecipeStepV1Schema = z.discriminatedUnion('kind', [
     MachineRecipeUserStepV1Schema, MachineRecipeGroupStepV1Schema, MachineRecipeDirectoryStepV1Schema,
     MachineRecipeWorkspaceAccessStepV1Schema, MachineRecipePathTraversalStepV1Schema, MachineRecipeFileStepV1Schema,
     MachineRecipeCommandStepV1Schema, MachineRecipeScriptStepV1Schema, MachineRecipePackageStepV1Schema,
     MachineRecipePackageHoldStepV1Schema, MachineRecipePackageSourceStepV1Schema,
-    MachineRecipeServiceUnitStepV1Schema, MachineRecipeFirewallStepV1Schema, MachineRecipeRebootStepV1Schema,
+    MachineRecipeServiceUnitStepV1Schema, MachineRecipeFirewallStepV1Schema, MachineRecipeRebootStepV1Schema, RailpackArchiveStep,
 ]);
 export type MachineRecipeStepV1 = z.infer<typeof MachineRecipeStepV1Schema>;
 
@@ -374,6 +376,7 @@ export const MachineRecipeStepDeclarationV1Schema = z.discriminatedUnion('kind',
     z.discriminatedUnion('manager', [AptPackageSource.safeExtend({ when: When }), DnfPackageSource.safeExtend({ when: When })]),
     ServiceDeclaration.safeExtend({ when: When }),
     FirewallDeclaration.safeExtend({ when: When }),
+    RailpackArchiveStep.safeExtend({ when: When }),
 ]);
 export type MachineRecipeStepDeclarationV1 = z.infer<typeof MachineRecipeStepDeclarationV1Schema>;
 export type MachineRecipeCheckV1 = z.infer<typeof MachineRecipeCheckV1Schema>;
