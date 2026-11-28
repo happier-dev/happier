@@ -5,6 +5,7 @@ import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi, PluginUiResourceReference, RenderContext, ResourceContent, ResourceSubscriptionEvent, SelectActionInputResult, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import {
+  CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_ID_V1,
@@ -9673,6 +9674,7 @@ describe('Channels Session destination', () => {
     sessionConversations: ResourceContent | 'unavailable',
     openSurface?: (view: unknown) => Promise<void>,
     executeAction?: PluginUiHostApi['executeAction'],
+    launchInput?: RenderContext['launchInput'],
   ) {
     const surface = createSessionConversationsContext('session-under-test');
     const baseHostApi = createHostApiStub(surface);
@@ -9703,10 +9705,28 @@ describe('Channels Session destination', () => {
       surface,
       hostApi,
       signal: new AbortController().signal,
+      launchInput,
     } satisfies RenderContext);
     const entry = renderSurface(context) as ReactElement<{ dataClient?: PluginUiDataClient }>;
     return await mountThroughReactNativeWebAsync(cloneElement(entry, { dataClient: emptyDataClient }));
   }
+
+  it('lets the Connections inspector scroll the conversation rows and their expanded details', async () => {
+    const mount = await mountSessionDestination(
+      sessionConversationsResource, undefined, undefined, CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT,
+    );
+    try {
+      await vi.waitFor(() => expect(mount.container.textContent).toContain('Example conversation'));
+      const row = mount.container.querySelector<HTMLElement>('[data-testid="channels-session-conversation:binding-session-1"]')!;
+      await act(async () => { row.click(); });
+      expect(mount.container.textContent).toContain('Direct mentions only');
+      for (let node = row.parentElement; node && node !== mount.container; node = node.parentElement) {
+        expect(getComputedStyle(node).overflowY).not.toMatch(/auto|scroll/);
+      }
+    } finally {
+      mount.unmount();
+    }
+  });
 
   it('keeps the Session conversation unchanged and quiet on host confirmation decline, but shows authorization denial', async () => {
     const refusals = [

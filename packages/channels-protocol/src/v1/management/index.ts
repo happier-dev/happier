@@ -84,6 +84,7 @@ export {
     ConversationSessionLastDeliveryV1JsonSchema,
     ConversationSessionLastDeliveriesV1Schema,
     ConversationSessionLastDeliveriesV1JsonSchema,
+    CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT,
 } from './sessionConversations.js';
 export type {
     ConversationExternalConversationV1,

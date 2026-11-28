@@ -1,6 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/channels-protocol/v1';
+import { CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/channels-protocol/v1';
 
 import {
     PaneHeaderSlotHandleProvider, PaneHeaderSlotProvider, PaneHeaderSlotScope,
@@ -30,7 +29,6 @@ type DestinationProps = Readonly<{
 }>;
 
 const CHANNELS_SLOT = 'session-connections-channels';
-const CONVERSATION_VIEWPORT = { height: 310, minHeight: 0 } as const;
 const NO_FACTS: readonly PaneHeaderLineSegment[] = [];
 
 export function SessionConnectionsPaneContent(props: Readonly<{
@@ -67,14 +65,15 @@ function SessionConnectionsLiveContent(props: DestinationProps & Readonly<{ head
             <SessionConnectionsHeader conversations={channelHeader?.line?.segments ?? NO_FACTS} mcpCount={mcpCount} />
         </PaneHeaderSlotHandleProvider>
         <SessionConnectionsPaneContent linkAction={channelHeader?.action}
-            conversations={tab?.owner === 'plugin' && !tab.disabledReason ? <View style={CONVERSATION_VIEWPORT}>
+            conversations={tab?.owner === 'plugin' && !tab.disabledReason ? (
                 <PaneHeaderSlotScope slotKey={CHANNELS_SLOT}>
                     <PluginSurfacePlacementHost placement={tab.placement} sessionId={address.sessionId}
                         machineId={runtime.machineId} serverId={runtime.serverId} pluginUiProjection={runtime.pluginUiProjection}
                         projectionInteractionEnabled={runtime.phase === 'current' && runtime.interactionEnabled === true}
+                        launchInput={CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT}
                         platform={runtime.platform} binding={props.active ? props.binding : undefined} />
                 </PaneHeaderSlotScope>
-            </View> : <Item mode="info" title={tab?.disabledReason ?? t('sessionWork.connections.conversationsUnavailable')} />}
+            ) : <Item mode="info" title={tab?.disabledReason ?? t('sessionWork.connections.conversationsUnavailable')} />}
             mcp={<SessionSkillsPane {...address} kind="mcp" presentation="connections" onMcpCount={setMcpCount} />}
             accounts={<SessionConnectionAccounts address={address} active={props.active} />} />
     </>;

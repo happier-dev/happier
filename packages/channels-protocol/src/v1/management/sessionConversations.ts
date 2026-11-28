@@ -10,6 +10,9 @@ import {
 
 import { ConversationBindingIdV1ProtocolSchema } from '../identity.js';
 
+/** Presentation input for the Connections inspector, which owns the vertical scroll. */
+export const CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT = 'connections-section';
+
 /** Display-only external origin; never carries provider config, recipients or message content. */
 export const ConversationExternalConversationV1Schema = defineProtocolObject({
     bindingId: ConversationBindingIdV1ProtocolSchema,

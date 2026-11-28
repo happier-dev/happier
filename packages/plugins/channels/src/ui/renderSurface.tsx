@@ -85,6 +85,7 @@ import {
   type PluginUiAccountCollectionForDefinition,
 } from '@happier-dev/plugin-ui';
 import {
+  CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   CONVERSATION_CONNECTION_SELECTABLE_TRANSPORTS_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
@@ -14633,6 +14634,7 @@ function SessionConversationsTab(props: Readonly<{
   connections: readonly ChannelsConnection[] | null;
   resource: ResourcePresentation;
   offline: boolean;
+  inInspector: boolean;
   onRefresh: () => void;
 }>): React.ReactElement {
   const t = usePluginTranslation();
@@ -14662,11 +14664,45 @@ function SessionConversationsTab(props: Readonly<{
       actions={headerActions}
     />
   );
-  if (presentations.length === 0) {
+  const renderRow = (row: SessionConversationRowModel) => (
+    <SessionConversationRow
+      row={row}
+      expanded={expandedId === row.presentation.binding.bindingId}
+      offline={props.offline}
+      onToggle={onToggle}
+      onRefresh={props.onRefresh}
+      t={t}
+    />
+  );
+  const empty = presentations.length === 0
+    ? <SessionConversationsEmpty sessionId={props.sessionId} connections={props.connections} t={t} />
+    : null;
+  const freshness = <SessionConversationsFreshness resource={props.resource} offline={props.offline} onRefresh={props.onRefresh} t={t} />;
+  const listLabel = t('plugins.channels.session.title', 'External conversations');
+  if (props.inInspector) {
+    return (
+      <Stack gap="none" testID="channels-session-conversations">
+        {header}
+        {empty ?? (
+          <>
+            {freshness}
+            <List accessibilityLabel={listLabel} testID="channels-session-conversations-list" density="flush">
+              {sections.map(section => (
+                <List.Section key={section.key} title={section.title}>
+                  {section.data.map(row => <React.Fragment key={sessionConversationRowKey(row)}>{renderRow(row)}</React.Fragment>)}
+                </List.Section>
+              ))}
+            </List>
+          </>
+        )}
+      </Stack>
+    );
+  }
+  if (empty !== null) {
     return (
       <Screen testID="channels-session-conversations" safeArea style={bodyHeight === undefined ? undefined : { height: bodyHeight }}>
         {header}
-        <SessionConversationsEmpty sessionId={props.sessionId} connections={props.connections} t={t} />
+        {empty}
       </Screen>
     );
   }
@@ -14676,20 +14712,11 @@ function SessionConversationsTab(props: Readonly<{
       <List<SessionConversationRowModel>
         sections={sections}
         keyForItem={sessionConversationRowKey}
-        accessibilityLabel={t('plugins.channels.session.title', 'External conversations')}
+        accessibilityLabel={listLabel}
         testID="channels-session-conversations-list"
         style={{ flex: 1 }}
-        header={<SessionConversationsFreshness resource={props.resource} offline={props.offline} onRefresh={props.onRefresh} t={t} />}
-        renderItem={(row) => (
-          <SessionConversationRow
-            row={row}
-            expanded={expandedId === row.presentation.binding.bindingId}
-            offline={props.offline}
-            onToggle={onToggle}
-            onRefresh={props.onRefresh}
-            t={t}
-          />
-        )}
+        header={freshness}
+        renderItem={renderRow}
       />
     </Screen>
   );
@@ -14699,6 +14726,7 @@ const NO_ATTENTION: ReadonlyMap<string, ConversationSessionBindingAttentionV1> =
 
 function SessionConversationsSurface(props: Readonly<{
   sessionId: string;
+  inInspector: boolean;
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const { resource, refresh } = useLivePluginResource(CHANNELS_SESSION_CONVERSATIONS_RESOURCE);
@@ -14760,6 +14788,7 @@ function SessionConversationsSurface(props: Readonly<{
       connections={connections}
       resource={resource}
       offline={false}
+      inInspector={props.inInspector}
       onRefresh={refresh}
     />
   );
@@ -14772,6 +14801,7 @@ function SessionConversationsSurface(props: Readonly<{
 function AccountLocalSessionConversationsSurface(props: Readonly<{
   sessionId: string;
   signal: AbortSignal;
+  inInspector: boolean;
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const dataClient = usePluginUiDataClient();
@@ -14802,6 +14832,7 @@ function AccountLocalSessionConversationsSurface(props: Readonly<{
       connections={null}
       resource={resource}
       offline
+      inInspector={props.inInspector}
       onRefresh={refresh}
     />
   );
@@ -14810,11 +14841,12 @@ function AccountLocalSessionConversationsSurface(props: Readonly<{
 function SessionConversationsAvailabilitySurface(props: Readonly<{
   sessionId: string;
   signal: AbortSignal;
+  inInspector: boolean;
 }>): React.ReactElement {
   const { resource } = useLivePluginResource(CHANNELS_SESSION_CONVERSATIONS_RESOURCE);
   return isHostMethodCurrentlyUnavailable(resource.error)
-    ? <AccountLocalSessionConversationsSurface sessionId={props.sessionId} signal={props.signal} />
-    : <SessionConversationsSurface sessionId={props.sessionId} />;
+    ? <AccountLocalSessionConversationsSurface {...props} />
+    : <SessionConversationsSurface sessionId={props.sessionId} inInspector={props.inInspector} />;
 }
 
 
@@ -14889,9 +14921,12 @@ export function ChannelsSurface(context: RenderContext): React.ReactElement {
     isSessionConversationsMount
     && target.kind === 'session'
   ) {
+    const inInspector = context.surface.mount.kind === 'destination'
+      && context.launchInput === CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT;
+    const props = { sessionId: target.sessionId, signal: context.signal, inInspector };
     return context.hostApi.version().methods.includes('readResource')
-      ? <SessionConversationsAvailabilitySurface sessionId={target.sessionId} signal={context.signal} />
-      : <AccountLocalSessionConversationsSurface sessionId={target.sessionId} signal={context.signal} />;
+      ? <SessionConversationsAvailabilitySurface {...props} />
+      : <AccountLocalSessionConversationsSurface {...props} />;
   }
   if (!context.hostApi.version().methods.includes('readResource')) {
     return <AccountLocalBindingsSurface signal={context.signal} subPath={context.subPath} />;
