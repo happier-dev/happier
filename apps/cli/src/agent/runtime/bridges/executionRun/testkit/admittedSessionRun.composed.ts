@@ -87,6 +87,7 @@ import { AgentRuntimeDaemonTurnContributionsResultV1Schema } from '@/agent/runti
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { ExecutionRunHostBridge } from '../ExecutionRunHostBridge';
+import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
 import { createRunnerExecutionRunSnapshotResolver } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
 import { createCommittedExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { randomUUID } from 'node:crypto';
@@ -115,6 +116,7 @@ type AdmittedSessionRunOptions = Readonly<{
   profile?: boolean;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
+  machineRunOwner?: boolean;
   /** Account settings returned by the real Home settings boundary. */
   accountSettings?: Readonly<Record<string, unknown>>;
   prepareAccountRoleOverrides?: boolean;
@@ -925,8 +927,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     cwd: directory, machineId: attribution.machineId,
     ...(options.machineMetadata ? { readMachineMetadataSnapshot: () => ({ status: 'ready' as const,
       metadata: { ...options.machineMetadata }, metadataVersion: 1 }) } : {}),
-    resolveExecutionRunProfileCatalog: createRunnerExecutionRunSnapshotResolver({ sessionId: session.sessionId,
-      machineId: attribution.machineId }),
+    resolveExecutionRunProfileCatalog: options.machineRunOwner
+      ? () => acquireExecutionRunRuntimeSnapshot({ sessionId: null, machineId: attribution.machineId })
+      : createRunnerExecutionRunSnapshotResolver({ sessionId: session.sessionId, machineId: attribution.machineId }),
     resolveAccountSettings: () => accountSettings.rawSettings ?? null,
     resolveRunReportPolicy: createSessionRunReportPolicyReader({ serverId: attribution.serverId, serverHttpBaseUrl: origin,
       accountId, readCredentials: async () => credentials, isCurrent: () => true }),

@@ -350,6 +350,18 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     return sessionId === params.context.sessionId;
   }
 
+  function readDetachedRunRequester(authorization: ActionExecutorContext['externalActionExecutionAuthorization']) {
+    if (authorization) {
+      const requester = readRequesterAccountActionContext(authorization);
+      return { credentials: requester?.credentials, readNativeOfferedModel: requester?.readNativeOfferedModel };
+    }
+    const bootstrap = params.context.projectLaunchContext?.requester?.bootstrap;
+    const readNativeOfferedModel = params.context.readRequesterNativeOfferedModel;
+    return { credentials: bootstrap?.credentials, readNativeOfferedModel: bootstrap && readNativeOfferedModel
+      ? (request: Parameters<typeof readNativeOfferedModel>[1], signal?: AbortSignal) => readNativeOfferedModel(bootstrap, request, signal)
+      : undefined };
+  }
+
   // Run output leaves the hosting process only through these reads. Its writers already
   // redacted registered secrets (publishExecutionRunTurn, finishExecutionRun, exact-input turns).
   function projectExecutionRunGetResponse(runState: NonNullable<Awaited<ReturnType<ExecutionRunHostBridgeContract['getForRequest']>>>, includeStructured: boolean, includeLatestToolResult = true) {
@@ -538,14 +550,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         && params.context.readRequesterWorkAttributionV1
         ? await params.context.readRequesterWorkAttributionV1()
         : actionOptions?.requesterWorkAttributionV1;
-      const requesterAccountContext = readRequesterAccountActionContext(actionOptions?.externalActionExecutionAuthorization);
-      const requesterBootstrap = sessionId === null ? params.context.projectLaunchContext?.requester?.bootstrap : undefined;
-      const readRequesterNativeOfferedModel = params.context.readRequesterNativeOfferedModel;
+      const requester = sessionId === null ? readDetachedRunRequester(actionOptions?.externalActionExecutionAuthorization) : undefined;
       // Detached work consumes its admitted requester custody. Attached work
       // keeps the incumbent reader bound to its owning Session.
       let promptCredentials = sessionId === null && actionOptions?.externalActionExecutionAuthorization
-          ? requesterAccountContext?.credentials
-          : requesterBootstrap?.credentials ?? await params.context.readPromptCredentials?.() ?? undefined;
+          ? requester?.credentials
+          : requester?.credentials ?? await params.context.readPromptCredentials?.() ?? undefined;
       if (promptCredentials && !promptCredentials.requesterSessionCredentialScope) {
         // Ordinary Session credentials also need their captured Home. Missing
         // custody stays unavailable; memory preparation must not select ambient state.
@@ -584,13 +594,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         promptCredentials,
         // Detached admission uses the accepted requester's private catalog owner.
         // Attached Runs acquire their reader from the retained Session snapshot.
-        readNativeOfferedModel: sessionId === null
-          ? actionOptions?.externalActionExecutionAuthorization
-            ? requesterAccountContext?.readNativeOfferedModel
-            : requesterBootstrap && readRequesterNativeOfferedModel
-              ? (request, signal) => readRequesterNativeOfferedModel(requesterBootstrap, request, signal)
-              : undefined
-          : undefined,
+        readNativeOfferedModel: requester?.readNativeOfferedModel,
         workspaceWrites: actionOptions?.workspaceWrites,
         workDepth: actionOptions?.workDepth ?? 0,
         // The outer Action/RPC scope is authoritative; a passthrough field in
@@ -1004,20 +1008,29 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           },
         ));
       }
-      const childContext = runState && isReviewRunStartActionIdV1(parsed.actionId)
+      const startsReview = isReviewRunStartActionIdV1(parsed.actionId);
+      const childContext = runState && startsReview
         ? await prepareRoleStartContext(opts ?? {}, {
             roleId: runState.roleId, intent: runState.intent, sessionId: runState.sessionId,
             backendTarget: runState.backendTarget, cwd: runState.launch?.cwd,
           }, params.context.resolveAgentStartContext)
         : { ok: true as const, context: opts ?? {} };
       if (!childContext.ok) return childContext;
+      const readNativeOfferedModel = runState && startsReview && sessionId === null
+        ? readDetachedRunRequester(childContext.context.externalActionExecutionAuthorization).readNativeOfferedModel : undefined;
       const acted = await params.manager.applyAction(parsed.runId, {
         actionId: parsed.actionId,
         input: parsed.input,
-      }, opts?.causalPermissionAuthority || opts?.effectiveCallerPermissionMode || params.context.projectLaunchContext || childContext.context.agentStartContext
+      }, opts?.causalPermissionAuthority || opts?.effectiveCallerPermissionMode || params.context.projectLaunchContext
+        || childContext.context.agentStartContext || readNativeOfferedModel
         ? {
             ...(params.context.projectLaunchContext ? { projectLaunchContext: params.context.projectLaunchContext } : {}),
             ...(childContext.context.agentStartContext ? { agentStartContext: childContext.context.agentStartContext } : {}),
+            ...(readNativeOfferedModel
+              ? { readNativeOfferedModel: (request: Parameters<typeof readNativeOfferedModel>[0], signal?: AbortSignal) => (
+                  readNativeOfferedModel(request, signal ?? opts?.signal)
+                ) }
+              : {}),
             ...(opts?.causalPermissionAuthority
               ? { causalPermissionAuthority: opts.causalPermissionAuthority }
               : {}),

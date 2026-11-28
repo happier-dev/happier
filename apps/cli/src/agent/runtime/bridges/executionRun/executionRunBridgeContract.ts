@@ -159,6 +159,7 @@ export interface ExecutionRunHostBridgeContract {
     opts?: Readonly<{
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       effectiveCallerPermissionMode?: string;
+      readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
       projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
       agentStartContext?: import('@happier-dev/protocol/account/settings/admitAgentStartV1').AgentStartContextV1;
       resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;

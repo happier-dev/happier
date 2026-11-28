@@ -651,6 +651,19 @@ async function startAdmittedExecutionRunInWorkspace(
     const existing = args.runs.get(requestBoundRunId);
     if (existing) return projectExistingExecutionRunStartResult(existing);
   }
+  // A detached Action's requester catalog port is invocation-scoped. Consume
+  // it at admission and give the later runtime only the admitted schema hint.
+  let admittedNativeReviewSupport: boolean | undefined;
+  if (args.params.intent === 'review' && args.params.sessionId === null
+    && args.params.readNativeOfferedModel && !usesExecutionRunProviderModel(args.params)) {
+    try {
+      admittedNativeReviewSupport = await readExecutionRunSelectedModelStructuredOutputSupport(args.params);
+    } catch (error) {
+      throw markExecutionRunStartFailure(error, 'noRunCreated');
+    }
+    args = { ...args, params: { ...args.params, readNativeOfferedModel: undefined } };
+  }
+  const nativeReviewSupport = admittedNativeReviewSupport;
   const shouldMaterializeInTranscript = args.params.sessionId !== null
     && profile.transcriptMaterialization === 'full';
   const sendAcp: ExecutionRunTranscriptPublisher = shouldMaterializeInTranscript
@@ -890,7 +903,9 @@ async function startAdmittedExecutionRunInWorkspace(
         start: backendStartContext = {
           ...startParams,
           ...(args.params.intent === 'review' ? {
-            readSelectedModelStructuredOutputSupport: (signal: AbortSignal) => readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, signal }),
+            readSelectedModelStructuredOutputSupport: nativeReviewSupport === undefined
+              ? (signal: AbortSignal) => readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, signal })
+              : async () => nativeReviewSupport,
           } : {}),
           profileId: profileId ?? undefined,
           ...(startProfileSourceCustody

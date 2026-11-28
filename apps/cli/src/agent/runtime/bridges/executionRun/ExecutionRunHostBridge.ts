@@ -4043,6 +4043,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       effectiveCallerPermissionMode?: string;
       agentStartContext?: import('@happier-dev/protocol/account/settings/admitAgentStartV1').AgentStartContextV1;
+      readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
     } & Pick<ExecutionRunRuntimeCreateOptions, 'projectLaunchContext' | 'resolveAccountSettingsSnapshot'>>,
   ): Promise<ExecutionRunActionResult> {
     await this.recoverRetainedRuns();
@@ -4088,6 +4089,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ...(startParams.roleId ? { resolvedRole: opts?.agentStartContext?.roles[startParams.roleId] } : {}) };
           if (params.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && startParams.resumeHandle === null) {
             return await this.startWithRetainedRuntime({ ...startParams,
+              ...(opts?.readNativeOfferedModel ? { readNativeOfferedModel: opts.readNativeOfferedModel } : {}),
               ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
             }, undefined, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
           }
