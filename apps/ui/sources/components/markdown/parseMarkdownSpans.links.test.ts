@@ -30,3 +30,23 @@ describe('parseMarkdownSpans (explicit links)', () => {
     expect(spans).toEqual([{ text: 'email', url: 'mailto:test@example.com', styles: [] }]);
   });
 });
+
+describe('parseMarkdownSpans (links inside bold)', () => {
+  it('keeps a link wrapped in bold clickable and bold', () => {
+    const spans = plainSpanTexts(parseMarkdownSpans('**[site](https://example.com) + plug**', false));
+    expect(spans).toEqual([
+      { text: 'site', url: 'https://example.com', styles: ['bold'] },
+      { text: ' + plug', url: null, styles: ['bold'] },
+    ]);
+  });
+
+  it('keeps plain bold text unchanged', () => {
+    const spans = plainSpanTexts(parseMarkdownSpans('**plain**', false));
+    expect(spans).toEqual([{ text: 'plain', url: null, styles: ['bold'] }]);
+  });
+
+  it('drops bold style but keeps the link in headers', () => {
+    const spans = plainSpanTexts(parseMarkdownSpans('**[site](https://example.com)**', true));
+    expect(spans).toEqual([{ text: 'site', url: 'https://example.com', styles: [] }]);
+  });
+});

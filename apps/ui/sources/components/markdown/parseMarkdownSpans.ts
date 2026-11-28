@@ -43,6 +43,33 @@ function splitPlainTextWithAutoLinks(text: string): MarkdownSpan[] {
     return out;
 }
 
+const boldInnerLinkPattern = /\[([^\]]+)\]\(([^)]+)\)/g;
+
+// Bold text is kept literal (no nested emphasis), but explicit links inside it must stay clickable.
+function parseBoldSpans(inner: string, header: boolean): MarkdownSpan[] {
+    const styles: MarkdownSpan['styles'] = header ? [] : ['bold'];
+    const out: MarkdownSpan[] = [];
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+
+    boldInnerLinkPattern.lastIndex = 0;
+    while ((match = boldInnerLinkPattern.exec(inner)) !== null) {
+        if (match.index > lastIndex) {
+            out.push({ styles: [...styles], text: inner.slice(lastIndex, match.index), url: null });
+        }
+        out.push({ styles: [...styles], text: match[1], url: normalizeMarkdownLinkUrl(match[2]) });
+        lastIndex = boldInnerLinkPattern.lastIndex;
+    }
+
+    if (out.length === 0) {
+        return [{ styles, text: inner, url: null }];
+    }
+    if (lastIndex < inner.length) {
+        out.push({ styles: [...styles], text: inner.slice(lastIndex), url: null });
+    }
+    return out;
+}
+
 export function parseMarkdownSpans(markdown: string, header: boolean) {
     const spans: MarkdownSpan[] = [];
     let lastIndex = 0;
@@ -57,11 +84,7 @@ export function parseMarkdownSpans(markdown: string, header: boolean) {
 
         if (match[1]) {
             // Bold
-            if (header) {
-                spans.push({ styles: [], text: match[2], url: null });
-            } else {
-                spans.push({ styles: ['bold'], text: match[2], url: null });
-            }
+            spans.push(...parseBoldSpans(match[2], header));
         } else if (match[3]) {
             // Italic
             if (header) {
