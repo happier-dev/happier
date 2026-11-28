@@ -194,7 +194,9 @@ export async function initializeBackendRunSession(
 ): Promise<InitializeBackendRunSessionResult> {
   const startupStartedAt = performance.now()
   let startupPhaseStartedAt = startupStartedAt
-  const recordStartupPhase = (phase: 'entered' | 'birth_skills' | 'session_create' | 'runner_ownership' | 'session_client' | 'startup_side_effects'): void => {
+  const recordStartupPhase = (phase: 'entered' | 'birth_skills' | 'session_create' | 'runner_ownership'
+    | 'attach_material' | 'session_client' | 'attach_snapshot' | 'attach_metadata'
+    | 'first_input_handoff' | 'startup_side_effects'): void => {
     const now = performance.now()
     try {
       logger.infoFile('[session-construction] Startup phase', { phase,
@@ -372,6 +374,7 @@ export async function initializeBackendRunSession(
   if (existingSessionId) {
     await claimSessionRunnerOwnership(existingSessionId)
     throwIfAborted()
+    recordStartupPhase('runner_ownership')
     const baseSession = await createBaseSessionForAttachFn({
       existingSessionId,
       metadata: opts.metadata,
@@ -380,8 +383,10 @@ export async function initializeBackendRunSession(
       ...(opts.sessionAttachSecret ? { sessionAttachSecret: opts.sessionAttachSecret } : {}),
     })
     throwIfAborted()
+    recordStartupPhase('attach_material')
     const session = await opts.api.sessionSyncClient(baseSession, opts.sessionClientOptions)
     opts.configureSessionClient?.(session)
+    recordStartupPhase('session_client')
 
     let attachCleanupPromise: Promise<void> | null = null
     const disposeAttachedSession = (): Promise<void> => {
@@ -408,6 +413,7 @@ export async function initializeBackendRunSession(
         throwIfAborted()
       }
       throwIfAborted()
+      recordStartupPhase('attach_snapshot')
 
       if (snapshot) {
         const startupMetadata = { ...opts.metadata }
@@ -520,9 +526,11 @@ export async function initializeBackendRunSession(
       }
 
       throwIfAborted()
+      recordStartupPhase('attach_metadata')
       commitPendingFirstInputAfterRuntimeReady =
         await deferOrCommitPendingFirstInput(session)
       throwIfAborted()
+      recordStartupPhase('first_input_handoff')
       const requireDaemonAckOnAttach =
         opts.requireDaemonAckOnAttach === true
       if (commitPendingFirstInputAfterRuntimeReady) {
@@ -546,6 +554,7 @@ export async function initializeBackendRunSession(
           requireDaemonAckOnAttach ? 'await' : 'background',
           requireDaemonAckOnAttach,
         )
+        recordStartupPhase('startup_side_effects')
       }
 
       initializationCompleted = true

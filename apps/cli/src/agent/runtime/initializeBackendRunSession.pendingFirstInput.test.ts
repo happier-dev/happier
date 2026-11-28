@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { AgentState, Metadata, Session } from '@/api/types';
 import { initializeBackendRunSession } from './initializeBackendRunSession';
 import { runAddedHostedSession } from './lifecycle/hostedSessionScope';
+import { logger } from '@/ui/logger';
 import { HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY, serializePendingFirstInputForEnv } from '@/daemon/spawn/pendingFirstInput';
 
 function createSessionResponse(id: string, metadata: Metadata, state: AgentState): Session {
@@ -82,6 +83,44 @@ describe('initializeBackendRunSession pending first input', () => {
     expect(delivered[0]).toEqual([expect.objectContaining(inputs[0])]);
     expect(environments[0][HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined();
     expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBe(hostInput);
+  });
+
+  it('attributes runner construction when the daemon has already committed the Session', async () => {
+    const log = vi.spyOn(logger, 'infoFile');
+    onTestFinished(() => log.mockRestore());
+    let metadata = { startedBy: 'daemon', path: '/repo' } as Metadata;
+    const state = { controlledByUser: false } as AgentState;
+    const session = {
+      sessionId: 'committed-session',
+      ensureMetadataSnapshot: async () => metadata,
+      updateMetadata: async (update: (current: Metadata) => Metadata) => { metadata = update(metadata); },
+      close: async () => undefined,
+    } as unknown as ApiSessionClient;
+
+    const result = await initializeBackendRunSession({
+      api: {
+        getOrCreateSession: async () => { throw new Error('A committed Session must attach'); },
+        sessionSyncClient: () => session,
+      },
+      sessionTag: 'committed-session',
+      existingSessionId: session.sessionId,
+      sessionAttachSecret: { encryptionMode: 'plain', snapshot: {
+        metadata, metadataVersion: 1, agentState: state, agentStateVersion: 1,
+      } },
+      metadata, state, uiLogPrefix: '[committed]',
+      startupMetadataOverrides: { permissionModeOverride: null },
+    }, {
+      reportSessionToDaemonIfRunningFn: async () => undefined,
+      persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
+      sendTerminalFallbackMessageIfNeededFn: () => undefined,
+    });
+
+    expect(result.attachedToExistingSession).toBe(true);
+    expect(log.mock.calls.filter(([label]) => label === '[session-construction] Startup phase')
+      .map(([, data]) => data)).toEqual([
+      'entered', 'runner_ownership', 'attach_material', 'session_client',
+      'attach_snapshot', 'attach_metadata', 'first_input_handoff', 'startup_side_effects',
+    ].map(phase => expect.objectContaining({ phase, durationMs: expect.any(Number) })));
   });
 
   it('preserves non-daemon first-input ordering', async () => {
