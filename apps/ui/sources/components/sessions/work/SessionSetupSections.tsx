@@ -16,7 +16,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SessionTriggerHistoryScope } from '@/components/workflows/triggers/SessionTriggerHistoryScope';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { SessionWritesHereSection } from '@/components/workflows/triggers/SessionWritesHereSection';
-import { useResourceAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
+import { useResourceAutomationPreview, useResourceAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { parseExactTurnAutomationPrefillRoute } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
@@ -190,11 +190,11 @@ export const SessionHabitsSection = React.memo(function SessionHabitsSection(pro
 
 function SessionAutomationsSummary(props: Readonly<{ sessionId: string; homeId: string; onPress: () => void }>) {
   const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: props.homeId, sessionId: props.sessionId }), [props.homeId, props.sessionId]);
-  const { selectedRows, read } = useResourceAutomationsSection({ subject, subjectName: '' });
+  const { selectedRows, status } = useResourceAutomationPreview(subject, false);
   const { enabledCount, failedCount } = React.useMemo(() => projectComingUp(selectedRows), [selectedRows]);
   return <Item testID="session-info-automations-summary" icon={<Icon name="calendar" />}
     title={t('sessionWork.comingUp.automations')}
-    detail={read.status === 'ready' ? joinHappierFacts(t('sessionWork.comingUp.enabledCount', { count: enabledCount }),
+    detail={status === 'ready' ? joinHappierFacts(t('sessionWork.comingUp.enabledCount', { count: enabledCount }),
       failedCount > 0 ? t('sessionWork.comingUp.failedCount', { count: failedCount }) : null) : undefined}
     onPress={props.onPress} />;
 }

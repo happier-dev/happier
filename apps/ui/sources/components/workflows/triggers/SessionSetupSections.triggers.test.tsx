@@ -39,8 +39,6 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample } from '@happier-dev/protocol/workflows/builtins/examples';
-import { SessionInfoSectionSummaryProvider, useSessionInfoSectionSummaryHost } from '@/components/sessions/info/sessionInfoSectionSummaries';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { countStoreNotifications, countTransportRequests } from '@/dev/testkit/performance/counts';
 import { workflowRunListWindowStoreKey } from '@/sync/store/domains/workflowRuns';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
@@ -81,28 +79,25 @@ const { SessionHabitsSection, SessionSetupSections } =
 const { SessionWorkComingUp } = await import('@/components/sessions/work/SessionWorkComingUp');
 const { SessionAutomationsPane } = await import('@/components/sessions/panes/SessionAutomationsPane');
 
-/** The Session's Info host of its Setup and Habits sections (lab csinfo I2). */
-function SessionInfoSetup(props: Readonly<{ sessionId: string; onHabitRender?: React.ProfilerOnRenderCallback; offlineStatedAbove?: boolean }>) {
+function SessionInfoSetup(props: Readonly<{ sessionId: string; offlineStatedAbove?: boolean }>) {
   const session = useSessionViewShellSession(props.sessionId, home.serverId);
   const habits = session ? <SessionHabitsSection sessionId={session.id} serverId={home.serverId}
     {...(props.offlineStatedAbove ? { offlineStatedAbove: true } : {})} /> : null;
   return <InjectedAuthProvider credentials={workflowHttp?.credentials ?? null}><UniversalSearchRuntimeProvider value={searchRuntime}>
     <AppPaneProvider><ItemList>{session ? <SessionSetupSections session={session} serverId={home.serverId} /> : null}
-      {props.onHabitRender ? <React.Profiler id="habits-arrival" onRender={props.onHabitRender}>{habits}</React.Profiler> : habits}
+      {habits}
     </ItemList></AppPaneProvider>
   </UniversalSearchRuntimeProvider></InjectedAuthProvider>;
 }
 const searchRuntime = { open: () => {}, buildCommands: () => [] };
 
-function InfoHabitArrival(props: Readonly<{ onHabitRender?: React.ProfilerOnRenderCallback }>) {
-  const scope = useActiveServerAccountScope(home.serverId);
-  const summaries = useSessionInfoSectionSummaryHost({ address: { sessionId: 'session-1', serverId: home.serverId }, scope });
-  return <SessionInfoSectionSummaryProvider value={summaries.host}>
-    {/* Info keeps the read mounted when its complete empty summary folds it. */}
-    <section hidden={summaries.facts.habits === 'empty'} data-testid="info-habits-arrival">
-      <SessionInfoSetup sessionId="session-1" onHabitRender={props.onHabitRender} />
-    </section>
-  </SessionInfoSectionSummaryProvider>;
+function SessionAutomationsTestPane(props: Readonly<{ onRender?: React.ProfilerOnRenderCallback }>) {
+  const pane = <SessionAutomationsPane sessionId="session-1" serverId={home.serverId} />;
+  return <InjectedAuthProvider credentials={workflowHttp.credentials}>
+    <AppPaneProvider>
+      {props.onRender ? <React.Profiler id="session-automations" onRender={props.onRender}>{pane}</React.Profiler> : pane}
+    </AppPaneProvider>
+  </InjectedAuthProvider>;
 }
 
 const inline = normalizeWorkflowIngress({
@@ -391,6 +386,11 @@ describe('the Session Info page Automations section', () => {
     await vi.waitFor(() => expect(screen.findAllByProps({ testID: 'session-info-automations-summary' })
       .find(node => typeof node.props.detail === 'string')?.props.detail)
       .toContain('sessionWork.comingUp.failedCount(count=1)'));
+    const reads = automationHttp.mock.calls.flatMap(([url, init]) => {
+      if (url.pathname !== '/v3/automations/query') return [];
+      return [JSON.parse(String(init?.body))];
+    });
+    expect(reads).toEqual([expect.objectContaining({ subject: expect.objectContaining({ kind: 'session', sessionId: 'session-1' }) })]);
     await screen.pressByTestIdAsync('session-work-coming-up:all');
     expect(openEditor).toHaveBeenCalledOnce();
   });
@@ -409,11 +409,11 @@ describe('the Session Info page Automations section', () => {
     setRuntimeFetch(transport.request);
     const publications = countStoreNotifications(getStorage());
     const commits: { phase: string; duration: number }[] = [];
-    const screen = await renderScreen(<InfoHabitArrival onHabitRender={(_id, phase, duration) => {
+    const screen = await renderScreen(<SessionAutomationsTestPane onRender={(_id, phase, duration) => {
       commits.push({ phase, duration });
     }} />);
     try {
-      await vi.waitFor(() => expect(screen.findByTestId('info-habits-arrival')?.props.hidden).toBe(true));
+      await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
       const startup = { commits: commits.length, renderMs: commits.reduce((sum, item) => sum + item.duration, 0),
         publications: publications.read().length,
         triggerPublications: publications.read().filter(keys => keys.includes('workflowTriggerSetsById') || keys.includes('workflowTriggerSetIdsByQuery')).length,
@@ -448,23 +448,22 @@ describe('the Session Info page Automations section', () => {
     }
   });
 
-  it.each(['triggers', 'destination'] as const)('keeps the section loading through a slow empty %s read, then folds it once proven empty', async (slowRead) => {
+  it.each(['triggers', 'destination'] as const)('keeps the editor loading through a slow empty %s read, then shows its empty state', async (slowRead) => {
     const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
     resetWorkflowLibraryReadsForTests();
     answer([]);
     const held = createDeferred<void>();
     if (slowRead === 'triggers') holdAutomationRead = () => held.promise;
     else finishRunRead = () => held.promise;
-    const screen = await renderScreen(<InfoHabitArrival />);
+    const screen = await renderScreen(<SessionAutomationsTestPane />);
     try {
       await settle();
-      // Unknown is not empty: the section keeps its header and loading rows, and Info does not fold it yet.
       expect(screen.findHostByTestId('subject-triggers-read')).not.toBeNull();
-      expect(screen.findByTestId('info-habits-arrival')?.props.hidden).toBe(false);
+      expect(screen.findByTestId('session-automations-editor')).not.toBeNull();
+      expect(screen.findByTestId('subject-triggers-empty')).toBeNull();
       await act(async () => { held.resolve(); });
-      await vi.waitFor(() => expect(screen.findByTestId('info-habits-arrival')?.props.hidden).toBe(true));
-      // The hidden owner remains mounted and complete; unknown was never painted as a two-row body.
-      expect(screen.findByType(SessionHabitsSection)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
+      expect(screen.findHostByTestId('subject-triggers-read')).toBeNull();
       expect(screen.findByTestId('session-work-writes-here')).toBeNull();
     } finally {
       held.resolve();
@@ -792,12 +791,12 @@ describe('the Session Info page Automations section', () => {
     expect(automationHttp.mock.calls.some(([url, init]) => url.pathname === '/v3/automations' && init?.method === 'POST')).toBe(false);
   });
 
-  it('stays on the Info page with its section and a way to add the first automation', async () => {
+  it('opens the first automation builder from an empty Automations pane', async () => {
     answer([]);
-    const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
-    await settle();
-    await vi.waitFor(() => expect(screen.findByTestId('subject-triggers')).not.toBeNull());
-    expect(screen.findByTestId('subject-triggers-add')).not.toBeNull();
+    const screen = await renderScreen(<SessionAutomationsTestPane />);
+    await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
+    await screen.pressByTestIdAsync('subject-triggers-add');
+    await vi.waitFor(() => expect(screen.findByTestId('workflow-builder')).not.toBeNull());
   });
 
   it('draws no "Writes here" heading while nothing writes into this session, loading or loaded', async () => {

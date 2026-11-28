@@ -9,7 +9,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
-import { useResourceAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
+import { useResourceAutomationPreview } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { buildSessionAutomationsRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
 import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -17,7 +17,6 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
-import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
 /** How many healthy automations the preview lists; a failed one is always listed. */
 const COMING_UP_HEALTHY_ROWS = 3;
@@ -27,7 +26,7 @@ type ComingUpProps = Readonly<{ sessionId: string; serverId: string; onOpenAutom
 /**
  * Work › Coming up (merged Session lab, OQ10/C1 Y5): a read-only preview of the automations that will run here, with
  * the Automations editor one press away. It reads the same Automations owner as the Info summary
- * (`useResourceAutomationsSection`) and edits nothing. A row whose last Run failed stays listed even when the rest is
+ * and opens the editor on demand. A row whose last Run failed stays listed even when the rest is
  * cut, and opens that Run directly. The other rows open the corresponding automation.
  */
 export const SessionWorkComingUp = React.memo(function SessionWorkComingUp(
@@ -50,16 +49,11 @@ function SessionWorkComingUpContent(
   const { theme } = useUnistyles();
   const router = useRouter();
   const { cockpitEnabled } = useMobileWorkspaceExperienceState();
-  const [title] = useSessionDisplayTitles([{ sessionId, serverId }]);
   const subject = React.useMemo(
     () => ({ kind: 'session' as const, serverId: props.homeId, sessionId }),
     [props.homeId, sessionId],
   );
-  const automations = useResourceAutomationsSection({
-    subject,
-    subjectName: title ?? '',
-  });
-  const { selectedRows } = automations;
+  const { selectedRows } = useResourceAutomationPreview(subject);
   const preview = React.useMemo(
     () => projectComingUp(selectedRows),
     [selectedRows],

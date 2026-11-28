@@ -17,7 +17,7 @@ import { WorkSection } from '@/components/sessions/work/WorkSection';
 import type { WorkItem } from '@/components/sessions/work/workProjection';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs } from '@/components/workflows/triggers/formatTriggerSummary';
-import { useResourceAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
+import { useResourceAutomationPreview } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -148,7 +148,7 @@ export function SessionWorkStatePopover(props: Readonly<{
 
 function SessionWorkStateNextRun({ homeId, sessionId }: Readonly<{ homeId: string; sessionId: string }>) {
     const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: homeId, sessionId }), [homeId, sessionId]);
-    const { selectedRows } = useResourceAutomationsSection({ subject });
+    const { selectedRows } = useResourceAutomationPreview(subject);
     const { nextRun } = React.useMemo(() => projectComingUp(selectedRows), [selectedRows]);
     const readNextRefresh = React.useCallback((nowMs: number) => readNextScheduledRunRefreshAtMs(nextRun?.atMs ?? null, nowMs), [nextRun]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, nextRun !== null);

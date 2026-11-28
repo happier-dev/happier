@@ -3,6 +3,8 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storageStore';
 import {
   getActiveServerSnapshot,
@@ -92,27 +94,18 @@ const row = () => (
 );
 
 it('shows every Bot as a face in one sideways row, and a face opens its Bot', async () => {
-  const { bots } = await seedBots(9);
+  const syncRuntime = await loadSyncSingletonForTests();
+  onTestFinished(() => syncRuntime.dispose());
+  const { bots, serverId } = await seedBots(9);
   const screen = await renderScreen(row());
   try {
     const strip = screen.findByTestId('home-bot-faces');
     // More faces than a phone holds: all of them are in the one row, reached by swiping it.
     expect(strip?.props.horizontal).toBe(true);
     expect(screen.findAllByType(SessionBotFace)).toHaveLength(bots.length);
-    const first = screen.findAll(
-      (node) =>
-        typeof node.props.onPress === 'function' &&
-        typeof node.props.testID === 'string' &&
-        node.props.testID.startsWith('home-bot-faces.'),
-    )[0];
-    expect(first).toBeDefined();
-    await act(async () => {
-      first!.props.onPress();
-    });
-    const pushed = router.routes.map((route) => JSON.stringify(route));
-    expect(
-      pushed.some((route) => bots.some((bot) => route.includes(bot.id))),
-    ).toBe(true);
+    const sessionId = bots[3]!.id;
+    await screen.pressByTestIdAsync(`home-bot-faces.${sessionAddressKey({ serverId, sessionId })}`);
+    await vi.waitFor(() => expect(router.routes).toContain(`/session/${sessionId}?serverId=${encodeURIComponent(serverId)}`));
   } finally {
     await screen.unmount();
   }
