@@ -114,13 +114,11 @@ function classifyGeminiRuntimeQuotaFailure(
     failingAccessTokenFingerprint: readString(selection?.credentialFingerprint),
     resetsAtMs: timing.resetAtMs,
     retryAfterMs: timing.retryAfterMs,
-    quotaScope: 'account' as const,
     planType: null,
     rateLimits: {
       limitCategory: category,
       retryAfterMs: timing.retryAfterMs,
       resetAtMs: timing.resetAtMs,
-      quotaScope: 'account',
     },
     // Honest provenance: Gemini classifications are derived from text evidence heuristics over
     // stderr/ACP error payloads, not a structured provider error contract.

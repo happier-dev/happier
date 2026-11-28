@@ -21,6 +21,7 @@ import {
 import { configuration, reloadConfiguration } from '@/configuration';
 
 import {
+  buildOpenCodeRetryStatusError,
   createOpenCodeServerRuntime as createOpenCodeServerRuntimeProduction,
   OPENCODE_CONNECTED_AUTH_NOT_MATERIALIZED_CODE,
 } from './runtime';
@@ -8839,7 +8840,7 @@ describe('createOpenCodeServerRuntime', () => {
       switchesThisTurn: 0,
       classification: expect.objectContaining({
         runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(acceptedIssues[0]!),
-        kind: 'rate_limit',
+        kind: 'usage_limit',
         serviceId: 'openai',
         profileId: 'primary',
         groupId: 'team-pool',
@@ -13182,5 +13183,27 @@ describe('createOpenCodeServerRuntime — connected-service broker preflight (fa
     }));
 
     await runtime.reset().catch(() => {});
+  });
+});
+
+describe('buildOpenCodeRetryStatusError', () => {
+  it('keeps a plain rate-limit retry transient and names allowance retries only from structured reasons or usage-limit text', () => {
+    // OpenCode v1.19.6 `session/retry.ts:99-144` marks the Zen free tier `free_tier_limit` and the
+    // Go allowance `account_rate_limit`; a retry whose text only says "rate limit" is a throttle
+    // OpenCode itself is waiting out, not an exhausted account (sol S1 F3).
+    expect(buildOpenCodeRetryStatusError({ type: 'retry', message: 'Rate limit exceeded', attempt: 1 }).name)
+      .toBe('OpenCodeRetryStatusError');
+    expect(buildOpenCodeRetryStatusError({
+      type: 'retry',
+      message: 'Rate limit exceeded',
+      action: { reason: 'account_rate_limit' },
+    }).name).toBe('GoUsageLimitError');
+    expect(buildOpenCodeRetryStatusError({
+      type: 'retry',
+      message: 'Free tier exhausted',
+      action: { reason: 'free_tier_limit' },
+    }).name).toBe('FreeUsageLimitError');
+    expect(buildOpenCodeRetryStatusError({ type: 'retry', message: 'Usage limit reached for today' }).name)
+      .toBe('FreeUsageLimitError');
   });
 });

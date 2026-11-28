@@ -208,6 +208,12 @@ still follows the pool's configured switching rules and limits. Create separate
 pools when different sessions should use different quota filters; provider-enforced
 usage and spending limits still apply.
 
+A rate limit moves the pool to another account only when the provider says it is
+that account's own limit. A plain `429`, or a throttle shared by the provider or a
+workspace, keeps the same account and retries after the provider's delay, because
+switching accounts would not get past it. Exhausted usage, credits and spending
+limits still switch accounts.
+
 Provider credits count as usable capacity. When an account's included limits are
 used up but the provider can still bill credits (Codex credits, Claude extra usage),
 the account shows its credit balance and "Included limits used · credits available"
