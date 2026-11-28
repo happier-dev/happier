@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
-import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
+import { verifyProtectedLocalStatePath } from '@/utils/fs/protectedLocalState';
 
 export type TmuxSocketRuntime = Readonly<{
   platform: NodeJS.Platform;
@@ -32,7 +32,13 @@ export function resolveMacOSTmuxSocketRoot(
 export async function prepareTmuxSocketRoot(root: string): Promise<void> {
   const uid = process.getuid?.();
   if (uid !== undefined && dirname(root) === MACOS_SOCKET_PARENT && basename(root).startsWith(managedSocketPrefix(uid))) {
-    await ensureProtectedLocalStateDirectory(root);
+    // The parent is shared. Admit an existing root only after verifying it.
+    try {
+      await mkdir(root, { mode: 0o700 });
+    } catch (error) {
+      if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== 'EEXIST') throw error;
+    }
+    await verifyProtectedLocalStatePath(root, 'directory');
     return;
   }
   await mkdir(root, { recursive: true });
