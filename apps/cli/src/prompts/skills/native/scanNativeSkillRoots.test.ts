@@ -9,6 +9,7 @@ import { buildPromptBundleBodyFromDirectory } from '@/prompts/assets/shared/prom
 import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
 import { SkillFoundListInputV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createDeferred } from '@/testkit/async/deferred';
 
 const { beforeReadDirectory } = vi.hoisted(() => ({
   beforeReadDirectory: vi.fn<(path: unknown) => void | Promise<void>>(),
@@ -46,13 +47,12 @@ it('opens independent native roots while the first directory read is still pendi
   await createSkill(first, 'review-first');
   await createSkill(second, 'review-second');
 
-  const firstRead = Promise.withResolvers<void>();
-  const releaseFirst = Promise.withResolvers<void>();
+  const firstRead = createDeferred<void>();
+  const releaseFirst = createDeferred<void>();
   beforeReadDirectory.mockImplementation(path => {
-    if (path === first) {
-      firstRead.resolve();
-      return releaseFirst.promise;
-    }
+    if (path !== first) return;
+    firstRead.resolve();
+    return releaseFirst.promise;
   });
   const scanning = scanNativeSkillRoots({ home, nativeRoots: { user: [['.native-first'], ['.native-second']] } });
   try {
