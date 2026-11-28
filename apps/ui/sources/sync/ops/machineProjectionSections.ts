@@ -23,6 +23,30 @@ export type DaemonProjectionSectionCache = Readonly<{
     pendingReads: Map<string, Promise<readonly string[] | undefined>>;
 }>;
 
+/** Let a browser service input and paint between complete projection work units. */
+export function waitForDaemonProjectionIdle(signal?: AbortSignal): Promise<void> | undefined {
+    if (typeof document === 'undefined' || signal?.aborted) return undefined;
+    return new Promise(resolve => {
+        const finish = () => {
+            signal?.removeEventListener('abort', abort);
+            resolve();
+        };
+        let cancel: () => void;
+        if (typeof globalThis.requestIdleCallback === 'function' && typeof globalThis.cancelIdleCallback === 'function') {
+            const handle = globalThis.requestIdleCallback(finish);
+            cancel = () => globalThis.cancelIdleCallback(handle);
+        } else {
+            const handle = setTimeout(finish, 0);
+            cancel = () => clearTimeout(handle);
+        }
+        function abort() {
+            cancel();
+            finish();
+        }
+        signal?.addEventListener('abort', abort, { once: true });
+    });
+}
+
 /**
  * A section digest's bytes inside the request's `includeDigests` array: a JSON string of 64
  * lowercase hex characters. The protocol fixes that width (the request schema rejects any other
@@ -54,6 +78,7 @@ function computeSectionDigest(body: readonly string[]): Promise<string> {
 
 export async function readDeferredProjection(params: Readonly<{
     manifest: DaemonProjectionDeferredSectionsResponse;
+    deferSectionWork?: boolean;
     sections?: readonly string[];
     held: ReadonlyMap<string, readonly string[]>;
     shared?: DaemonProjectionSectionCache;
@@ -253,6 +278,9 @@ export async function readDeferredProjection(params: Readonly<{
     await Promise.all(digests.map(digest => body(digest,
         digests.filter(peer => peer !== digest && !bodies.has(peer) && !params.held.has(peer)))));
     for (const [section, framed] of frames) {
+        const idle = params.deferSectionWork ? waitForDaemonProjectionIdle(params.signal) : undefined;
+        if (idle) await idle;
+        params.signal?.throwIfAborted();
         const assembled = reassembleDaemonProjectionSections(framed, bodies, pluginsBySection.get(section) ?? undefined);
         if (!assembled || !assembled.response || typeof assembled.response !== 'object' || Array.isArray(assembled.response)) throw new InvalidDaemonProjectionSection('section-assembly');
         const fragment = assembled.response as Record<string, unknown>;
@@ -281,6 +309,9 @@ export async function readDeferredProjection(params: Readonly<{
             }
         }
     }
+    const idle = params.deferSectionWork ? waitForDaemonProjectionIdle(params.signal) : undefined;
+    if (idle) await idle;
+    params.signal?.throwIfAborted();
     const parsed = parseDaemonContributionRegistryProjectionDescribeResponse(response);
     if (!parsed || parsed.projectionDigest !== params.manifest.projectionDigest) throw new InvalidDaemonProjectionSection('projection-admission');
     // Only an admitted answer's bodies are stored; nothing new, nothing written.

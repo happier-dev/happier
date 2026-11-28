@@ -26,6 +26,51 @@ vi.mock('@/platform/digest', async importOriginal => {
 const READS_FOR_COLD_CATALOGUE = 31;
 
 describe('deferred Machine projection demand', () => {
+    it('reassembles browser sections on separate idle turns without publishing a partial answer', async () => {
+        const projection = PluginProjectionV2Schema.parse({
+            v: 2, generation: 7, installedPackagesById: {
+                'acme.archive': { id: 'acme.archive', displayName: 'Archive', enabled: true,
+                    source: { kind: 'local', locator: '/plugins/archive' } },
+            },
+        });
+        const built = buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: '7'.repeat(64), projection,
+        });
+        const idle: IdleRequestCallback[] = [];
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('requestIdleCallback', (callback: IdleRequestCallback) => idle.push(callback));
+        vi.stubGlobal('cancelIdleCallback', () => {});
+        const parse = vi.spyOn(JSON, 'parse');
+        const joined = () => parse.mock.calls.map(([text]) => text)
+            .filter(text => text.startsWith('{"projection":{') && text.includes('"installedPackagesById"'));
+        const abort = new AbortController();
+        const answer = readDeferredProjection({
+            manifest: built.manifest, sections: ['installedPackagesById'], deferSectionWork: true,
+            held: new Map(), signal: abort.signal,
+            read: async (digest, offset, peers) => built.read(digest, offset, peers),
+        });
+        void answer.catch(() => {});
+        const takeIdleTurn = async () => {
+            await vi.waitFor(() => expect(idle).toHaveLength(1));
+            idle.shift()!({ didTimeout: false, timeRemaining: () => 50 });
+        };
+        try {
+            await vi.waitFor(() => expect(idle).toHaveLength(1), { timeout: 500 });
+            expect(joined()).toHaveLength(0);
+            await takeIdleTurn(); // Mandatory base section
+            expect(joined()).toHaveLength(0);
+            await takeIdleTurn(); // Installed-packages section
+            await vi.waitFor(() => expect(joined()).toHaveLength(1));
+            await takeIdleTurn(); // Complete response schema admission
+            expect((await answer).projection.installedPackagesById).toEqual(projection.installedPackagesById);
+        } finally {
+            abort.abort();
+            await answer.catch(() => {});
+            parse.mockRestore();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('reuses declaration bytes across Machines while reattaching each Machine binding', async () => {
         const pluginIds = Array.from({ length: 132 }, (_, index) => `qa.roster-${index}`);
         const roster = Array.from({ length: 16 }, (_, machine) => {

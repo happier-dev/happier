@@ -367,6 +367,8 @@ export async function machineContributionRegistryProjectionDescribe(
         /** The Account's device copy of section bodies, supplied with its section cache. */
         sectionStore?: DaemonProjectionSectionStore | null;
         sections?: readonly string[];
+        /** Machine-wide hydration may yield between browser work units. */
+        deferSectionWork?: boolean;
         deferredProjection?: DeferredDaemonProjection;
         /** Current manifest, fresh authority already established; hydrate new demand only. */
         reuseManifest?: boolean;
@@ -412,6 +414,7 @@ export async function machineContributionRegistryProjectionDescribe(
                     return await readDeferredProjection({
                         manifest,
                         sections: opts?.sections,
+                        deferSectionWork: opts?.deferSectionWork,
                         held: opts?.sectionBodies ?? new Map(),
                         shared: opts?.sectionCache,
                         store: opts?.sectionStore,

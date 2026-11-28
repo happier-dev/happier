@@ -18,6 +18,7 @@ import {
     savePluginUiProjectionAdmissionSnapshot,
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
 import { openDaemonProjectionSectionStore } from '@/sync/ops/machineProjectionSectionStore';
+import { waitForDaemonProjectionIdle } from '@/sync/ops/machineProjectionSections';
 
 import {
     publishDaemonMergedProjectionInputs,
@@ -602,6 +603,7 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
             signal: requestAbort.signal,
             ...(knownProjection ? { knownProjection } : {}),
             sections,
+            deferSectionWork: full,
             onManifest: revealManifest,
             ...(inFlightManifest ? { deferredProjection: { manifest: inFlightManifest, loadedSections: [] }, reuseManifest: true }
             : held?.deferredProjection && heldInputs ? { deferredProjection: held.deferredProjection,
@@ -635,6 +637,16 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
                 ? publish({ kind: 'unsupported', projectionRevision: requestRevision,
                     ...(res.deferredHydrationRejection ? { deferredHydrationRejection: res.deferredHydrationRejection } : {}) })
                 : publishFailure(res.reason, res.deferredHydrationRejection);
+        }
+
+        // A hydrated machine-wide projection can still need JSON adoption and
+        // presentation normalization. Give pending browser input a turn before
+        // that work, then reconcile with the latest admitted cache entry.
+        if (full && res.deferredProjection && !res.unchanged) {
+            const idle = waitForDaemonProjectionIdle(requestAbort.signal);
+            if (idle) await idle;
+            if (requestAbort.signal.aborted) return null;
+            if (routedAccount ? !routedAccount.currentness.isCurrent() : issuedDepartures !== readHomeAccountDepartures(params.serverId)) return null;
         }
 
         // The machine-wide read sees every installed Agent, so it owns this
