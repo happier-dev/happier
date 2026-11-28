@@ -31,7 +31,53 @@ describe("Session consumption through authenticated Socket.IO registration and S
         const session = await db.session.create({ data: {
             accountId: owner.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain",
         } });
-        const { open, settle, message, publish, updates, ticks, close } = await openSocketHarness(session.id);
+        const app = Fastify({ logger: false }) as unknown as AppFastify;
+        startSocket(app);
+        const io = app.machineDaemonPresence;
+        if (!(io instanceof Server)) throw new Error("Missing Socket.IO server");
+        await app.listen({ port: 0, host: "127.0.0.1" });
+        const address = app.server.address();
+        if (!address || typeof address === "string") throw new Error("Missing socket address");
+        const clients: ClientSocket[] = [];
+        const updates = new Map<ClientSocket, unknown[]>();
+        const ticks = new Map<ClientSocket, unknown[]>();
+        const open = async (accountId: string, clientPurpose: string) => {
+            const token = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user" });
+            const client = connect(`http://127.0.0.1:${address.port}`, {
+                path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
+                auth: {
+                    ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                    token, clientPurpose, clientType: "user-scoped",
+                },
+            });
+            clients.push(client);
+            updates.set(client, []);
+            ticks.set(client, []);
+            client.on("update", value => {
+                const parsed = UpdateContainerSchema.parse(value);
+                if (parsed.body.t === "new-message" || parsed.body.t === "message-updated") updates.get(client)!.push(parsed);
+            });
+            client.on("ephemeral", value => {
+                if (value.type === "transcript-stream-segment" || value.type === "transcript-stream-segment-delta") ticks.get(client)!.push(value);
+            });
+            await new Promise<void>((resolve, reject) => {
+                client.once("connect", resolve); client.once("connect_error", reject); client.connect();
+            });
+            await client.timeout(7_500).emitWithAck("ping");
+            return client;
+        };
+        const settle = async () => {
+            await Promise.all(clients.filter(client => client.connected).map(client => client.timeout(7_500).emitWithAck("ping")));
+        };
+        const message = {
+            id: "message", seq: 1, localId: null, content: { t: "encrypted" as const, c: "private-content" },
+            createdAt: new Date(1), updatedAt: new Date(2),
+        };
+        const publish = async (accountId: string, revision = false) => eventRouter.emitUpdate({
+            userId: accountId,
+            payload: (revision ? buildMessageUpdatedUpdate : buildNewMessageUpdate)(message, session.id, revision ? 2 : 1, crypto.randomUUID()),
+            recipientFilter: { type: "all-interested-in-session", sessionId: session.id },
+        });
         try {
             const shown = await open(owner.id, "sync");
             const hidden = await open(owner.id, "sync");
@@ -61,7 +107,12 @@ describe("Session consumption through authenticated Socket.IO registration and S
             await publish(owner.id, true);
             await settle();
             expect(updates.get(shown)?.at(-1)).toMatchObject({ body: { delivery: "hint" } });
-        } finally { await close(); }
+        } finally {
+            clients.forEach(client => client.disconnect());
+            eventRouter.clearIo();
+            await io.close();
+            await app.close();
+        }
     }, 60_000);
 
     it("replaces demand, isolates devices, survives reconnect and rechecks revoked access before hints or bodies", async () => {
