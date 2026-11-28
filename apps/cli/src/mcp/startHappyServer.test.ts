@@ -417,7 +417,7 @@ describe('startHappyServer notification stream', () => {
         });
         const client = new Client({ name: 'codex-manager-surface', version: '1' });
         try {
-            const config = buildCodexAppServerConfigOverrides({ happier: { command: 'fixture-mcp-transport', args: [server.url] } });
+            const { mcpOverrides: config } = buildCodexAppServerConfigOverrides({ happier: { command: 'fixture-mcp-transport', args: [server.url] } });
             expect(config).toContain('mcp_servers.happier.enabled=true');
             const transportArgs: unknown = JSON.parse(config.find(entry => entry.startsWith('mcp_servers.happier.args='))!.split('=').slice(1).join('='));
             const [url] = z.parse(z.array(z.string()), transportArgs);

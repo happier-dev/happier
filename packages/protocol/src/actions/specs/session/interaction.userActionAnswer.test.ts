@@ -29,7 +29,13 @@ it('accepts the displayed occurrence for an answer or dismissal', () => {
   expect(schema.safeParse({ ...answer, requestCreatedAt: '200' }).success).toBe(false);
 });
 
-it('accepts the existing permission fields through the public answer schema', () => {
-  const input = { sessionId: 'session-a', requestId: 'permission-a', decision: 'approve', allowedTools: ['Read'] };
-  expect(getActionSpec('session.user_action.answer').inputSchema.parse(input)).toEqual(input);
+it('keeps tool grants on permission response and accepts the legacy question compatibility field', () => {
+  const target = { sessionId: 'session-a', requestId: 'request-a' };
+  const answer = getActionSpec('session.user_action.answer').inputSchema;
+  const legacyAnswer = { ...target, answers: [{ question: 'Continue?', values: ['Yes'] }], updatedPermissions: [] };
+  expect(answer.parse(legacyAnswer)).toEqual(legacyAnswer);
+  expect(answer.safeParse({ ...target, decision: 'approve', allowedTools: ['Read'] }).success).toBe(false);
+
+  const permission = { ...target, decision: 'allow', allowedTools: ['Read'] };
+  expect(getActionSpec('session.permission.respond').inputSchema.parse(permission)).toEqual(permission);
 });
