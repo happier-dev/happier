@@ -15981,7 +15981,6 @@ const zhHans: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} / ${total}`,
     strip: {
-        runningWorkers: '运行中的工作代理',
         openInSidebar: '在侧边栏中打开',
         stillWorking: ({ count }) => `${count} 项仍在进行`,
         needsYou: ({ count }) => `${count} 项需要你`,

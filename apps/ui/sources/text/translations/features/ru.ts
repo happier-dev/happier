@@ -16131,7 +16131,6 @@ const ru: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} из ${total}`,
     strip: {
-        runningWorkers: 'Работающие агенты',
         openInSidebar: 'Открыть на боковой панели',
         stillWorking: ({ count }) => `В работе: ${count}`,
         needsYou: ({ count }) => `Ждут вас: ${count}`,

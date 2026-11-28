@@ -16117,7 +16117,6 @@ const fr: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} sur ${total}`,
     strip: {
-        runningWorkers: 'Agents en cours',
         openInSidebar: 'Ouvrir dans la barre latérale',
         stillWorking: ({ count }) => `${count} encore en cours`,
         needsYou: ({ count }) => `${count} a${count === 1 ? '' : 'ont'} besoin de toi`,

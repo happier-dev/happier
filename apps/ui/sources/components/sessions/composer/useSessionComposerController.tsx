@@ -229,7 +229,17 @@ import { executeSessionComposerResolution } from "@/sync/domains/input/slashComm
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
 import { resolveSessionActivityStatusBadgePresentation, shouldRetainSessionActivityStatusBadge, summarizeSessionManagedWorkflowRuns } from "@/components/sessions/workState/sessionActivityPresentation";
 import { EMPTY_SESSION_WORKFLOW_ACTIVITY, IDLE_SESSION_MANAGED_WORKFLOW_RUNS, useSessionWorkSources } from "@/components/sessions/work/sessionWorkSources";
-import { readWorkRunningWorkerCount } from "@/components/sessions/work/workProjection";
+import { groupWorkByState, type WorkItem } from "@/components/sessions/work/workProjection";
+
+const NO_WORK_WORKERS: Readonly<{ needsYou: readonly WorkItem[]; running: readonly WorkItem[] }> = Object.freeze({
+    needsYou: Object.freeze([]) as readonly WorkItem[],
+    running: Object.freeze([]) as readonly WorkItem[],
+});
+
+/** A running worker is a Session or an agent inside one; a running Workflow is listed by the Workflows section. */
+function isRunningWorker(item: WorkItem): boolean {
+    return item.kind === 'session' || item.kind === 'agent';
+}
 import { describeWorkPaneLine } from "@/components/sessions/work/workPaneLine";
 import { joinHappierFacts } from "@happier-dev/plugin-ui/presentation";
 import { STALE_SESSION_RUNNER_STATUS_BADGE_KEY, buildStaleSessionRunnerNoticePresentation, type StaleSessionRunnerOperationStatus } from "@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation";
@@ -1818,22 +1828,22 @@ export function useSessionComposerController({
         pane: embedded ? undefined : pane ?? undefined });
     const workProjection = sessionWorkSources?.projection;
     const workSummary = workProjection?.summary;
-    const workSessions = workProjection?.sessions;
-    const workAgents = workProjection?.agents;
-    const runningWorkers = React.useMemo(
-        () => workSessions && workAgents ? readWorkRunningWorkerCount(workSessions, workAgents) : 0,
-        [workSessions, workAgents],
-    );
+    // The popover names the workers as Work groups them; Workflows keep their own section there.
+    const workWorkers = React.useMemo(() => {
+        if (!workProjection) return NO_WORK_WORKERS;
+        const groups = groupWorkByState(workProjection);
+        return { needsYou: groups.needsYou, running: groups.working.filter(isRunningWorker) };
+    }, [workProjection]);
     const workScheduleAddress = React.useMemo(
         () => showAutomations ? normalizeSessionAddress(sessionRouteServerId, sessionId) ?? undefined : undefined,
         [sessionId, sessionRouteServerId, showAutomations],
     );
     const workOverview = React.useMemo(() => ({
-        needsYou: workSummary?.needsYou ?? 0,
-        runningWorkers,
+        needsYou: workWorkers.needsYou,
+        running: workWorkers.running,
         onOpenWork: openSessionWork,
         scheduleAddress: workScheduleAddress,
-    }), [openSessionWork, runningWorkers, workScheduleAddress, workSummary?.needsYou]);
+    }), [openSessionWork, workScheduleAddress, workWorkers]);
     const canPauseBot = botWorkFace !== null && isSessionAccessOwner(session.access, session.accessLevel);
     const botPaused = botWorkFace?.monochrome === true;
     const toggleBotPause = React.useCallback(() => {

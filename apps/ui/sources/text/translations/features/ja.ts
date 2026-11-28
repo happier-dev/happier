@@ -16041,7 +16041,6 @@ const ja: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} / ${total}`,
     strip: {
-        runningWorkers: '稼働中のワーカー',
         openInSidebar: 'サイドバーで開く',
         stillWorking: ({ count }) => `${count} 件が作業中`,
         needsYou: ({ count }) => `${count} 件が対応待ち`,

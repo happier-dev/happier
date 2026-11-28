@@ -220,16 +220,6 @@ export type WorkProjection = Readonly<{
     summary: WorkSummary;
 }>;
 
-export function readWorkRunningWorkerCount(
-    sessions: WorkProjection['sessions'],
-    agents: WorkProjection['agents'],
-): number {
-    let count = 0;
-    for (const worker of sessions) if (worker.status.bucket === 'working') count += 1;
-    for (const worker of agents) if (worker.status.bucket === 'working') count += 1;
-    return count;
-}
-
 /** A Session in the store, reduced to what the projection reads. */
 export type WorkReportSessionSource = Readonly<{
     sessionId: string;

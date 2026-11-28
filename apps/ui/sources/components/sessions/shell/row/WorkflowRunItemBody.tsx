@@ -93,7 +93,8 @@ const styles = StyleSheet.create((theme) => ({
     contextText: { flexShrink: 1, minWidth: 0 },
     status: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, flexShrink: 1, minWidth: 0 },
     statusWord: { flexShrink: 1, minWidth: 0 },
-    guide: { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.default },
+    // The same quiet rail a Session report sits on (`SessionItem` `reportsConnector`).
+    guide: { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.subtle },
 }));
 
 /** Only the age leaf observes the existing shared clock; hidden rows keep a frozen snapshot. */

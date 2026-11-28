@@ -16128,7 +16128,6 @@ const pl: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} z ${total}`,
     strip: {
-        runningWorkers: 'Pracujący agenci',
         openInSidebar: 'Otwórz na pasku bocznym',
         stillWorking: ({ count }) => `${count} nadal pracuje`,
         needsYou: ({ count }) => `${count} czeka na Ciebie`,

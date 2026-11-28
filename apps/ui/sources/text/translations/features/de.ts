@@ -16103,7 +16103,6 @@ const de: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} von ${total}`,
     strip: {
-        runningWorkers: 'Aktive Worker',
         openInSidebar: 'In der Seitenleiste öffnen',
         stillWorking: ({ count }) => `${count} arbeiten noch`,
         needsYou: ({ count }) => `${count} braucht dich`,

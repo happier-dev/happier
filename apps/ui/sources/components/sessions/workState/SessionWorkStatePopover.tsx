@@ -12,6 +12,10 @@ import { Text } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { projectComingUp } from '@/components/sessions/work/SessionWorkComingUp';
+import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
+import { WorkSection } from '@/components/sessions/work/WorkSection';
+import type { WorkItem } from '@/components/sessions/work/workProjection';
+import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs } from '@/components/workflows/triggers/formatTriggerSummary';
 import { useResourceAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
@@ -42,9 +46,13 @@ export function SessionWorkStatePopover(props: Readonly<{
     open: boolean;
     anchorRef: React.RefObject<any>;
     snapshot: SessionWorkStateSnapshot | null;
+    /**
+     * The workers this Session leads, by state (Work's own `groupWorkByState`): the popover names each one that
+     * needs you and each one still running, as Work does, and a row opens Work (lab S2).
+     */
     work?: Readonly<{
-        needsYou: number;
-        runningWorkers: number;
+        needsYou: readonly WorkItem[];
+        running: readonly WorkItem[];
         onOpenWork: () => void;
         scheduleAddress?: SessionAddress;
     }>;
@@ -93,11 +101,22 @@ export function SessionWorkStatePopover(props: Readonly<{
             {managedWorkflowSection}
         </>
     ) : null;
+    const { bot, work } = props;
+    const workersSection = work && (work.needsYou.length > 0 || work.running.length > 0) ? (
+        <>
+            {/* Named as Work names its state sections, so the popover and the pane read the same words. */}
+            <SessionWorkStateWorkers testID="session-work-state-needs-you" title={describeWorkStatusBucket('needs_you')}
+                items={work.needsYou} onOpenWork={work.onOpenWork} />
+            <SessionWorkStateWorkers testID="session-work-state-running-workers" title={describeWorkStatusBucket('working')}
+                items={work.running} onOpenWork={work.onOpenWork} />
+        </>
+    ) : null;
     const { content, guardedRequestClose } = useSessionWorkStateGoalController({
         open: props.open,
         snapshot: props.snapshot,
         editableGoal: props.editableGoal === true,
         goalActionCapabilityProfile: props.goalActionCapabilityProfile ?? null,
+        workersSection,
         workflowSection,
         showEmptyGoalControls: false,
         goalStatusShownByAnchor: props.anchorNamesGoalStatus === true,
@@ -106,7 +125,6 @@ export function SessionWorkStatePopover(props: Readonly<{
         onClearGoal: props.onClearGoal,
     });
 
-    const { bot, work } = props;
     const homeId = props.open && work?.scheduleAddress
         ? resolvePortableServerIdentityForRoutingId(work.scheduleAddress.serverId) : null;
     return (
@@ -121,12 +139,6 @@ export function SessionWorkStatePopover(props: Readonly<{
             header={bot ? { title: bot.name, placement: 'label' } : undefined}
             content={() => <>
                 {bot ? <SessionWorkStateBotHeader bot={bot} /> : null}
-                {work && (work.needsYou > 0 || work.runningWorkers > 0) ? <ItemGroup>
-                    {work.needsYou > 0 ? <Item testID="session-work-state-needs-you" title={t('inbox.needsYou')}
-                        detail={String(work.needsYou)} onPress={work.onOpenWork} /> : null}
-                    {work.runningWorkers > 0 ? <Item testID="session-work-state-running-workers" title={t('sessionWork.strip.runningWorkers')}
-                        detail={String(work.runningWorkers)} onPress={work.onOpenWork} /> : null}
-                </ItemGroup> : null}
                 {content}
                 {homeId && work?.scheduleAddress ? <SessionWorkStateNextRun homeId={homeId} sessionId={work.scheduleAddress.sessionId} /> : null}
             </>}
@@ -144,6 +156,23 @@ function SessionWorkStateNextRun({ homeId, sessionId }: Readonly<{ homeId: strin
         <Item testID="session-work-state-next-run" mode="info" title={t('workflows.detail.overview.nextRunTitle')}
             subtitle={nextRun.title} detail={formatNextScheduledRunTime(nextRun.atMs, true, nowMs)} />
     </ItemGroup> : null;
+}
+
+/** One state's workers as Work lists them: its section and each worker's own row, so both surfaces read alike. */
+function SessionWorkStateWorkers(props: Readonly<{
+    testID: string;
+    title: string;
+    items: readonly WorkItem[];
+    onOpenWork: () => void;
+}>) {
+    const { onOpenWork } = props;
+    const openWork = React.useCallback(() => onOpenWork(), [onOpenWork]);
+    if (props.items.length === 0) return null;
+    return (
+        <WorkSection testID={props.testID} title={props.title} count={props.items.length}>
+            {props.items.map((item) => <WorkItemRow key={item.key} item={item} onOpen={openWork} />)}
+        </WorkSection>
+    );
 }
 
 type SessionWorkStateBot = NonNullable<React.ComponentProps<typeof SessionWorkStatePopover>['bot']>;

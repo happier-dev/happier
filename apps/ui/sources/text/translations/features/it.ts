@@ -16105,7 +16105,6 @@ const it: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} di ${total}`,
     strip: {
-        runningWorkers: 'Agenti in esecuzione',
         openInSidebar: 'Apri nella barra laterale',
         stillWorking: ({ count }) => `${count} ancora al lavoro`,
         needsYou: ({ count }) => `${count} ha${count === 1 ? '' : 'nno'} bisogno di te`,

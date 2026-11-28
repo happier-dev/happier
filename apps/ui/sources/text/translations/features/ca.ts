@@ -16097,7 +16097,6 @@ const ca: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} de ${total}`,
     strip: {
-        runningWorkers: 'Agents treballant',
         openInSidebar: 'Obre a la barra lateral',
         stillWorking: ({ count }) => `${count} encara treballant`,
         needsYou: ({ count }) => `${count} et necessita${count === 1 ? '' : 'n'}`,

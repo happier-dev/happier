@@ -23,6 +23,7 @@ import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizonta
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -41,9 +42,11 @@ export type HomeBotFacesPresentation = 'home' | 'column' | 'phoneList';
 
 type FacesMetrics = Readonly<{ facePx: number; cellPx: number; nameLines: 1 | 2 }>;
 
+// Column: 24 px faces in 50 px cells, so five Bots read whole in the 300 px list and the sixth sits half under the
+// edge fade (lab session-orchestration `botsRail`); the phone keeps 30 in 62 (`botsRailPhone`).
 const FACES_METRICS: Readonly<Record<HomeBotFacesPresentation, FacesMetrics>> = {
   home: { facePx: 44, cellPx: 60, nameLines: 1 },
-  column: { facePx: 28, cellPx: 52, nameLines: 2 },
+  column: { facePx: 24, cellPx: 50, nameLines: 2 },
   phoneList: { facePx: 30, cellPx: 62, nameLines: 2 },
 };
 
@@ -80,11 +83,32 @@ export const HomeBotFaces = React.memo(function HomeBotFaces(
 function HomeBotFacesRow(
   props: Readonly<{ bots: readonly OrderedBot[]; visible: boolean; presentation: HomeBotFacesPresentation }>,
 ) {
-  const { bots, visible, presentation } = props;
-  const metrics = FACES_METRICS[presentation];
-  const names = useOrderedBotNames(bots);
+  const names = useOrderedBotNames(props.bots);
   const navigateToSession = useNavigateToSession();
   const roster = useOptionalBotsRosterRuntime();
+  const openBot = useEventCallback((bot: OrderedBot) => {
+    void navigateToSession(bot.sessionId, { serverId: bot.serverId });
+  });
+  return <HomeBotFacesRowView {...props} names={names} onOpenBot={openBot} onOpenRoster={roster?.open} />;
+}
+
+/**
+ * The row itself, from already-read Bots and names: the store-reading `HomeBotFaces` feeds it, and the dev specimen
+ * draws it from fixtures.
+ */
+export function HomeBotFacesRowView(
+  props: Readonly<{
+    bots: readonly OrderedBot[];
+    names: readonly string[];
+    visible: boolean;
+    presentation: HomeBotFacesPresentation;
+    onOpenBot: (bot: OrderedBot) => void;
+    /** All Bots ends the row when the roster is reachable here. */
+    onOpenRoster?: () => void;
+  }>,
+) {
+  const { bots, names, visible, presentation, onOpenBot, onOpenRoster } = props;
+  const metrics = FACES_METRICS[presentation];
   const rail = presentation !== 'home';
   const mask = useHorizontalScrollEdgeMask({ fadePx: RAIL_FADE_PX, style: rail ? styles.railScroller : undefined });
   return mask.wrapScroller(
@@ -107,9 +131,7 @@ function HomeBotFacesRow(
             key={bot.key}
             testID={`home-bot-faces.${bot.key}`}
             accessibilityLabel={orderedBotAccessibilityLabel(bot, name)}
-            onPress={() => {
-              void navigateToSession(bot.sessionId, { serverId: bot.serverId });
-            }}
+            onPress={() => onOpenBot(bot)}
             metrics={metrics}
             rail={rail}
             name={name}
@@ -127,17 +149,17 @@ function HomeBotFacesRow(
           </FaceCell>
         );
       })}
-      {roster ? (
+      {onOpenRoster ? (
         <FaceCell
           testID="home-bot-faces.all"
           accessibilityLabel={t('bots.roster.all')}
-          onPress={roster.open}
+          onPress={onOpenRoster}
           metrics={metrics}
           rail={rail}
           name={t('bots.roster.all')}
           emphasized={false}
         >
-          <AllBotsMark sizePx={metrics.facePx} />
+          <AllBotsMark sizePx={metrics.facePx} rail={rail} />
         </FaceCell>
       ) : null}
     </ScrollView>,
@@ -194,10 +216,17 @@ function FaceCell(
 }
 
 /** All Bots stands where a face would, as a quiet round mark, so the row ends on the roster instead of a count. */
-function AllBotsMark(props: Readonly<{ sizePx: number }>) {
+function AllBotsMark(props: Readonly<{ sizePx: number; rail: boolean }>) {
   const { theme } = useUnistyles();
   return (
-    <View style={[styles.allBots, { width: props.sizePx, height: props.sizePx, borderRadius: props.sizePx / 2 }]}>
+    <View
+      style={[
+        styles.allBots,
+        // In the list's rail the mark is only its ring, on the column's own canvas (lab `cmp5`).
+        props.rail ? styles.allBotsRail : null,
+        { width: props.sizePx, height: props.sizePx, borderRadius: props.sizePx / 2 },
+      ]}
+    >
       <Icon name={BOTS_GLYPH} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
     </View>
   );
@@ -253,5 +282,8 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface.elevated,
     borderWidth: 1,
     borderColor: theme.colors.border.default,
+  },
+  allBotsRail: {
+    backgroundColor: 'transparent',
   },
 }));

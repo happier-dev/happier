@@ -166,7 +166,6 @@ export const en = {
     },
     progress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total}`,
     strip: {
-        runningWorkers: 'Running workers',
         openInSidebar: 'Open in sidebar',
         stillWorking: ({ count }: { count: number }) => `${count} still working`,
         needsYou: ({ count }: { count: number }) => count === 1 ? '1 needs you' : `${count} need you`,

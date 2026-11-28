@@ -15981,7 +15981,6 @@ const zhHant: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} / ${total}`,
     strip: {
-        runningWorkers: '執行中的工作代理',
         openInSidebar: '在側邊欄中開啟',
         stillWorking: ({ count }) => `${count} 項仍在進行`,
         needsYou: ({ count }) => `${count} 項需要你`,

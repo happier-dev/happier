@@ -440,19 +440,18 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('micro', 'semiBold'),
         color: theme.colors.text.secondary,
     },
-    // The `manager` tree: a report sits one step in, joined to its lead by a hairline elbow.
+    // The `manager` tree: a report sits one step in, on its lead's quiet rail, one hairline down the reports with no
+    // elbow (lab session-orchestration `list-L1`: `--faint`, which the lab lifts to `--line2` on dark).
     reportsGutter: {
         alignSelf: 'stretch',
         alignItems: 'flex-end',
     },
     reportsConnector: {
         width: 10,
-        height: '50%',
+        flex: 1,
         marginRight: theme.space.s6,
         borderLeftWidth: StyleSheet.hairlineWidth,
-        borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomLeftRadius: 6,
-        borderColor: theme.colors.border.default,
+        borderColor: theme.colors.border.subtle,
     },
     trailingMetaRow: {
         flexDirection: 'row',

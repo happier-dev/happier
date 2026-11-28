@@ -16091,7 +16091,6 @@ const pt: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} de ${total}`,
     strip: {
-        runningWorkers: 'Agentes em execução',
         openInSidebar: 'Abrir na barra lateral',
         stillWorking: ({ count }) => `${count} ainda trabalhando`,
         needsYou: ({ count }) => `${count} precisa${count === 1 ? '' : 'm'} de você`,

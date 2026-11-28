@@ -63,6 +63,8 @@ export function useSessionWorkStateGoalController(params: Readonly<{
      * on goal editing.
      */
     workflowSection?: React.ReactNode;
+    /** The workers this Session leads that need the person or still run (the work-state popover), before Workflows. */
+    workersSection?: React.ReactNode;
     /**
      * Whether this surface is allowed to show the set-first-goal form when no goal exists yet.
      * The AgentInput goal chip is the creation affordance; the above-composer work-state popover
@@ -314,6 +316,9 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                 />
             ),
         });
+    }
+    if (params.workersSection) {
+        mainSections.push({ key: 'workers', node: params.workersSection });
     }
     if (params.workflowSection) {
         mainSections.push({ key: 'workflow', node: params.workflowSection });
