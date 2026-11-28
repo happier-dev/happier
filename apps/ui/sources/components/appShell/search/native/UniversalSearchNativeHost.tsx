@@ -68,6 +68,7 @@ export type UniversalSearchNativeHostProps = Readonly<{
     onActiveStepChange?: (step: SelectionListStep) => void;
     onSelect: (id: string, option: SelectionListOption) => void;
     onCommandSelect?: (id: string, option: SelectionListOption) => void;
+    onAlternateSelect?: (id: string, option: SelectionListOption) => void;
     /** Close the route. Activation-driven navigation is the controller's business, not the host's. */
     onRequestClose: () => void;
     selectedOptionId?: string | null;
@@ -226,6 +227,7 @@ export function UniversalSearchNativeHost(props: UniversalSearchNativeHostProps)
                         onActiveStepChange={props.onActiveStepChange}
                         onSelect={props.onSelect}
                         onCommandSelect={props.onCommandSelect}
+                        onAlternateSelect={props.onAlternateSelect}
                         onRequestClose={requestClose}
                         dynamicSectionCache={props.dynamicSectionCache}
                         filters={props.filters}

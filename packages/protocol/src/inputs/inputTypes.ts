@@ -13,6 +13,9 @@ export type HostInputTypeReferenceV1 = z.infer<typeof HostInputTypeReferenceV1Sc
 export const InputTypeReferenceV1Schema = lazyZodSchema(() => z.union([HostInputTypeReferenceV1Schema, asProtocolZod(PluginContributionIdentityV1Schema)]));
 export type InputTypeReferenceV1 = z.infer<typeof InputTypeReferenceV1Schema>;
 
+/** Exact Session operands use ids; scoped Session input types retain their qualified addresses. */
+export const SESSION_ID_INPUT_OPTIONS_SOURCE_ID = 'sessions.ids';
+
 /** A type selects its declared Resource; it is never an executable callback id. */
 export function inputTypeOptionsSourceId(type: InputTypeReferenceV1): string {
   if ('hostType' in type) return type.hostType === 'session' ? 'sessions' : `host-input:${type.hostType}${type.hostType === 'usageQuery' && type.field ? `:${type.field}` : ''}`;

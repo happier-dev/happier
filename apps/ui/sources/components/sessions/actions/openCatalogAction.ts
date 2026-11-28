@@ -11,16 +11,19 @@ export async function openCatalogAction(params: Readonly<{
     spec: ActionSpec;
     context: SessionBoundActionToolContext;
     pickerContext?: InputTypePickerHostContext;
-    execute: (input: unknown) => Promise<ActionExecuteResult>;
+    targetMode?: 'current' | 'ask';
+    /** Values prepared by the domain owner; contextual fields still bind separately for each selected target. */
+    initialInput?: Readonly<Record<string, unknown>>;
+    execute: (input: unknown) => Promise<ActionExecuteResult | null>;
     /** A selected list uses one draft; the contextual-default owner binds each row at dispatch. */
     targets?: readonly Readonly<{
         context: SessionBoundActionToolContext;
         label: string;
-        execute: (input: unknown) => Promise<ActionExecuteResult>;
+        execute: (input: unknown) => Promise<ActionExecuteResult | null>;
     }>[];
 }>): Promise<void> {
     const executeInput = async (candidate: Readonly<Record<string, unknown>>): Promise<ActionExecuteResult | null> => {
-        if (!params.targets) return params.execute(candidate);
+        if (!params.targets || params.targetMode === 'ask') return params.execute(candidate);
         const [{ presentActionExecutionFailure, presentActionExecutionResult }, { alertActionFailure, readSafeFailureDetails }] = await Promise.all([
             import('@/sync/ops/actions/resolveActionExecutionFailureMessage'), import('@/utils/errors/alertActionFailure'),
         ]);
@@ -28,9 +31,10 @@ export async function openCatalogAction(params: Readonly<{
         const commonInput = Object.fromEntries(Object.entries(candidate).filter(([field]) => !contextualFields.has(field)));
         for (const target of params.targets) {
             const input = bindContextualActionToolInput({ actionId: params.spec.id, input: commonInput, context: target.context });
-            let result: ActionExecuteResult;
+            let result: ActionExecuteResult | null;
             try { result = await target.execute(input); }
             catch (error) { result = { ok: false, ...normalizeActionExecutorThrownError(error, 'catalog.selectedSession') }; }
+            if (result === null) continue;
             if (result.ok) presentActionExecutionResult(result);
             else if (!isActionApprovalDeclinedErrorCode(result.errorCode)) alertActionFailure({
                 title: target.label, reason: presentActionExecutionFailure(result).reason,
@@ -41,9 +45,9 @@ export async function openCatalogAction(params: Readonly<{
         }
         return null;
     };
-    const input = buildActionDraftInput({ actionId: params.spec.id, context: params.context });
+    const input = { ...buildActionDraftInput({ actionId: params.spec.id, context: params.context }), ...params.initialInput };
     const parsed = params.spec.inputSchema.safeParse(input);
-    if (parsed.success) {
+    if (parsed.success && params.targetMode !== 'ask') {
         const result = await executeInput(parsed.data as Record<string, unknown>);
         if (result === null) return;
         const { presentActionExecutionResult } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
@@ -55,7 +59,8 @@ export async function openCatalogAction(params: Readonly<{
         import('@/components/plugins/actions/actionInputForm'),
         import('@/components/plugins/actions/presentActionInputForm'),
     ]);
-    const contextualFields = params.targets ? new Set(Object.keys(getActionContextualDefaults(params.spec.id, input) ?? {})) : null;
+    const contextualFields = params.targets && params.targetMode !== 'ask'
+        ? new Set(Object.keys(getActionContextualDefaults(params.spec.id, input) ?? {})) : null;
     const form = createActionInputForm({
         presentation: { title: params.spec.title, description: params.spec.description ?? null,
             inputHints: params.spec.inputHints && contextualFields

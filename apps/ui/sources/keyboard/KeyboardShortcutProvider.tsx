@@ -19,6 +19,7 @@ import {
     inspectKeyboardEvent,
     hasAnyAvailableKeyboardHandler,
     isFindKeyboardCommand,
+    isActionKeyboardCommand,
     isKeyboardTargetHidden,
     normalizeKeyboardEvent,
     normalizeNativeHardwareKeyboardEvent,
@@ -26,6 +27,7 @@ import {
     resolveNativeHardwareKeyboardConsumableEventSignatures,
     resolveKeyboardPlatform,
     type KeyboardShortcutHandlers,
+    type KeyboardActionInvocation,
     type KeyboardShortcutDispatcherOptions,
     type NativeHardwareKeyboardEventLike,
 } from './runtime';
@@ -51,7 +53,7 @@ type KeyboardShortcutRegistrationContextValue = Readonly<{
     /** True while the primary modifier is held alone: every visible control with a command shows its key. */
     hintsShown: Pick<StoreApi<boolean>, 'subscribe' | 'getState'>;
     registerHandlers: (handlers: KeyboardShortcutHandlers, nativeInput?: NativeKeyboardInputRegistration, context?: KeyboardShortcutHandlerContext) => () => void;
-    executeCommand: (commandId: KeyboardCommandId) => boolean;
+    executeCommand: (commandId: KeyboardCommandId, invocation?: KeyboardActionInvocation) => boolean;
     isCommandAvailable: (commandId: KeyboardCommandId) => boolean;
     submitFindInput: () => boolean;
     inspectNextKey: () => void;
@@ -147,6 +149,7 @@ function buildKeybindingRuleSignature(rule: KeybindingRule): string {
         buildSignatureListKey(rule.platforms ?? []),
         buildSignatureListKey(rule.blockedSurfaces ?? []),
         rule.webHost ?? '',
+        rule.targetMode ?? '',
         rule.allowInEditable == null ? '' : String(rule.allowInEditable),
         rule.nativeConsumable == null ? '' : String(rule.nativeConsumable),
         rule.conflictScope ?? '',
@@ -186,6 +189,7 @@ export function useKeyboardShortcutHandlers(
         const keys = handlerKeySignature.split(HANDLER_KEY_SIGNATURE_SEPARATOR) as KeyboardCommandId[];
         for (const key of keys) {
             if (isFindKeyboardCommand(key)) next[key] = (event) => latestHandlersRef.current[key]?.(event);
+            else if (isActionKeyboardCommand(key)) next[key] = (invocation) => latestHandlersRef.current[key]?.(invocation);
             else next[key] = () => latestHandlersRef.current[key]?.();
         }
         return next;
@@ -533,7 +537,11 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     }, []);
     const composerTypeToFocusEnabledRef = React.useRef(true);
     composerTypeToFocusEnabledRef.current = useLocalSetting('composerTypeToFocusEnabled');
-    const executeCommand = React.useCallback((commandId: KeyboardCommandId): boolean => {
+    const executeCommand = React.useCallback((commandId: KeyboardCommandId, invocation?: KeyboardActionInvocation): boolean => {
+        if (isActionKeyboardCommand(commandId)) {
+            const handler = dispatcherOptionsRef.current.handlers[commandId];
+            return handler ? handler(invocation) !== 'pass' : false;
+        }
         const handler = dispatcherOptionsRef.current.handlers[commandId];
         if (!handler) return false;
         return handler() !== 'pass';

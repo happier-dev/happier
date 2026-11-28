@@ -3,6 +3,7 @@ import type { ActionSpec } from './actionSpecs.js';
 import { ActionInputPathSchema, type ActionInputFieldHint, type ActionInputHints } from './actionInputHints.js';
 import { isUrlJsonSchemaFormat, zodSchemaToJsonSchemaObject, type JsonSchemaObject } from './actionInputJsonSchema.js';
 import { readActionSchemaTopLevelFieldNames } from './actionCliProjection.js';
+import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
 
 function isSchema(value: unknown): value is JsonSchemaObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -129,6 +130,7 @@ function withDerivedHints<T extends Readonly<{ inputSchema: ActionSpec['inputSch
   spec: T,
   readAuthoredHints = () => spec.inputHints,
   hideFixedFields = true,
+  readSessionTargetField: () => string | undefined = () => undefined,
 ): T {
   const projected = { ...spec };
   Object.defineProperty(projected, 'inputHints', {
@@ -137,9 +139,18 @@ function withDerivedHints<T extends Readonly<{ inputSchema: ActionSpec['inputSch
     get() {
       // Prepare once on demand for this immutable catalog row, never eagerly
       // project the complete Action schema graph during Protocol module load.
-      const value = deriveActionInputHints(
+      const derived = deriveActionInputHints(
         zodSchemaToJsonSchemaObject(spec.inputSchema, { unrepresentable: 'any' }), readAuthoredHints(), hideFixedFields,
       );
+      // The declaration identifies the operational operand, including nested ones;
+      // names alone cannot distinguish it from provenance or compare-and-set ids.
+      const targetField = readSessionTargetField();
+      const value = derived && targetField ? { ...derived, fields: derived.fields.map(field =>
+        field.path === targetField && !field.inputType && !field.options
+          && (!field.optionsSourceId || field.optionsSourceId === 'sessions')
+          && (field.widget === 'text' || field.widget === 'json' || field.widget === 'select')
+          ? { ...field, widget: 'select' as const, optionsSourceId: SESSION_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: field.allowCustomValue ?? true }
+          : field) } : derived;
       Object.defineProperty(projected, 'inputHints', { value, enumerable: true });
       return value;
     },
@@ -149,6 +160,10 @@ function withDerivedHints<T extends Readonly<{ inputSchema: ActionSpec['inputSch
 
 /** Complete the canonical and distinct caller-shape facets at their single owner. */
 export function completeActionInputHints(spec: ActionSpec): ActionSpec {
+  let completed: ActionSpec;
+  // Read the completed row lazily: contextual defaults have their own catalog owner.
+  const readSessionTargetField = () => spec.sessionTarget?.field
+    ?? (completed.contextualDefaults?.sessionId === 'current_session' ? 'sessionId' : undefined);
   const api = spec.surfaceBindings?.api;
   const agent = spec.surfaceBindings?.agent;
   const mcp = spec.surfaceBindings?.mcp;
@@ -158,17 +173,18 @@ export function completeActionInputHints(spec: ActionSpec): ActionSpec {
     return fields && authored
       ? { ...authored, fields: authored.fields.filter(field => fields.has(field.path.split('.')[0]!)) }
       : authored;
-  });
+  }, true, readSessionTargetField);
   const cli = spec.cli;
-  return withDerivedHints({
+  completed = withDerivedHints({
     ...spec,
     ...(cli ? { cli: withDerivedHints({ ...cli,
       inputSchema: cli.inputSchema ?? spec.inputSchema,
-    }, () => cli.inputHints ?? spec.inputHints, false) } : {}),
+    }, () => cli.inputHints ?? spec.inputHints, false, readSessionTargetField) } : {}),
     ...(spec.surfaceBindings ? { surfaceBindings: { ...spec.surfaceBindings,
       ...(agent ? { agent: toolHints(agent) } : {}),
       ...(mcp ? { mcp: toolHints(mcp) } : {}),
-      ...(api ? { api: withDerivedHints({ ...api, inputHints: api.inputHints ?? spec.inputHints }) } : {}),
+      ...(api ? { api: withDerivedHints({ ...api, inputHints: api.inputHints ?? spec.inputHints }, undefined, true, readSessionTargetField) } : {}),
     } } : {}),
-  });
+  }, undefined, true, readSessionTargetField);
+  return completed;
 }

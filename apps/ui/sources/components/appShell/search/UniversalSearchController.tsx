@@ -8,6 +8,7 @@ import { COMMAND_SURFACE_DETAIL_PANE, type CommandSurfaceLayout } from '@/modal/
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutAssignment } from '@/components/settings/keyboard/useKeyboardShortcutAssignment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 
@@ -20,7 +21,7 @@ import { useOptionalCurrentUiContextReader } from '@/components/appShell/current
 import { PLUGIN_SEARCH_SECTIONS, useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import type { Command } from '@/components/appShell/commandPalette/types';
-import { readCommandPaletteOptionCommand } from '@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections';
+import { readCommandPaletteOptionCommand, type CommandPaletteOptionActions } from '@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections';
 import { Modal } from '@/modal';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -303,6 +304,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const openFile = props.openWorkspaceFile ?? inheritedOpenFile;
     const deviceType = useDeviceType();
     const textInFilesShortcut = useKeyboardShortcutLabel('search.textInFiles');
+    const { assignShortcut } = useKeyboardShortcutAssignment();
     const [scope, setScope] = React.useState<UniversalSearchScopeSeed>(() => resolveInitialScope(props));
     const [scopeChosen, setScopeChosen] = React.useState(false);
     const [scopePickerOpen, setScopePickerOpen] = React.useState(false);
@@ -1112,12 +1114,19 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         ? sessionOrganizationProjection?.pinnedSessionIds.map(sessionId =>
             buildUniversalSearchSessionTitleKey(scope.accountId!, canonicalScopeServerId, sessionId))
         : undefined, [canonicalScopeServerId, scope.accountId, selectedCredentialIsCurrent, sessionOrganizationProjection?.pinnedSessionIds]);
+    const handleChooseTarget = useEventCallback((id: string, option: SelectionListOption) => handleSelect(id, option, 'preview', 'ask'));
+    const handleAssignShortcut = useEventCallback((id: string, option: SelectionListOption) => handleSelect(id, option, 'preview', 'assign'));
+    const commandActions = React.useMemo<CommandPaletteOptionActions>(() => ({
+        onChooseTarget: handleChooseTarget,
+        onAssignShortcut: handleAssignShortcut,
+    }), [handleChooseTarget, handleAssignShortcut]);
     const previousSearchSections = React.useRef<readonly SelectionListSectionDescriptor[]>([]);
     const searchSections = React.useMemo(() => source === 'files' && !query.trim() && emptyFileProjection?.virtualizedOptionSource
         ? emptyFileProjection : buildUniversalSearchSections({
         query,
         previousSections: previousSearchSections.current,
         commands: props.commands,
+        commandActions,
         sessions: sessionEntities,
         pinnedSessionIds: pinnedSessionSearchIds,
         sessionInventoryStatus,
@@ -1151,7 +1160,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             },
         } : {}),
         onCommitResult: commitSearchResult,
-    }, 'virtualized'), [commitSearchResult, activeFilePath, activeSession, searchEverything, fileContentFolderLabel, beginExternalConversationSearch, canonicalScopeServerId, emptyFileProjection, commits, conversationMachineId, fileContent, fileContentFolders, fileContentScopeLabel, files, machineNameById, pluginAccount.lifetime, pluginSections, projects, props.commands, query, recentFileResults, scanAvailability.result, scope.accountId, scope.machineScope, searchSettingsPages, selectedCredentialIsCurrent, sessionEntities, sessionInventoryStatus, pinnedSessionSearchIds, settingsCatalog.searchRevision, showAllFileMatches, source, symbolsSource, transcript, workspaceResolverKey]);
+    }, 'virtualized'), [commandActions, commitSearchResult, activeFilePath, activeSession, searchEverything, fileContentFolderLabel, beginExternalConversationSearch, canonicalScopeServerId, emptyFileProjection, commits, conversationMachineId, fileContent, fileContentFolders, fileContentScopeLabel, files, machineNameById, pluginAccount.lifetime, pluginSections, projects, props.commands, query, recentFileResults, scanAvailability.result, scope.accountId, scope.machineScope, searchSettingsPages, selectedCredentialIsCurrent, sessionEntities, sessionInventoryStatus, pinnedSessionSearchIds, settingsCatalog.searchRevision, showAllFileMatches, source, symbolsSource, transcript, workspaceResolverKey]);
     previousSearchSections.current = searchSections.sections;
     const sections = replaceSections ?? searchSections.sections;
     const rootStep = React.useMemo<SelectionListStep>(() => ({
@@ -1296,7 +1305,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         }
     }, [credentialBindings]);
 
-    const handleSelect = useEventCallback((optionId: string, option: SelectionListOption, intent: 'preview' | 'beside' = 'preview') => {
+    const handleSelect = useEventCallback((optionId: string, option: SelectionListOption, intent: 'preview' | 'beside' = 'preview', commandIntent: 'current' | 'ask' | 'assign' = 'current') => {
         if (optionId === EXTERNAL_CONVERSATION_SEARCH_OPTION_ID || optionId === ALL_FILE_MATCHES_OPTION_ID || optionId === MORE_FILES_OPTION_ID
             || optionId.startsWith(FILE_CONTENT_FOLDER_OPTION_PREFIX)) {
             committedResultRef.current = null;
@@ -1331,7 +1340,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 : pluginActivation
                     ? accountLifetime?.isCurrent() === true
                     : command !== null,
-            dismiss: props.onRequestClose,
+            // Shortcut capture keeps this mounted writer's Account context until the person finishes.
+            dismiss: commandIntent === 'assign' ? () => {} : props.onRequestClose,
             activate: async () => {
                 if (result) {
                     const outcome = await activateUniversalSearchResult(result.target, {
@@ -1369,7 +1379,12 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     return outcome.ok;
                 }
                 if (command) {
-                    await command.action();
+                    if (commandIntent === 'assign') {
+                        if (!command.shortcutCommandId) return null;
+                        await assignShortcut(command.shortcutCommandId, command.title);
+                    }
+                    else if (commandIntent === 'ask' && command.chooseTarget) await command.chooseTarget();
+                    else await command.action();
                     return true;
                 }
                 return false;
@@ -1480,6 +1495,9 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const activeCommandSelect = useEventCallback((optionId: string, option: SelectionListOption) => (
         terminalJump ? handleTerminalJumpDetails(optionId) : handleCommandSelect(optionId, option)
     ));
+    const activeAlternateSelect = useEventCallback((optionId: string, option: SelectionListOption) => (
+        terminalJump ? handleTerminalJumpSelect(optionId) : handleChooseTarget(optionId, option)
+    ));
     const listAccessibilityLabel = terminalJump ? t('terminalWorkspace.jump.title') : t('tools.names.search');
     if (externalConversationSearch?.accountLifetime.isCurrent()) {
         return <ExternalConversationSearchResults {...externalConversationSearch}
@@ -1498,11 +1516,11 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         />;
     }
     if (Platform.OS !== 'web' && props.presentation === 'route') {
-        return <UniversalSearchNativeHost rootStep={activeRootStep} query={query} onChangeQuery={changeQuery} onActiveStepChange={handleActiveStepChange} onSelect={activeSelect} onCommandSelect={activeCommandSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={inputSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} dynamicSectionCache={dynamicSectionCache} />;
+        return <UniversalSearchNativeHost rootStep={activeRootStep} query={query} onChangeQuery={changeQuery} onActiveStepChange={handleActiveStepChange} onSelect={activeSelect} onCommandSelect={activeCommandSelect} onAlternateSelect={activeAlternateSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={inputSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} dynamicSectionCache={dynamicSectionCache} />;
     }
     return (
         <View style={styles.root} testID="universal-search-host">
-            <SelectionList rootStep={activeRootStep} selectionMark="enter" optionPresentation="menu" inputValue={query} onChangeInputValue={changeQuery} onActiveStepChange={handleActiveStepChange} onSelect={activeSelect} onCommandSelect={activeCommandSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={bandSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} autoFocusInputOnWeb fillAvailableSpace dynamicSectionCache={dynamicSectionCache}
+            <SelectionList rootStep={activeRootStep} selectionMark="enter" optionPresentation="menu" inputValue={query} onChangeInputValue={changeQuery} onActiveStepChange={handleActiveStepChange} onSelect={activeSelect} onCommandSelect={activeCommandSelect} onAlternateSelect={activeAlternateSelect} onRequestClose={requestClose} selectedOptionId={selectedOptionId} listAccessibilityLabel={listAccessibilityLabel} filters={activeFilters} inputSuffix={bandSuffix} inputAccessoryRow={replaceField} bodyHeader={replaceSummary} footerAction={replaceFooter} inputBehavior={terminalJump ? terminalScopeChrome.inputBehavior : sourceInputBehavior} autoFocusInputOnWeb fillAvailableSpace dynamicSectionCache={dynamicSectionCache}
                 // Lab G1s: the code preview column belongs to the Text in files scope; inline hits open their context in the row (G1).
                 {...((source === 'fileContent' || source === 'files' || source === 'symbols') && !terminalJump ? { detailPane: COMMAND_SURFACE_DETAIL_PANE } : {})} />
         </View>

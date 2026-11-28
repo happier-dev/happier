@@ -27,6 +27,15 @@ describe('single-stroke preference admission', () => {
 });
 
 describe('host-qualified preference preservation', () => {
+    it('round trips each binding target mode while preserving legacy bindings', () => {
+        const rules = [{ binding: 'Mod+9', targetMode: 'ask' as const }, { binding: 'Alt+9' }, { binding: 'Mod+8', targetMode: 'current' as const }];
+        const settings = accountSettingsParse({ keyboardShortcutOverridesV1: { 'action:review.start': rules } });
+        expect(settings.keyboardShortcutOverridesV1['action:review.start']).toEqual(rules);
+        const delta = buildKeyboardShortcutSetDelta({ commandId: 'composer.focus', binding: 'Mod+L', disabledCommandIds: [], overrides: settings.keyboardShortcutOverridesV1 });
+        expect(accountSettingsParse({ ...settings, ...delta }).keyboardShortcutOverridesV1['action:review.start']).toEqual(rules);
+        const changed = buildKeyboardShortcutSetDelta({ commandId: 'action:review.start', bindings: rules, disabledCommandIds: [], overrides: {} });
+        expect(changed?.keyboardShortcutOverridesV1['action:review.start']).toEqual(rules);
+    });
     it('retains another command’s full rules through set, reset and persisted reads', () => {
         const rules: KeybindingRule[] = [{ binding: 'Mod+P', webHost: 'desktop', platforms: ['macos', 'linux'],
             blockedSurfaces: ['native'], allowInEditable: false, nativeConsumable: true, conflictScope: 'global' },

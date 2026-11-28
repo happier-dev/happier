@@ -2,11 +2,13 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { detachedReviewStartSeed, type ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
 import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
 import { resolveSelectedActionTargets, type CurrentUiSelectedActionTarget } from '../currentUiContext/currentUiContextSelection';
 import { openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
+import { addCatalogActionTargetChoice } from './catalogActionTargets';
+import { readCatalogActionKeyboardCommandMetadata } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
 import { readFocusedSessionActionCommandSource } from '@/components/sessions/actions/focusedSessionActionTargets';
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
@@ -133,6 +135,8 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
   activeSessionServerId?: string | null;
   /** The focused list has already decided highlighted/selected Session targets. */
   sessionActionTargets?: readonly SessionActionTarget[];
+  /** Only a requested shortcut adds a non-palette UI Action to this invocation's catalog. */
+  keyboardCommandId?: KeyboardCommandId;
   selectedActionTargets?: readonly CurrentUiSelectedActionTarget[];
   features: Readonly<{
     executionRunsEnabled: boolean;
@@ -554,10 +558,16 @@ export function buildCommandPaletteCommands(
   }
 
   const state = storage.getState() as any;
-  const commandPaletteActionSpecs = listUiActionSpecsForPlacement('command_palette').filter((spec) =>
+  const requestedKeyboardAction = params.keyboardCommandId
+    ? readCatalogActionKeyboardCommandMetadata(params.keyboardCommandId) : null;
+  const paletteSpecs = listUiActionSpecsForPlacement('command_palette');
+  const requestedSpec = requestedKeyboardAction && !paletteSpecs.some(spec => spec.id === requestedKeyboardAction.actionId)
+    ? getActionSpec(requestedKeyboardAction.actionId) : null;
+  const commandPaletteActionSpecs = (requestedSpec ? [...paletteSpecs, requestedSpec] : paletteSpecs).filter((spec) =>
     (features.voiceEnabled || !(ACTION_ID_FAMILIES_V1.voice_controls as readonly string[]).includes(spec.id))
     && (features.executionRunsEnabled || !isExecutionRunsFeatureAction(spec.id))
-    && isActionEnabledInState(state, spec.id, { surface: 'ui', placement: 'command_palette' }),
+    && isActionEnabledInState(state, spec.id, { surface: 'ui',
+      ...(spec === requestedSpec ? {} : { placement: 'command_palette' }) }),
   );
   const byId = new Map(commandPaletteActionSpecs.map((spec) => [spec.id, spec]));
   const handled = new Set<string>();
@@ -831,9 +841,23 @@ export function buildCommandPaletteCommands(
     });
   }
   const shortcutActions = new Set<string>();
+  const targetLabel = params.sessionActionTargets?.length
+    ? params.sessionActionTargets.map(target => getSessionName(target.session, target.serverId)).join(', ')
+    : session ? getSessionName(session, activeSessionServerId) : null;
   for (const command of cmds) {
+    // Session UI presenters own their picker and dialogs; their executor Action is transport only.
+    if (command.id.startsWith('session.action:')) {
+      if (targetLabel) command.subtitle = t('commandPalette.onTarget', { target: targetLabel });
+      continue;
+    }
     if (!command.actionSpecId) continue;
     const spec = byId.get(command.actionSpecId as ActionId);
+    if (spec) addCatalogActionTargetChoice({ command, spec, context,
+      pickerContext: { sessionId: activeSessionId, machineId: metadata?.machineId, serverId: activeSessionServerId },
+      targetLabel,
+      execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui',
+        ...(activeSessionServerId ? { serverId: activeSessionServerId } : {}) }) as ActionExecuteResult,
+    });
     if (contextCategory && (spec?.contextualDefaults?.sessionId === 'current_session'
       || spec?.inputHints?.fields.some(field => field.path === 'sessionId'))) command.contextCategory = contextCategory;
     // Derived dispatch chooses the first bespoke variant when an Action has several controls.

@@ -1099,6 +1099,26 @@ describe('UniversalSearchController exact Home scope', () => {
         expect(storage.getState().sessionListRowsByServerId[HOME_B]?.['session-b']).toBeUndefined();
     });
 
+    it('dismisses Search before Alt+Enter chooses a catalog command target, preserving Enter execution', async () => {
+        const events: string[] = [];
+        const action = vi.fn(async () => { events.push('run'); });
+        const chooseTarget = vi.fn(async () => { events.push('choose'); });
+        const { UniversalSearchController } = await import('./UniversalSearchController');
+        await renderScreen(<UniversalSearchController
+            commands={[{ id: 'action:session.readState.set', title: 'Target command', action, chooseTarget, emptyQuerySuggested: true }]}
+            initialQuery="Target command" activeSessionId={null} presentation="modal" onRequestClose={() => { events.push('close'); }} />);
+        const option = selectionListProps()?.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : [])
+            .find(row => row.id === 'command:action:session.readState.set');
+        expect(option).toBeDefined();
+        await act(async () => { selectionListProps()?.onSelect(option!.id, option!); });
+        await vi.waitFor(() => expect(events).toEqual(['close', 'run']));
+        events.length = 0;
+        action.mockClear();
+        await act(async () => { selectionListProps()?.onAlternateSelect?.(option!.id, option!); });
+        await vi.waitFor(() => expect(events).toEqual(['close', 'choose']));
+        expect(action).not.toHaveBeenCalled();
+    });
+
     it('keeps Search open when a previously rendered command has left the current catalog', async () => {
         const dismiss = vi.fn();
         const action = vi.fn(async () => {});

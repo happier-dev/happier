@@ -295,6 +295,7 @@ export function useCurrentUiContextLocalCommandDefinitions(
                 ...(setting === undefined ? {} : { setting }), command: {
                 kind: 'hostLocal' as const,
                 key,
+                ...(contextKey === undefined ? {} : { contextKey }),
                 isMounted: () => lifetime.mounted,
                 ...(setCommandPalettePresented ? {
                     setCommandPalettePresented: (presented: boolean, modalId?: string | null) => {

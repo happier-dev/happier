@@ -432,6 +432,8 @@ export type SelectionListProps = Readonly<{
      * Cmd/Ctrl+Enter selects like Enter.
      */
     onCommandSelect?: (id: string, option: SelectionListOption) => void;
+    /** Alt+Enter on the focused row; without it, selects like Enter. */
+    onAlternateSelect?: (id: string, option: SelectionListOption) => void;
     /**
      * Called when the user commits the raw input value (only when
      * `inputMode === 'value'` and Enter is pressed without a focused row).

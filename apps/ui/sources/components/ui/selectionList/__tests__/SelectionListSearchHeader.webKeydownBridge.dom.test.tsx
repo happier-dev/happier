@@ -148,6 +148,7 @@ vi.mock('react-native', async () => {
 // Compile/load the real component after the platform boundaries, outside the DOM interaction's
 // timeout. A cold transform under shared-host load is not a failed keyboard bridge.
 const { SelectionListSearchHeader } = await import('../SelectionListSearchHeader');
+const { SelectionList } = await import('../SelectionList');
 
 describe('SelectionListSearchHeader placeholder', () => {
     it('ends a placeholder too long for the field with an ellipsis instead of clipping it mid-word', async () => {
@@ -179,6 +180,42 @@ describe('SelectionListSearchHeader placeholder', () => {
 });
 
 describe('SelectionListSearchHeader web keydown bridge', () => {
+    it('preserves modified Enter through the DOM input to the focused row activation', async () => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        const activations: string[] = [];
+        try {
+            await act(async () => {
+                root.render(<SelectionList
+                    rootStep={{ id: 'root', inputPlaceholder: 'Search commands', sections: [{
+                        kind: 'static', id: 'commands', options: [{ id: 'target', label: 'Target command' }],
+                    }] }}
+                    onSelect={id => activations.push(`current:${id}`)}
+                    onCommandSelect={id => activations.push(`command:${id}`)}
+                    onAlternateSelect={id => activations.push(`alternate:${id}`)}
+                    onRequestClose={() => {}}
+                    keyboardHintsEnabled={false}
+                    disableTransitions
+                    testID="modified-enter"
+                />);
+            });
+            const input = container.querySelector('[data-testid="modified-enter:header:input"]');
+            expect(input).toBeInstanceOf(HTMLInputElement);
+            for (const modifiers of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }, {}]) {
+                const event = new KeyboardEvent('keydown', {
+                    key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, ...modifiers,
+                });
+                await act(async () => { input!.dispatchEvent(event); });
+                expect(event.defaultPrevented).toBe(true);
+            }
+            expect(activations).toEqual(['alternate:target', 'command:target', 'command:target', 'current:target']);
+        } finally {
+            await act(async () => { root.unmount(); });
+            container.remove();
+        }
+    });
+
     it('dispatches Tab keydown through a DOM ref bridge when React Native Web filters keyboard props', async () => {
         const container = document.createElement('div');
         document.body.append(container);
@@ -229,7 +266,6 @@ describe('SelectionListSearchHeader web keydown bridge', () => {
     });
 
     it('preserves native DOM Tab traversal for a populated search until Arrow navigation focuses a row', async () => {
-        const { SelectionList } = await import('../SelectionList');
         const container = document.createElement('div');
         document.body.append(container);
         const root = createRoot(container);
@@ -306,7 +342,6 @@ describe('SelectionListSearchHeader web keydown bridge', () => {
 
 describe('SelectionList web focus ownership', () => {
     it('keeps DOM focus on the combobox input while aria-activedescendant moves between untabbable options', async () => {
-        const { SelectionList } = await import('../SelectionList');
         const container = document.createElement('div');
         document.body.append(container);
         const root = createRoot(container);
@@ -368,7 +403,6 @@ describe('SelectionList web focus ownership', () => {
     });
 
     it('retains a single roving DOM Tab stop when the list has no input', async () => {
-        const { SelectionList } = await import('../SelectionList');
         const container = document.createElement('div');
         document.body.append(container);
         const root = createRoot(container);

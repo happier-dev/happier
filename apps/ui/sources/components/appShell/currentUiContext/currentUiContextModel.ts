@@ -38,6 +38,8 @@ export type CurrentUiContextHostCommand = Readonly<{
     kind: 'hostLocal';
     /** Stable first-party command identity; never serialized with the opaque descriptor. */
     key?: string;
+    /** The existing presenter's lifetime scope; private and never serialized. */
+    contextKey?: string;
     /** Presentation demand stays with the mounted menu that owns these commands. */
     setCommandPalettePresented?: (presented: boolean, modalId?: string | null) => void;
     /** Reports definition retirement even while an overlay withholds its descriptor. */
@@ -100,7 +102,7 @@ type CurrentUiContextFrameworkPrivacy = Readonly<{
  * payloads.
  */
 export type CurrentUiContextMountedEnrichment = Readonly<{
-    selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
+    sessionRouteHydration?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands?: readonly Readonly<{
@@ -116,7 +118,7 @@ export type CurrentUiContextMountedEnrichment = Readonly<{
 
 /** Host projection; the snapshot composer explicitly omits private selected identities. */
 export type CurrentUiContextMountProjection = Readonly<{
-    selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
+    sessionRouteHydration?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands: readonly CurrentUiCommandDescriptorV1[];

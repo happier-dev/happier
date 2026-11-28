@@ -6381,6 +6381,12 @@ source refusal remains a typed error rather than a successful empty list or a
 fallback to static choices. UI options reads are demanded by an open form and
 retire with the last consumer.
 
+Session target fields declared by an Action or its current-Session context use
+named suggestions from that same inventory, with Needs you before recent
+Sessions. Exact-ID operands receive the Session ID; scoped Session inputs keep
+their qualified address. Custom IDs and optional targets remain available, and
+structured parent editors retain their own shape.
+
 In 0.3 development, connected-account routing choices use the admitted
 Session's Machine RPC and the Account's connected-account and Team catalogs.
 The read works with a stopped runner. A Machine RPC timeout reaches the form

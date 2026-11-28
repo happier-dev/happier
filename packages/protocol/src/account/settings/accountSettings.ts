@@ -1667,6 +1667,7 @@ export const KeyboardShortcutRuleSchema = lazyDefinition(() => z.object({
     platforms: z.optional(z.array(z.enum(['macos', 'ios', 'windows', 'linux', 'android', 'web'])).check(z.maxLength(6))),
     blockedSurfaces: z.optional(z.array(z.enum(['native', 'web'])).check(z.maxLength(2))),
     webHost: z.optional(z.enum(['browser', 'desktop'])),
+    targetMode: z.optional(z.enum(['current', 'ask'])),
     allowInEditable: z.optional(z.boolean()),
     nativeConsumable: z.optional(z.boolean()),
     conflictScope: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),

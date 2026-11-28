@@ -47,7 +47,7 @@ import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdF
 import { getAgentVendorResumeId } from '@/agents/runtime/resumeCapabilities';
 import { useSessionCollaborationDestinationEntryAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
 import { useOpenSessionCollaboration } from '@/components/sessions/collaboration/useOpenSessionCollaboration';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
   isSessionContentReadable,
   readSessionContentAvailability,
@@ -1123,7 +1123,9 @@ function SessionInfoContent({
   ], [collaborationAdmitted, contentUnavailable, contextAction?.id, followEditor.enabled, openSessionSkills, showFolder, performMoveToFolder,
     handleOpenSameSetup, handleOpenFollow, openSessionCollaboration, openSessionSharing,
     openSessionToResume, handleResume, handleUnarchive, showUnarchive, showAutomations,
-    addMachineToWorkspace, openAllAutomations, openRemotePermissions, sessionActionTarget.isOwnedByCurrentUser]), { foregroundModalId: paletteModalId });
+    addMachineToWorkspace, openAllAutomations, openRemotePermissions, sessionActionTarget.isOwnedByCurrentUser]), {
+      contextKey: sessionAddressKey({ sessionId: session.id, serverId: sessionServerId }), foregroundModalId: paletteModalId,
+    });
 
   // I2min: a section its own mounted read proves empty folds into one "Add to this session" row; unknown
   // keeps its slot. Pressing the row unfolds the real section in its place (its own add flow is there).

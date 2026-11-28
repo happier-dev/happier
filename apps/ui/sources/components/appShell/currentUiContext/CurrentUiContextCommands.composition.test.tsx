@@ -125,6 +125,187 @@ afterEach(async () => {
 });
 
 describe('mounted current-context descendant commands', () => {
+    it.each(['home', 'session', 'header', 'info', 'cancel', 'unavailable', 'missing', 'leave', 'same-id-different-home'] as const)('chooses another scoped Session for an Ask command from %s and invokes only its mounted presenter', async origin => {
+        const headerMetadata = createSessionMetadataHttpBoundary(() => getStorage().getState().sessions);
+        const sessionReads = createSessionReadBatchHttpBoundary(request => {
+            if (origin === 'header') {
+                const response = headerMetadata.handle(request.url, { method: request.method });
+                if (response) return response;
+            }
+            return request.path === '/v1/kv/bulk'
+            ? Response.json({ values: [] }) : request.path === '/v2/sessions/session-b/read-state' && request.method === 'POST'
+                ? Response.json({ success: true, state: 'unread', lastViewedSessionSeq: 0, didChange: true })
+                : request.path === '/v2/sessions/session-b'
+                ? Response.json({ error: 'Session not found' }, { status: 404 }) : undefined;
+        });
+        home = await serveActionHomes({ homes: [{ key: 'b', serverUrl: 'https://ask-session-command-other.test', accountId: 'account-a' },
+            { key: 'a', serverUrl: 'https://ask-session-command.test', accountId: 'account-a', currentAccount: true }],
+            route: sessionReads.handle });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const [{ buildSessionCommands }, { buildSessionMenuCommands }, { ActionInputFormModal }, { setFocusedSessionId }] = await Promise.all([
+            import('../commandPalette/sessionCommands'), import('@/components/sessions/actions/sessionMenuCommands'),
+            import('@/components/plugins/actions/ActionInputFormModal'),
+            import('@/sync/domains/session/sessionSurfaceVisibility'),
+        ]);
+        const [{ SessionInfoDeveloperSection }, { getSessionStatus }] = await Promise.all([
+            import('@/components/sessions/info/SessionInfoDeveloperSection'), import('@/utils/sessions/sessionUtils'),
+        ]);
+        if (origin === 'info') getStorage().getState().applyLocalSettings({ devModeEnabled: true });
+        const commandId = origin === 'info' ? 'session.action:session.info.session-log' : 'session.action:ui.session.mark-unread';
+        const { useHydrateSessionForRoute } = await import('@/hooks/session/useHydrateSessionForRoute');
+        const { useNavigateToSession } = await import('@/hooks/session/useNavigateToSession');
+        const { sessionAddressKey } = await import('@/sync/domains/session/sessionAddress');
+        const { SessionHeaderActionMenu } = await import('@/components/sessions/actions/SessionHeaderActionMenu');
+        const { deriveSessionReadState } = await import('@/sync/domains/session/readState/sessionReadState');
+        if (origin === 'header') {
+            getStorage().getState().applySessions(['session-a', 'session-b'].map(id =>
+                createSessionFixture({ id, serverId: server.id, encryptionMode: 'plain', seq: 1, lastViewedSessionSeq: 1 })));
+            for (const sessionId of ['session-a', 'session-b']) {
+                getStorage().getState().applyMessages(sessionId, [{ id: `${sessionId}-answer`, localId: `${sessionId}-answer`,
+                    createdAt: 1, seq: 1, role: 'agent', isSidechain: false,
+                    content: [{ type: 'text', text: 'Already read answer', uuid: `${sessionId}-answer`, parentUUID: null }] }]);
+                getStorage().getState().applyMessagesLoaded(sessionId);
+            }
+        }
+        let navigateToSession!: ReturnType<typeof useNavigateToSession>;
+        function NavigationProbe() { navigateToSession = useNavigateToSession(); return null; }
+        function HydratedRouteBeforeHeader() {
+            const enrichment = React.useMemo(() => origin === 'leave' ? { sessionRouteHydration: {
+                kind: 'loading' as const, reason: 'cold' as const, sessionId: 'session-b', serverId: server.id,
+            } } : ({ sessionRouteHydration: {
+                kind: 'available' as const, sessionId: 'session-b', serverId: server.id,
+            } }), []);
+            usePublishCurrentUiContext(enrichment);
+            return null;
+        }
+        function MissingSessionPresenter() {
+            useHydrateSessionForRoute('session-b', 'AskTargetTest', { serverId: server.id, hydrateMessages: false });
+            return null;
+        }
+        function DirectInfoPresenter(props: Readonly<{ sessionId: string }>) {
+            const enrichment = React.useMemo(() => ({ sessionRouteHydration: {
+                kind: 'available' as const, sessionId: props.sessionId, serverId: server.id,
+            } }), [props.sessionId]);
+            usePublishCurrentUiContext(enrichment);
+            const session = createSessionFixture({ id: props.sessionId, serverId: server.id });
+            return <SessionInfoDeveloperSection session={session} metadata={session.metadata} serverId={server.id}
+                providerDisplayName="Agent" status={getSessionStatus(session)} />;
+        }
+        function SessionPresenter(props: Readonly<{ sessionId: string }>) {
+            useCurrentUiContextLocalCommands(origin === 'info' || origin === 'header' ? [] : buildSessionMenuCommands({
+                items: origin === 'unavailable' && props.sessionId === 'session-b'
+                    ? [{ id: 'ui.session.rename', title: 'Rename' }]
+                    : [{ id: 'ui.session.mark-unread', title: 'Mark as unread' }],
+                select: () => { changes.push(props.sessionId); },
+            }), { contextKey: sessionAddressKey({ sessionId: props.sessionId, serverId: server.id }) });
+            if (origin === 'info') {
+                return <DirectInfoPresenter sessionId={props.sessionId} />;
+            }
+            if (origin === 'header') return <SessionHeaderActionMenu sessionId={props.sessionId}
+                session={getStorage().getState().sessions[props.sessionId]!} />;
+            return null;
+        }
+        const tree = (sessionId: string | null, beforeHeader = false) => <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><ModalProvider><CurrentUiContextProvider>
+                <CurrentUiContextActionHost /><ObserveReader /><NavigationProbe />
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                {beforeHeader ? <HydratedRouteBeforeHeader />
+                    : origin === 'missing' && sessionId === 'session-b' ? <MissingSessionPresenter />
+                    : sessionId ? <SessionPresenter sessionId={sessionId} /> : null}
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></ModalProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>;
+        const setRoute = (sessionId: string | null, focus = true) => {
+            routeState.pathname = sessionId ? `/session/${sessionId}${origin === 'info' ? '/info' : ''}` : '/';
+            routeState.segments = sessionId ? ['(app)', 'session', '[id]', ...(origin === 'info' ? ['info'] : [])] : ['(app)'];
+            routeState.params = sessionId ? { id: sessionId, serverId: server.id } : {};
+            if (focus) setFocusedSessionId(origin === 'info' ? null : sessionId, server.id);
+        };
+        const originSession = origin === 'home' ? null : 'session-a';
+        const targetSessionId = origin === 'same-id-different-home' ? 'session-a' : 'session-b';
+        const targetServerId = origin === 'same-id-different-home' ? home.homes.b!.id : server.id;
+        setRoute(originSession);
+        const screen = await renderScreen(tree(originSession));
+        const executor = (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor();
+        const execute: Parameters<typeof buildSessionCommands>[0]['execute'] = (actionId, input) =>
+            executor.execute(actionId, input, { surface: 'ui' });
+        const command = buildSessionCommands({ reader: reader!, execute,
+            navigateToSession, targetCommandIds: [commandId],
+            pickerContext: { serverId: server.id, sessionId: originSession } }).find(candidate => candidate.id === commandId);
+        expect(command).toBeDefined();
+        if (origin === 'header') {
+            expect(deriveSessionReadState(getStorage().getState().sessions['session-a']!)).toBe('read');
+            expect(deriveSessionReadState(getStorage().getState().sessions['session-b']!)).toBe('read');
+            expect(reader!.readCurrentUiContext()?.commands.some(descriptor => {
+                const command = reader!.resolveCurrentUiCommand(descriptor.id)?.command;
+                return command?.kind === 'hostLocal' && command.key === commandId;
+            })).toBe(true);
+        }
+        let pending!: Promise<void>;
+        let settled = false;
+        await act(async () => { pending = Promise.resolve(command!.action({ targetMode: 'ask' })).finally(() => { settled = true; }); });
+        await vi.waitFor(() => expect(screen.tree.root.findAllByType(ActionInputFormModal)).toHaveLength(1));
+        expect(changes).toEqual([]);
+        if (origin === 'cancel') {
+            await act(async () => { screen.pressByTestId('plugin-contributed-action-form-cancel'); await pending; });
+            expect(changes).toEqual([]);
+            return;
+        }
+        const form = screen.tree.root.findByType(ActionInputFormModal).props.form;
+        await act(async () => { form.replaceInput({ session: { serverId: targetServerId, sessionId: targetSessionId } }); });
+        await act(async () => { screen.pressByTestId('plugin-contributed-action-form-submit'); });
+        await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith(`/session/${targetSessionId}${origin === 'info' ? '/info' : ''}?serverId=${targetServerId}`, expect.anything()));
+        if (origin === 'same-id-different-home') {
+            // The old Home's same-id presenter stays mounted while scoped navigation is pending.
+            expect(changes).toEqual([]);
+            await act(async () => { retireActiveServerAccountScopeLifetime(); await pending; });
+            expect(changes).toEqual([]);
+            return;
+        }
+        if (origin === 'leave') {
+            await act(async () => { setRoute('session-b', false); });
+            await screen.update(tree('session-b', true));
+            expect(reader!.readCurrentSessionRouteHydration?.()?.kind).toBe('loading');
+            expect(settled).toBe(false);
+            await act(async () => { setRoute('session-c'); });
+            await screen.update(tree('session-c'));
+            await pending;
+            expect(changes).toEqual([]);
+            return;
+        }
+        await act(async () => { setRoute('session-b'); });
+        if (origin === 'home') {
+            await screen.update(tree('session-b', true));
+            expect(reader!.readCurrentSessionRouteHydration?.()?.kind).toBe('available');
+            expect(settled).toBe(false);
+            expect(changes).toEqual([]);
+        }
+        await screen.update(tree('session-b'));
+        expect(reader!.readCurrentSessionAddress?.()).toEqual({ serverId: server.id, sessionId: 'session-b' });
+        if (origin !== 'missing' && origin !== 'unavailable' && origin !== 'header') expect(reader!.readCurrentUiContext()?.commands.map(descriptor =>
+            reader!.resolveCurrentUiCommand(descriptor.id)?.command).filter(command => command?.kind === 'hostLocal')
+            .map(command => command?.kind === 'hostLocal' ? command.key : null)).toContain(
+            origin === 'unavailable' ? 'session.action:ui.session.rename' : origin === 'info' ? 'session.info.session-log' : commandId);
+        await vi.waitFor(() => expect(settled).toBe(true));
+        await act(async () => { await pending; });
+        if (origin === 'info') {
+            expect(router.push).toHaveBeenCalledWith(`/session/session-b/log?serverId=${server.id}`);
+            return;
+        }
+        if (origin === 'header') {
+            await vi.waitFor(() => expect(home!.requests.filter(request => request.method === 'POST'
+                && request.path.endsWith('/read-state'))).toEqual([expect.objectContaining({
+                    home: 'a', path: '/v2/sessions/session-b/read-state', body: { state: 'unread' },
+                })]));
+            expect(deriveSessionReadState(getStorage().getState().sessions['session-a']!)).toBe('read');
+            expect(deriveSessionReadState(getStorage().getState().sessions['session-b']!)).toBe('unread');
+            return;
+        }
+        expect(changes).toEqual(origin === 'unavailable' || origin === 'missing' ? [] : ['session-b']);
+    });
     it('retains the highlighted list target while Search takes focus before its Session hydrates', async () => {
         const hydration = createDeferred<void>();
         let session: ReturnType<typeof createSessionFixture> | undefined;

@@ -174,7 +174,7 @@ describe('session.list execution', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(sessionList).not.toHaveBeenCalled();
   });
-  it('discovers qualified Session options through the admitted awareness reader with complete paging and shared status order', async () => {
+  it('ranks Needs you first then preserves recent Session order across other statuses and pages', async () => {
     const awareness = (sessionId: string, runtime: SessionAwarenessProjectionV1['runtime'], primary: SessionAwarenessProjectionV1['operational']['primary']): SessionAwarenessProjectionV1 => ({
       v: 1, sessionId, title: `Title ${sessionId}`, lifecycle: 'active', runtime, freshness: 'live',
       operational: { primary, reasons: [] }, encryption: 'plain', availability: 'complete',
@@ -199,9 +199,9 @@ describe('session.list execution', () => {
       surface: 'ui', authority: 'present_user', serverId: 'home-current',
     })).resolves.toMatchObject({ ok: true, result: { options: [
       { value: { serverId: 'home-current', sessionId: 'needs' }, label: 'Title needs', description: 'Needs you' },
-      { value: { serverId: 'home-current', sessionId: 'working' }, label: 'Title working', description: 'Working' },
       { value: { serverId: 'home-current', sessionId: 'recent' }, label: 'Title recent', description: 'Recent' },
       { value: { serverId: 'home-current', sessionId: 'locked' }, label: 'locked', description: 'Recent', disabled: true },
+      { value: { serverId: 'home-current', sessionId: 'working' }, label: 'Title working', description: 'Working' },
     ] } });
     expect(requests).toHaveLength(2);
     expect(requests.map(request => ({ serverId: request.serverId, view: request.view, query: request.query }))).toEqual([
@@ -225,6 +225,26 @@ describe('session.list execution', () => {
     })).resolves.toMatchObject({ ok: true, result: [
       { value: 'orchard', label: 'Orchard and meadow', description: 'Recent' },
     ] });
+  });
+
+  it('resolves Action target suggestions as ids through the same ranked Session inventory once', async () => {
+    const sessionList = vi.fn(async () => buildSessionAwarenessListResultV1({
+      sessions: [
+        { v: 1, sessionId: 'recent', title: 'Recent Session', lifecycle: 'active', runtime: 'idle', freshness: 'live',
+          operational: { primary: 'none', reasons: [] }, encryption: 'plain', availability: 'complete' },
+        { v: 1, sessionId: 'needs', title: 'Needs attention', lifecycle: 'active', runtime: 'waiting', freshness: 'live',
+          operational: { primary: 'permission_required', reasons: [] }, encryption: 'plain', availability: 'complete' },
+      ], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    }));
+    const result = await createExecutor({ sessionList }).execute('action.options.resolve', {
+      actionId: 'session.open', fieldPath: 'sessionId', optionsSourceId: 'sessions.ids', draftInput: {},
+    }, { surface: 'ui', authority: 'present_user', serverId: 'home-current' });
+    expect(result).toMatchObject({ ok: true, result: { options: [
+      { value: 'needs', label: 'Needs attention', description: 'Needs you' },
+      { value: 'recent', label: 'Recent Session', description: 'Recent' },
+    ] } });
+    // One options request reads each inventory page once; value projection never re-reads it.
+    expect(sessionList).toHaveBeenCalledTimes(1);
   });
 
   describe('one picked Session (point check)', () => {

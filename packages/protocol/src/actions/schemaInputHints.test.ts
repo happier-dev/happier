@@ -10,6 +10,34 @@ import { seedInputByFieldHints } from '../inputs/inputFieldRuntime.js';
 import { resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
 
 describe('schema-derived Action input hints', () => {
+  it('offers the declared Session target as named suggestions without changing ids, selectors or optionality', () => {
+    const spec = getActionSpec('session.open');
+    const field = resolveEffectiveActionInputFields(spec, {}).find(field => field.path === spec.sessionTarget?.field);
+    expect(field).toMatchObject({ path: 'sessionId', widget: 'select', optionsSourceId: 'sessions.ids', allowCustomValue: true,
+      title: 'Session id', prompt: 'Which session?', required: false });
+    expect(spec.inputSchema.safeParse({ sessionId: 'custom-id' }).success).toBe(true);
+    expect(spec.inputSchema.safeParse({ sessionId: { selector: 'workers', of: 'lead' } }).success).toBe(true);
+    expect(spec.inputSchema.safeParse({ sessionTitle: 'Known title' }).success).toBe(true);
+    for (const id of ['session.attention.set', 'session.read_state.set'] as const) {
+      const contextual = getActionSpec(id);
+      expect(resolveEffectiveActionInputFields(contextual, {}).find(field => field.path === 'sessionId'))
+        .toMatchObject({ widget: 'select', optionsSourceId: 'sessions.ids', allowCustomValue: true, required: true });
+    }
+    // A structured participant editor owns its whole value, rather than an overlapping leaf control.
+    const nested = getActionSpec('discussion.participant.policy.set');
+    expect(nested.inputHints?.fields.find(field => field.path === 'participant')).toMatchObject({ widget: 'json' });
+  });
+
+  it('uses Session declarations rather than field names and retains authored non-target choices', () => {
+    const base = getActionSpec('session.open');
+    const inputHints = { fields: [{ path: 'sessionId', title: 'Session', widget: 'text' as const }] };
+    expect(completeActionInputHints({ ...base, sessionTarget: undefined, contextualDefaults: undefined, inputHints }).inputHints?.fields[0])
+      .toEqual(inputHints.fields[0]);
+    const authored = { path: 'sessionId', title: 'Restricted Session', widget: 'select' as const,
+      optionsSourceId: 'restricted.sessions', required: true };
+    expect(completeActionInputHints({ ...base, inputHints: { fields: [authored] } }).inputHints?.fields[0]).toEqual(authored);
+  });
+
   it('renders declared literal-union choices without dropping other typed configuration fields', () => {
     const hints = normalizePluginActionInputHintsV2(undefined, {
       type: 'object', additionalProperties: false, required: ['endpoint'],

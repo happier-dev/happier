@@ -1,5 +1,9 @@
 import type { AccountSettings } from '../../account/settings/accountSettings.js';
-export type KeybindingRule = Readonly<{ binding: string; platforms?: readonly ('macos' | 'ios' | 'windows' | 'linux' | 'android' | 'web')[]; blockedSurfaces?: readonly ('native' | 'web')[]; webHost?: 'browser' | 'desktop'; allowInEditable?: boolean; nativeConsumable?: boolean; conflictScope?: string }>;
+type PersistedKeybindingRule = AccountSettings['keyboardShortcutOverridesV1'][string][number];
+export type KeybindingRule = Readonly<Omit<PersistedKeybindingRule, 'platforms' | 'blockedSurfaces'> & {
+    platforms?: readonly NonNullable<PersistedKeybindingRule['platforms']>[number][];
+    blockedSurfaces?: readonly NonNullable<PersistedKeybindingRule['blockedSurfaces']>[number][];
+}>;
 export type ParsedKeybindingRule = KeybindingRule & Readonly<{ key?: string; code?: string; mod?: boolean; alt?: boolean; ctrl?: boolean; meta?: boolean; shift?: boolean }>;
 type KeyboardPlatform = NonNullable<KeybindingRule['platforms']>[number];
 type KeyboardSurface = NonNullable<KeybindingRule['blockedSurfaces']>[number];
@@ -92,6 +96,7 @@ function clonePersistedKeybindingRule(binding: KeybindingRule): AccountSettings[
         ...(binding.platforms ? { platforms: [...binding.platforms] } : {}),
         ...(binding.blockedSurfaces ? { blockedSurfaces: [...binding.blockedSurfaces] } : {}),
         ...(binding.webHost != null ? { webHost: binding.webHost } : {}),
+        ...(binding.targetMode != null ? { targetMode: binding.targetMode } : {}),
         ...(binding.allowInEditable != null ? { allowInEditable: binding.allowInEditable } : {}),
         ...(binding.nativeConsumable != null ? { nativeConsumable: binding.nativeConsumable } : {}),
         ...(binding.conflictScope != null ? { conflictScope: binding.conflictScope } : {}),

@@ -22,7 +22,7 @@ import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js
 import { resolveActionBackendTargetSelection, resolveExecutionBackendTargetSelectionForValue } from '../actions/resolveActionBackendTargetSelection.js';
 import { readRecord, readRecordListProperty, readNonEmptyString, isRecord, hasOwn } from './inputRecords.js';
 import { projectInputOptionsDependencies } from './inputOptionsDependencies.js';
-import { inputTypeOptionsSourceId, parseInputTypeOptionsSourceId } from './inputTypes.js';
+import { inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from './inputTypes.js';
 import { resolveInputTypeOptions, narrowInputFieldOptions, type InputTypeOptionsQueryV1 } from './inputTypeRuntime.js';
 import type { InputOption, InputFieldHint, InputOptionsEmptyAction } from './inputFields.js';
 import type { InputOptionsConsumerV1 } from './inputOptionsConsumer.js';
@@ -576,9 +576,10 @@ export async function resolveInputOptions(params: Readonly<{
     return { ok: true, result: disk.volumes.map(volume => ({ value: volume.id, label: volume.label, description: volume.mount })) };
   }
 
-  if (optionsSourceId === inputTypeOptionsSourceId({ hostType: 'usageQuery', field: 'session' })) {
-    // The Usage Session type stores a session id on the current Home: the same Home sessions, by name,
-    // chosen in place like the Period (no picker dialog).
+  if (optionsSourceId === SESSION_ID_INPUT_OPTIONS_SOURCE_ID
+    || optionsSourceId === inputTypeOptionsSourceId({ hostType: 'usageQuery', field: 'session' })) {
+    // Action targets and Usage filters store an id on the current Home. Project the
+    // same admitted inventory once, retaining its labels, availability and ranking.
     const sessions = await resolveInputOptions({ ...params, optionsSourceId: 'sessions', values: undefined });
     if (!sessions.ok) return sessions;
     return { ok: true, result: sessions.result.map(option => ({ ...option,
@@ -606,7 +607,7 @@ export async function resolveInputOptions(params: Readonly<{
       const direct = await readSessionOptionsForValues({ executor, ctx, serverId: sessionServerId, values: params.values, sameHome });
       return 'ok' in direct ? direct : { ok: true, result: direct };
     }
-    const groups: Record<'needsYou' | 'working' | 'recent', InputOption[]> = { needsYou: [], working: [], recent: [] };
+    const groups: Record<'needsYou' | 'recent', InputOption[]> = { needsYou: [], recent: [] };
     const consumer = params.consumer;
     const project = consumer?.kind === 'widget' && consumer.surface.owner.kind === 'project'
       ? { serverId: consumer.surface.serverId, projectKey: consumer.surface.owner.projectId }
@@ -641,13 +642,14 @@ export async function resolveInputOptions(params: Readonly<{
           const offered = readSessionAwarenessOption(sessionServerId, session);
           if (!offered) continue;
           offeredSessionIds.add(session.sessionId);
-          groups[offered.group].push(offered.option);
+          // Promote Needs you once; all other statuses keep the list owner's recent order.
+          groups[offered.group === 'needsYou' ? 'needsYou' : 'recent'].push(offered.option);
         }
         cursor = page.hasNext ? page.nextCursor ?? undefined : undefined;
       } while (cursor);
     }
     ctx.signal?.throwIfAborted();
-    const options = [...groups.needsYou, ...groups.working, ...groups.recent];
+    const options = [...groups.needsYou, ...groups.recent];
     const belongsToProject = (option: InputOption) => projectSessionIds.has(VoiceTrackedSessionAddressV1Schema.parse(option.value).sessionId);
     return { ok: true, result: project
       ? [...options.filter(belongsToProject), ...options.filter(option => !belongsToProject(option))]

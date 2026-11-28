@@ -11189,6 +11189,10 @@ const enCommandPalette = {
   placeholder: 'Search or run a command…',
   noCommandsFound: 'No commands found',
   activationFailed: 'That command could not be completed.',
+  chooseTarget: 'Choose target…',
+  assignShortcut: 'Assign shortcut…',
+  commandActions: 'Command actions',
+  onTarget: ({ target }: { target: string }) => `on ${target}`,
   shortcutsHelpTitle: 'Keyboard shortcuts',
   shortcutsHelpBody: ({ shortcuts }: { shortcuts: string }) =>
     `Active shortcuts:\n${shortcuts}`,

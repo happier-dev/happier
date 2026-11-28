@@ -1,10 +1,24 @@
-import { listUiActionSpecsForPlacement } from '../actionSpecs.js';
+import { findActionSpec, listUiActionSpecsForPlacement } from '../actionSpecs.js';
 import type { ActionId } from '../actionIds.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { SESSION_ACTION_METADATA, type SessionActionMetadataId } from '../../sessions/actions/sessionActionMetadata.js';
 import type { QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 
 export type DerivedKeyboardCommandId = `action:${ActionId | QualifiedPluginActionId}` | `session.action:${SessionActionMetadataId}`;
+
+/** Resolve configured host shortcuts without materializing the full Action catalog at startup. */
+export function readCatalogActionKeyboardCommandMetadata(commandId: string): Readonly<{
+    id: `action:${ActionId}`;
+    actionId: ActionId;
+    titleKey: 'settingsKeyboard.groupApp';
+    title: string;
+    group: 'general';
+}> | null {
+    if (!commandId.startsWith('action:')) return null;
+    const spec = findActionSpec(commandId.slice('action:'.length));
+    return spec?.surfaces.ui ? { id: `action:${spec.id}`, actionId: spec.id,
+        titleKey: 'settingsKeyboard.groupApp', title: spec.title, group: 'general' } : null;
+}
 
 /** Bindable palette commands share their identity and presentation with their catalog owner. */
 export const DERIVED_KEYBOARD_COMMAND_METADATA = lazyActionSpecArray(() => [

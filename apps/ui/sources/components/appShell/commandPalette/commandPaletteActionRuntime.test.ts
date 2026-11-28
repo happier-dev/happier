@@ -3,6 +3,26 @@ import { executeCommandPaletteAction, executeCommandPaletteKeyboardCommand, regi
 import type { Command } from './types';
 
 describe('mounted command palette Actions', () => {
+    it('requests the configured Action without broadening ordinary palette discovery', async () => {
+        let invoked = false;
+        const release = registerCommandPaletteActionCatalog(commandId => commandId === 'action:session.stop'
+            ? [{ id: commandId, title: 'Stop', action: () => { invoked = true; } }] : []);
+        try {
+            expect(executeCommandPaletteKeyboardCommand('action:session.stop')).toBe('handled');
+            await Promise.resolve();
+            expect(invoked).toBe(true);
+        } finally { release(); }
+    });
+    it('passes an Ask binding to the current Action command without changing ordinary invocation', async () => {
+        const invocations: unknown[] = [];
+        const release = registerCommandPaletteActionCatalog(() => [{ id: 'action:session.open', title: 'Open',
+            action: invocation => { invocations.push(invocation); } }]);
+        try {
+            executeCommandPaletteKeyboardCommand('action:session.open', { targetMode: 'ask' });
+            await Promise.resolve();
+            expect(invocations).toEqual([{ targetMode: 'ask' }]);
+        } finally { release(); }
+    });
     it('invokes the current plugin contribution for its durable qualified binding id', async () => {
         let invoked = false;
         const release = registerCommandPaletteActionCatalog(() => [{

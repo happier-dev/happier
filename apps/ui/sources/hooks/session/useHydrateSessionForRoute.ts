@@ -16,6 +16,7 @@ import { useDestinationPageTitle } from '@/components/appShell/workspace/Destina
 import { useDestinationVisibilitySignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
+import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 
 type SessionRouteHydrationStateRecord = Readonly<{
     routeKey: string;
@@ -317,5 +318,6 @@ export function useHydrateSessionForRoute(
     });
     // The route read owns absence; a loaded list/cache alone cannot establish it.
     useDestinationPageTitle(result.kind === 'missing' ? t('errors.sessionDeleted') : undefined);
+    usePublishCurrentUiContext(React.useMemo(() => ({ sessionRouteHydration: result }), [result]));
     return result;
 }

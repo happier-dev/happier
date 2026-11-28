@@ -2,6 +2,8 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import type { ThemeMiniatureData } from '@/theme/profiles/themeProfileTypes';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { KeyboardCommandId } from '@/keyboard/types';
+import type { KeyboardActionInvocation } from '@/keyboard/runtime';
 
 /**
  * One admitted command produced by `buildCommandPaletteCommands`. It is the
@@ -32,5 +34,9 @@ export interface Command {
     contextCategory?: string;
     /** The shared SelectionList opens this group and acquires its commands on demand. */
     loadCommands?: () => Promise<readonly Command[]>;
-    action: () => void | Promise<void>;
+    /** The same Action form with editable contextual targets. */
+    chooseTarget?: () => void | Promise<void>;
+    /** Canonical keyboard command identity for the shared shortcut editor. */
+    shortcutCommandId?: KeyboardCommandId;
+    action: (invocation?: KeyboardActionInvocation) => void | Promise<void>;
 }

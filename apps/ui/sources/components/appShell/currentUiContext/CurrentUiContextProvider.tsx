@@ -24,7 +24,8 @@ import { useResolvedSettingsPageIdentity } from '@/components/settings/catalog/r
 import { useMainAppTabState } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { usePluginSurfaceCurrentUiContextEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
-import { useFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { getFocusedSessionId, useFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { CurrentUiContextCommandsProvider, CurrentUiContextWorkspaceCommandsBoundary, useCurrentUiContextCommandInventory } from './CurrentUiContextCommands';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
@@ -77,6 +78,8 @@ type CurrentUiContextMountRecord = Readonly<{
 type CurrentUiContextLocation = Readonly<{
     navigation: CurrentUiContextSnapshotV1['navigation'];
     sessionId: string | null;
+    sessionAddress: SessionAddress | null;
+    sessionRouteId: string | null;
     visibleModalId: string | null;
     modalVisible: boolean;
 }>;
@@ -107,7 +110,6 @@ export type CurrentUiContextMountPublisher = Readonly<{
  */
 export type CurrentUiContextResolvedCommand = Readonly<{
     id: string;
-    title?: string;
     command: CurrentUiContextMountedCommand;
     /** Aborts synchronously when this exact private command record retires. */
     retirementSignal: AbortSignal;
@@ -122,7 +124,8 @@ export type CurrentUiContextReader = Readonly<{
     readCurrentUiContext: () => CurrentUiContextSnapshotV1 | null;
     /** Host-private Action scope authority; never serialized into the safe snapshot. */
     readCurrentSessionId?: () => string | null;
-    readSelectedActionTargets?: () => readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
+    readCurrentSessionAddress?: () => SessionAddress | null;
+    readCurrentSessionRouteHydration?: () => import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState | null;
     resolveCurrentUiCommand: (commandId: string) => CurrentUiContextResolvedCommand | null;
     subscribe: (listener: () => void) => () => void;
 }>;
@@ -219,7 +222,7 @@ function createMountRecord(input: Readonly<{
             ...(entry.workspaceHosted === undefined ? {} : { workspaceHosted: entry.workspaceHosted }) });
     }));
     const projection: CurrentUiContextMountProjection = Object.freeze({
-        selectedActionTargets: input.enrichment.selectedActionTargets,
+        sessionRouteHydration: input.enrichment.sessionRouteHydration,
         ...(input.enrichment.entity === undefined ? {} : { entity: input.enrichment.entity }),
         ...(input.enrichment.detail === undefined ? {} : { detail: input.enrichment.detail }),
         commands: Object.freeze((input.enrichment.commands ?? []).map((entry, index) => Object.freeze({
@@ -302,7 +305,8 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
     // One pane fact: a side tab or a resize in any scope is not a change of the current UI context.
     const focusedDetailsWorkspace = useAppPaneContext(selectFocusedDetailsWorkspace);
     const { activeTab } = useMainAppTabState();
-    const focusedSessionId = useFocusedSessionId();
+    const focusedSessionAddress = useFocusedSessionAddress();
+    const focusedSessionId = getFocusedSessionId();
     const isSessionRoute = route.segments[0] === 'session' && route.segments[1] === ':id';
     const isMachineRoute = route.segments[0] === 'machine' && route.segments[1] === ':id';
     // `[id]` is the incumbent scalar machine route parameter. It is consumed
@@ -458,18 +462,31 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
         );
     }, [syncLocalCommands]);
 
+    const readCurrentSessionRouteHydration = React.useCallback(() => {
+        const snapshot = readCurrentUiContext();
+        const committed = committedSnapshotRef.current;
+        const record = currentMountRecordRef.current;
+        if (!snapshot || !committed || !record) return null;
+        const hydration = currentMountProjection(record, snapshot.navigation.area,
+            committed.visibleModalId, committed.modalVisible)?.sessionRouteHydration;
+        return hydration?.sessionId === committed.sessionRouteId ? hydration : null;
+    }, [readCurrentUiContext]);
+    const readCurrentSessionAddress = React.useCallback((): SessionAddress | null => {
+        if (!readHostActivelyViewed()) return null;
+        const committed = committedSnapshotRef.current;
+        if (committed?.sessionAddress) return committed.sessionAddress;
+        // Direct Info routes have their own exact route hydration owner without a transcript focus.
+        if (committed?.navigation.screen !== 'session/:id/info') return null;
+        const hydration = readCurrentSessionRouteHydration();
+        return hydration?.serverId ? { sessionId: hydration.sessionId, serverId: hydration.serverId } : null;
+    }, [readCurrentSessionRouteHydration]);
     const reader = React.useMemo<CurrentUiContextReader>(() => Object.freeze({
         readCurrentUiContext,
-        readSelectedActionTargets: () => {
-            const snapshot = readCurrentUiContext();
-            const committed = committedSnapshotRef.current;
-            const record = currentMountRecordRef.current;
-            if (!snapshot || !committed || !record || snapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) return [];
-            return currentMountProjection(record, snapshot.navigation.area, committed.visibleModalId, committed.modalVisible)?.selectedActionTargets ?? [];
-        },
         readCurrentSessionId: () => readHostActivelyViewed()
-            ? committedSnapshotRef.current?.sessionId ?? null
+            ? readCurrentSessionAddress()?.sessionId ?? committedSnapshotRef.current?.sessionId ?? null
             : null,
+        readCurrentSessionAddress,
+        readCurrentSessionRouteHydration,
         resolveCurrentUiCommand: (rawCommandId: string) => {
             if (!readHostActivelyViewed()) return null;
             const commandId = rawCommandId.trim();
@@ -489,7 +506,6 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
             if (!semantic || descriptor.id !== semantic.id) return null;
             return Object.freeze({
                 id: semantic.id,
-                title: descriptor.title,
                 command: semantic.command,
                 retirementSignal: semantic.retirement.signal,
             });
@@ -500,7 +516,7 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
                 readerListenersRef.current.delete(listener);
             };
         },
-    }), [readCurrentUiContext]);
+    }), [readCurrentSessionAddress, readCurrentSessionRouteHydration, readCurrentUiContext]);
 
     const createMount = React.useCallback<CurrentUiContextMountPublisher['createMount']>((options) => {
         const owner: CurrentUiContextMountOwner = Object.freeze({ ...options });
@@ -622,8 +638,10 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
             replaceMountRecord(null);
         }
         publishSnapshot({ navigation, sessionId: sessionActive ? sessionRouteId : null,
+            sessionAddress: sessionActive ? focusedSessionAddress : null,
+            sessionRouteId: sessionRouteId || null,
             visibleModalId, modalVisible: visibleModalKind !== null });
-    }, [mountLifecycleActive, navigation, publishSnapshot, replaceMountRecord, sessionActive, sessionRouteId,
+    }, [focusedSessionAddress, mountLifecycleActive, navigation, publishSnapshot, replaceMountRecord, sessionActive, sessionRouteId,
         syncLocalCommands, visibleModalId, visibleModalKind]);
 
     return (

@@ -1264,6 +1264,27 @@ describe('KeyboardShortcutProvider', () => {
         expect(newSession).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps the matched target mode through descendant Action registration and live preference changes', async () => {
+        testState.platformOS = 'web';
+        vi.stubGlobal('navigator', { platform: 'MacIntel' });
+        const invoke = vi.fn();
+        const setMode = (targetMode: 'current' | 'ask') => storage.setState({ settings: {
+            ...storage.getState().settings,
+            keyboardShortcutOverridesV1: { 'action:review.start': [{ binding: 'Mod+9', targetMode }] },
+        } });
+        setMode('ask');
+        function RegisteredAction() {
+            useKeyboardShortcutHandlers({ 'action:review.start': invoke });
+            return <Child />;
+        }
+        await renderScreen(<KeyboardShortcutProvider handlers={{}}><RegisteredAction /></KeyboardShortcutProvider>);
+        await act(async () => { window.dispatchEvent(createKeyboardEvent({ key: '9', code: 'Digit9', metaKey: true })); });
+        expect(invoke).toHaveBeenLastCalledWith({ targetMode: 'ask' });
+        await act(async () => { setMode('current'); });
+        await act(async () => { window.dispatchEvent(createKeyboardEvent({ key: '9', code: 'Digit9', metaKey: true })); });
+        expect(invoke).toHaveBeenLastCalledWith({ targetMode: 'current' });
+    });
+
     it('updates descendant scoped handler callbacks without re-registering unchanged command keys', async () => {
         testState.platformOS = 'ios';
         const calls: number[] = [];

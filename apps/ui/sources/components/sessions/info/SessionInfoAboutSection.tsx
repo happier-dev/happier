@@ -37,6 +37,7 @@ import {
 import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useSessionInfoDisclosureCommands } from './useSessionInfoDisclosureCommands';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 type SessionInfoMetadata = ReturnType<typeof readSessionOwnerMetadataView>;
 
@@ -527,7 +528,7 @@ export const SessionInfoAboutSection = React.memo(
     ]);
     useCurrentUiContextLocalCommands(React.useMemo(() => [
       ...(moreExpanded && props.showUsage ? [{ key: 'session.info.usage', title: t('sessionPages.info.usage'), invoke: openUsage }] : []),
-    ], [moreExpanded, openUsage, props.showUsage]));
+    ], [moreExpanded, openUsage, props.showUsage]), { contextKey: sessionAddressKey({ sessionId: session.id, serverId: props.serverId }) });
 
     return (
       <ItemGroup

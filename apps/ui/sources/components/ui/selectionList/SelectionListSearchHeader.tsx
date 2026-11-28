@@ -198,6 +198,7 @@ export type SelectionListSearchHeaderProps = Readonly<{
             isComposing?: boolean;
             metaKey?: boolean;
             ctrlKey?: boolean;
+            altKey?: boolean;
             shiftKey?: boolean;
             preventDefault?: () => void;
             stopPropagation?: () => void;
@@ -205,6 +206,7 @@ export type SelectionListSearchHeaderProps = Readonly<{
                 isComposing?: boolean;
                 metaKey?: boolean;
                 ctrlKey?: boolean;
+                altKey?: boolean;
                 shiftKey?: boolean;
             };
         },
@@ -374,6 +376,7 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
                 isComposing: event.isComposing,
                 metaKey: event.metaKey,
                 ctrlKey: event.ctrlKey,
+                altKey: event.altKey,
                 shiftKey: event.shiftKey,
                 preventDefault: () => event.preventDefault(),
                 stopPropagation: () => event.stopPropagation(),
@@ -382,11 +385,13 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
                     isComposing: event.isComposing,
                     metaKey: event.metaKey,
                     ctrlKey: event.ctrlKey,
+                    altKey: event.altKey,
                     shiftKey: event.shiftKey,
                 } as TextInputKeyPressEventData & {
                     isComposing?: boolean;
                     metaKey?: boolean;
                     ctrlKey?: boolean;
+                    altKey?: boolean;
                     shiftKey?: boolean;
                 },
             };

@@ -8,6 +8,12 @@ import type { SelectionListOption, SelectionListSectionDescriptor } from '@/comp
 import type { Command } from './types';
 import { ThemeCommandMark } from '@/components/settings/appearance/ThemeModePreview';
 import { sameQueryMarks } from '@/components/ui/text/queryRanges';
+import { CommandPaletteRowAccessory } from './CommandPaletteRowAccessory';
+
+export type CommandPaletteOptionActions = Readonly<{
+    onChooseTarget: (id: string, option: SelectionListOption) => void;
+    onAssignShortcut: (id: string, option: SelectionListOption) => void;
+}>;
 
 /**
  * Presentation adapter between the canonical command catalog
@@ -26,7 +32,7 @@ export function buildCommandPaletteOptionId(commandId: string): string {
 const commandPresentation = Symbol('commandPresentation');
 const commandActivation = Symbol('commandActivation');
 type CommandOption = SelectionListOption & Readonly<{
-    [commandPresentation]?: Readonly<Pick<Command, 'icon' | 'mark' | 'shortcut' | 'loadCommands'>>;
+    [commandPresentation]?: Readonly<Pick<Command, 'icon' | 'mark' | 'shortcut' | 'loadCommands' | 'chooseTarget' | 'shortcutCommandId'> & { actions?: CommandPaletteOptionActions }>;
     [commandActivation]?: Command;
 }>;
 
@@ -35,7 +41,7 @@ export function readCommandPaletteOptionCommand(option: SelectionListOption): Co
     return (option as CommandOption)[commandActivation] ?? null;
 }
 
-function buildOption(command: Command, previous?: SelectionListOption, titleQuery?: string): CommandOption {
+function buildOption(command: Command, previous?: SelectionListOption, titleQuery?: string, actions?: CommandPaletteOptionActions): CommandOption {
     const icon = command.icon;
     const shortcut = command.shortcut;
     const presentation = (previous as CommandOption | undefined)?.[commandPresentation];
@@ -43,9 +49,11 @@ function buildOption(command: Command, previous?: SelectionListOption, titleQuer
     if (previous && presentation && previous.label === command.title
         && previous.subtitle === (command.subtitle || undefined) && sameQueryMarks(command.title, previous.labelHighlightQuery, titleQuery)
         && presentation.icon === icon && presentation.mark === command.mark && presentation.shortcut === shortcut
-        && presentation.loadCommands === command.loadCommands) return previous;
-    return {
-        [commandPresentation]: { icon, mark: command.mark, shortcut, loadCommands: command.loadCommands },
+        && presentation.loadCommands === command.loadCommands && presentation.chooseTarget === command.chooseTarget
+        && presentation.shortcutCommandId === command.shortcutCommandId && presentation.actions === actions) return previous;
+    const hasMenu = actions && (command.chooseTarget || command.shortcutCommandId);
+    const option: CommandOption = {
+        [commandPresentation]: { icon, mark: command.mark, shortcut, loadCommands: command.loadCommands, chooseTarget: command.chooseTarget, shortcutCommandId: command.shortcutCommandId, actions },
         [commandActivation]: command,
         id: buildCommandPaletteOptionId(command.id),
         testID: `command-palette:option:${command.id}`,
@@ -56,15 +64,20 @@ function buildOption(command: Command, previous?: SelectionListOption, titleQuer
         ...(command.mark === 'askHappier' ? { icon: () => <AskHappierMark size={ICON_SIZE.md} /> }
             : themeMark ? { icon: () => <ThemeCommandMark miniature={themeMark.miniature} /> }
             : icon ? { icon: () => <Icon name={icon} size={ICON_SIZE.md} /> } : {}),
-        ...(shortcut ? { rightAccessory: () => <KeyboardShortcutHint label={shortcut} /> } : {}),
+        ...(hasMenu ? { rightAccessory: () => <CommandPaletteRowAccessory commandId={command.id} shortcut={shortcut}
+            {...(command.chooseTarget ? { onChooseTarget: () => actions.onChooseTarget(option.id, option) } : {})}
+            {...(command.shortcutCommandId ? { onAssignShortcut: () => actions.onAssignShortcut(option.id, option) } : {})} />,
+            rightAccessoryOutsidePressable: true }
+            : shortcut ? { rightAccessory: () => <KeyboardShortcutHint label={shortcut} /> } : {}),
         ...(command.loadCommands ? { openStep: {
             id: `commands:${command.id}`, title: command.title, inputPlaceholder: command.title,
             sections: [{ kind: 'dynamic' as const, id: `commands:${command.id}:entries`,
                 seedFromInput: () => '',
-                resolve: async () => ({ options: (await command.loadCommands!()).map(child => buildOption(child)) }),
+                resolve: async () => ({ options: (await command.loadCommands!()).map(child => buildOption(child, undefined, undefined, actions)) }),
             }],
         } } : {}),
     } satisfies CommandOption;
+    return option;
 }
 
 /**
@@ -77,6 +90,7 @@ export function buildCommandPaletteSelectionListSections(
     commands: readonly Command[],
     previousSections?: readonly SelectionListSectionDescriptor[],
     titleQuery?: string,
+    actions?: CommandPaletteOptionActions,
 ): ReadonlyArray<SelectionListSectionDescriptor> {
     const previousOptions = new Map(previousSections?.flatMap(section => section.kind === 'static'
         ? section.options.map(option => [option.id, option] as const) : []));
@@ -87,7 +101,7 @@ export function buildCommandPaletteSelectionListSections(
         ...commands.filter(command => !command.contextCategory),
     ] : commands;
     for (const command of orderedCommands) {
-        const option = buildOption(command, previousOptions.get(buildCommandPaletteOptionId(command.id)), titleQuery);
+        const option = buildOption(command, previousOptions.get(buildCommandPaletteOptionId(command.id)), titleQuery, actions);
         // Uncategorized commands share one untitled leading section rather than
         // borrowing another category's heading.
         const category = (contextFirst ? command.contextCategory : undefined) ?? command.category ?? '';

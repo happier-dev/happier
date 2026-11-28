@@ -23,13 +23,18 @@ it('keeps anchor-level access and Agent safety for fields in the same Account se
 });
 
 it('declares catalog-derived keyboard shortcuts through the existing command preference owner', () => {
-  for (const commandId of ['action:review.start', 'session.action:ui.session.rename', 'action:acme.tools/actions/run']) {
+  for (const commandId of ['action:review.start', 'action:session.stop', 'session.action:ui.session.rename', 'action:acme.tools/actions/run']) {
     const declaration = readBuiltInSettingDeclarationV1(`keyboard.${commandId}`);
     expect(declaration).toMatchObject({ storage: { owner: 'commandStorage', options: [commandId] } });
     if (!declaration) throw new Error('Derived shortcut is not declared');
     expect(buildBuiltInAccountSettingMutationV1(declaration, accountSettingsParse({}), { enabled: true, binding: 'Mod+Shift+9' }))
       .toMatchObject({ keyboardShortcutOverridesV1: { [commandId]: [{ binding: 'Mod+Shift+9' }] } });
   }
+});
+
+it('refuses shortcuts for catalog Actions without a UI execution surface and unknown host ids', () => {
+  expect(readBuiltInSettingDeclarationV1('keyboard.action:webhooks.call')).toBeNull();
+  expect(readBuiltInSettingDeclarationV1('keyboard.action:unknown.host.action')).toBeNull();
 });
 
 it('lets Settings Actions configure the existing Connected Account quota summaries', () => {

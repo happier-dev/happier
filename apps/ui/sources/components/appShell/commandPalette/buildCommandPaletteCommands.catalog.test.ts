@@ -14,6 +14,41 @@ vi.mock('@/modal', async () => {
   return createModalModuleMock({ spies: { show: vi.fn(() => 'action-input') } }).module;
 });
 // Owner decision 1127: catalog placements, rather than a hand-picked switch, own palette discovery.
+it('labels the contextual Session and opens its editable target form without running it', async () => {
+  const { Modal } = await import('@/modal');
+  vi.mocked(Modal.show).mockClear();
+  mockedState = { settings: {} };
+  const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+  const commands = buildCommandPaletteCommands({ sessionsById: { s1: createSessionFixture({ id: 's1', metadata: { name: 'Session A' } }) },
+    isDev: false, activeSessionId: 's1', features: { executionRunsEnabled: false, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, actions: { execute }, alert: () => {} });
+  const command = commands.find(command => command.id === 'action:session.open')!;
+  expect(command.subtitle).toContain('Session A');
+  expect(command.shortcutCommandId).toBe('action:session.open');
+  expect(command.chooseTarget).toBeTypeOf('function');
+  await command.chooseTarget!();
+  expect(execute).not.toHaveBeenCalled();
+  const shown = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+  const form = (shown as unknown as { props: { form: import('@/components/plugins/actions/actionInputForm').ActionInputForm } }).props.form;
+  form.replaceInput({ ...form.getInput(), sessionId: 's2' });
+  await form.submit();
+  expect(execute).toHaveBeenCalledWith('session.open', expect.objectContaining({ sessionId: 's2' }), expect.anything());
+});
+
+it('runs a configured UI Action outside palette placements through the same catalog owner', async () => {
+  mockedState = { settings: {} };
+  const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+  const params = { sessionsById: { s1: createSessionFixture({ id: 's1' }) }, isDev: false,
+    activeSessionId: 's1', features: { executionRunsEnabled: false, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, actions: { execute }, alert: () => {} };
+  expect(buildCommandPaletteCommands(params).some(command => command.id === 'action:session.stop')).toBe(false);
+  const command = buildCommandPaletteCommands({ ...params, keyboardCommandId: 'action:session.stop' })
+    .find(command => command.id === 'action:session.stop');
+  expect(command).toBeDefined();
+  await command!.action();
+  expect(execute).toHaveBeenCalledWith('session.stop', expect.objectContaining({ sessionId: 's1' }), expect.anything());
+});
+
 it('lists generic catalog Actions once and executes complete input through the UI executor', async () => {
   mockedState = { settings: { experiments: true, featureToggles: { 'execution.runs': true } } };
   const execute = vi.fn(async () => ({ ok: true, result: {} }));
@@ -158,17 +193,28 @@ it('retains the admitted highlighted Session triage after palette focus and clos
 it('uses the list owner targets for catalog Actions on each selected Session and Home', async () => {
   mockedState = { settings: {} };
   const execute = vi.fn(async () => ({ ok: true, result: {} }));
+  const chosen: string[] = [];
+  const chooseTarget = async () => { chosen.push('session-picker'); };
   const targets = ['home-a', 'home-b'].map((serverId, index) => createSessionActionTarget({
-    session: createSessionFixture({ id: `selected-${index}`, serverId }), serverId,
+    session: createSessionFixture({ id: `selected-${index}`, serverId, metadata: { name: `Selected Session ${index}` } }), serverId,
   }));
   const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: 'open-session',
     sessionActionTargets: targets,
-    sessionCommands: [{ id: 'session.action:ui.session.rename', title: 'Rename', action: () => {} }],
+    sessionCommands: [{ id: 'session.action:ui.session.rename', title: 'Rename',
+      actionSpecId: 'ui.current_context.command.invoke', shortcutCommandId: 'session.action:ui.session.rename', chooseTarget,
+      action: async invocation => { if (invocation?.targetMode === 'ask') await chooseTarget(); } }],
     features: { executionRunsEnabled: false, voiceEnabled: false },
     nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
     actions: { execute }, alert: () => {},
   });
   expect(commands.some(command => command.id === 'session.action:ui.session.rename')).toBe(true);
+  expect(commands.find(command => command.id === 'session.action:ui.session.rename')?.subtitle)
+    .toContain('Selected Session 0, Selected Session 1');
+  expect(commands.find(command => command.id === 'session.action:ui.session.rename')?.chooseTarget).toBe(chooseTarget);
+  expect(commands.find(command => command.id === 'session.action:ui.session.rename')?.shortcutCommandId).toBe('session.action:ui.session.rename');
+  await commands.find(command => command.id === 'session.action:ui.session.rename')!.action({ targetMode: 'ask' });
+  expect(chosen).toEqual(['session-picker']);
+  expect(execute).not.toHaveBeenCalled();
   await commands.find(command => command.id === 'action:session.open')!.action();
   expect(execute.mock.calls).toEqual([
     ['session.open', expect.objectContaining({ sessionId: 'selected-0' }), { defaultSessionId: 'selected-0', surface: 'ui', serverId: 'home-a' }],

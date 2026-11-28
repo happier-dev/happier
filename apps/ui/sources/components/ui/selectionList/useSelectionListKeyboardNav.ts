@@ -8,6 +8,7 @@ export type SelectionListKeyboardEvent = Readonly<{
     key: string;
     metaKey?: boolean;
     ctrlKey?: boolean;
+    altKey?: boolean;
     shiftKey?: boolean;
     preventDefault?: () => void;
     stopPropagation?: () => void;
@@ -97,6 +98,8 @@ export type SelectionListKeyboardNavParams = SelectionListRovingFocusParams & Re
     onActivate: (optionId: string) => void;
     /** Cmd/Ctrl+Enter on the focused row; absent: it activates like Enter. */
     onCommandActivate?: (optionId: string) => void;
+    /** Alt+Enter on the focused row; absent: it activates like Enter. */
+    onAlternateActivate?: (optionId: string) => void;
     canPopStep: boolean;
     onPopStep: () => void;
     onClearInput: () => void;
@@ -150,6 +153,17 @@ export type SelectionListKeyboardNavParams = SelectionListRovingFocusParams & Re
      */
     resolveArrowTarget?: (index: number, key: SelectionListArrowKey) => number | null;
 }>;
+
+/** Modified Enter has the same meaning after IME composition and during ordinary navigation. */
+export function activateSelectionListKeyboardRow(
+    event: SelectionListKeyboardEvent,
+    optionId: string,
+    handlers: Pick<SelectionListKeyboardNavParams, 'onActivate' | 'onCommandActivate' | 'onAlternateActivate'>,
+): void {
+    if (handlers.onCommandActivate && isCmdOrCtrl(event)) handlers.onCommandActivate(optionId);
+    else if (handlers.onAlternateActivate && event.altKey) handlers.onAlternateActivate(optionId);
+    else handlers.onActivate(optionId);
+}
 
 function consume(event: SelectionListKeyboardEvent): true {
     event.preventDefault?.();
@@ -515,6 +529,7 @@ export function useSelectionListKeyboardNav(
         focus,
         onActivate,
         onCommandActivate,
+        onAlternateActivate,
         canPopStep,
         onPopStep,
         inputValue,
@@ -733,8 +748,7 @@ export function useSelectionListKeyboardNav(
                     optionId !== undefined
                     && (inputMode !== 'value' || hasExplicitRowFocus)
                 ) {
-                    if (onCommandActivate && isCmdOrCtrl(event)) onCommandActivate(optionId);
-                    else onActivate(optionId);
+                    activateSelectionListKeyboardRow(event, optionId, { onActivate, onCommandActivate, onAlternateActivate });
                     return consume(event);
                 }
                 if (inputMode === 'value' && onCommitInputValue) {
@@ -772,6 +786,7 @@ export function useSelectionListKeyboardNav(
         focusedIndex,
         onActivate,
         onCommandActivate,
+        onAlternateActivate,
         handleEscape,
         handleQuickAction,
         isComposing,

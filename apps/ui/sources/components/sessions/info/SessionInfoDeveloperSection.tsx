@@ -23,6 +23,7 @@ import {
 } from '@/utils/sessions/sessionUtils';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useSessionInfoDisclosureCommands } from './useSessionInfoDisclosureCommands';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 type RawJsonSectionId = 'agentState' | 'metadata' | 'sessionStatus' | 'session';
 type RawJsonSnapshot = Readonly<{ section: RawJsonSectionId; code: string }>;
@@ -96,7 +97,7 @@ function SessionInfoDeveloperContent(
     sessionId: session.id, serverId: props.serverId, suffix: '/log',
   }) as never), [props.serverId, router, session.id]);
   useCurrentUiContextLocalCommands([{ key: 'session.info.session-log', title: t('sessionPages.info.sessionLog'),
-    invoke: openSessionLog }]);
+    invoke: openSessionLog }], { contextKey: sessionAddressKey({ sessionId: session.id, serverId: props.serverId }) });
   const jsonRow = (section: RawJsonSectionId, title: string) => (
     <React.Fragment key={section}>
       <Item

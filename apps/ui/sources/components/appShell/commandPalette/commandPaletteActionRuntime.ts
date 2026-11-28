@@ -10,13 +10,13 @@ type CommandPaletteAction = NonNullable<ActionExecutorDeps['uiCommandPaletteActi
 type CommandPaletteActionRequest = Parameters<CommandPaletteAction>[0];
 
 let mountedCatalog: Readonly<{
-    read: () => readonly Command[];
+    read: (keyboardCommandId?: KeyboardCommandId) => readonly Command[];
     prepareSettingsCommands?: () => Promise<unknown> | undefined;
 }> | null = null;
 
 /** Binds the existing command builder for this shell's mounted lifetime. */
 export function registerCommandPaletteActionCatalog(
-    buildCommands: () => readonly Command[],
+    buildCommands: (keyboardCommandId?: KeyboardCommandId) => readonly Command[],
     prepareSettingsCommands?: () => Promise<unknown> | undefined,
 ): () => void {
     const catalog = { read: buildCommands, prepareSettingsCommands };
@@ -27,20 +27,21 @@ export function registerCommandPaletteActionCatalog(
 }
 
 /** A bound shortcut consumes the same current command and UI invocation as its palette row. */
-export function executeCommandPaletteKeyboardCommand(commandId: KeyboardCommandId): 'handled' | 'pass' {
+export function executeCommandPaletteKeyboardCommand(commandId: KeyboardCommandId,
+    invocation?: Parameters<Command['action']>[0]): 'handled' | 'pass' {
     const catalog = mountedCatalog;
     const actionId = commandId.startsWith('action:') ? commandId.slice('action:'.length) : null;
     const pluginIdentity = actionId ? parseQualifiedPluginActionId(actionId) : null;
     const actionSpecId = pluginIdentity ? buildQualifiedPluginContributionKey(pluginIdentity) : actionId;
     const find = () => {
-        const commands = catalog?.read();
+        const commands = catalog?.read(commandId);
         return commands?.find(entry => entry.id === commandId)
             ?? (actionSpecId ? commands?.find(entry => entry.actionSpecId === actionSpecId
                 || entry.id === `plugin-action:${actionSpecId}`) : undefined);
     };
     const command = find();
     if (!command) return 'pass';
-    fireAndForget(Promise.resolve().then(() => command.action()), { tag: 'CommandPalette.keyboard' });
+    fireAndForget(Promise.resolve().then(() => command.action(invocation)), { tag: 'CommandPalette.keyboard' });
     return 'handled';
 }
 

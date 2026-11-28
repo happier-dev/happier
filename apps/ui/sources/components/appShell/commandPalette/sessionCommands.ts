@@ -2,7 +2,12 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { executeMountedCurrentUiContextCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { getSessionActionMetadata } from '@/components/sessions/actions/sessionActionMetadata';
+import { getSessionActionMetadata, resolveSessionActionTitle } from '@/components/sessions/actions/sessionActionMetadata';
+import type { InputTypePickerHostContext } from '@/components/sessions/actions/InputTypePickerHostProvider';
+import { openSessionCommandTarget } from '@/components/sessions/actions/openSessionCommandTarget';
+import { readSessionActionCommandIdentity } from '@/components/sessions/actions/sessionMenuCommands';
+import { getKeyboardCommand } from '@/keyboard/commands';
+import type { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { t } from '@/text';
 import type { Command } from './types';
 import { readFocusedSessionActionCommandSource, readFocusedSessionActionTargetSource } from '@/components/sessions/actions/focusedSessionActionTargets';
@@ -12,6 +17,10 @@ type SessionCommandParams = Readonly<{
     execute(actionId: 'ui.current_context.read' | 'ui.current_context.command.invoke', input: unknown): Promise<ActionExecuteResult>;
     shortcutLabels?: Readonly<Partial<Record<string, string>>>;
     contextCategory?: string;
+    /** Bound catalog identities remain usable on Home before a Session menu is mounted. */
+    targetCommandIds?: readonly string[];
+    pickerContext?: InputTypePickerHostContext;
+    navigateToSession?: ReturnType<typeof useNavigateToSession>;
 }>;
 
 export function buildSessionCommands(params: SessionCommandParams): Command[] {
@@ -27,9 +36,7 @@ export function buildSessionCommands(params: SessionCommandParams): Command[] {
         const resolved = reader.resolveCurrentUiCommand(descriptor.id);
         const command = resolved?.command;
         if (resolved?.retirementSignal.aborted || command?.kind !== 'hostLocal' || !command.key) return [];
-        const id = command.key.startsWith('session.list.action:') ? `session.action:${command.key.slice('session.list.action:'.length)}`
-            : command.key.startsWith('session.action:') ? command.key
-            : command.key.startsWith('session.info.') ? `session.action:${command.key}` : null;
+        const id = readSessionActionCommandIdentity(command.key)?.id;
         if (!id) return [];
         const metadata = getSessionActionMetadata(id.slice('session.action:'.length));
         if (!metadata) return [];
@@ -61,13 +68,31 @@ export function buildSessionCommands(params: SessionCommandParams): Command[] {
         if (group) group.push(command);
         else grouped.set(command.id, [command]);
     }
-    return [...grouped.values()].map(group => ({ ...group[0]!,
-        action: async () => {
-            focusedSource?.setCommandPalettePresented(true);
-            try { for (const command of group) await command.action(); }
-            finally { focusedSource?.setCommandPalettePresented(false); }
-        },
-    }));
+    const built = [...grouped.values()].map((group): Command => {
+        const chooseTarget = () => openSessionCommandTarget({ commandId: group[0]!.id,
+            title: group[0]!.title, reader, execute: params.execute, pickerContext: params.pickerContext,
+            navigateToSession: params.navigateToSession });
+        return { ...group[0]!, chooseTarget, shortcutCommandId: getKeyboardCommand(group[0]!.id)?.id,
+            action: async invocation => {
+                if (invocation?.targetMode === 'ask') { await chooseTarget(); return; }
+                focusedSource?.setCommandPalettePresented(true);
+                try { for (const command of group) await command.action(); }
+                finally { focusedSource?.setCommandPalettePresented(false); }
+            },
+        };
+    });
+    for (const id of params.targetCommandIds ?? []) {
+        if (grouped.has(id) || !id.startsWith('session.action:')) continue;
+        const metadata = getSessionActionMetadata(id.slice('session.action:'.length));
+        if (!metadata) continue;
+        const title = resolveSessionActionTitle(metadata);
+        const chooseTarget = () => openSessionCommandTarget({ commandId: id, title, reader,
+            execute: params.execute, pickerContext: params.pickerContext, navigateToSession: params.navigateToSession });
+        built.push({ id, title, icon: metadata.icon, shortcut: params.shortcutLabels?.[id],
+            actionSpecId: 'ui.current_context.command.invoke', category: t('commandPalette.commands.actionsCategory'),
+            chooseTarget, shortcutCommandId: getKeyboardCommand(id)?.id, action: chooseTarget });
+    }
+    return built;
 }
 
 export type SessionCommandDemand = (() => void) & Readonly<{ setModalId(modalId: string | null | undefined): void }>;

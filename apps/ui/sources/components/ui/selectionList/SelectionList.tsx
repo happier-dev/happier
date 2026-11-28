@@ -610,6 +610,18 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         });
     } : undefined), [findOptionById, onCommandSelect, requestInputAttention, stack.pushStep]);
 
+    const onAlternateSelect = props.onAlternateSelect;
+    const handleAlternateActivate = React.useMemo(() => (onAlternateSelect ? (optionId: string) => {
+        const option = findOptionById(optionId);
+        if (!option) return;
+        activateSelectionListRow({
+            option,
+            onSelect: onAlternateSelect,
+            onPushStep: stack.pushStep,
+            onRequiresInput: requestInputAttention,
+        });
+    } : undefined), [findOptionById, onAlternateSelect, requestInputAttention, stack.pushStep]);
+
     const handleClearInput = React.useCallback(() => {
         setUiInputValue('');
     }, [setUiInputValue]);
@@ -924,6 +936,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         focus,
         onActivate: handleUiActivate,
         ...(handleCommandActivate ? { onCommandActivate: handleCommandActivate } : {}),
+        ...(handleAlternateActivate ? { onAlternateActivate: handleAlternateActivate } : {}),
         canPopStep: stack.canPop,
         onPopStep: popUiStep,
         inputValue,
@@ -952,6 +965,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             isComposing,
             focusedOptionId,
             onActivate: handleUiActivate,
+            onCommandActivate: handleCommandActivate,
+            onAlternateActivate: handleAlternateActivate,
             canPopStep: stack.canPop,
             inputValue,
             onRequestClose: closeUiList,
@@ -961,7 +976,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             pointerMovedRef.current = false;
             onKeyPress(event);
         };
-    }, [keyboard, isComposing, focusedOptionId, handleUiActivate, stack.canPop, inputValue, closeUiList]);
+    }, [keyboard, isComposing, focusedOptionId, handleUiActivate, handleCommandActivate, handleAlternateActivate, stack.canPop, inputValue, closeUiList]);
 
     const handlePushStep = stack.pushStep;
 

@@ -14,6 +14,7 @@
  */
 
 import type { SelectionListKeyboardNavApi } from './useSelectionListKeyboardNav';
+import { activateSelectionListKeyboardRow } from './useSelectionListKeyboardNav';
 
 /**
  * Loose shape used by both web (`KeyboardEvent`-like via rn-web's
@@ -26,6 +27,7 @@ export type SelectionListKeyPressEvent = {
     isComposing?: boolean;
     metaKey?: boolean;
     ctrlKey?: boolean;
+    altKey?: boolean;
     shiftKey?: boolean;
     preventDefault?: () => void;
     stopPropagation?: () => void;
@@ -34,6 +36,7 @@ export type SelectionListKeyPressEvent = {
         isComposing?: boolean;
         metaKey?: boolean;
         ctrlKey?: boolean;
+        altKey?: boolean;
         shiftKey?: boolean;
     };
 };
@@ -43,6 +46,8 @@ export type SelectionListKeyPressHandlerArgs = Readonly<{
     isComposing: boolean;
     focusedOptionId: string | null;
     onActivate: (optionId: string) => void;
+    onCommandActivate?: (optionId: string) => void;
+    onAlternateActivate?: (optionId: string) => void;
     canPopStep: boolean;
     inputValue: string;
     onRequestClose: () => void;
@@ -73,7 +78,6 @@ export function createSelectionListKeyPressHandler(
         keyboard,
         isComposing,
         focusedOptionId,
-        onActivate,
         canPopStep,
         inputValue,
         onRequestClose,
@@ -127,7 +131,12 @@ export function createSelectionListKeyPressHandler(
             && nativeKey === 'Enter'
             && focusedOptionId !== null
         ) {
-            onActivate(focusedOptionId);
+            activateSelectionListKeyboardRow({
+                key: nativeKey,
+                metaKey: Boolean(event?.metaKey ?? event?.nativeEvent?.metaKey),
+                ctrlKey: Boolean(event?.ctrlKey ?? event?.nativeEvent?.ctrlKey),
+                altKey: Boolean(event?.altKey ?? event?.nativeEvent?.altKey),
+            }, focusedOptionId, args);
             event?.preventDefault?.();
             event?.stopPropagation?.();
             return;
@@ -136,6 +145,7 @@ export function createSelectionListKeyPressHandler(
             key: nativeKey,
             metaKey: Boolean(event?.metaKey ?? event?.nativeEvent?.metaKey),
             ctrlKey: Boolean(event?.ctrlKey ?? event?.nativeEvent?.ctrlKey),
+            altKey: Boolean(event?.altKey ?? event?.nativeEvent?.altKey),
             shiftKey: Boolean(event?.shiftKey ?? event?.nativeEvent?.shiftKey),
             preventDefault: () => event?.preventDefault?.(),
             stopPropagation: () => event?.stopPropagation?.(),

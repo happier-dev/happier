@@ -331,7 +331,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             && (requestedScope.accountId === null || accountScope?.accountId === requestedScope.accountId)
         );
     }, [commandContextSessionId]);
-    const buildCommands = useCallback((requestedActiveSessionId: string | null = commandContextSessionId, requestedScope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols']) => {
+    const buildCommands = useCallback((requestedActiveSessionId: string | null = commandContextSessionId, requestedScope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols'], keyboardCommandId?: import('@/keyboard/types').KeyboardCommandId) => {
         // The contributed Action presentation is captured for the rendered
         // route's exact Session. An imperative opener may target another Home
         // or Session, so never attach the ambient Session's Actions to that
@@ -370,8 +370,12 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                 open: () => openScripts(scriptCheckout), runLast: () => openScripts(scriptCheckout, true),
             } } : {}),
             shortcutLabels,
+            keyboardCommandId,
             ...(keyboardCommandsRef.current ? { keyboardCommands: keyboardCommandsRef.current } : {}),
             sessionCommands: exactSessionContext ? buildSessionCommands({ reader: currentUiContextReader, shortcutLabels,
+                navigateToSession,
+                targetCommandIds: !requestedActiveSessionId ? derivedKeyboardCommands.filter(command => command.id.startsWith('session.action:')).map(command => command.id) : [],
+                pickerContext: { sessionId: requestedActiveSessionId, serverId: modelPickerServerId },
                 execute: (actionId, input) => actionExecutor.execute(actionId, input, { surface: 'ui' }) }) : [],
             petControls,
             fileViewControls,
@@ -419,7 +423,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                 await Modal.alertAsync(title, message);
             },
         });
-    }, [openExecutionRunDraft, isExactSessionContext, commandContextSessionId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
+    }, [derivedKeyboardCommands,openExecutionRunDraft, isExactSessionContext, commandContextSessionId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
 
     const actionCommandBuilder = React.useRef(buildCommands);
     actionCommandBuilder.current = buildCommands;
@@ -431,7 +435,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
     const prepareSettingsCommands = useCallback(() => voiceEnabled && !readSettingsPagePresentation()
         ? loadSettingsPagePresentation() : undefined, [voiceEnabled]);
     React.useEffect(() => registerCommandPaletteActionCatalog(
-        () => actionCommandBuilder.current(), prepareSettingsCommands,
+        commandId => actionCommandBuilder.current(undefined, undefined, undefined, commandId), prepareSettingsCommands,
     ), [prepareSettingsCommands]);
     const sessionCommandDemandRelease = React.useRef<SessionCommandDemand | null>(null);
     React.useEffect(() => () => sessionCommandDemandRelease.current?.(), []);

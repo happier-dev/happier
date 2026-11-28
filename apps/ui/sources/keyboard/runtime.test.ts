@@ -35,6 +35,21 @@ function keyEvent(event: Partial<NormalizedKeyboardEvent>): NormalizedKeyboardEv
 }
 
 describe('createKeyboardShortcutDispatcher', () => {
+    it('passes the matched action binding target mode rather than another alternative', () => {
+        const invoke = vi.fn();
+        const dispatch = createKeyboardShortcutDispatcher({
+            platform: 'macos', surface: 'web', webHost: 'desktop', singleKeyShortcutsEnabled: false,
+            disabledCommandIds: [], overrides: { 'action:review.start': [
+                { binding: 'Mod+9', targetMode: 'ask' }, { binding: 'Mod+8', targetMode: 'current' }, { binding: 'Mod+7' },
+            ] }, handlers: { 'action:review.start': invoke }, getContext: () => context,
+        });
+        expect(dispatch(keyEvent({ key: '9', code: 'Digit9', metaKey: true }))).toBe(true);
+        expect(invoke).toHaveBeenLastCalledWith({ targetMode: 'ask' });
+        expect(dispatch(keyEvent({ key: '8', code: 'Digit8', metaKey: true }))).toBe(true);
+        expect(invoke).toHaveBeenLastCalledWith({ targetMode: 'current' });
+        expect(dispatch(keyEvent({ key: '7', code: 'Digit7', metaKey: true }))).toBe(true);
+        expect(invoke).toHaveBeenLastCalledWith({ targetMode: undefined });
+    });
     it('inspects dispatch phases in delivery order before registry precedence', () => {
         const embedded = vi.fn();
         const ordinary = vi.fn();

@@ -30,10 +30,15 @@ Search rows show your current binding, including changes made in Keyboard shortc
 In unreleased 0.3 development source, Search includes enabled catalog Actions.
 Session Actions use the highlighted or selected rows while the session list has
 focus; otherwise they use the open Session. Contextual Actions appear first before
-you type. An Action runs with the available context or opens its input form when
-more information is needed.
-Use **Settings → Keyboard shortcuts** to assign a shortcut to an Action; these commands
-have no default binding and use the same execution path as their Search row.
+you type, and their rows show the target they will use. Press Enter to run with
+that context, or Alt+Enter to open the input form and choose a different target.
+When no target is available, the form asks for one. The Session picker puts
+**Needs you** first, followed by recent Sessions.
+
+Assign an Action shortcut in **Settings → Keyboard shortcuts**, in the Action's
+**Shortcut** field under **Settings → Actions**, or with **Assign shortcut…** on
+its Search row. These commands have no default binding and use the same execution
+path as their Search row.
 
 In unreleased 0.3 development source, file quick open uses this same Search
 surface, scoped to the workspace. Its registered shortcut is
@@ -415,6 +420,10 @@ tray. See [Attachments and image previews](/apps/attachments).
 In 0.3 development builds, use **Search by key** to press a shortcut and find its
 assignments. Expand a command to add or remove alternative keys and see its
 source and context. Each shortcut is a single stroke; sequences are not supported.
+
+For an Action shortcut, choose **Current** (the default) to use the available
+context, or **Ask** to open the input form first so you can choose the target.
+The choice belongs to that binding and syncs with your other keyboard preferences.
 
 On web and desktop, **Inspect a key** checks the next delivered key in its actual
 focus context without running its command. It explains candidates and why they

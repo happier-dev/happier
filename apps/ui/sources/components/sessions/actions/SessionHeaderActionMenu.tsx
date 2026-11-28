@@ -151,7 +151,7 @@ import { SessionCompanionHeaderButton } from '@/components/sessions/companion/Se
 import { applySessionCompanionHumanIntent } from '@/components/sessions/companion/presentation/sessionCompanionHumanAction';
 import type { SessionCompanionMutationOutcome } from '@/components/sessions/companion/state/useSessionCompanionController';
 import { useSessionCompanionRevealPort } from '@/components/sessions/companion/presentation/SessionCompanionRevealPort';
-import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createSessionPeopleMenuItem, useSessionPeopleAttentionLabel } from './sessionHeaderPeopleMenuItem';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -1219,7 +1219,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     items: actions, select: stableSelect,
     ...(props.commandsOnly ? { keyPrefix: 'session.list.action:' as const } : {}),
   }), [actions, stableSelect, props.commandsOnly]);
-  useCurrentUiContextLocalCommands(paletteCommands, { contextKey: JSON.stringify(companionAddress), foregroundModalId: props.paletteModalId });
+  useCurrentUiContextLocalCommands(paletteCommands, { contextKey: companionAddress ? sessionAddressKey(companionAddress) : undefined, foregroundModalId: props.paletteModalId });
   const { publish } = props;
   // Only an open menu draws rows; a shut one keeps whatever it last showed and publishes nothing.
   React.useLayoutEffect(() => { if (open) publish({ items: actions, select: stableSelect }); }, [actions, open, publish, stableSelect]);
@@ -1269,7 +1269,7 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
   );
   useCurrentUiContextLocalCommands([{ key: props.commandsOnly ? 'session.list.menu.open' : 'session.menu.open', title: t('session.actionMenu.openA11y'),
     setCommandPalettePresented,
-    invoke: () => handleOpenChange(true) }], { contextKey: JSON.stringify(companionAddress), foregroundModalId: paletteModalId });
+    invoke: () => handleOpenChange(true) }], { contextKey: companionAddress ? sessionAddressKey(companionAddress) : undefined, foregroundModalId: paletteModalId });
   const companionRevealPort = useSessionCompanionRevealPort(companionAddress);
   const openCompanionFullSurface = React.useCallback(() => {
     companionRevealPort?.openFullSurface();

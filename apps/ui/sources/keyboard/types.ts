@@ -301,16 +301,8 @@ export type NormalizedKeyboardEvent = Readonly<{
 export type KeyboardSurface = 'native' | 'web';
 export type KeyboardWebHost = 'browser' | 'desktop';
 
-export type KeybindingRule = Readonly<{
-    binding: string;
-    platforms?: readonly KeyboardPlatform[];
-    blockedSurfaces?: readonly KeyboardSurface[];
-    /** Select a web host without changing existing browser shortcut policies. */
-    webHost?: KeyboardWebHost;
-    allowInEditable?: boolean;
-    nativeConsumable?: boolean;
-    conflictScope?: string;
-}>;
+export type { KeybindingRule } from '@happier-dev/protocol/actions/settings/keyboardPreferenceMutations';
+import type { KeybindingRule } from '@happier-dev/protocol/actions/settings/keyboardPreferenceMutations';
 
 export type ParsedKeybindingRule = KeybindingRule & Readonly<{
     key?: string;

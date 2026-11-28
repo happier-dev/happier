@@ -18,6 +18,7 @@ import { SESSION_READ_STATE_SET_CLI_PROJECTION } from './readStateCli.js';
 import { SESSION_READ_STATE_ACTION_INPUT_SCHEMAS_V1, SESSION_READ_STATE_ACTION_OUTPUT_SCHEMAS_V1 } from '../../../sessions/readState/actions.js';
 import { SESSION_READ_STATE_HTTP_PATHS_V1 } from '../../../sessions/readState/api.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
+import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../../../inputs/inputTypes.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 
 
@@ -225,7 +226,8 @@ function createSessionRecoveryActionSpecs() {
     inputHints: {
       title: 'Mark a session read',
       fields: [
-        { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
+        { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'select', required: true,
+          optionsSourceId: SESSION_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true },
         { path: 'state', title: 'Read state', widget: 'text', required: true },
       ],
     },

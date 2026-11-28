@@ -755,7 +755,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `consumer` (json): Input consumer — The schema-defined workflow or widget consumer reference. Workflow consumers identify kind workflow and a workflow reference; supply that workflow input name in fieldPath.
 - `fieldPath` (text): Field path — Required with actionId or consumer. Use the Action input dot-path, or the declared workflow input name without an inputs prefix. A known workflow with an unknown name returns availableFields in its refusal details.
 - `optionsSourceId` (text): Options source id — Use workflows.builtins.available for the built-in Workflow roster, or another known options source.
-- `sessionId` (text): Session id — Omit to use the current invoking Session. Set only for an intentional authorized cross-Session target.
+- `sessionId` (select): Session id — Omit to use the current invoking Session. Set only for an intentional authorized cross-Session target.
 - `draftInput` (json): Partial action input — Dependent inventory context: for execution.run.start use &#123;"backendTargetKey":"&lt;backend option.value&gt;"&#125; for model, config, or connected-service choices; backendTarget alone does not select an inventory. Ergonomic multi-backend starts use backendTargetKeys. Session spawn uses its agentTarget and executionTarget objects.
 - `query` (text): Query filter — Optional search text to filter the returned options.
 - `cursor` (text): Cursor — Continue a provider options page using its returned nextCursor.
@@ -3522,7 +3522,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `recordingId` (text, required): Recording
-- `sessionId` (text): Session
+- `sessionId` (select): Session
 
 ## `browser.recording.cancel`
 
@@ -8235,7 +8235,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
 - `actionId` (text, required): Action id
 - `input` (textarea): Input (JSON)
@@ -8252,7 +8252,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
 - `occurrenceId` (text, required): Occurrence id
 - `turnId` (text, required): Turn id
@@ -8269,7 +8269,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
 - `resume` (boolean): Resume if needed
 
@@ -8285,7 +8285,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text): Run id
 - `start` (textarea): Start request (json)
 - `resume` (boolean): Resume if needed
@@ -8302,7 +8302,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
 - `includeStructured` (boolean): Include structured output
 - `includeLatestToolResult` (boolean): Include latest tool result
@@ -8321,7 +8321,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `backendTarget` (text): Backend target
 - `status` (select): Status
 - `limit` (text): Max runs
@@ -8358,7 +8358,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Detached scope (null)
+- `sessionId` (select, required): Detached scope (null)
 - `runId` (text, required): Run id
 - `message` (textarea, required): Message
 - `resume` (boolean): Resume if needed
@@ -8378,7 +8378,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `intent` (select, required): Intent — Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations.
 - `backendTarget` (textarea, required): Backend target (json)
 - `instructions` (textarea): Instructions
@@ -8441,7 +8441,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
 
 ## `execution.run.stream.cancel`
@@ -8456,7 +8456,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
 - `streamId` (text, required): Stream id
 
@@ -8472,7 +8472,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
 - `streamId` (text, required): Stream id
 - `cursor` (text): Cursor
@@ -8491,7 +8491,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
 - `message` (textarea, required): Message
 - `displayMessage` (textarea): Display message
@@ -8509,7 +8509,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
+- `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (text, required): Run id
 - `timeoutSeconds` (text): Timeout seconds (optional)
 - `condition` (select): Condition
@@ -10290,7 +10290,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (json): Machine id
-- `sessionId` (json): Session id
+- `sessionId` (select): Session id
 - `workspaceId` (json): Workspace id
 - `projection` (json): Projection
 
@@ -10307,7 +10307,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `workspaceId` (text): Workspace id
 
 ## `localServices.launcher.history.clear`
@@ -10323,7 +10323,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `workspaceId` (text): Workspace id
 - `targetId` (text): Target id
 - `scope` (select): Scope
@@ -10342,7 +10342,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `workspaceId` (text): Workspace id
 - `targetId` (text): Target id
 - `scope` (select): Scope
@@ -10362,7 +10362,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `workspaceId` (text): Workspace id
 - `targetId` (text): Target id
 - `scope` (select): Scope
@@ -10381,7 +10381,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `workspaceId` (text): Workspace id
 
 ## `localServices.launcher.start`
@@ -10419,7 +10419,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `workspaceId` (text): Workspace id
 - `previewId` (text): Preview id
 - `targetId` (text): Target id
@@ -10438,7 +10438,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `workspaceId` (text): Workspace id
 - `previewId` (text): Preview id
 - `targetId` (text): Target id
@@ -10457,7 +10457,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `workspaceId` (text): Workspace id
 - `previewId` (text): Preview id
 - `targetId` (text): Target id
@@ -10475,7 +10475,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text, required): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `serviceTarget` (json): Service target
 - `previewId` (text, required): Preview id
 - `exposureId` (text, required): Exposure id
@@ -10494,7 +10494,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text, required): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `serviceTarget` (json): Service target
 - `previewId` (text, required): Preview id
 - `mode` (select, required): Mode
@@ -10516,7 +10516,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text, required): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `serviceTarget` (json): Service target
 - `previewId` (text, required): Preview id
 - `exposureId` (text, required): Exposure id
@@ -10534,7 +10534,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text, required): Machine id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `serviceTarget` (json): Service target
 - `previewId` (text): Preview id
 - `exposureId` (text): Exposure id
@@ -13602,7 +13602,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `machineId` (text, required): Machine id
-- `sessionId` (text): Session id (optional)
+- `sessionId` (select): Session id (optional)
 
 ## `memory.forget`
 
@@ -14087,7 +14087,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `machineId` (text): Machine id
 
 ## `peerMediation.observability.subscribe`
@@ -18000,7 +18000,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `machineId` (text): Machine id
 - `includeDisabled` (boolean): Include disabled
 - `includeExecutionRunProfiles` (boolean): Include execution-run profile options
@@ -18028,7 +18028,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (integer, required): Current result revision
 - `findingIds` (json, required): Finding Run identities
 - `instructions` (textarea): Instructions
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 
 ## `review.get`
 
@@ -18170,7 +18170,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `approvalProfileId` (json): Approval profile id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `target` (json): Target
 - `childSelection` (text): Child selection
 - `cwd` (text): Cwd
@@ -18214,7 +18214,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `comparisonId` (text, required): Captured comparison
 - `narrator.engineId` (select): Narrator
 - `narrator.modelId` (text): Narrator model
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 
 ## `reviews.comments.attachEvidence`
 
@@ -18307,7 +18307,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `extensions` (json): Extensions
 - `finding` (json): Finding
 - `workspaceId` (text): Workspace id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `runId` (text): Run id
 - `engineId` (text): Engine id
 - `findingId` (text): Finding id
@@ -19073,7 +19073,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `cwd` (text, required): Repository directory
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `source.kind` (text): Comparison source
 - `comparisonId` (text): Comparison id
 - `projection` (json): Projection
@@ -19619,7 +19619,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `backendPreference` (json): Backend preference
 - `outcomeVersion` (number): Outcome version
 - `workEvidence` (json): Work evidence
-- `sessionId` (json): Session id
+- `sessionId` (select): Session id
 
 ## `scm.pullRequest.list`
 
@@ -19810,7 +19810,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session
+- `sessionId` (select): Session
 - `cwd` (text): cwd
 - `remote` (text): remote
 - `branch` (text): branch
@@ -20096,7 +20096,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session
+- `sessionId` (select): Session
 - `cwd` (text): cwd
 - `includeWorktreeStatus` (boolean): include Worktree Status
 - `gitIdentity` (json): Git identity
@@ -20119,7 +20119,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (json, required): Session id
+- `sessionId` (select, required): Session id
 - `cwd` (text): Cwd
 - `suggestions` (json, required): Suggestions
 - `outcomeVersion` (number): Outcome version
@@ -21024,7 +21024,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `view` (select): View — Activity summary, operational awareness, or the existing memory/delivered-update Recap.
 - `windowSeconds` (text): Window seconds
 
@@ -21040,7 +21040,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `expectedCurrentAgentId` (text, required): Expected current Agent
 - `selection` (json, required): Exact target Agent selection
 - `input` (json): Exact first input and retained localId
@@ -21074,7 +21074,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `enabled` (json, required): Enabled, or null to follow the Account default
 
 ## `session.archive`
@@ -21089,7 +21089,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `alsoArchiveReports` (boolean): Also archive direct sub-sessions
 
 ## `session.attention.set`
@@ -21104,7 +21104,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `standing` (boolean): Keep in Needs you
 - `remindAt` (integer): Snooze until (epoch ms)
 - `expectedAgentStateVersion` (integer): Expected agent state version
@@ -21139,7 +21139,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `itemIds` (text_list): Exact item ids
 - `cursor` (text): Page cursor
 - `limit` (integer): Page size
@@ -21156,7 +21156,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `itemId` (text, required): Item id
 - `expectedItemRevision` (text, required): Expected item revision
 - `expectedLayoutRevision` (text): Expected layout revision
@@ -21173,7 +21173,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `itemId` (text, required): Item id
 - `expectedItemRevision` (text, required): Expected item revision
 - `destination` (select): Destination
@@ -21194,7 +21194,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `expectedLayoutRevision` (text, required): Expected layout revision
 - `operation` (json, required): Layout operation
 
@@ -21210,7 +21210,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `face` (json, required): Face overrides, or null to inherit — Optional style (dither, pixel, solid, dots, planet), body (crab, squid, octopus, ufo, specter, ghost, beetle, spider, jelly, hopper, pup, drone, robot, walker, rocket, feet, tail, drip, bracelegs, tagclaws, cursortail, termbody, antlers, semi, brackets, cursor, bean, squat, bag, loaf, puddle, tower, stilts, tall, cat), palette colour (daybreak, lagoon, orchid, aurora, indigo, glacier, moss, sand, ink), seed and shape. For "Surprise me", set shape: &#123;generate:"surprise", seed:17&#125;, choosing an integer seed for a fresh generated outline; this is distinct from the roster-identity face.seed. The Action saves the concrete outline from the shared seeded generator. For requests such as "make me a cat", set shape: &#123;v:1, fill:[closed path], mouth:[x,y,scale], stroke?:[[path,width]], cut?:[path or [path,width]], origin:"custom"&#125;. Paths use M L C Q A Z (either case), finite numbers and the 0–100 source-coordinate convention; the Action centres the outline at x=45 without rescaling. Mouth only: no eyes. Mouth scale is 0.5–1.2 and stroke width is greater than 0 through 24. The body after cuts must cover at least 8% of the sampled geometry field (168.75 by 168.75 source units). Every sampled point of both the quiet and needsYou mouths must lie on the body (signed distance &lt;= 0); place the mouth safely inside the filled body, not in a handle opening or a cut. Rejected shapes return fixed repair facts in invalid_parameters.details.issues[].constraint; correct the named rule and retry in the same turn. Shape wins over body, which remains the fallback. Solid is matte. Use null to inherit all choices.
 
 ## `session.bot.set`
@@ -21225,7 +21225,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `bot` (json, required): Bot marker, or null for a regular session
 - `expectedBot` (json): Expected bot
 - `pausedAt` (json): Paused at
@@ -21242,7 +21242,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session
+- `sessionId` (select, required): Session
 
 ## `session.capabilities.set`
 
@@ -21256,7 +21256,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session
+- `sessionId` (select, required): Session
 - `kind` (select, required): Capability
 - `id` (text, required): Item
 - `state` (select, required): Change
@@ -21274,7 +21274,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `scopes` (multiselect, required): Scopes
 - `v` (number): V
 - `candidate` (json): Candidate
@@ -21294,7 +21294,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `turnId` (text, required): Turn id
 - `cwd` (text, required): Working directory
 - `v` (number): V
@@ -21316,7 +21316,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `instructions` (textarea): What the summary must keep
 
 ## `session.config_option.set`
@@ -21331,7 +21331,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `configId` (text, required): Configuration id
 - `valueId` (text, required): Value id
 
@@ -21348,7 +21348,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `routing` (json): Connected-account routing
-- `sessionId` (json, required): Session id
+- `sessionId` (select, required): Session id
 - `machineId` (text, required): Machine id
 - `serverId` (json): Server id
 
@@ -21364,7 +21364,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `serverId` (text, required): Home id
 - `expectedMetadataRevision` (number, required): Reviewed metadata revision
 - `intent` (json, required): Context intent
@@ -21417,7 +21417,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `to` (select, required): Control
 
 ## `session.coordinator.enable`
@@ -21432,7 +21432,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session
+- `sessionId` (select, required): Session
 - `roleId` (text, required): Role
 - `keep` (select, required): Where to keep it
 - `answersWorkerQuestions` (boolean): Answers its workers’ questions
@@ -21608,7 +21608,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `limit` (text): Limit
 - `cursor` (text): Cursor
 - `direction` (select): Direction
@@ -21635,7 +21635,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `originInputLocalId` (text, required): Original input id
 - `decision` (select, required): Control
 - `additionalTurns` (number): Additional turns
@@ -21671,7 +21671,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `strategy` (select): Fork strategy (optional)
 - `forkPoint` (json): Fork point (optional)
 - `replaySummaryRunner` (json): Replay summary runner
@@ -21692,7 +21692,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 
 ## `session.goal.get`
 
@@ -21706,7 +21706,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 
 ## `session.goal.set`
 
@@ -21720,7 +21720,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `objective` (textarea): Objective
 - `status` (select): Status
 - `tokenBudget` (text): Token budget
@@ -21738,7 +21738,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `targetMachineId` (text): Target machine id — Use an enrolled Machine id. For a new Machine, run machines.managed.acquire for the chosen preset, wait for its managed operation to finish and use the enrolled Machine id from machines.managed.get.
 - `targetPath` (text): Target directory — Destination path on the target machine, including a directory move on the source machine.
 - `targetSessionStorageMode` (select): Target session storage
@@ -21796,7 +21796,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `limit` (text): Limit
 - `format` (select): Format
 - `includeMeta` (boolean): Include meta
@@ -21834,7 +21834,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `localId` (text, required): Input local id
 - `projection` (select): Projection
 
@@ -21850,7 +21850,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `serverId` (text, required): Home id
 - `expectedMetadataRevision` (number, required): Reviewed metadata revision
 - `ref` (json, required): Document reference — Set it to null to detach the document.
@@ -21957,7 +21957,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session
+- `sessionId` (select): Session
 - `managerSessionId` (text): Manager session — Leave empty to detach it from its manager.
 - `expectedManagerSessionId` (text): Expected current manager
 
@@ -21973,7 +21973,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `serverId` (text, required): Home id
 - `expectedMetadataRevision` (number, required): Reviewed metadata revision
 - `enabled` (json, required): Use memory
@@ -21990,7 +21990,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Receiving Session
+- `sessionId` (select, required): Receiving Session
 - `requestLocalId` (text, required): Original input id
 - `reply` (json, required): Answer or pass
 
@@ -22006,7 +22006,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `message` (textarea, required): Message
 - `recipient` (json): Recipient — Optional participant routing identity; omit to send to the main Session.
 - `permissionModeOverride` (text): Permission mode override (optional)
@@ -22055,7 +22055,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `limit` (text): Limit
 - `cursor` (text): Cursor
 - `includeUser` (boolean): Include user
@@ -22074,7 +22074,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id — Optional when the active target session is already correct.
+- `sessionId` (select): Session id — Optional when the active target session is already correct.
 - `modeId` (select, required): Mode id — Use default to clear the override and return to the provider default mode.
 
 ## `session.model.set`
@@ -22089,7 +22089,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `modelId` (text, required): Model id
 - `providerConnectionId` (text): Provider connection id
 - `applyTiming` (select): Apply timing
@@ -22125,7 +22125,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session
+- `sessionId` (select): Session
 - `mode` (select): Wait or continue
 - `type` (select): Question type
 - `title` (text): Title
@@ -22148,7 +22148,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `notes` (textarea, required): Orchestration notes
 
 ## `session.open`
@@ -22164,7 +22164,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `tabId` (text): Workspace tab id (optional)
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `sessionTitle` (text): Session title
 - `presentation` (select): Presentation
 - `approvedNewDirectoryCreation` (boolean): Continue in a fresh folder if the private folder is missing
@@ -22227,7 +22227,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session
+- `sessionId` (select, required): Session
 - `pinned` (boolean, required): Pinned
 - `surface` (select): Pin surface
 - `sortKey` (json): Sort key
@@ -22280,7 +22280,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `localId` (text, required): Pending message local id
 - `text` (text, required): Replacement text
 - `structuredInput` (json, required): Complete references and attachments — Supply the full raw structured-input snapshot; empty collections remove the previous selection. Attachment and media preparation remains daemon-owned.
@@ -22468,7 +22468,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `localId` (text, required): Pending message local id
 - `expectedStateAtMs` (text): Expected state timestamp
 
@@ -22484,7 +22484,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `limit` (text): Maximum grants
 - `cursor` (text): Continuation cursor
 
@@ -22500,7 +22500,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `turnId` (text, required): Turn id
 - `requestId` (text, required): Request id
 - `grantId` (text, required): Grant id
@@ -22517,7 +22517,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `sourceRef` (text, required): Source reference
 - `sourceRevisionOrEpoch` (text, required): Source revision
 - `cursor` (text): Continuation cursor
@@ -22534,7 +22534,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `turnId` (text, required): Turn id
 - `requestId` (text, required): Request id
 - `sourceRef` (text, required): Source reference
@@ -22558,7 +22558,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `decision` (select): Decision
 - `requestId` (text): Request id
 - `turnId` (text): Turn id
@@ -22581,7 +22581,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `permissionMode` (text, required): Permission mode
 - `applyTiming` (select): Apply timing
 - `clientId` (text): Client id
@@ -22647,7 +22647,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `state` (text, required): Read state
 
 ## `session.responsibility.candidates.list`
@@ -22695,7 +22695,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `scopes` (multiselect, required): Scopes
 - `candidate.source` (select, required): Source
 - `v` (number): V
@@ -22763,7 +22763,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `roleId` (text): Role id
 - `answersWorkerQuestions` (boolean): Answers its workers’ questions
 
@@ -22779,7 +22779,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `roleId` (text, required): Role id
 - `role` (json, required): Role
 
@@ -22795,7 +22795,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 
 ## `session.roles.override.clear`
 
@@ -22809,7 +22809,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `roleId` (text, required): Role id
 
 ## `session.roles.override.set`
@@ -22824,7 +22824,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `roleId` (text, required): Role id
 - `engine` (json): Engine
 - `runsAs` (json): Runs as
@@ -22845,7 +22845,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `roleId` (text, required): Role id
 
 ## `session.rollback`
@@ -22860,7 +22860,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `target` (json): Target
 
 ## `session.runtime.refresh`
@@ -22875,7 +22875,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `machineId` (text, required): Hosting machine id
 - `serverId` (text): Home id
 - `mode` (select): Restart mode
@@ -22996,7 +22996,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `cwd` (text): Working directory
 
 ## `session.space_membership.set`
@@ -23108,7 +23108,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `live` (boolean): Live
 - `readiness` (boolean): Inspect execution readiness
 - `includeAcceptedWorkspace` (boolean): Include accepted workspace
@@ -23157,7 +23157,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `stopIntent` (select): Stop intent
 - `serverId` (text): Home id
 
@@ -23236,7 +23236,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `tagIds` (textarea): Replacement tag ids
 - `addTagIds` (textarea): Tag ids to add
 - `removeTagIds` (textarea): Tag ids to remove
@@ -23254,7 +23254,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `serverId` (text): Home id
-- `sessionId` (text): Session id (or null)
+- `sessionId` (select): Session id (or null)
 - `clientId` (text): Client id
 
 ## `session.target.tracked.set`
@@ -23313,7 +23313,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `expectedStateAtMs` (text): Expected state timestamp
 
 ## `session.terminals.close`
@@ -23577,7 +23577,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `title` (text, required): Title
 
 ## `session.transcript.get`
@@ -23592,7 +23592,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `messageId` (text): Committed message id — Select one message instead of paging.
 - `limit` (text): Limit
 - `cursor` (text): Cursor
@@ -23622,7 +23622,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 
 ## `session.unarchive`
 
@@ -23636,7 +23636,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 
 ## `session.update.post`
 
@@ -23667,7 +23667,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `provider` (text): Provider — Optional provider id for provider-scoped recovery controls.
 - `operation` (select): Operation
 - `resumePromptMode` (select): Resume prompt mode
@@ -23685,7 +23685,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `provider` (text): Provider — Optional provider id for provider-scoped recovery controls.
 - `resumePromptMode` (select): Resume prompt mode
 - `agentId` (text): Agent id
@@ -23703,7 +23703,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `issueFingerprint` (text): Issue fingerprint
 - `armedAtMs` (number): Armed at (ms)
 - `runtimeAuthRecoveryAttemptId` (text): Runtime auth recovery attempt id
@@ -23720,7 +23720,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `issueFingerprint` (text): Issue fingerprint
 - `remember` (boolean): Remember
 - `resumePromptMode` (select): Resume prompt mode
@@ -23738,7 +23738,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `requestId` (text): Request id
 - `requestCreatedAt` (number): Question creation time (ms) — Use the displayed pending question’s creation time to answer or dismiss that occurrence.
 - `decision` (select): Decision — Use approve or reject for general user actions, or request_changes when you need the coding assistant to revise something first.
@@ -23760,7 +23760,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `turnId` (text, required): Turn id
 - `requestId` (text, required): Request id
 - `sourceRef` (text, required): Source reference
@@ -23779,7 +23779,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `cwd` (text): Working directory
 
 ## `session.voice.preference.set`
@@ -23794,7 +23794,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `serverId` (text, required): Home id
 - `expectedMetadataRevision` (number, required): Reviewed metadata revision
 - `preference` (json, required): Voice preference, or null to inherit
@@ -23811,7 +23811,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `timeoutSeconds` (text): Timeout seconds
 
 ## `session.work.get`
@@ -23841,7 +23841,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 
 ## `session.workspace.return.apply`
 
@@ -23855,7 +23855,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `machineId` (text, required): Original project Machine
 - `returnId` (text, required): Reviewed return id
 - `paths` (json, required): Selected reviewed paths
@@ -23873,7 +23873,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `machineId` (text, required): Original project Machine
 
 ## `session.workspace.return.prepare`
@@ -23888,7 +23888,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `machineId` (text, required): Original project Machine
 
 ## `sessions.external.backgroundFollow.set`
@@ -23903,7 +23903,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Linked session id
+- `sessionId` (select, required): Linked session id
 - `enabled` (boolean, required): Enabled
 
 ## `sessions.external.materialize.start`
@@ -23932,7 +23932,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `operationId` (text, required): Operation id
 - `revision` (text, required): Revision
 
@@ -23948,7 +23948,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `operationId` (text, required): Operation id
 - `revision` (text, required): Revision
 
@@ -23964,7 +23964,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `operationId` (text, required): Operation id
 - `revision` (text, required): Revision
 
@@ -23980,7 +23980,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `operationId` (text, required): Operation id
 - `revision` (text, required): Revision
 
@@ -23996,7 +23996,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Session id
+- `sessionId` (select, required): Session id
 - `operationId` (text, required): Operation id
 - `revision` (text, required): Revision
 
@@ -24012,7 +24012,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Linked session id
+- `sessionId` (select, required): Linked session id
 
 ## `sessions.spawn.capabilities.preview`
 
@@ -24102,7 +24102,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text, required): Parent session id
+- `sessionId` (select, required): Parent session id
 - `entryId` (text, required): Roster entry id
 - `toolId` (text, required): Child tool id
 - `beforeSeq` (text): Roster cursor
@@ -24119,7 +24119,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Parent session id
+- `sessionId` (select): Parent session id
 - `beforeSeq` (text): Earlier transcript cursor
 
 ## `sessions.subagents.watch`
@@ -24496,7 +24496,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `skillId` (json): Skill id
-- `sessionId` (json): Session id
+- `sessionId` (select): Session id
 - `file` (json): File
 - `includeFileContents` (boolean): Include file contents
 - `name` (json): Name
@@ -24613,7 +24613,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `approvalProfileId` (json): Approval profile id
 - `retentionPolicy` (select): Retention policy
 - `runClass` (select): Run class
@@ -24645,7 +24645,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted.
 - `approvalProfileId` (json): Approval profile id
 - `retentionPolicy` (select): Retention policy
@@ -26719,7 +26719,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `cursor` (text, required): Cursor
 - `leaseId` (text): Lease id
 - `maxBytes` (text): Maximum bytes
@@ -26742,7 +26742,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `importId` (text): Import id
 - `items` (textarea, required): Transcript rows
 - `maxItems` (text): Maximum items
@@ -26759,7 +26759,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `cursor` (text): Cursor
 - `maxBytes` (text): Maximum bytes
 - `maxItems` (text): Maximum items
@@ -26776,7 +26776,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `cursor` (text, required): Cursor
 - `maxBytes` (text): Maximum bytes
 - `maxItems` (text): Maximum items
@@ -26793,7 +26793,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `query` (text, required): Query
 - `cursor` (text): Cursor
 - `maxBytes` (text): Maximum bytes
@@ -26812,7 +26812,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `leaseId` (text, required): Lease id
 
 ## `ui.command_palette.invoke`
@@ -26984,7 +26984,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `clientId` (text): Client id
 
 ## `ui.voice_global.brief.close`
@@ -28046,7 +28046,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectedServicesByBackendTargetKey` (json): Connected services per target (json) — Optional per-target override using the exact selected backend target key.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
-- `sessionId` (text): Session id
+- `sessionId` (select): Session id
 - `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted.
 - `approvalProfileId` (json): Approval profile id
 - `retentionPolicy` (select): Retention policy

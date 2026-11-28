@@ -40,6 +40,7 @@ import type { Command } from '@/components/appShell/commandPalette/types';
 import {
     buildCommandPaletteOptionId,
     buildCommandPaletteSelectionListSections,
+    type CommandPaletteOptionActions,
 } from '@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections';
 
 import {
@@ -195,6 +196,7 @@ export type BuildUniversalSearchSectionsInput = Readonly<{
     /** This mounted producer's current output; retain unchanged rows by their scoped identity. */
     previousSections?: readonly SelectionListSectionDescriptor[];
     commands: readonly Command[];
+    commandActions?: CommandPaletteOptionActions;
     sessions: readonly UniversalSearchSessionEntity[];
     /** Organization pins in order, qualified by buildUniversalSearchSessionTitleKey for exact Home/Account identity. */
     pinnedSessionIds?: readonly string[];
@@ -941,7 +943,7 @@ export function buildUniversalSearchSections(
         ? nonRecentCommands
         : nonRecentCommands
             .filter((command) => command.emptyQuerySuggested === true || command.contextCategory !== undefined);
-    const commandSections = buildCommandPaletteSelectionListSections(visibleCommands, previousSections, query || undefined);
+    const commandSections = buildCommandPaletteSelectionListSections(visibleCommands, previousSections, query || undefined, input.commandActions);
 
     // Empty query: pinned Sessions lead (lab palette "Pinned"), and Recent shows only the unpinned ones.
     const pinnedSessionIds = query.length === 0 ? input.pinnedSessionIds ?? [] : [];

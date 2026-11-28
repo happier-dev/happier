@@ -10,6 +10,7 @@ import { getFeatureAliases, isFeatureId } from '../../features/catalog.js';
 import type { SettingNumberDisplayV1 } from './settingNumberDisplay.js';
 import { lazyActionSpecArray, memoizeActionSpecValue } from '../lazyActionSpecValue.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
+import { readCatalogActionKeyboardCommandMetadata } from './keyboardCommandMetadata.js';
 
 export type PortableSettingStorageV1 = Readonly<{
   scope: 'account' | 'local' | 'home' | 'team' | 'project';
@@ -69,12 +70,14 @@ export function readBuiltInSettingDeclarationV1(anchor: unknown): PortableSettin
   if (typeof anchor !== 'string') return null;
   const declaration = readDeclarationsByAnchor().get(anchor);
   if (declaration) return declaration;
+  if (!anchor.startsWith('keyboard.')) return null;
   const prefix = 'keyboard.action:';
-  if (!anchor.startsWith(prefix) || !parseQualifiedPluginActionId(anchor.slice(prefix.length))) return null;
-  // A plugin shortcut is a reversible personal preference. Execution remains with the admitted Action controller.
   const commandId = anchor.slice('keyboard.'.length);
+  const catalogAction = readCatalogActionKeyboardCommandMetadata(commandId);
+  if (!catalogAction && (!anchor.startsWith(prefix) || !parseQualifiedPluginActionId(anchor.slice(prefix.length)))) return null;
+  // Shortcuts are personal preferences. Execution stays with their existing Action owners.
   return { anchor, pageId: 'keyboard', sectionId: 'keyboard.commands.general',
-    titleKey: 'settingsKeyboard.groupApp', title: anchor.slice(prefix.length), sectionTitleKey: 'settingsKeyboard.groupApp',
+    titleKey: 'settingsKeyboard.groupApp', title: catalogAction?.title ?? anchor.slice(prefix.length), sectionTitleKey: 'settingsKeyboard.groupApp',
     storage: { scope: 'account', kind: 'owner', access: 'read_write', owner: 'commandStorage', options: [commandId] },
     targetKinds: [], sensitive: false };
 }
