@@ -1335,7 +1335,7 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(modalConfirm).toHaveBeenCalledWith(
             'Warning',
-            'Holding CTRL while clicking this control will bypass confirmation.',
+            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.',
             expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
         );
         expect(deletePendingMessage).toHaveBeenCalledWith('s1', 'p1');
@@ -1395,7 +1395,7 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(modalConfirm).toHaveBeenCalledWith(
             'Warning',
-            'Holding CTRL while clicking this control will bypass confirmation.',
+            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.',
             expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
         );
         expect(deleteDiscardedPendingMessage).toHaveBeenCalledWith('s1', 'd1');

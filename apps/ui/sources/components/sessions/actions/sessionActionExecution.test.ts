@@ -140,7 +140,7 @@ describe('delete eligibility at execution', () => {
         await expect(confirmSessionStop({ primaryModifier: true })).resolves.toBe(true);
         expect(Modal.confirm).toHaveBeenCalledWith(
             'Warning',
-            'Holding CTRL while clicking this control will bypass confirmation.',
+            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.',
             expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
         );
 
@@ -162,7 +162,7 @@ describe('delete eligibility at execution', () => {
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
         expect(Modal.confirm).toHaveBeenCalledWith(
             'Warning',
-            'Holding CTRL while clicking this control will bypass confirmation.',
+            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.',
             expect.objectContaining({ cancelText: 'Abort', confirmText: 'Acknowledge' }),
         );
     });

@@ -67,4 +67,20 @@ describe('confirmPrimaryModifierConfirmationBypass', () => {
 
         expect(Modal.confirm).toHaveBeenCalledTimes(2);
     });
+
+    it('shares one warning between concurrent first-use attempts', async () => {
+        let resolveConfirm!: (value: boolean) => void;
+        vi.mocked(Modal.confirm).mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+            resolveConfirm = resolve;
+        }));
+
+        const first = confirmPrimaryModifierConfirmationBypass();
+        const second = confirmPrimaryModifierConfirmationBypass();
+
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        resolveConfirm(true);
+
+        await expect(first).resolves.toBe(true);
+        await expect(second).resolves.toBe(true);
+    });
 });
