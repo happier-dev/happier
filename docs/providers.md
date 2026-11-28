@@ -2659,10 +2659,11 @@ For a brokered Team model, pass the current entitled catalog row's
 Session-owned Runs.
 
 In 0.3 development, signed Action admission allows a person with Machine Use
-to start their own detached Run on a shared Machine. Direct Run starts and
-Workflow starts use the requester's Account and Home to read the Team Provider
-catalog, open the broker, or acquire Direct material. A guest Session uses its
-own admitted Account and Home for the same requests.
+to start their own detached Run on a shared Machine. For a detached Agent Run,
+use `intent: 'agent'` and `sessionId: null`. The signed Start carries the
+requester's Account custody to the installed receiver. Direct Run starts,
+Workflow starts and guest Sessions use their requester's Account and Home to
+read the Team Provider catalog, open the broker, or acquire Direct material.
 
 For a detached Workflow step using a Team model, put the Team in the step's
 `modelSelection.ref.teamId`. Use `primaryTeamId` only for Session launch placement.

@@ -1,12 +1,14 @@
 import axios from 'axios';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { FeaturesResponseSchema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ApiClient } from '@/api/api';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createInstalledProjectAgentLaunchFixture } from '@/daemon/testkit/installedProjectAgentLaunchFixture';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
@@ -19,7 +21,28 @@ import { writeDaemonState } from '@/persistence';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { decodeBase64 } from '@/api/encryption';
+import { prepareRequesterAccountActionContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { registerMachineRpcHandlers, type MachineRpcHandlerDeps } from './rpcHandlers';
+
+async function startRunAdmissionServer() {
+  const daemonHttp = createServer((request, response) => {
+    if (request.url !== '/execution-run/admission') { response.writeHead(404).end(); return; }
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ admitted: true }));
+  });
+  await new Promise<void>(resolve => daemonHttp.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve, reject) => daemonHttp.close(error => error ? reject(error) : resolve())));
+  const address = daemonHttp.address();
+  if (!address || typeof address === 'string') throw new Error('Missing fixture daemon endpoint');
+  writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(),
+    startedWithCliVersion: 'fixture', controlToken: 'fixture-control-token' });
+}
 
 it.each([
   { custodianAccountId: 'requester', role: 'manage', refusal: 'provider_model_not_found' },
@@ -32,16 +55,7 @@ it.each([
     controller: pluginReloadController, physicalGateway: true,
     connectedAccountModels: [{ id: 'example', name: 'Example' }] });
   onTestFinished(() => fixture.cleanup());
-  const daemonHttp = createServer((request, response) => {
-    if (request.url !== '/execution-run/admission') { response.writeHead(404).end(); return; }
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ admitted: true }));
-  });
-  await new Promise<void>(resolve => daemonHttp.listen(0, '127.0.0.1', resolve));
-  onTestFinished(() => new Promise<void>((resolve, reject) => daemonHttp.close(error => error ? reject(error) : resolve())));
-  const address = daemonHttp.address();
-  if (!address || typeof address === 'string') throw new Error('Missing fixture daemon endpoint');
-  writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(),
-    startedWithCliVersion: 'fixture', controlToken: 'fixture-control-token' });
+  await startRunAdmissionServer();
 
   const purposeOwner = fixture.gateway!.purposeBindingOwner;
   const readSnapshot = () => {
@@ -184,4 +198,100 @@ it('uses admitted Workflow requester credentials and purpose ports for detached 
     verifyMachineAdmissionCurrent: h.bootstrap.isCurrent } });
   expect(response, JSON.stringify(response)).toMatchObject({ ok: false, errorCode: 'model_structured_output_unsupported',
     details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+});
+
+it('starts a signed brokered detached Run for the Machine Use requester and keeps it private', async () => {
+  onTestFinished(() => vi.restoreAllMocks());
+  const { f, finite, machine } = await createInstalledProjectAgentLaunchFixture({ prepareProject: false,
+    machineAccess: { custodianAccountId: 'custodian', role: 'use' } });
+  const nativeAxiosRequest = axios.request.bind(axios);
+  vi.spyOn(axios, 'request').mockImplementation(async config => {
+    if (config.url === `https://session-home.test${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`) {
+      return { status: 200, data: { v: 1, rows: [] } };
+    }
+    return nativeAxiosRequest(config);
+  });
+  await startRunAdmissionServer();
+  const managed = await createManagedRunLaunchFixture({ directory: join(f.directory, 'provider'),
+    happyHomeDir: f.directory, controller: pluginReloadController });
+  onTestFinished(() => managed.cleanup());
+  const target = { kind: 'machine', machineId: 'machine' } as const;
+  const actionId = 'execution.run.start';
+  const serverUrl = 'https://session-home.test';
+  const wireAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1, token: 'signed-run-start', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', admittedMachineRole: 'use',
+      authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      serverIdentityId: 'srv_session_home', machineId: target.machineId, installationId: f.installation.installationId,
+      actionId, requestId: 'brokered-start', requestEnvelopeDigest: 'a'.repeat(43), target,
+    },
+  });
+  const purpose = { kind: 'external_action' } as const;
+  const authorization = sealExternalActionRequesterAccountContextV1({ authorization: wireAuthorization, purpose,
+    credentials: { token: f.bootstrap.credentials.token, encryption: null },
+    installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });
+  const requester = await prepareRequesterAccountActionContext({ authorization, purpose,
+    machineId: target.machineId, installationId: f.installation.installationId,
+    installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
+    serverId: 'session-home', serverIdentityId: 'srv_session_home', serverHttpBaseUrl: serverUrl,
+    signal: f.signal, isCurrent: async () => f.isHomeCurrent(),
+    isCustodyCurrent: async () => f.isHomeCurrent(), isRetainedCustodyCurrent: async () => f.isHomeCurrent(),
+    createExecutor: context => createActionExecutor(createCliActionDeps({ sessionId: 'cli-global',
+      token: context.credentials.token, credentials: context.credentials, mode: 'plain', ctx: null,
+      serverId: 'session-home', serverIdentityId: 'srv_session_home', serverHttpBaseUrl: serverUrl })),
+  });
+  if (!requester) throw new Error('Guest Account Action admission failed');
+  onTestFinished(() => requester.dispose());
+  const custody = readRequesterAccountActionContext(requester.authorization);
+  if (!custody) throw new Error('Missing host-private requester custody');
+  const machineAdmission = { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: target.machineId,
+    installationId: f.installation.installationId, role: 'use', encryptionMode: 'plain' } as const;
+  const selection = { kind: 'team_credential_provider_model', resourceId: 'guest-offer', teamId: 'team',
+    expectedResourceRevision: 3, agentTargetKey: managed.agentTargetKey, modelId: 'model-a', deliveryMode: 'brokered' } as const;
+  const resolveRunSnapshot = Reflect.get(machine, 'executionRunAccountSnapshots') as AccountSettingsSnapshotResolver | undefined;
+  if (!resolveRunSnapshot) throw new Error('Missing installed Machine Account snapshot owner');
+  const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
+  const registration = registerMachineRpcHandlers({ rpcHandlerManager: rpc,
+    handlers: { spawnSession: async () => { throw new Error('No Session expected'); }, stopSession: async () => true, requestShutdown() {} },
+    deps: { currentMachineId: 'machine', currentServerId: 'session-home', workingDirectory: f.directory,
+      executionRunRuntimeAccountId: 'custodian', createProjectFiniteRuntime: finite,
+      executionRunAccountSettings: { serverUrl, resolveAccountSettingsSnapshot: resolveRunSnapshot,
+        resolveAccountSettings: () => null,
+        actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }) },
+      getServerFeaturesSnapshot: () => ({ status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }) }),
+      actionOperations: createHostActionOperationRuntime({ machineId: 'machine',
+        resolveAccountId: async () => 'custodian',
+        custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } }),
+    } });
+  onTestFinished(() => registration.dispose());
+  const ingress = { callerAuthority: 'present_user' as const, machineAdmission, verifyMachineAdmissionCurrent: custody.isCurrent,
+    callerInputAuthorization: requester.authorization };
+  const executor = createActionExecutor(createCliActionDeps({ sessionId: 'cli-global', token: custody.credentials.token,
+    mode: 'plain', ctx: null, credentials: custody.credentials, serverId: 'session-home',
+    serverIdentityId: 'srv_session_home', serverHttpBaseUrl: serverUrl,
+    externalActionMachineInstallationId: f.installation.installationId,
+    externalActionMachineRequestPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
+    machineActionDirectTargetTransport: { machineId: target.machineId,
+      invoke: (method, input, options) => rpc.invokeLocal(method, input, { ...options, rpcContext: { ...options?.rpcContext, ...ingress,
+        callerInputAuthorization: options?.localActionContext?.externalActionExecutionAuthorization } }),
+    },
+  }));
+  const input = { sessionId: null, intent: 'agent', backendTarget: { kind: 'backend', backendId: managed.agentId },
+    permissionMode: 'default', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', cwd: f.directory,
+    teamCredentialModel: selection,
+    instructions: 'Return the brokered marker.' };
+  const result = await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user',
+    actionRequestId: wireAuthorization.binding.requestId, serverId: 'session-home', executionRunTargetMachineId: target.machineId,
+    ...ingress, externalActionExecutionAuthorization: requester.authorization, externalActionTarget: target });
+  expect(result).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+  if (!result.ok) throw new Error(result.errorCode);
+  const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+  const readRun = (rpcContext: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'callerInputAuthorization'>) =>
+    rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, { signal: f.signal, rpcContext });
+  await expect(readRun(ingress)).resolves.toMatchObject({ run: { runId,
+    resolvedSelection: { source: 'independent', teamCredentialModel: selection, modelId: selection.modelId },
+  } });
+  await expect(readRun({ machineAdmission: { ...machineAdmission, actorAccountId: 'custodian', role: 'manage' },
+    verifyMachineAdmissionCurrent: async () => true })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
 });

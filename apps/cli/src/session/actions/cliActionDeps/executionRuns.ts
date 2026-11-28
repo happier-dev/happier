@@ -9,6 +9,7 @@ import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, Exe
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCliActionBoundSessionId } from '../resolveCliActionCallerSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { cancelExecutionRunStream, ensureExecutionRun, ensureOrStartExecutionRun, executeExecutionRunAction, getExecutionRun, listExecutionRuns, readExecutionRunStream, startExecutionRun, startExecutionRunStream, stopExecutionRun, waitForExecutionRun } from '@/session/services/executionRuns';
@@ -206,8 +207,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return failure('execution_run_target_unavailable', 'noRunCreated');
       }
       if (direct?.machineId === target.machineId) {
-        // The claimed transport supplies the Run starter’s custody at the receiver.
-        const localActionContext = opts?.workflowRunId && direct.workflowRunId === opts.workflowRunId
+        // The installed receiver already holds the requester’s private Account
+        // custody for a signed Action or a claimed Workflow Run.
+        const requester = readRequesterAccountActionContext(opts?.externalActionExecutionAuthorization);
+        const binding = requester?.authorization.binding;
+        const hasRequesterCustody = binding?.machineId === direct.machineId
+          && binding.installationId === params.externalActionMachineInstallationId;
+        const hasWorkflowCustody = opts?.workflowRunId && direct.workflowRunId === opts.workflowRunId;
+        const localActionContext = hasRequesterCustody || hasWorkflowCustody
           ? projectExecutionRunContext(opts) : await admitExecutionRunContext(opts);
         // A Workflow caller's contextual Session is its accepted origin; it travels with that Run's identity.
         const workflowOriginSessionId = isStart && sessionId === null && opts?.workflowRunId
