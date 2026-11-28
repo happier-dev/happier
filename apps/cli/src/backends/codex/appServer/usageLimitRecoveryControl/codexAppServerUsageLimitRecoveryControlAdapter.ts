@@ -15,6 +15,7 @@ import { createConnectedServiceCredentialApi } from '@/api/connectedServices/con
 import { resolveConnectedServiceCredentials } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
 import type { notifyDaemonConnectedServiceQuotaRecoveryCreditConsume } from '@/daemon/controlClient';
 import type { Credentials } from '@/persistence';
+import { logger } from '@/ui/logger';
 import type {
   SessionUsageLimitRecoveryControlAdapter as GenericSessionUsageLimitRecoveryControlAdapter,
   SessionUsageLimitRecoveryControlAdapterParams,
@@ -204,11 +205,19 @@ async function resolveConnectedServiceResetCreditAuthDefault(
   };
 }
 
+type ReportRateLimitSnapshot = (input: Readonly<{
+  sessionId: string;
+  rawSnapshot: unknown;
+  env: NodeJS.ProcessEnv;
+  session: Readonly<{ getMetadataSnapshot?: () => unknown }>;
+}>) => Promise<unknown>;
+
 export function createCodexAppServerUsageLimitRecoveryControlAdapter(deps: Readonly<{
   runWithControlClient?: RunWithControlClient;
   fetchRuntime?: CodexRateLimitResetCreditsFetch;
   processEnv?: NodeJS.ProcessEnv;
   resolveConnectedServiceResetCreditAuth?: ResolveConnectedServiceResetCreditAuth;
+  reportRateLimitSnapshot?: ReportRateLimitSnapshot;
   consumeConnectedServiceResetCredit?: (
     input: Parameters<typeof notifyDaemonConnectedServiceQuotaRecoveryCreditConsume>[0],
   ) => Promise<unknown>;
@@ -216,14 +225,27 @@ export function createCodexAppServerUsageLimitRecoveryControlAdapter(deps: Reado
   const runWithControlClient = deps.runWithControlClient ?? withCodexAppServerControlClient;
   const resolveConnectedServiceResetCreditAuth =
     deps.resolveConnectedServiceResetCreditAuth ?? resolveConnectedServiceResetCreditAuthDefault;
-  const resolveNativeResetCreditAuth = (
-    params: SessionUsageLimitRecoveryControlAdapterParams,
-  ): Readonly<{ accessToken: string; accountId: string | null }> | null => {
+  const resolveProcessEnv = (params: SessionUsageLimitRecoveryControlAdapterParams): NodeJS.ProcessEnv => {
     const runtimeDescriptor = readSessionMetadataRuntimeDescriptor(params.metadata, 'codex');
-    const env = {
+    return {
       ...(deps.processEnv ?? process.env),
       ...(runtimeDescriptor?.homePath ? { CODEX_HOME: runtimeDescriptor.homePath } : {}),
     };
+  };
+  const reportRateLimitSnapshot: ReportRateLimitSnapshot = deps.reportRateLimitSnapshot
+    ?? (async (input) => {
+      const { reportCodexRateLimitSnapshotToDaemon } = await import('../../connectedServices/reportCodexRateLimitSnapshotToDaemon');
+      await reportCodexRateLimitSnapshotToDaemon({
+        env: input.env,
+        session: input.session,
+        sessionId: input.sessionId,
+        rawSnapshot: input.rawSnapshot,
+      });
+    });
+  const resolveNativeResetCreditAuth = (
+    params: SessionUsageLimitRecoveryControlAdapterParams,
+  ): Readonly<{ accessToken: string; accountId: string | null }> | null => {
+    const env = resolveProcessEnv(params);
     const tokens = readCodexEnvironmentAuthTokens(env);
     const accessToken = tokens.accessToken ?? tokens.idToken;
     return accessToken ? { accessToken, accountId: tokens.accountId } : null;
@@ -291,6 +313,21 @@ export function createCodexAppServerUsageLimitRecoveryControlAdapter(deps: Reado
       }),
     });
     if (!controlResult.ok) return stableError(controlResult.errorCode);
+
+    // Every successful probe is genuine fresh provider evidence. Report it through
+    // the canonical daemon quota-observation seam so the account usage store (and
+    // early-recovery fan-out for other waiting sessions on this account) sees it.
+    // Reporting is best-effort: the probe result must never depend on daemon reachability.
+    try {
+      await reportRateLimitSnapshot({
+        sessionId: params.sessionId,
+        rawSnapshot: controlResult.value,
+        env: resolveProcessEnv(params),
+        session: { getMetadataSnapshot: () => params.metadata },
+      });
+    } catch (error) {
+      logger.debug('[codex-usage-limit-recovery] Failed to report rate-limit observation (non-fatal)', error);
+    }
 
     const exhausted = isCodexRateLimitSnapshotExhausted(controlResult.value);
     const recoveryCredits = await readRecoveryCreditsForIntent(params, intent);
