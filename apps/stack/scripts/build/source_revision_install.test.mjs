@@ -14,7 +14,7 @@ import { resolveExpoBin } from '../utils/expo/command.mjs';
 
 const workspaceDirs = [join('apps', 'docs')];
 
-async function createWorkspace(t, { dependencyBin = false } = {}) {
+async function createWorkspace(t, { dependencyBin = false, uiPostinstall = false } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-revision-install-links-' });
   const repoDir = fixture.path('checkout');
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
@@ -35,15 +35,27 @@ async function createWorkspace(t, { dependencyBin = false } = {}) {
   if (dependencyBin) {
     const tool = fixture.path('tool/package');
     await mkdir(tool, { recursive: true });
-    await writeFile(join(tool, 'package.json'), JSON.stringify({ name: 'fixture-tool', version: '1.0.0', bin: { expo: 'tool.cjs' } }));
+    const toolName = uiPostinstall ? '@fixture/tool' : 'fixture-tool';
+    await writeFile(join(tool, 'package.json'), JSON.stringify({ name: toolName, version: '1.0.0', bin: { expo: 'tool.cjs' } }));
     await writeFile(join(tool, 'tool.cjs'), '#!/usr/bin/env node\nconsole.log("workspace-bin-ready");\n', { mode: 0o755 });
     const archive = join(repoDir, 'vendor', 'tool.tgz');
     await mkdir(dirname(archive), { recursive: true });
     execFileSync('tar', ['-czf', archive, '-C', dirname(tool), 'package']);
-    dependencies = { 'fixture-tool': 'file:../../vendor/tool.tgz' };
+    dependencies = { [toolName]: 'file:../../vendor/tool.tgz' };
   }
   await writeFile(join(repoDir, ...workspaceDirs, 'package.json'), JSON.stringify({ name: 'docs', version: '1.0.0', dependencies }));
   await writeFile(join(repoDir, ...workspaceDirs, 'tool.cjs'), 'module.exports = 42;\n');
+  if (uiPostinstall) {
+    const uiDir = join(repoDir, 'apps/ui');
+    await mkdir(uiDir, { recursive: true });
+    await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: '@happier-dev/app', version: '1.0.0',
+      scripts: { 'postinstall:real': 'node ./prepare.cjs' } }));
+    await writeFile(join(uiDir, 'prepare.cjs'), [
+      "const fs = require('node:fs');",
+      "const output = '../../node_modules/react-native-enriched-markdown/lib/module/web';",
+      "fs.mkdirSync(output, { recursive: true }); fs.writeFileSync(output + '/streamingReveal.js', 'ready');",
+    ].join('\n'));
+  }
   const pnpm = resolvePnpmCommandInvocation(['install', '--offline'], { preferPath: true });
   execFileSync(pnpm.command, pnpm.args, { cwd: repoDir, env, windowsVerbatimArguments: pnpm.windowsVerbatimArguments });
   const { installIdentity } = await inspectDependencyRefresh({ installDir: repoDir, env });
@@ -61,6 +73,13 @@ async function createWorkspace(t, { dependencyBin = false } = {}) {
   };
   return { fixture, repoDir, env, installIdentity, prepare };
 }
+
+test('frozen revision UI preparation writes its owned installation before publication', async t => {
+  const { prepare } = await createWorkspace(t, { uiPostinstall: true, dependencyBin: true });
+  const { dir, baseDir } = await prepare('ui-install', 'different-checkout-install');
+  assert.equal(await readFile(join(dir, 'node_modules/react-native-enriched-markdown/lib/module/web/streamingReveal.js'), 'utf8'), 'ready');
+  assert.equal(existsSync(join(baseDir, 'node_modules')), false, 'temporary lending is removed');
+});
 
 test('hoisted revision installs resolve app tools and rebuild incomplete publications', async t => {
   const { repoDir, prepare } = await createWorkspace(t, { dependencyBin: true });

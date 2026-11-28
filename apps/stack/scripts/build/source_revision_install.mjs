@@ -202,6 +202,10 @@ async function installRevisionDependencies({ baseDir, staging, workspaceDirs, wo
       await symlink(join(staging, dir, 'node_modules'), modules, process.platform === 'win32' ? 'junction' : 'dir');
     }
     await installFrozenDependencies(staging, { env, signal });
+    // Postinstall tools resolve their real source location in the base. Keep
+    // its temporary mounts until those tools finish, but take mutation custody
+    // at the staging installation that owns the bytes, never at its borrower.
+    await ensureUiPostinstallOutputs(join(baseDir, 'apps', 'ui'), staging, { env, quiet: true, force: true });
   } finally {
     for (const { modules, held } of lent.toReversed()) {
       if ((await lstat(modules).catch(() => null))?.isSymbolicLink()) await rm(modules, { force: true });
@@ -226,30 +230,6 @@ async function installRevisionDependencies({ baseDir, staging, workspaceDirs, wo
     await rm(path);
     if (laid !== null) await symlink(laid, path);
   });
-  // The UI's installed outputs (vendored WASM, worker bundles) are written by
-  // tools that resolve their own real location: run from the shadow, whose
-  // tools link into the base, they would write into the base and leave the
-  // installation unpatched. Run them from the base with this installation
-  // mounted, then remove what the mount added (the base's physical generated
-  // clients stay) so the base mounts the published installation.
-  const uiDir = join(baseDir, 'apps', 'ui');
-  if (!existsSync(join(uiDir, 'package.json'))) return;
-  const before = new Map();
-  for (const dir of ['', ...workspaceDirs]) {
-    const modules = join(baseDir, dir, 'node_modules');
-    before.set(modules, existsSync(modules) ? new Set(await readdir(modules)) : null);
-  }
-  await mountCapturedWorkspaceDependencies({ sourceDir: staging, captureDir: baseDir, workspaceDirs });
-  try {
-    await ensureUiPostinstallOutputs(uiDir, baseDir, { env, quiet: true, force: true });
-    const ready = join(baseDir, 'node_modules', '.happier-ui-postinstall-ready');
-    if (existsSync(ready)) await rename(ready, join(staging, 'node_modules', '.happier-ui-postinstall-ready'));
-  } finally {
-    for (const [modules, kept] of before) {
-      if (kept === null) { await rm(modules, { recursive: true, force: true }); continue; }
-      for (const name of await readdir(modules)) if (!kept.has(name)) await rm(join(modules, name), { recursive: true, force: true });
-    }
-  }
 }
 
 export async function readRevisionInstallWorkspaceLinks(dir) {
