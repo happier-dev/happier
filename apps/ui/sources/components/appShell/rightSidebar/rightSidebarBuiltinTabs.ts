@@ -38,7 +38,7 @@ export type RightSidebarBuiltInTabId =
     | 'discussionAgents'
     | 'discussionDetails';
 
-export type RightSidebarMobileSurface = 'chat' | 'tabs' | 'companion' | 'agents' | 'collaboration' | 'skills' | 'participants' | 'details' | 'browse' | 'git' | 'scripts' | 'navigation' | 'board' | 'terminal' | 'browser' | 'services' | 'plugin';
+export type RightSidebarMobileSurface = 'chat' | 'tabs' | 'companion' | 'agents' | 'automations' | 'connections' | 'collaboration' | 'skills' | 'participants' | 'details' | 'browse' | 'git' | 'scripts' | 'navigation' | 'board' | 'terminal' | 'browser' | 'services' | 'plugin';
 
 export type DetailNavigationDestination =
     | Readonly<{ kind: 'page'; page: string; desktop: 'tabs' | 'none' }>
@@ -322,11 +322,13 @@ export const RIGHT_SIDEBAR_BUILTIN_TABS: readonly RightSidebarBuiltinTabDefiniti
     {
         id: 'automations', owner: 'builtin', railGroup: 'session', labelKey: 'sessionWork.comingUp.automations',
         icon: 'calendar', order: 5.5, scopes: ['session'], defaultPlacement: 'pinned',
+        mobileSurfaces: { session: 'automations' },
         available: input => input.sessionAutomationsAvailable === true,
     },
     {
         id: 'connections', owner: 'builtin', railGroup: 'session', labelKey: 'sessionWork.connections.title',
         icon: 'path', order: 6.5, scopes: ['session'], defaultPlacement: 'pinned',
+        mobileSurfaces: { session: 'connections' },
     },
     {
         id: 'navigation',

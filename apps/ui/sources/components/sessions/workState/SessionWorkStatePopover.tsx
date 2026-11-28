@@ -6,8 +6,17 @@ import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessio
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { projectComingUp } from '@/components/sessions/work/SessionWorkComingUp';
+import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs } from '@/components/workflows/triggers/formatTriggerSummary';
+import { useResourceAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionWorkStateSnapshot } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 import { t } from '@/text';
 
@@ -33,6 +42,12 @@ export function SessionWorkStatePopover(props: Readonly<{
     open: boolean;
     anchorRef: React.RefObject<any>;
     snapshot: SessionWorkStateSnapshot | null;
+    work?: Readonly<{
+        needsYou: number;
+        runningWorkers: number;
+        onOpenWork: () => void;
+        scheduleAddress?: SessionAddress;
+    }>;
     bot?: Readonly<{
         name: string;
         purpose?: string;
@@ -91,7 +106,9 @@ export function SessionWorkStatePopover(props: Readonly<{
         onClearGoal: props.onClearGoal,
     });
 
-    const bot = props.bot;
+    const { bot, work } = props;
+    const homeId = props.open && work?.scheduleAddress
+        ? resolvePortableServerIdentityForRoutingId(work.scheduleAddress.serverId) : null;
     return (
         <AgentInputContentPopover
             open={props.open}
@@ -104,10 +121,29 @@ export function SessionWorkStatePopover(props: Readonly<{
             header={bot ? { title: bot.name, placement: 'label' } : undefined}
             content={() => <>
                 {bot ? <SessionWorkStateBotHeader bot={bot} /> : null}
+                {work && (work.needsYou > 0 || work.runningWorkers > 0) ? <ItemGroup>
+                    {work.needsYou > 0 ? <Item testID="session-work-state-needs-you" title={t('inbox.needsYou')}
+                        detail={String(work.needsYou)} onPress={work.onOpenWork} /> : null}
+                    {work.runningWorkers > 0 ? <Item testID="session-work-state-running-workers" title={t('sessionWork.strip.runningWorkers')}
+                        detail={String(work.runningWorkers)} onPress={work.onOpenWork} /> : null}
+                </ItemGroup> : null}
                 {content}
+                {homeId && work?.scheduleAddress ? <SessionWorkStateNextRun homeId={homeId} sessionId={work.scheduleAddress.sessionId} /> : null}
             </>}
         />
     );
+}
+
+function SessionWorkStateNextRun({ homeId, sessionId }: Readonly<{ homeId: string; sessionId: string }>) {
+    const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: homeId, sessionId }), [homeId, sessionId]);
+    const { selectedRows } = useResourceAutomationsSection({ subject });
+    const { nextRun } = React.useMemo(() => projectComingUp(selectedRows), [selectedRows]);
+    const readNextRefresh = React.useCallback((nowMs: number) => readNextScheduledRunRefreshAtMs(nextRun?.atMs ?? null, nowMs), [nextRun]);
+    const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, nextRun !== null);
+    return nextRun ? <ItemGroup>
+        <Item testID="session-work-state-next-run" mode="info" title={t('workflows.detail.overview.nextRunTitle')}
+            subtitle={nextRun.title} detail={formatNextScheduledRunTime(nextRun.atMs, true, nowMs)} />
+    </ItemGroup> : null;
 }
 
 type SessionWorkStateBot = NonNullable<React.ComponentProps<typeof SessionWorkStatePopover>['bot']>;
@@ -130,13 +166,17 @@ function SessionWorkStateBotHeader(props: Readonly<{ bot: SessionWorkStateBot }>
                             size="small"
                             display="secondary"
                             title={t(bot.paused ? 'sessionWork.botControls.resume' : 'sessionWork.botControls.pause')}
+                            // Pause carries its glyph; Resume is the word alone (lab R6 `ph7`).
+                            leading={bot.paused ? undefined : <Icon name="pause" size={ICON_SIZE.xs} />}
                             onPress={bot.onTogglePause}
                         />
                     ) : null}
                     <TextLinkButton
                         testID="session-work-state-bot-open-work"
                         size="meta"
-                        label={t('sessionWork.botControls.openWork')}
+                        // A destination, so it ends in the chevron (lab R6 `ph7`); the name is read without it.
+                        label={`${t('sessionWork.botControls.openWork')} ›`}
+                        accessibilityLabel={t('sessionWork.botControls.openWork')}
                         onPress={bot.onOpenWork}
                     />
                 </View>
@@ -160,7 +200,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingTop: theme.space.s12,
         paddingBottom: theme.space.s12,
         borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: theme.colors.border.default,
+        borderBottomColor: theme.colors.border.subtle,
     },
     botHeaderText: {
         flex: 1,

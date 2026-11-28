@@ -5,6 +5,9 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createSessionAccessFixture, createSessionFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { WorkSectionPlacementProvider, WorkSectionSetupDisclosureProvider } from '@/components/sessions/work/WorkSection';
 import { BotTemplateSourceWorkflowNeeds, SessionTemplateSection } from './SessionTemplateSection';
+import { BotTemplateFinishSetup } from './BotTemplateFinishSetup';
+import { setSessionCapabilitySelectionItemV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -40,6 +43,62 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 describe('Template Info slot', () => {
+    it('defers optional setup, keeps required setup visible, and follows applied Account and MCP bindings', async () => {
+        const home = await createPlainArtifactHomeFixture('https://template-finish-setup.test', { currentAccount: true });
+        try {
+            const acceptedBase = { serverId: home.home.id, artifactId: 'accepted' };
+            const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '', content: {
+                v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: 'Care for herbs' },
+                skills: [], memoryRules: [], needs: { software: [], mcpServers: [{
+                    key: 'tools', name: 'Test tools', requirement: 'required', purpose: 'Read CI results', skipConsequence: 'Use the logs',
+                    definition: { name: 'test-tools', transport: 'stdio', env: {}, inputs: [],
+                        stdio: { command: { kind: 'literal', value: 'check-results' }, args: [] } },
+                }], connectedAccounts: [{
+                    key: 'github', name: 'GitHub', requirement: 'optional', purpose: 'Read PRs', skipConsequence: 'PRs can be shared manually',
+                    serviceId: 'github',
+                }] },
+            } });
+            home.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id: acceptedBase.artifactId, isDecrypted: true,
+                title: 'Garden', header: { v: 1, kind: BOT_TEMPLATE_ARTIFACT_KIND_V1, state: 'released', title: 'Garden',
+                    description: '', version: '1.0.0', changelog: '' }, headerVersion: 1, bodyVersion: 1,
+                body: JSON.stringify({ v: 1, state: 'released', release }), seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
+            const original = createSessionFixture();
+            const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
+                work: { templateInstance: { v: 1, source: { kind: 'artifact', ...acceptedBase }, acceptedVersion: '1.0.0',
+                    acceptedBase, skillIds: {}, mcpServerIds: { tools: 'session-tools' }, follow: false } } } });
+            const openConnections = vi.fn();
+            const view = (value: typeof session) => <BotTemplateFinishSetup session={value} serverId={home.home.id}
+                onOpenConnections={openConnections} />;
+            const screen = await renderScreen(view(session));
+            await vi.waitFor(() => expect(screen.findByTestId('bot-template-setup-account:github')).not.toBeNull());
+            await screen.pressByTestIdAsync('bot-template-setup-later');
+            expect(screen.findByTestId('bot-template-setup-account:github')).toBeNull();
+            expect(screen.findByTestId('bot-template-setup-mcp:tools')).not.toBeNull();
+            await screen.pressByTestIdAsync('bot-template-setup-mcp:tools');
+            expect(openConnections).toHaveBeenCalledOnce();
+            await screen.pressByTestIdAsync('bot-template-setup-show-optional');
+            expect(screen.findByTestId('bot-template-setup-account:github')).not.toBeNull();
+            const { readBuiltInLegacyConnectedAccountServiceKeyIngress } = await import('@happier-dev/protocol/connect/connected-service-bindings');
+            const qualified = readBuiltInLegacyConnectedAccountServiceKeyIngress('github')!;
+            const connected = { ...session, metadata: { ...session.metadata!, connectedServices: { v: 2 as const, bindingsByServiceId: {
+                [qualified]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
+            } } } };
+            await screen.update(view(connected));
+            expect(screen.findByTestId('bot-template-setup-account:github')).toBeNull();
+            const unrelated = setSessionCapabilitySelectionItemV1({}, 'mcp_server', 'other-tools', 'on').mcp!;
+            await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: unrelated } }));
+            expect(screen.findByTestId('bot-template-setup-mcp:tools')).not.toBeNull();
+            const desired = setSessionCapabilitySelectionItemV1({}, 'mcp_server', 'session-tools', 'on').mcp!;
+            await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: desired,
+                mcpSelectionRestartRequiredV1: { v: 1, appliedSelection: SessionMcpSelectionV1Schema.parse({}) } } }));
+            expect(screen.findByTestId('bot-template-setup-mcp:tools')).not.toBeNull();
+            await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: desired } }));
+            await vi.waitFor(() => expect(screen.findByTestId('bot-template-finish-setup')).toBeNull());
+            await screen.update(view({ ...session, metadata: { ...session.metadata!, mcpSelectionV1: desired } }));
+            expect(screen.findByTestId('bot-template-setup-account:github')).not.toBeNull();
+            await screen.unmount();
+        } finally { await home.dispose(); }
+    });
     it('opens the shipped template through the preview Action without a Machine or a marketplace read', async () => {
         const home = await createPlainArtifactHomeFixture('https://bundled-template.test', { currentAccount: true });
         const { source } = listBundledBotTemplates().find(entry => entry.identity.name === 'PR reviewer')!;
@@ -84,6 +143,33 @@ describe('Template Info slot', () => {
                 definition: workflow.definition, lifetimeSession: { sessionId: subject.sessionId },
                 trigger: { kind: 'ciFailed', enabled: false, pullRequest: link },
             });
+            await screen.unmount();
+        } finally { account.dispose(); await home.dispose(); }
+    });
+
+    it('opens a paused template draft for the declared Channel event before there is a source binding', async () => {
+        const home = await createPlainArtifactHomeFixture('https://template-event-prefill.test', { currentAccount: true });
+        const account = await captureLazyActionAccountContext(home.home.id);
+        try {
+            const eventRef = { pluginId: 'happier.channel.telegram', localId: 'automation/chat-message-v1' };
+            const workflow = BotTemplateSourceWorkflowV1Schema.parse({
+                kind: 'sourceBound', key: 'support', title: 'Handle incoming support',
+                source: { name: 'Telegram message', trigger: { kind: 'pluginEvent', eventRef } },
+                definition: { version: 1, blocks: [{ kind: 'action', id: 'notify', actionId: 'notifications.notify_me',
+                    input: { message: { kind: 'literal', value: 'Review the support request' } } }] },
+            });
+            const subject = { kind: 'session' as const, serverId: 'template-event-home', sessionId: 'copied-bot' };
+            const screen = await renderScreen(<BotTemplateSourceWorkflowNeeds subject={subject} workflows={[workflow]}
+                accountLifetime={account.accountLifetime} pullRequestLinks={undefined} />);
+            await screen.pressByTestIdAsync('bot-template-session-automation:support');
+            const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+            expect(entry).toMatchObject({ pathname: '/workflows/[id]', params: { id: 'new', serverId: home.home.id } });
+            if (typeof entry !== 'object' || entry === null || !('params' in entry)) throw new Error('Expected the editor draft route');
+            const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+            const seed = readWorkflowDefinitionDraftSeed(String(entry.params?.definitionDraftSeedId), account.accountLifetime.scope);
+            expect(seed).toMatchObject({ definition: workflow.definition, lifetimeSession: { sessionId: subject.sessionId },
+                incompleteTriggers: { pending: [{ enabled: false, when: { kind: 'pluginEvent', value: null, eventRef } }], edits: {} } });
+            expect(seed?.trigger).toBeUndefined();
             await screen.unmount();
         } finally { account.dispose(); await home.dispose(); }
     });

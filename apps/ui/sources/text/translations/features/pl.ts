@@ -16046,6 +16046,7 @@ const pl: typeof en = {
         expandMap: 'Otwórz mapę obok sesji',
     },
     comingUp: {
+        failedCount: ({ count }) => `${count} z błędem`,
         title: 'Wkrótce',
         openAll: 'Wszystkie automatyzacje',
         more: ({ count }) => `Jeszcze ${count} w Automatyzacjach`,
@@ -16106,6 +16107,7 @@ const pl: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} z ${total}`,
     strip: {
+        runningWorkers: 'Pracujący agenci',
         openInSidebar: 'Otwórz na pasku bocznym',
         stillWorking: ({ count }) => `${count} nadal pracuje`,
         needsYou: ({ count }) => `${count} czeka na Ciebie`,

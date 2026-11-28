@@ -26,7 +26,7 @@ import { normalizeSessionAddress, type SessionAddress } from "@/sync/domains/ses
 import { resolveWorkspaceTargetForSession } from "@/sync/domains/session/resolveWorkspaceTargetForSession";
 import type { AgentInputSendOptions } from "@/components/sessions/agentInput";
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
-import { canUseDirectPendingDeliveryActions, isLaunchOwnedPendingMessage, isNextTurnHostInput, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
+import { canUseDirectPendingDeliveryActions, isLaunchOwnedPendingMessage, isNextTurnHostInput, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
 import { useComposerTextStore } from "@/components/sessions/agentInput/composerTextStore";
@@ -229,6 +229,9 @@ import { executeSessionComposerResolution } from "@/sync/domains/input/slashComm
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
 import { resolveSessionActivityStatusBadgePresentation, shouldRetainSessionActivityStatusBadge, summarizeSessionManagedWorkflowRuns } from "@/components/sessions/workState/sessionActivityPresentation";
 import { EMPTY_SESSION_WORKFLOW_ACTIVITY, IDLE_SESSION_MANAGED_WORKFLOW_RUNS, useSessionWorkSources } from "@/components/sessions/work/sessionWorkSources";
+import { readWorkRunningWorkerCount } from "@/components/sessions/work/workProjection";
+import { describeWorkPaneLine } from "@/components/sessions/work/workPaneLine";
+import { joinHappierFacts } from "@happier-dev/plugin-ui/presentation";
 import { STALE_SESSION_RUNNER_STATUS_BADGE_KEY, buildStaleSessionRunnerNoticePresentation, type StaleSessionRunnerOperationStatus } from "@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation";
 import { readStaleSessionRunnerRuntimeState } from "@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatus";
 import type { SessionRunnerRuntimeStatusSnapshot } from "@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatusRetention";
@@ -343,7 +346,7 @@ import { resolveSessionViewRuntimeDisplayState } from "@/components/sessions/she
 import { useSessionViewExternalControlFooter } from "@/components/sessions/shell/view/useSessionViewExternalControlFooter";
 import type { resolveExternalSessionRuntimePresentation } from "@/components/sessions/presentation/externalSessionRuntimePresentation";
 import type { resolveExternalSessionIdentityPresentation } from "@/components/sessions/presentation/externalSessionIdentityPresentation";
-import { resolvePermissionRequestWait, resolveSessionViewConnectionStatus, type SessionViewPendingQueueAction, type SessionViewPendingQueueLine, type SessionViewProviderBindingLine } from "@/components/sessions/shell/view/resolveSessionViewConnectionStatus";
+import { resolvePermissionRequestWait, resolveSessionComposerNotice, resolveSessionViewConnectionStatus, type SessionViewPendingQueueAction, type SessionViewPendingQueueLine, type SessionViewProviderBindingLine } from "@/components/sessions/shell/view/resolveSessionViewConnectionStatus";
 import { isPendingMessageForRecipient } from "@/sync/domains/pending/pendingMessageRecipient";
 import { resolveSessionGuardComposerState } from "@/components/sessions/shell/view/resolveSessionGuardComposerState";
 import { readSessionListGuardState } from "@/sync/domains/session/listing/sessionListRenderable";
@@ -552,6 +555,9 @@ export type SessionComposerControllerOptions = Readonly<{
     browserContextStateForComposer: BrowserContextState | null;
     browserContextComposerContext: SessionBrowserContextRuntime['composerContext'] | null;
     pendingMessages: readonly PendingMessage[];
+    pendingMessagesLoaded?: boolean;
+    pendingReadState?: 'loading' | 'error';
+    showAutomations?: boolean;
     managedWakePresentation: SessionManagedWakePresentation;
     externalSessionRuntime: ReturnType<typeof useExternalSessionRuntime>;
     externalSessionRuntimePresentation: ReturnType<typeof resolveExternalSessionRuntimePresentation> | null;
@@ -589,6 +595,9 @@ export function useSessionComposerController({
     browserContextStateForComposer,
     browserContextComposerContext,
     pendingMessages,
+    pendingMessagesLoaded,
+    pendingReadState,
+    showAutomations,
     managedWakePresentation,
     externalSessionRuntime,
     externalSessionRuntimePresentation,
@@ -1805,8 +1814,26 @@ export function useSessionComposerController({
         router.push(createWorkflowRunRoute(runId, sessionRouteServerId) as never);
     }, [router, sessionRouteServerId]);
     const botWorkFace = React.useMemo(() => readSessionBotFaceFacts(session, sessionRouteServerId), [session, sessionRouteServerId]);
-    const openBotWork = useOpenSessionAgents({ target: botWorkFace ? { sessionId, serverId: sessionRouteServerId } : null,
+    const openSessionWork = useOpenSessionAgents({ target: { sessionId, serverId: sessionRouteServerId },
         pane: embedded ? undefined : pane ?? undefined });
+    const workProjection = sessionWorkSources?.projection;
+    const workSummary = workProjection?.summary;
+    const workSessions = workProjection?.sessions;
+    const workAgents = workProjection?.agents;
+    const runningWorkers = React.useMemo(
+        () => workSessions && workAgents ? readWorkRunningWorkerCount(workSessions, workAgents) : 0,
+        [workSessions, workAgents],
+    );
+    const workScheduleAddress = React.useMemo(
+        () => showAutomations ? normalizeSessionAddress(sessionRouteServerId, sessionId) ?? undefined : undefined,
+        [sessionId, sessionRouteServerId, showAutomations],
+    );
+    const workOverview = React.useMemo(() => ({
+        needsYou: workSummary?.needsYou ?? 0,
+        runningWorkers,
+        onOpenWork: openSessionWork,
+        scheduleAddress: workScheduleAddress,
+    }), [openSessionWork, runningWorkers, workScheduleAddress, workSummary?.needsYou]);
     const canPauseBot = botWorkFace !== null && isSessionAccessOwner(session.access, session.accessLevel);
     const botPaused = botWorkFace?.monochrome === true;
     const toggleBotPause = React.useCallback(() => {
@@ -1819,10 +1846,11 @@ export function useSessionComposerController({
         if (!botWorkFace) return undefined;
         const name = sessionDisplayTitle(session, sessionRouteServerId);
         const summary = ownerMetadata?.summary?.text?.trim();
-        return { name, face: botWorkFace, paused: botPaused, onOpenWork: openBotWork,
+        return { name, face: botWorkFace, paused: botPaused, onOpenWork: openSessionWork,
             ...(summary && summary !== name ? { purpose: summary } : {}),
             ...(canPauseBot ? { onTogglePause: toggleBotPause } : {}) };
-    }, [botPaused, botWorkFace, canPauseBot, openBotWork, ownerMetadata?.summary?.text, session, sessionRouteServerId, toggleBotPause]);
+    }, [botPaused, botWorkFace, canPauseBot, openSessionWork, ownerMetadata?.summary?.text, session, sessionRouteServerId, toggleBotPause]);
+    const hasWorkOverview = botWorkHeader !== undefined || (workSummary?.outstanding ?? 0) > 0;
     // UIW2: the SINGLE compact above-AgentInput badge seam. Goal/task/todo priority is delegated to
     // the protocol resolver inside `resolveSessionActivityStatusBadgePresentation`; workflow headline
     // composition is layered on top. There is no second badge path that recomputes priority.
@@ -1849,7 +1877,10 @@ export function useSessionComposerController({
                 managedNeedsYou: () => t('workflows.run.needsYou'),
             },
         });
-        if (!presentation && !botWorkHeader) return [];
+        if (!presentation && !hasWorkOverview) return [];
+        const workLabel = workSummary && workSummary.outstanding > 0
+            ? joinHappierFacts(...describeWorkPaneLine(workSummary).map((segment) => typeof segment === 'string' ? segment : segment.text))
+            : undefined;
         const iconName: IconName = presentation?.iconKind === 'goal'
             ? 'crosshair'
             : presentation?.iconKind === 'workflow'
@@ -1861,7 +1892,7 @@ export function useSessionComposerController({
             key: SESSION_WORK_STATE_STATUS_BADGE_KEY,
             // A work item stands beside the status on the left, as in 0.2 (owner 2026-11-11).
             placement: 'withStatus',
-            label: presentation?.label ?? t('sessionWork.title'),
+            label: joinHappierFacts(presentation?.label, workLabel) || t('sessionWork.title'),
             testID: 'session-work-state-status-badge',
             accessibilityLabel: t('session.workState.accessibilityLabel'),
             tone: presentation?.tone,
@@ -1881,6 +1912,7 @@ export function useSessionComposerController({
                     editableGoal={canEditSessionGoals}
                     anchorNamesGoalStatus={presentation?.namesGoalStatus === true}
                     bot={botWorkHeader}
+                    work={workOverview}
                     goalActionCapabilityProfile={sessionGoalActionCapabilityProfile}
                     onRequestClose={onRequestClose}
                     onSetGoal={canEditSessionGoals ? setSessionGoalForView : undefined}
@@ -1888,7 +1920,7 @@ export function useSessionComposerController({
                 />
             ),
         }];
-    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, openManagedWorkflowRun, sessionGoalActionCapabilityProfile, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView]);
+    }, [activeStatusBadgeKey, botWorkHeader, canEditSessionGoals, clearSessionGoalForView, hasWorkOverview, openManagedWorkflowRun, sessionGoalActionCapabilityProfile, sessionManagedWorkflowRuns, sessionManagedWorkflowSignal, sessionWorkStateSnapshot, sessionWorkflowActivity, setSessionGoalForView, workOverview, workSummary]);
     const usageLimitRecoverySettings: UsageLimitRecoverySettings = React.useMemo(() => {
         return normalizeUsageLimitRecoverySettings(settings.usageLimitRecoverySettingsV1);
     }, [settings.usageLimitRecoverySettingsV1]);
@@ -2202,10 +2234,6 @@ export function useSessionComposerController({
         gaugeQuotaSnapshot: providerUsageConnectedServiceQuotaSnapshot,
         gaugeQuotaProfileIdentity: providerUsageConnectedServiceQuotaProfileRef,
     } = sessionProviderUsage;
-    const sessionStatusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
-        const badges = [...usageLimitRecoveryBadges, ...staleSessionRunnerBadges, ...cliVersionBadges, ...sessionWorkStateBadges];
-        return badges.length > 0 ? badges : EMPTY_AGENT_INPUT_STATUS_BADGES;
-    }, [cliVersionBadges, sessionWorkStateBadges, staleSessionRunnerBadges, usageLimitRecoveryBadges]);
     React.useEffect(() => {
         if (shouldRetainSessionActivityStatusBadge({
             activeStatusBadgeKey,
@@ -2216,6 +2244,7 @@ export function useSessionComposerController({
             // Session closed under them on the next render.
             hasManagedWorkflowRuns: sessionManagedWorkflowSignal.activeCount > 0
                 || sessionManagedWorkflowSignal.attentionCount > 0,
+            hasWorkOverview,
         })) return;
         if (usageLimitRecoveryPresentation && activeStatusBadgeKey === SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY) return;
         if (staleSessionRunnerPresentation && activeStatusBadgeKey === STALE_SESSION_RUNNER_STATUS_BADGE_KEY) return;
@@ -2223,6 +2252,7 @@ export function useSessionComposerController({
     }, [
         activeStatusBadgeKey,
         canEditSessionGoals,
+        hasWorkOverview,
         primaryWorkStateItem,
         sessionManagedWorkflowSignal,
         sessionWorkflowActivity.activeRuns.length,
@@ -5714,6 +5744,30 @@ export function useSessionComposerController({
                 ? JSON.stringify([sessionAccountScopeKey, sessionId, guardMachineId, guardComposerState.countdownTo]) : null });
         // The approval cards' own source: an open ask there is said by its card, never as "Ready".
         const approvalAskWaiting = approvalRequests.some(request => request.approval.status === 'open');
+        const startFailureNotice = React.useMemo(() => {
+            // Wait for the queue to settle so the notice points to the appropriate way to retry.
+            const queuedInputDeliverable = readQueuedInputDeliverable(pendingMessages, session,
+                pendingMessagesLoaded === true || pendingReadState === 'error');
+            return queuedInputDeliverable === null ? null : resolveSessionStartFailureNotice({
+                issue: session.lastRuntimeIssue,
+                sessionActive: session.active === true,
+                appliedProviderBinding: providerLaunchBinding,
+                queuedInputDeliverable,
+            });
+        }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session]);
+        const composerNotice = resolveSessionComposerNotice({
+            blockingQuestionTrayShown: pendingQuestionRequests.length > 0,
+            startFailureNoticeShown: startFailureNotice !== null,
+            footerNoticeShown: externalControlFooter !== null || isLocallyAttached,
+        });
+        const sessionStatusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
+            const badges = [...usageLimitRecoveryBadges, ...staleSessionRunnerBadges, ...cliVersionBadges,
+                ...(composerNotice === null ? sessionWorkStateBadges : [])];
+            return badges.length > 0 ? badges : EMPTY_AGENT_INPUT_STATUS_BADGES;
+        }, [cliVersionBadges, composerNotice, sessionWorkStateBadges, staleSessionRunnerBadges, usageLimitRecoveryBadges]);
+        React.useEffect(() => {
+            if (composerNotice !== null && activeStatusBadgeKey === SESSION_WORK_STATE_STATUS_BADGE_KEY) setActiveStatusBadgeKey(null);
+        }, [activeStatusBadgeKey, composerNotice]);
         const connectionStatus = React.useMemo(() => resolveSessionViewConnectionStatus({
             // The composer's status line is the one place a signed-out Account is said in the composer.
             accountSignedOut: authSurfaceState ? {
@@ -5756,13 +5810,11 @@ export function useSessionComposerController({
                 detail: t('session.permissionUnreachable.detail'),
             },
             approvalAskWaiting,
-            // The same owner SessionView renders its "Couldn't start" notice from.
-            startFailureNoticeShown: resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true }) !== null,
+            composerNotice,
             launchOutcomeShown,
         }), [
             authSurfaceState,
-            session.active,
-            session.lastRuntimeIssue,
+            composerNotice,
             visibleUsageLimitRecoveryPresentation,
             pendingPermissionRequests.length,
             approvalAskWaiting,
@@ -8360,6 +8412,7 @@ export function useSessionComposerController({
         sessionViewCaller,
         executeRecoveryAction,
         externalControlFooter,
+        startFailureNotice,
         isHiddenSystemSessionSession,
         sessionAccountScope,
         router,

@@ -3,6 +3,7 @@ import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plu
 
 import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import type { NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
+import { resolveSessionMobileSurfaceIntent, resolveSessionRightTabIdForSurface } from './sessionCockpitState';
 
 import {
     resolveSessionCockpitMobileCatalog,
@@ -55,6 +56,13 @@ function createMobilePluginPlacement(input: Readonly<{
 }
 
 describe('sessionCockpitMobileCatalog', () => {
+    it('places Connections and admitted Automations in the same phone navigator as Work', () => {
+        const catalog = resolveSessionCockpitMobileCatalog({ terminalTabAvailable: true, sessionAutomationsAvailable: true });
+        expect(resolveSessionCockpitMobileNavigatorSurfaces({ catalog })).toEqual(expect.arrayContaining(['agents', 'connections', 'automations']));
+        expect(resolveSessionMobileSurfaceIntent({ routeKind: 'index', activeRightTabId: 'automations' })).toBe('automations');
+        expect(resolveSessionRightTabIdForSurface('connections', true)).toBe('connections');
+        expect(resolveSessionCockpitMobileCatalog({ terminalTabAvailable: true }).map(entry => entry.id)).not.toContain('automations');
+    });
     it('honors a destination placement policy instead of pinning a tool that only belongs in More', () => {
         const catalog = resolveSessionCockpitMobileCatalog({ browserFeatureEnabled: true, terminalTabAvailable: true }).map(entry => entry.id === 'git'
             ? { ...entry, tab: { ...entry.tab, allowedPlacements: ['overflow'] as const } }
@@ -154,6 +162,7 @@ describe('sessionCockpitMobileCatalog', () => {
             'companion',
             'agents',
             'collaboration',
+            'connections',
             'navigation',
             'board',
             'skills',

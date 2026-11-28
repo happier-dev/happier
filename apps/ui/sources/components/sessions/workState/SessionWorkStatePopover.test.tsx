@@ -92,6 +92,24 @@ describe('SessionWorkStatePopover', () => {
         confirm.mockReset();
     });
 
+    it('opens Work from the same attention and running counts for a plain lead', async () => {
+        const openWork = vi.fn();
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover open anchorRef={{ current: null }}
+                snapshot={null} onRequestClose={() => {}}
+                work={{ needsYou: 1, runningWorkers: 2, onOpenWork: openWork }} />);
+        });
+        const needsYou = tree?.root.findAllByProps({ testID: 'session-work-state-needs-you' })[0];
+        const running = tree?.root.findAllByProps({ testID: 'session-work-state-running-workers' })[0];
+        expect(needsYou?.props.detail).toBe('1');
+        expect(running?.props.detail).toBe('2');
+        expect(tree?.root.findAllByProps({ testID: 'session-work-state-bot-header' })).toHaveLength(0);
+        await act(async () => running?.props.onPress());
+        expect(openWork).toHaveBeenCalledOnce();
+        await act(async () => tree?.unmount());
+    });
+
     it('hosts the Bot identity and actions inside the work state popover', async () => {
         const togglePause = vi.fn();
         const openWork = vi.fn();

@@ -75,8 +75,10 @@ export function BotTemplateSourceWorkflowNeeds({ subject, workflows, pullRequest
     const links = Array.isArray(pullRequestLinks) ? pullRequestLinks : [];
     return <>{workflows.map(workflow => {
         const { trigger, name } = workflow.source;
-        const open = accountLifetime && links.length && trigger.kind !== 'pluginEvent' ? () => {
-            const when = createDefaultWhen(trigger.kind, links);
+        const open = accountLifetime && (trigger.kind === 'pluginEvent' || links.length > 0) ? () => {
+            const when = trigger.kind === 'pluginEvent'
+                ? { kind: 'pluginEvent' as const, value: null, eventRef: trigger.eventRef }
+                : createDefaultWhen(trigger.kind, links);
             const complete = buildTriggerDefinition({ when, enabled: false, sessionId: subject.sessionId });
             const route = prepareWorkflowSentenceEditorEntry({
                 name: workflow.title, definition: workflow.definition,

@@ -16015,6 +16015,7 @@ const ca: typeof en = {
         expandMap: 'Obre el mapa al costat de la sessió',
     },
     comingUp: {
+        failedCount: ({ count }) => `${count} han fallat`,
         title: 'Properament',
         openAll: 'Totes les automatitzacions',
         more: ({ count }) => count === 1 ? '1 més a Automatitzacions' : `${count} més a Automatitzacions`,
@@ -16075,6 +16076,7 @@ const ca: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} de ${total}`,
     strip: {
+        runningWorkers: 'Agents treballant',
         openInSidebar: 'Obre a la barra lateral',
         stillWorking: ({ count }) => `${count} encara treballant`,
         needsYou: ({ count }) => `${count} et necessita${count === 1 ? '' : 'n'}`,

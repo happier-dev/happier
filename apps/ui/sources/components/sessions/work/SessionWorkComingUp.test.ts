@@ -71,6 +71,8 @@ describe('Work › Coming up (read-only automations preview)', () => {
       preview.listed.slice(1).every((entry) => entry.failedRunId === null),
     ).toBe(true);
     expect(preview.hidden).toBe(2);
+    expect(preview.failedCount).toBe(1);
+    expect(preview.enabledCount).toBe(5);
   });
 
   it('lists only automations that will run: off and gone ones stay in Info', () => {

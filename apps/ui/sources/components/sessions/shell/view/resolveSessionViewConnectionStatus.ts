@@ -77,6 +77,19 @@ export function resolvePermissionRequestWait(input: Readonly<{
     return input.statusSaysPermission && !input.machineReachable ? 'unreachable' : 'none';
 }
 
+export type SessionComposerNotice = 'blocking_question' | 'start_failure' | 'footer';
+
+export function resolveSessionComposerNotice(input: Readonly<{
+    blockingQuestionTrayShown: boolean;
+    startFailureNoticeShown: boolean;
+    footerNoticeShown: boolean;
+}>): SessionComposerNotice | null {
+    if (input.blockingQuestionTrayShown) return 'blocking_question';
+    if (input.startFailureNoticeShown) return 'start_failure';
+    if (input.footerNoticeShown) return 'footer';
+    return null;
+}
+
 export function resolveSessionViewConnectionStatus(input: Readonly<{
     connectedServicesRestartState: SessionConnectedServicesAuthSwitchRestartState;
     /**
@@ -117,8 +130,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     approvalAskWaiting?: boolean;
     /** The line when a request waits on a machine that is offline: what it is and why it can't be answered here. */
     permissionUnreachableLine?: Readonly<{ text: string; detail: string }>;
-    /** The Session's "Couldn't start" notice is on screen with its cause and its Retry. */
-    startFailureNoticeShown?: boolean;
+    composerNotice?: SessionComposerNotice | null;
     /** A new Session's first message states its launch outcome (starting, failed or unresolved). */
     launchOutcomeShown?: boolean;
 }>): SessionViewConnectionStatus | null {
@@ -130,6 +142,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     if (input.endedReasonText) return { text: input.endedReasonText, color: input.sessionStatusColor,
         dotColor: input.sessionStatusDotColor, isPulsing: false,
         ...(input.inactiveResumeAvailable ? { inactiveAction: 'resume' as const } : {}) };
+    if (input.composerNotice === 'blocking_question' || input.composerNotice === 'footer') return null;
     const guard = input.guard?.state ?? null;
     // A restart or a failed account switch is the more urgent fact; otherwise the guard's word leads.
     const restartActive = input.connectedServicesRestartState?.status === 'restarting'
@@ -151,7 +164,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     // input blocked behind that limit adds only its count, never a second failure line.
     // A refused start's notice says why the Session is not running, with its Retry (the same Resume): a queue line
     // that only says it is stopped, or offers that Resume again, defers to it. A different cause with its own step speaks.
-    const queueLineStatedByStartFailure = input.startFailureNoticeShown === true
+    const queueLineStatedByStartFailure = input.composerNotice === 'start_failure'
         && (input.pendingQueue?.line?.action == null || input.pendingQueue.line.action === 'resume' || input.pendingQueue.line.action === 'retry');
     const queueLine = input.usageLimitRecoveryCardShown === true || queueLineStatedByStartFailure ? null : input.pendingQueue?.line ?? null;
     if (queueLine && !restartActive && !input.sessionStatusResuming) {
@@ -172,7 +185,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     }
     // The start-failure notice or launch-owned first message already states why the Session did not
     // start. Neither is an ordinary inactive Session to resume.
-    if ((input.startFailureNoticeShown === true || input.launchOutcomeShown === true) && !restartActive && !input.sessionStatusResuming) {
+    if ((input.composerNotice === 'start_failure' || input.launchOutcomeShown === true) && !restartActive && !input.sessionStatusResuming) {
         return queueCountText
             ? { text: queueCountText, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false }
             : null;

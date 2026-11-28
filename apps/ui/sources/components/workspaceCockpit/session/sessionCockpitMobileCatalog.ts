@@ -78,6 +78,7 @@ export function resolveSessionCockpitMobileCatalog(input: Readonly<Pick<ResolveR
     boardFeatureEnabled?: boolean;
     browserFeatureEnabled?: boolean;
     sessionSharingAvailable?: boolean;
+    sessionAutomationsAvailable?: boolean;
     pluginPlacements?: readonly PluginUiSurfacePlacementProjection[];
     runtimeAdmission?: RightSidebarPluginTabRuntimeAdmission;
 }>): readonly SessionCockpitMobileCatalogEntry[] {
@@ -91,6 +92,7 @@ export function resolveSessionCockpitMobileCatalog(input: Readonly<Pick<ResolveR
             boardFeatureEnabled: input.boardFeatureEnabled === true,
             browserFeatureEnabled: input.browserFeatureEnabled === true,
             sessionSharingAvailable: input.sessionSharingAvailable === true,
+            sessionAutomationsAvailable: input.sessionAutomationsAvailable === true,
             pluginPlacements: input.pluginPlacements,
             ...(input.runtimeAdmission === undefined ? {} : { runtimeAdmission: input.runtimeAdmission }),
         }),

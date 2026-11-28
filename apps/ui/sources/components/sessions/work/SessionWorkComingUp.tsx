@@ -10,6 +10,8 @@ import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatu
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
 import { useResourceAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
+import { buildSessionAutomationsRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
+import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -47,6 +49,7 @@ function SessionWorkComingUpContent(
   const { sessionId, serverId } = props;
   const { theme } = useUnistyles();
   const router = useRouter();
+  const { cockpitEnabled } = useMobileWorkspaceExperienceState();
   const [title] = useSessionDisplayTitles([{ sessionId, serverId }]);
   const subject = React.useMemo(
     () => ({ kind: 'session' as const, serverId: props.homeId, sessionId }),
@@ -56,23 +59,19 @@ function SessionWorkComingUpContent(
     subject,
     subjectName: title ?? '',
   });
-  const { rows, also } = automations;
+  const { selectedRows } = automations;
   const preview = React.useMemo(
-    () => projectComingUp([...rows, ...also]),
-    [rows, also],
+    () => projectComingUp(selectedRows),
+    [selectedRows],
   );
   const openEditor = React.useCallback(
-    (automationId?: string) => {
-      router.push({
-        pathname: '/session/[id]/triggers',
-        params: {
-          id: sessionId,
-          serverId,
-          ...(automationId === undefined ? {} : { trigger: automationId }),
-        },
-      } as never);
+    (row?: AccountTriggerRow) => {
+      router.push(buildSessionAutomationsRouteHref({
+        sessionId, serverId, cockpitEnabled,
+        query: row ? { trigger: row.automationId, triggerId: row.triggerId } : undefined,
+      }) as never);
     },
-    [router, serverId, sessionId],
+    [cockpitEnabled, router, serverId, sessionId],
   );
   if (preview.listed.length === 0) return null;
   return (
@@ -102,7 +101,7 @@ function SessionWorkComingUpContent(
                   router.push(
                     createWorkflowRunRoute(failedRunId, serverId) as never,
                   )
-              : () => openEditor(row.automationId)
+              : () => openEditor(row)
           }
         />
       ))}
@@ -135,10 +134,20 @@ type ComingUpRow = Readonly<{
  */
 export function projectComingUp(
   candidates: readonly AccountTriggerRow[],
-): Readonly<{ listed: readonly ComingUpRow[]; hidden: number }> {
+): Readonly<{ listed: readonly ComingUpRow[]; hidden: number; enabledCount: number; failedCount: number; nextRun: ComingUpNextRun | null }> {
   const failed: ComingUpRow[] = [];
   const healthy: ComingUpRow[] = [];
+  let enabledCount = 0;
+  let nextRun: ComingUpNextRun | null = null;
   for (const row of candidates) {
+    if (!row.off) {
+      enabledCount += 1;
+      const summary = row.attachment?.summary;
+      const nextAt = summary?.kind === 'schedule' ? summary.nextRunAt : null;
+      if (!row.sourceGone && nextAt != null && (nextRun === null || nextAt < nextRun.atMs)) {
+        nextRun = { atMs: nextAt, title: row.subtitle };
+      }
+    }
     const lastRun = row.attachment?.lastRun ?? null;
     const status = lastRun
       ? resolveWorkStatusTone({
@@ -154,5 +163,10 @@ export function projectComingUp(
   return {
     listed: [...failed, ...shown],
     hidden: healthy.length - shown.length,
+    enabledCount,
+    failedCount: failed.length,
+    nextRun,
   };
 }
+
+type ComingUpNextRun = Readonly<{ atMs: number; title: string }>;

@@ -15959,6 +15959,7 @@ const ja: typeof en = {
         expandMap: 'セッションの横にマップを開く',
     },
     comingUp: {
+        failedCount: ({ count }) => `${count} 件失敗`,
         title: '今後の予定',
         openAll: 'すべてのオートメーション',
         more: ({ count }) => `オートメーションにあと ${count} 件`,
@@ -16019,6 +16020,7 @@ const ja: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} / ${total}`,
     strip: {
+        runningWorkers: '稼働中のワーカー',
         openInSidebar: 'サイドバーで開く',
         stillWorking: ({ count }) => `${count} 件が作業中`,
         needsYou: ({ count }) => `${count} 件が対応待ち`,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolvePermissionRequestWait, resolveSessionViewConnectionStatus } from './resolveSessionViewConnectionStatus';
+import { resolvePermissionRequestWait, resolveSessionComposerNotice, resolveSessionViewConnectionStatus } from './resolveSessionViewConnectionStatus';
 import { canResumeOrContinueSessionWithOptions } from '@/agents/runtime/resumeCapabilities';
 import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveSessionUi';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
@@ -20,6 +20,20 @@ const baseInput = {
 } as const;
 
 describe('resolveSessionViewConnectionStatus', () => {
+    it('yields the status sentence to the blocking tray, start failure, and footer in order', () => {
+        const notices = { blockingQuestionTrayShown: true, startFailureNoticeShown: true, footerNoticeShown: true };
+        const blocking = resolveSessionComposerNotice(notices);
+        expect(blocking).toBe('blocking_question');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, composerNotice: blocking })).toBeNull();
+        const startFailure = resolveSessionComposerNotice({ ...notices, blockingQuestionTrayShown: false });
+        expect(startFailure).toBe('start_failure');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, composerNotice: startFailure })).toBeNull();
+        const footer = resolveSessionComposerNotice({ ...notices, blockingQuestionTrayShown: false, startFailureNoticeShown: false });
+        expect(footer).toBe('footer');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, composerNotice: footer })).toBeNull();
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, sessionStatusState: 'failed', sessionStatusText: 'Lead failed' })?.text)
+            .toBe('Lead failed');
+    });
     it.each([false, true])('keeps the withdrawal explanation while using existing resume availability (%s)', available => {
         const status = resolveSessionViewConnectionStatus({ ...baseInput, endedReasonText: 'withdrawal explanation',
             inactiveResumeAvailable: available,
@@ -484,15 +498,15 @@ describe('resolveSessionViewConnectionStatus', () => {
         const inactive = { ...baseInput, sessionStatusState: 'disconnected', inactiveStatusText: 'Inactive (resumable)',
             inactiveResumeAvailable: true } as const;
         expect(resolveSessionViewConnectionStatus(inactive)).toMatchObject({ text: 'Inactive (resumable)', inactiveAction: 'resume' });
-        expect(resolveSessionViewConnectionStatus({ ...inactive, startFailureNoticeShown: true })).toBeNull();
-        expect(resolveSessionViewConnectionStatus({ ...inactive, startFailureNoticeShown: true,
+        expect(resolveSessionViewConnectionStatus({ ...inactive, composerNotice: 'start_failure' })).toBeNull();
+        expect(resolveSessionViewConnectionStatus({ ...inactive, composerNotice: 'start_failure',
             pendingQueue: { line: null, countText: '1 queued' } })).toMatchObject({ text: '1 queued' });
     });
 
     it('lets a refused start\'s notice keep its one cause and Retry over a queue line that would resume the same Session', () => {
         // DESIGN-ACCEPT-152 #38: the notice said the cause with Retry while the line said "Stopped by you · Resume" (PF1: one handler).
         const stopped = { ...baseInput, sessionStatusState: 'disconnected', inactiveStatusText: 'Inactive (resumable)',
-            inactiveResumeAvailable: true, startFailureNoticeShown: true,
+            inactiveResumeAvailable: true, composerNotice: 'start_failure',
             pendingQueue: { line: { text: 'Stopped by you', action: 'resume', color: 'status-color' }, countText: '1 queued' } } as const;
         expect(resolveSessionViewConnectionStatus(stopped)).toEqual({ text: '1 queued', color: 'status-color', dotColor: 'dot-color', isPulsing: false });
         // A different cause with its own recovery still speaks.

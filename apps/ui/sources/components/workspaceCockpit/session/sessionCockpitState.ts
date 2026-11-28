@@ -9,6 +9,8 @@ export type SessionMobileSurface =
     | 'companion'
     | 'board'
     | 'agents'
+    | 'automations'
+    | 'connections'
     | 'collaboration'
     | 'skills'
     | 'tabs'
@@ -18,7 +20,7 @@ export type SessionMobileSurface =
     | SessionPluginMobileSurface;
 export type SessionLegacyRouteKind = 'index' | 'files' | 'git' | 'details' | 'terminal';
 
-type SessionRightTabId = 'git' | 'files' | 'navigation' | 'agents' | 'collaboration' | 'skills' | 'board' | 'terminal' | 'browser' | 'services' | SessionPluginMobileSurface;
+type SessionRightTabId = Exclude<SessionMobileSurface, 'chat' | 'tabs' | 'companion' | 'browse'> | 'files';
 type SessionRoutePathQueryValue = string | number | boolean | null | undefined;
 
 type SessionRoutePathOptions = Readonly<{
@@ -42,6 +44,8 @@ export function normalizeSessionMobileSurface(value: string | null | undefined):
         || normalized === 'companion'
         || normalized === 'board'
         || normalized === 'agents'
+        || normalized === 'automations'
+        || normalized === 'connections'
         || normalized === 'collaboration'
         || normalized === 'skills'
         || normalized === 'tabs'
@@ -108,38 +112,10 @@ export function resolveSessionRightTabIdForSurface(
     if (surface === 'browse') {
         return 'files';
     }
-    if (surface === 'git') {
-        return 'git';
-    }
-    if (surface === 'terminal' && terminalTabAvailable) {
-        return 'terminal';
-    }
-    if (surface === 'browser') {
-        return 'browser';
-    }
-    if (surface === 'services') {
-        return 'services';
-    }
-    if (surface === 'navigation') {
-        return 'navigation';
-    }
-    if (surface === 'agents') {
-        return 'agents';
-    }
-    if (surface === 'collaboration') {
-        return 'collaboration';
-    }
-    if (surface === 'skills') return 'skills';
-    if (surface === 'board') {
-        return 'board';
-    }
-    if (surface === 'chat' || surface === 'tabs' || surface === 'companion') {
+    if (surface === 'chat' || surface === 'tabs' || surface === 'companion' || (surface === 'terminal' && !terminalTabAvailable)) {
         return null;
     }
-    if (isSessionPluginMobileSurface(surface)) {
-        return surface;
-    }
-    return null;
+    return surface;
 }
 
 export function resolveSessionMobileSurfaceIntent(input: Readonly<{
@@ -170,37 +146,8 @@ export function resolveSessionMobileSurfaceIntent(input: Readonly<{
         return persistedSurface;
     }
 
-    if (input.activeRightTabId === 'git') {
-        return 'git';
-    }
-    if (input.activeRightTabId === 'files') {
-        return 'browse';
-    }
-    if (input.activeRightTabId === 'terminal' && input.terminalTabAvailable === true) {
-        return 'terminal';
-    }
-    if (input.activeRightTabId === 'browser') {
-        return 'browser';
-    }
-    if (input.activeRightTabId === 'services') {
-        return 'services';
-    }
-    if (input.activeRightTabId === 'navigation') {
-        return 'navigation';
-    }
-    if (input.activeRightTabId === 'agents') {
-        return 'agents';
-    }
-    if (input.activeRightTabId === 'collaboration') {
-        return 'collaboration';
-    }
-    if (input.activeRightTabId === 'skills') return 'skills';
-    if (input.activeRightTabId === 'board') {
-        return 'board';
-    }
-    if (input.activeRightTabId && isSessionPluginMobileSurface(input.activeRightTabId)) {
-        return input.activeRightTabId;
-    }
+    const tabSurface = normalizeSessionMobileSurface(input.activeRightTabId === 'files' ? 'browse' : input.activeRightTabId);
+    if (tabSurface && resolveSessionRightTabIdForSurface(tabSurface, input.terminalTabAvailable === true) === input.activeRightTabId) return tabSurface;
     if (input.detailsTargetPresent === true) {
         return 'tabs';
     }

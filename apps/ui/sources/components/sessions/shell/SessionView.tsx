@@ -158,10 +158,8 @@ import { createSessionCompanionPanePresentation } from "@/components/sessions/co
 import type { PaneMainColumnState } from "@/components/appShell/panes/mainColumn/usePaneMainColumn";
 import { ComposerAuxiliaryFrame } from "./view/ComposerAuxiliaryFrame";
 import { SessionStartFailureBanner } from "@/components/sessions/startFailure/SessionStartFailureBanner";
-import { offersPendingDeliverAndResume, readQueuedInputDeliverable } from "@/components/sessions/pending/pendingMessageVisualState";
+import { offersPendingDeliverAndResume } from "@/components/sessions/pending/pendingMessageVisualState";
 import { createSessionAgentSignInRoute } from "@/components/sessions/presentation/sessionAgentAuthRequiredPresentation";
-import { resolveSessionStartFailureNotice } from "@/components/sessions/startFailure/sessionStartFailureNotice";
-import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { readMachineAdministrationTargetRouteParams } from '@/sync/domains/machines/administration/targetSelection';
@@ -1118,7 +1116,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const isDataReady = useIsDataReady();
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
-    const automationsSupport = useAutomationsSupport();
+    const automationsServerId = expectedRouteServerId ?? session?.serverId;
+    const automationsSupport = useAutomationsSupport({ scopeKind: 'spawn', serverId: automationsServerId });
     const showAutomations = automationsSupport?.enabled !== false;
     const executionRunServerId = expectedRouteServerId ?? session?.serverId ?? null;
     const executionRunsEnabled = useFeatureEnabled('execution.runs', executionRunServerId
@@ -2053,6 +2052,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                            pendingMessages={pendingMessages}
                            pendingMessagesLoaded={pendingMessagesLoaded}
                            pendingReadState={pendingReadState}
+                           showAutomations={showAutomations}
                            managedWakePresentation={managedWakePresentation}
                            externalSessionRuntime={externalSessionRuntime}
                            externalSessionRuntimePresentation={externalSessionRuntimePresentation}
@@ -2214,6 +2214,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     executeRecoveryAction,
     isHiddenSystemSessionSession,
     externalControlFooter,
+    startFailureNotice,
     sessionAccountScope,
     router,
     sessionMachineAccessRemoved,
@@ -2269,6 +2270,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     pendingMessages: readonly PendingMessage[];
     pendingMessagesLoaded: boolean;
     pendingReadState: 'loading' | 'error' | undefined;
+    showAutomations: boolean;
     managedWakePresentation: SessionManagedWakePresentation;
     externalSessionRuntime: ReturnType<typeof useExternalSessionRuntime>;
     externalSessionRuntimePresentation: ReturnType<
@@ -2490,13 +2492,6 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
               run: () => fireAndForget(handleResumeSession(), { tag: 'SessionView.startFailure.retry' }),
           }
           : null;
-      // With a queued message to deliver, the banner's step is that row's Deliver, never "send it again"; the banner
-      // waits until the queue can answer, so its words never change once shown.
-      const queuedInputDeliverable = readQueuedInputDeliverable(pendingMessages, session,
-          pendingMessagesLoaded || pendingReadState === 'error');
-      const startFailureNotice = queuedInputDeliverable === null ? null
-          : resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true,
-              appliedProviderBinding: readSessionProviderBindingMetadataV1(ownerMetadata), queuedInputDeliverable });
       const startFailureProviderRecovery = startFailureNotice?.providerRecovery;
       const startFailureProviderTarget = startFailureProviderRecovery ? readMachineAdministrationTargetRouteParams({
           machineId: ownerMetadata?.machineId,

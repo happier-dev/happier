@@ -15899,6 +15899,7 @@ const zhHant: typeof en = {
         expandMap: '在工作階段旁開啟地圖',
     },
     comingUp: {
+        failedCount: ({ count }) => `${count} 項失敗`,
         title: '即將執行',
         openAll: '全部自動化',
         more: ({ count }) => `自動化中還有 ${count} 項`,
@@ -15959,6 +15960,7 @@ const zhHant: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} / ${total}`,
     strip: {
+        runningWorkers: '執行中的工作代理',
         openInSidebar: '在側邊欄中開啟',
         stillWorking: ({ count }) => `${count} 項仍在進行`,
         needsYou: ({ count }) => `${count} 項需要你`,

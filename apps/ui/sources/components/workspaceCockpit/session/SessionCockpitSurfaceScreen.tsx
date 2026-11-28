@@ -41,6 +41,8 @@ import type { AttachmentDraft } from '@/components/sessions/attachments/attachme
 import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { TranscriptExperience } from '@/components/sessions/transcript/viewport/lifecycle/transcriptSameSessionHandoff';
 import { SessionDetailsPanel } from '@/components/sessions/panes/SessionDetailsPanelHost';
+import { SessionPaneLazyLoader } from '@/components/sessions/panes/SessionPaneLazyLoader';
+import { ItemList } from '@/components/ui/lists/ItemList';
 import { PaneRegionProvider } from '@/components/appShell/panes/paneRegion';
 import {
     createSessionCommitDetailsTab,
@@ -102,6 +104,9 @@ import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspa
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
 // The one Work tab the desktop sidebar mounts too.
+const loadSessionAutomationsPane = async () => (await import('@/components/sessions/work/SessionSetupSections')).SessionHabitsSection;
+const loadSessionConnectionsPane = async () => (await import('@/components/sessions/panes/SessionConnectionsPane')).SessionConnectionsDestination;
+
 const SessionWorkView = retryableLazy<React.ComponentProps<typeof import('@/components/sessions/work/SessionWorkView')['SessionWorkView']>>(
     () => import('@/components/sessions/work/SessionWorkView').then((module) => ({ default: module.SessionWorkView })),
 );
@@ -469,6 +474,10 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     const revealChatSurface = React.useCallback(() => {
         switchSurface('chat');
     }, [switchSurface]);
+    const openConnections = React.useCallback(() => switchSurface('connections'), [switchSurface]);
+    const hasConnections = mobileCatalog.some(entry => entry.id === 'connections');
+    const openAutomations = React.useCallback(() => switchSurface('automations'), [switchSurface]);
+    const hasAutomations = mobileCatalog.some(entry => entry.id === 'automations');
     // Escape closes the full Companion back to Chat, where the person came from (owner ruling 2026-11-09).
     useEscapeLayer({
         enabled: Platform.OS === 'web' && isFocused && props.surface === 'companion',
@@ -856,9 +865,35 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                             sessionId={props.sessionId}
                             scopeId={props.scopeId}
                             serverId={servicesServerId}
+                            onOpenAutomations={hasAutomations ? openAutomations : undefined}
+                            onOpenConnections={hasConnections ? openConnections : undefined}
+                            onRevealComposer={revealChatSurface}
                         />
                     </React.Suspense>
                 </SurfaceStateSizeProvider>
+            </SessionCockpitFullscreenSurface>,
+        );
+    }
+
+    if (props.surface === 'automations' && sessionAddress) {
+        return renderSessionChrome(
+            <SessionCockpitFullscreenSurface screenTestID="session-automations-screen" safeAreaPadding={false} header={surfaceHeader}>
+                <ItemList>
+                    <SessionPaneLazyLoader load={loadSessionAutomationsPane} props={sessionAddress} testID="session-automations-loading" />
+                </ItemList>
+            </SessionCockpitFullscreenSurface>,
+        );
+    }
+
+    if (props.surface === 'connections' && sessionAddress) {
+        return renderSessionChrome(
+            <SessionCockpitFullscreenSurface screenTestID="session-connections-screen" safeAreaPadding={false} header={surfaceHeader}>
+                <SessionPaneLazyLoader load={loadSessionConnectionsPane} testID="session-connections-loading"
+                    props={{ address: sessionAddress, tabs: mobileCatalog.map(entry => entry.tab), runtime: pluginProjection,
+                        active: isFocused, onRevealComposer: revealChatSurface, onSelectTab: id => {
+                            const entry = mobileCatalog.find(candidate => candidate.tab.id === id);
+                            if (entry) switchSurface(entry.id);
+                        } }} />
             </SessionCockpitFullscreenSurface>,
         );
     }

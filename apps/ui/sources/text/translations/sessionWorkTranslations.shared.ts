@@ -80,6 +80,7 @@ export const en = {
         automations: 'Automations',
         openAll: 'Automations',
         enabledCount: ({ count }: { count: number }) => `${count} on`,
+        failedCount: ({ count }: { count: number }) => `${count} failed`,
         more: ({ count }: { count: number }) => count === 1 ? '1 more in Automations' : `${count} more in Automations`,
     },
     questionOpenElsewhere: 'Answer open in another view',
@@ -145,6 +146,7 @@ export const en = {
     },
     progress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total}`,
     strip: {
+        runningWorkers: 'Running workers',
         openInSidebar: 'Open in sidebar',
         stillWorking: ({ count }: { count: number }) => `${count} still working`,
         needsYou: ({ count }: { count: number }) => count === 1 ? '1 needs you' : `${count} need you`,

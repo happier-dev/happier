@@ -78,6 +78,7 @@ installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 
 const { SessionHabitsSection, SessionSetupSections } =
   await import('@/components/sessions/work/SessionSetupSections');
+const { SessionWorkComingUp } = await import('@/components/sessions/work/SessionWorkComingUp');
 
 /** The Session's Info host of its Setup and Habits sections (lab csinfo I2). */
 function SessionInfoSetup(props: Readonly<{ sessionId: string; onHabitRender?: React.ProfilerOnRenderCallback; offlineStatedAbove?: boolean }>) {
@@ -328,6 +329,33 @@ async function seedSessionMachine(machineActive: boolean) {
 const ROW = 'subject-triggers:set-1:trig-1';
 
 describe('the Session Info page Automations section', () => {
+  it('shares the admitted failures with Work even when inherited triggers group into one editor row', async () => {
+    const attachment = {
+      automationId: 'set-1', workflowDefinitionId: null, relation: 'context', enabled: true, revision: 1,
+      summary: { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] },
+      setUpBy: { accountId: 'account-a', displayName: 'Owner' },
+    };
+    const completedAt = '2026-10-01T09:00:00.000Z';
+    contextAttachmentsBySession.set('session-1', [
+      WorkflowAttachedTriggerV1Schema.parse({ ...attachment, triggerId: 'healthy' }),
+      WorkflowAttachedTriggerV1Schema.parse({ ...attachment, triggerId: 'failed', lastRun: {
+        id: 'failed-run', state: 'failed', createdAt: completedAt, startedAt: completedAt,
+        workflowCustodyState: null, attentionRequired: true, failureUnseen: true, invocationAttentionRequired: false,
+      } }),
+    ]);
+    const openEditor = vi.fn();
+    const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+      <AppPaneProvider><ItemList>
+        <SessionHabitsSection sessionId="session-1" serverId={home.serverId} onOpenEditor={openEditor} />
+        <SessionWorkComingUp sessionId="session-1" serverId={home.serverId} onOpenAutomations={openEditor} />
+      </ItemList></AppPaneProvider>
+    </InjectedAuthProvider>);
+    await vi.waitFor(() => expect(screen.findAllByProps({ testID: 'session-info-automations-summary' })
+      .find(node => typeof node.props.detail === 'string')?.props.detail)
+      .toContain('sessionWork.comingUp.failedCount(count=1)'));
+    await screen.pressByTestIdAsync('session-work-coming-up:all');
+    expect(openEditor).toHaveBeenCalledOnce();
+  });
   it('profiles an empty Session among Account Habits and publishes no work for unchanged read results', async () => {
     const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
     resetWorkflowLibraryReadsForTests();

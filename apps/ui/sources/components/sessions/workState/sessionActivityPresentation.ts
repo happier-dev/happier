@@ -103,12 +103,14 @@ export function shouldRetainSessionActivityStatusBadge(input: Readonly<{
     canShowEmptyGoalControls: boolean;
     hasActiveWorkflowRuns: boolean;
     hasManagedWorkflowRuns: boolean;
+    hasWorkOverview?: boolean;
 }>): boolean {
     if (input.activeStatusBadgeKey !== SESSION_WORK_STATE_STATUS_BADGE_KEY) return false;
     return input.hasPrimaryWorkStateItem
         || input.canShowEmptyGoalControls
         || input.hasActiveWorkflowRuns
-        || input.hasManagedWorkflowRuns;
+        || input.hasManagedWorkflowRuns
+        || input.hasWorkOverview === true;
 }
 
 type WorkflowComposerTranslate = Readonly<{

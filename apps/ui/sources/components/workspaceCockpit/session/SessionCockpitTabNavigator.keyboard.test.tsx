@@ -868,6 +868,25 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
         ]);
     });
 
+    it('switches from Work into Automations and Connections inside the phone Session', async () => {
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
+        primeServerFeaturesSnapshot({ serverId: 'server-session', snapshot: { status: 'ready',
+            features: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }) } });
+        await renderScreen(<SessionCockpitTabNavigator initialSurface="agents" routeServerId="server-session"
+            scopeId="session:s1" sessionId="s1" terminalTabAvailable={false} />);
+        expect(navigatorState.registeredChrome?.activeSurface).toBe('agents');
+        for (const surface of ['automations', 'connections'] as const) {
+            await act(async () => { navigatorState.registeredChrome?.switchSurface(surface); });
+            expect(navigatorState.registeredChrome?.activeSurface).toBe(surface);
+        }
+        expect(navigatorState.persistedSurfaces.slice(-2)).toEqual([
+            { sessionId: 's1', surface: 'automations' },
+            { sessionId: 's1', surface: 'connections' },
+        ]);
+    });
+
     it('gives a phone scene the Session chooser, so an ended preview\'s Go to Services opens the Services scene', async () => {
         const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
 

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { SessionApprovalProfileSection } from './SessionApprovalProfileSection';
 import { BotTemplateSourceWorkflowNeeds, SessionTemplateSection } from '@/components/sessions/bots/templates/SessionTemplateSection';
 import { View } from 'react-native';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
@@ -52,6 +53,7 @@ import {
 } from './WorkSection';
 import { SessionPaneLazyLoader } from '@/components/sessions/panes/SessionPaneLazyLoader';
 import { useSessionSetupDisclosure } from './useSessionSetupDisclosure';
+import { projectComingUp } from './SessionWorkComingUp';
 import { useSessionSkillCount } from '@/sync/domains/capabilities/session/useSessionCapabilities';
 
 const loadSessionSkillsPane = async () => (await import('@/components/sessions/capabilities/SessionSkillsPane')).SessionSkillsPane;
@@ -178,11 +180,12 @@ export const SessionHabitsSection = React.memo(function SessionHabitsSection(pro
 
 function SessionAutomationsSummary(props: Readonly<{ sessionId: string; homeId: string; onPress: () => void }>) {
   const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: props.homeId, sessionId: props.sessionId }), [props.homeId, props.sessionId]);
-  const { rows, also, read } = useResourceAutomationsSection({ subject, subjectName: '' });
-  const enabled = rows.filter(row => !row.off).length + also.filter(row => !row.off).length;
+  const { selectedRows, read } = useResourceAutomationsSection({ subject, subjectName: '' });
+  const { enabledCount, failedCount } = React.useMemo(() => projectComingUp(selectedRows), [selectedRows]);
   return <Item testID="session-info-automations-summary" icon={<Icon name="calendar" />}
     title={t('sessionWork.comingUp.automations')}
-    detail={read.status === 'ready' ? t('sessionWork.comingUp.enabledCount', { count: enabled }) : undefined}
+    detail={read.status === 'ready' ? joinHappierFacts(t('sessionWork.comingUp.enabledCount', { count: enabledCount }),
+      failedCount > 0 ? t('sessionWork.comingUp.failedCount', { count: failedCount }) : null) : undefined}
     onPress={props.onPress} />;
 }
 

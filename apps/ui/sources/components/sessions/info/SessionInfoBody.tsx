@@ -116,7 +116,7 @@ import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionE
 import { sessionSetManualReadStateWithServerScope } from '@/sync/ops/sessionReadState';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { buildSessionDestinationRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
+import { buildSessionAutomationsRouteHref, buildSessionDestinationRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
 import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { sessionTagKey } from '@/components/sessions/shell/sessionTagUtils';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
@@ -1091,10 +1091,10 @@ function SessionInfoContent({
       : [];
   const openAllAutomations = React.useCallback(() => {
     if (onOpenAutomations) onOpenAutomations();
-    else router.push(buildScopedSessionRouteHref({
-      sessionId: session.id, serverId: sessionServerId, suffix: '/triggers',
+    else router.push(buildSessionAutomationsRouteHref({
+      sessionId: session.id, serverId: sessionServerId, cockpitEnabled,
     }) as never);
-  }, [onOpenAutomations, router, session.id, sessionServerId]);
+  }, [cockpitEnabled, onOpenAutomations, router, session.id, sessionServerId]);
   const openRemotePermissions = React.useCallback(() => router.push(buildScopedSessionRouteHref({
     sessionId: session.id, serverId: sessionServerId, suffix: '/permissions',
   }) as never), [router, session.id, sessionServerId]);

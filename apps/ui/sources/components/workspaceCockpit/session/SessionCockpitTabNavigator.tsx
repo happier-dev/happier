@@ -21,6 +21,7 @@ import { PluginSurfacePaneLaunchScope } from '@/components/plugins/surfaces/plug
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useAppRightSidebarTabInputs } from '@/components/appShell/rightSidebar/appRightSidebarTabs';
+import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { PanePresentationProvider, usePanePresentation, type PanePresentation } from '@/components/appShell/panes/panePresentation';
 import { RightSidebarActionsContext, type RightSidebarActions } from '@/components/appShell/rightSidebar/rightSidebarActions';
 import { buildActiveDetailsRouteParams, buildSessionDetailsTabHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
@@ -174,6 +175,8 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     const requestedInitialSurface = resolveSessionCockpitLandingSurface(props.initialSurface, viewerPresentingAtMount);
     const collaborationAdmitted = useSessionCollaborationDestinationEntryAdmitted(sessionServerId ?? '');
     const sessionSharingAvailable = Boolean(sessionServerId) && collaborationAdmitted;
+    const automations = useAutomationsSupport({ scopeKind: 'spawn', serverId: sessionServerId ?? undefined });
+    const sessionAutomationsAvailable = sessionAddress !== null && automations.enabled;
     const boardFeatureEnabled = useSessionBoardFeatureEnabled(sessionServerId);
     const retentionRealm = React.useMemo(() => Object.freeze({
         sessionId: props.sessionId,
@@ -193,8 +196,8 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     ), [boardPluginRuntime.pluginUiProjection]);
     const detailInput = React.useMemo(() => ({
         scope: 'session' as const, presentation: 'mobile' as const, ...appTabInputs,
-        sessionSharingAvailable, boardFeatureEnabled, terminalTabAvailable, pluginPlacements, runtimeAdmission,
-    }), [appTabInputs, boardFeatureEnabled, pluginPlacements, runtimeAdmission, sessionSharingAvailable, terminalTabAvailable]);
+        sessionSharingAvailable, sessionAutomationsAvailable, boardFeatureEnabled, terminalTabAvailable, pluginPlacements, runtimeAdmission,
+    }), [appTabInputs, boardFeatureEnabled, pluginPlacements, runtimeAdmission, sessionAutomationsAvailable, sessionSharingAvailable, terminalTabAvailable]);
     const detailItems = useDetailNavigationItems(detailInput);
     const catalog = React.useMemo(() => resolveSessionCockpitMobileCatalog({
         tabs: detailItems, terminalTabAvailable,

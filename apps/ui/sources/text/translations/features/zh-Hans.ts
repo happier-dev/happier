@@ -15899,6 +15899,7 @@ const zhHans: typeof en = {
         expandMap: '在会话旁打开地图',
     },
     comingUp: {
+        failedCount: ({ count }) => `${count} 项失败`,
         title: '即将运行',
         openAll: '全部自动化',
         more: ({ count }) => `自动化中还有 ${count} 项`,
@@ -15959,6 +15960,7 @@ const zhHans: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} / ${total}`,
     strip: {
+        runningWorkers: '运行中的工作代理',
         openInSidebar: '在侧边栏中打开',
         stillWorking: ({ count }) => `${count} 项仍在进行`,
         needsYou: ({ count }) => `${count} 项需要你`,

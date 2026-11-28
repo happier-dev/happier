@@ -16035,6 +16035,7 @@ const fr: typeof en = {
         expandMap: 'Ouvrir la carte à côté de la session',
     },
     comingUp: {
+        failedCount: ({ count }) => `${count} en échec`,
         title: 'À venir',
         openAll: 'Toutes les automatisations',
         more: ({ count }) => count === 1 ? '1 de plus dans Automatisations' : `${count} de plus dans Automatisations`,
@@ -16095,6 +16096,7 @@ const fr: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} sur ${total}`,
     strip: {
+        runningWorkers: 'Agents en cours',
         openInSidebar: 'Ouvrir dans la barre latérale',
         stillWorking: ({ count }) => `${count} encore en cours`,
         needsYou: ({ count }) => `${count} a${count === 1 ? '' : 'ont'} besoin de toi`,

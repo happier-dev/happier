@@ -16049,6 +16049,7 @@ const ru: typeof en = {
         expandMap: 'Открыть карту рядом с сессией',
     },
     comingUp: {
+        failedCount: ({ count }) => `${count} с ошибкой`,
         title: 'Скоро',
         openAll: 'Все автоматизации',
         more: ({ count }) => `Ещё ${count} в разделе «Автоматизации»`,
@@ -16109,6 +16110,7 @@ const ru: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} из ${total}`,
     strip: {
+        runningWorkers: 'Работающие агенты',
         openInSidebar: 'Открыть на боковой панели',
         stillWorking: ({ count }) => `В работе: ${count}`,
         needsYou: ({ count }) => `Ждут вас: ${count}`,

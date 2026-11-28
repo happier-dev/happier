@@ -77,6 +77,8 @@ export type SelectedAutomationsSectionRead = Readonly<{
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
     read: ReturnType<typeof useWorkflowTriggerSets>;
     editor: ReturnType<typeof useAccountWorkflowEditor>;
+    /** Exact admitted trigger rows before the editor combines context rows by workflow and author. */
+    selectedRows: readonly AccountTriggerRow[];
     rows: readonly AccountTriggerRow[];
     also: readonly AccountTriggerRow[];
     skippedNotSharedCount: number;
@@ -119,7 +121,7 @@ function useSelectedAutomationsProjection(read: ReturnType<typeof useWorkflowTri
     }) : EMPTY_ROWS, [read.sets, read.attachedPage, accountLifetime?.scope.accountId, editor.resolveWorkflowTitle, editor.isWorkflowTitlePending]);
     const rows = React.useMemo(() => projected.filter(row => row.attachment?.relation === 'direct'), [projected]);
     const also = React.useMemo(() => projectAlsoRunsHereRows(projected.filter(row => row.attachment?.relation === 'context')), [projected]);
-    return { accountLifetime, read, editor, rows, also, skippedNotSharedCount: read.attachedPage?.skippedNotSharedCount ?? 0 };
+    return { accountLifetime, read, editor, selectedRows: projected, rows, also, skippedNotSharedCount: read.attachedPage?.skippedNotSharedCount ?? 0 };
 }
 
 type ActionTriggerPhase = NonNullable<Extract<WorkflowTriggerListRequestV1, { actionId: string }>['phase']>;
@@ -181,8 +183,9 @@ export function useResourceAutomationsSection(props: ResourceSectionInput): Reso
     const selectedRead = useWorkflowTriggerSets(
         subject ? { subject, ...(props.contextSubjects ? { contextSubjects: [...props.contextSubjects] } : {}) } : null,
         accountLifetime, { demanded, unavailableAccount });
-    const { read, editor, rows, also, skippedNotSharedCount } = useSelectedAutomationsProjection(selectedRead, accountLifetime,
+    const selected = useSelectedAutomationsProjection(selectedRead, accountLifetime,
         subject?.kind === 'session' ? { sessionId: subject.sessionId, sets: sessionContext.sets } : undefined);
+    const { editor } = selected;
     const legacyMachineId = legacySubject?.machineId;
     const project = React.useMemo(() => props.executionContext ?? (legacyMachineId ? { machineId: legacyMachineId, directory: '~' } : undefined),
         [props.executionContext, legacyMachineId]);
@@ -224,7 +227,7 @@ export function useResourceAutomationsSection(props: ResourceSectionInput): Reso
     const { link, audience } = useWorkflowLinkController({ subject, subjectName: props.subjectName,
         ...('sourceAudience' in props ? { sourceAudience: props.sourceAudience } : {}),
         binding, demanded, editor, project, setOpen: setLinkOpen, whenOptions, whenStatus, retryWhen });
-    return { accountLifetime, read, editor, rows, also, skippedNotSharedCount, machineId: actionCatalog.machineId, project, audience, session, link };
+    return { ...selected, machineId: actionCatalog.machineId, project, audience, session, link };
 }
 
 /** Resource and Action hosts link through the same trigger writer and optional grant review. */

@@ -15914,6 +15914,7 @@ const es: typeof en = {
         expandMap: 'Abrir el mapa junto a la sesión',
     },
     comingUp: {
+        failedCount: ({ count }) => `${count} con errores`,
         title: 'Próximamente',
         openAll: 'Todas las automatizaciones',
         more: ({ count }) => count === 1 ? '1 más en Automatizaciones' : `${count} más en Automatizaciones`,
@@ -15974,6 +15975,7 @@ const es: typeof en = {
     },
     progress: ({ completed, total }) => `${completed} de ${total}`,
     strip: {
+        runningWorkers: 'Agentes trabajando',
         openInSidebar: 'Abrir en la barra lateral',
         stillWorking: ({ count }) => `${count} aún trabajando`,
         needsYou: ({ count }) => `${count} te necesita${count === 1 ? '' : 'n'}`,

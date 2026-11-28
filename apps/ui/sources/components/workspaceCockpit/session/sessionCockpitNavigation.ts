@@ -72,3 +72,9 @@ export function buildSessionDestinationRouteHref(input: Readonly<{
         ? resolveSessionRoutePathForSurface(input.sessionId, input.surface, { serverId: input.serverId, query })
         : buildScopedSessionRouteHref({ sessionId: input.sessionId, serverId: input.serverId, query: { ...query, right: input.rightTabId } });
 }
+
+export function buildSessionAutomationsRouteHref(input: Pick<
+    Parameters<typeof buildSessionDestinationRouteHref>[0], 'sessionId' | 'serverId' | 'cockpitEnabled' | 'query'
+>): string {
+    return buildSessionDestinationRouteHref({ ...input, surface: 'automations', rightTabId: 'automations' });
+}

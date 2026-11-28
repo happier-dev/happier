@@ -76,6 +76,7 @@ import { SessionWorkDigest } from './SessionWorkDigest';
 import { deriveSessionCoordinatorV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorV1';
 import { WorkFlatSheet, WorkSection } from './WorkSection';
 import { SessionWorkComingUp } from './SessionWorkComingUp';
+import { BotTemplateFinishSetup } from '@/components/sessions/bots/templates/BotTemplateFinishSetup';
 import { SessionWorkPluginSections } from './SessionWorkPluginSections';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import {
@@ -168,6 +169,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
     /** The Session pane's exact Home; never infer it from a same-id live cache entry. */
     serverId?: string | null;
     onOpenAutomations?: () => void;
+    onOpenConnections?: () => void;
+    onRevealComposer?: () => void;
 }>) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -563,6 +566,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         </>
                     ) : (<>
                     {phone && !nothingYet ? <View style={styles.phoneTabs}>{viewTabs}</View> : null}
+                    {presented && session && sessionServerId ? <BotTemplateFinishSetup session={session} serverId={sessionServerId}
+                        onOpenConnections={props.onOpenConnections} onRevealComposer={props.onRevealComposer} /> : null}
                     {/* The top value rows (Managed by, Goal; lab P1w) lie flat on the pane (INT r0.4 §6 I4):
                         page `Item` rows on the flat sheet, on the list's inset. */}
                     <WorkFlatSheet testID="session-work-top">
