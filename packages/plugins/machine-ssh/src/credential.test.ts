@@ -116,8 +116,23 @@ describe('D-f SSH credential custody', () => {
                             if (process.platform !== 'win32') expect((await stat(identityPath)).mode & 0o777).toBe(0o600);
                         }
                         recorded.push({ tool: spec.executable, args: [...spec.args], env: spec.env, identityPath });
+                        if (failNextRun) {
+                            failNextRun = false;
+                            throw new Error('simulated ssh failure');
+                        }
+                        const result = {
+                            stdout: Buffer.from('ok\n'),
+                            stderr: Buffer.alloc(0),
+                            stdoutTruncated: false,
+                            stderrTruncated: false,
+                            termination: { requestedBy: { kind: 'none' as const }, observed: { kind: 'exit' as const, exitCode: 0 } },
+                        };
                         return {
-                            waitForExit: async () => ({ requestedBy: { kind: 'none' as const }, observed: { kind: 'exit' as const, exitCode: 0 } }),
+                            write: async (chunk: Uint8Array) => {
+                                expect(Buffer.from(chunk).toString('utf8')).not.toContain(secret);
+                            },
+                            wait: async () => result,
+                            waitForExit: async () => result.termination,
                             dispose: async () => {},
                         };
                     },

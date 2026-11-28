@@ -26,7 +26,7 @@ vi.mock(
 );
 vi.mock('@/text', async () =>
   (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
-    translate: (key) => key,
+    translate: (key, options) => key === 'projectWorkers.defaultSummary' && options ? `${key} ${JSON.stringify(options)}` : key,
   }),
 );
 vi.mock(
@@ -283,5 +283,21 @@ describe('Workspace worker settings through the preference Actions', () => {
     const { home, screen } = await setup({ row: { revision: 2, value: { ...base, allowAdHoc: true } } });
     await screen.pressByTestIdAsync('workers.reset');
     await vi.waitFor(() => expect(home.writes).toEqual([base]));
+  });
+
+  it('shows destinationMissing instead of empty interpolation when the saved destination is gone', async () => {
+    const { screen } = await setup({
+      row: {
+        revision: 2,
+        value: {
+          ...base,
+          enabled: true,
+          destination: { kind: 'machine', machineId: 'deleted-worker' },
+        },
+      },
+    });
+    const scriptRow = screen.findByTestId('workers.script:test');
+    expect(scriptRow?.props.subtitle).toBe('projectWorkers.defaultSummary {"destination":"projectWorkers.destinationMissing"}');
+    await screen.unmount();
   });
 });

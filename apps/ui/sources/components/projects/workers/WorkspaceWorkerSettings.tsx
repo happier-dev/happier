@@ -31,7 +31,10 @@ import { t } from '@/text';
 
 import { useObservedWorkerSetting } from './useObservedWorkerSetting';
 import { describeObservedWorkerSettingNotice } from './observedWorkerSettingNotice';
-import { useWorkerDestinationLabel } from './useWorkerDestinationLabel';
+import {
+  formatWorkerDefaultDestinationSummary,
+  useWorkerDestinationLabel,
+} from './useWorkerDestinationLabel';
 import { WorkerDestinationPicker } from './WorkerDestinationPicker';
 import { WorkspaceAdHocCommandsItem } from './WorkspaceAdHocCommandsItem';
 
@@ -213,16 +216,7 @@ export function WorkspaceWorkerSettings(
   const destinationName =
     label.name ??
     (label.missing ? t('projectWorkers.destinationMissing') : null);
-  const defaultSummary = value?.destination
-    ? value.destination.kind === 'pool'
-      ? t(
-          value.destination.selection === 'ask'
-            ? 'projectWorkers.poolAsk'
-            : 'projectWorkers.poolAutomatic',
-          { pool: label.name ?? '' },
-        )
-      : (label.name ?? '')
-    : t('projectWorkers.primary');
+  const defaultSummary = formatWorkerDefaultDestinationSummary(value?.destination, label);
 
   const canDiscardDraft = Boolean(notice && preference.draft && preference.notice !== 'saving' && preference.notice !== 'approval');
   useCurrentUiContextLocalCommands([

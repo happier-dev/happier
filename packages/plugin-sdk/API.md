@@ -2405,10 +2405,12 @@
 | `./machine-provisioners` | `ManagedMachineAllocationPresentationV1` | type | any |
 | `./machine-provisioners` | `ManagedMachinePresetPreparationBuildInputV1` | type | any |
 | `./machine-provisioners` | `ManagedMachinePresetPreparationBuildInputV1Schema` | value | any |
+| `./machine-provisioners` | `RunMachineProvisionerPosixCommandWithEofLifetimeInput` | type | any |
 | `./machine-provisioners` | `assertMachineProvisionerGuestCommandSucceeded` | value | any |
 | `./machine-provisioners` | `buildMachineProvisionerCloudInit` | value | any |
 | `./machine-provisioners` | `buildMachineProvisionerDaemonStartScript` | value | any |
 | `./machine-provisioners` | `buildMachineProvisionerPinnedSshBootstrap` | value | any |
+| `./machine-provisioners` | `buildMachineProvisionerPosixLifetimeArgv` | value | any |
 | `./machine-provisioners` | `buildMachineProvisionerPreparationInstallScript` | value | any |
 | `./machine-provisioners` | `buildMachineProvisionerShellCommand` | value | any |
 | `./machine-provisioners` | `classifyManagedMachineAllocationV1` | value | any |
@@ -2437,6 +2439,7 @@
 | `./machine-provisioners` | `readMachineProvisionerResizeCapabilityV1` | value | any |
 | `./machine-provisioners` | `readMachineProvisionerResizeRequirementsV1` | value | any |
 | `./machine-provisioners` | `requiresMachineProvisionerEffectReviewV1` | value | any |
+| `./machine-provisioners` | `runMachineProvisionerPosixCommandWithEofLifetime` | value | any |
 | `./machine-provisioners/lima` | `LimaCommandResult` | type | daemon |
 | `./machine-provisioners/lima` | `LimaExecutor` | type | daemon |
 | `./machine-provisioners/lima` | `LimaIdentity` | type | daemon |

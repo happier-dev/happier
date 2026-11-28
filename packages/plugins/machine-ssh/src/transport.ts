@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { PluginError, type MachineProvisionersService, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
     projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote,
+    runMachineProvisionerPosixCommandWithEofLifetime,
     type MachineProvisionerNativeExecResultV1, type MachineProvisionerNativeStreamResultV1,
     type MachineProvisionerObservationV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -63,16 +64,38 @@ async function runOpenSshInvocation(context: PluginInvocationContext, toolId: 's
 export function runSshExec(value: ReturnType<typeof ROLE_SCHEMAS.execInput.parse>, context: PluginInvocationContext): Promise<MachineProvisionerNativeExecResultV1> {
     const [shell, flag, command] = value.argv;
     const probing = shell === 'sh' && flag === '-c' && command === MANAGED_NATIVE_GUEST_PLATFORM_COMMAND && value.argv.length === 3;
-    const remote = value.argv.map(quote).join(' ');
+    const stdin = value.inputBase64 === undefined ? undefined : Buffer.from(value.inputBase64, 'base64');
     return withInvocationSsh(context, async connection => {
-        // Windows OpenSSH's default command interpreter expands %OS% even when sh is absent.
-        const invocation = buildOpenSshCommand({
-            ...connection, sshBin: 'ssh', tty: false, remoteCommand: [probing ? `echo %OS% && ${remote}` : remote],
-        });
-        const result = await runOpenSshInvocation(context, SSH_CLIENT_TOOL_ID, invocation, {
-            ...(value.inputBase64 === undefined ? {} : { stdin: Buffer.from(value.inputBase64, 'base64') }),
-            ...(value.timeoutMs == null ? {} : { timeoutMs: value.timeoutMs }),
-        });
+        const result = !probing && context.services.exec.spawn
+            ? await (async () => {
+                const { executable } = await resolveOpenSshTool(context, SSH_CLIENT_TOOL_ID);
+                return runMachineProvisionerPosixCommandWithEofLifetime({
+                    spawn: context.services.exec.spawn,
+                    requestForArgv: wrappedArgv => {
+                        const invocation = buildOpenSshCommand({
+                            ...connection, sshBin: 'ssh', tty: false, remoteCommand: [wrappedArgv.map(quote).join(' ')],
+                        });
+                        return { executable, args: invocation.args, env: invocationEnv(invocation.env) };
+                    },
+                    argv: value.argv,
+                    stdin,
+                    timeoutMs: value.timeoutMs,
+                    signal: context.signal,
+                    allowSudoKillFallback: false,
+                    cancelledMessage: 'SSH command execution was cancelled',
+                });
+            })()
+            : await (async () => {
+                const remote = value.argv.map(quote).join(' ');
+                // Windows OpenSSH's default command interpreter expands %OS% even when sh is absent.
+                const invocation = buildOpenSshCommand({
+                    ...connection, sshBin: 'ssh', tty: false, remoteCommand: [probing ? `echo %OS% && ${remote}` : remote],
+                });
+                return runOpenSshInvocation(context, SSH_CLIENT_TOOL_ID, invocation, {
+                    ...(stdin === undefined ? {} : { stdin }),
+                    ...(value.timeoutMs == null ? {} : { timeoutMs: value.timeoutMs }),
+                });
+            })();
         let stdout = Buffer.from(result.stdout);
         let termination = result.termination;
         if (context.signal.aborted && termination.requestedBy.kind === 'abort'

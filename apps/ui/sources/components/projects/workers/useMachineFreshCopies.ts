@@ -12,6 +12,7 @@ import { ProjectWorkerDependencyV1Schema, type ProjectWorkerDependencyV1 } from 
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getWorkspaceSyncCommittedCopyPreview, listWorkspaceSyncStatuses, type WorkspaceSyncCommittedCopyReviewResult } from '@/sync/ops/workspaceSync';
 import { presentWorkspaceSyncFailure } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/executor/types';
 
 type CopyFacts = Readonly<{ lastCleanSyncAtMs: number | null; sizeBytes: number | null; review: WorkspaceSyncCommittedCopyReviewResult | null }>;
@@ -178,7 +179,7 @@ export function useMachineFreshCopies(serverId: string, machineId: string) {
       if (choice?.removeFiles === true) {
         const review = await reviewCopy(copy, lifetime.signal);
         if (!isCurrent() || !isCurrentCopy()) return;
-        if (!review.ok) throw new ProjectWorkerActionError(review.errorCode);
+        if (!review.ok) throw new ProjectWorkerActionError(readActionFailureEnvelope(review) ?? review.errorCode);
         input.removeTargetCopy = review.retirementInput.removeTargetCopy;
       }
       const result = await executeProjectWorkerActionV1('projects.worker.copy.retire', input, {
@@ -206,7 +207,7 @@ export function useMachineFreshCopies(serverId: string, machineId: string) {
       const details = failure?.details;
       const detailRecord = details !== null && typeof details === 'object' ? details : null;
       const kind = detailRecord && Reflect.get(detailRecord, 'kind') === 'outcomeUnknown'
-        || code === 'outcome_unknown' || code === 'outcomeUnknown' ? 'unknown'
+        || code === 'outcome_unknown' || code === 'outcomeUnknown' || code === 'workspace_copy_removal_unknown' ? 'unknown'
         : code === 'workspace_sync_relationship_in_use' || (detailRecord && Array.isArray(Reflect.get(detailRecord, 'dependencies')))
           ? 'in_use' : 'failed';
       const dependencies = z.array(ProjectWorkerDependencyV1Schema).safeParse(detailRecord ? Reflect.get(detailRecord, 'dependencies') : undefined);

@@ -77,7 +77,7 @@ import { ProjectCommandOutputPane } from '@/components/inbox/actionOperations/Pr
 import { ProjectCommandOutputFrame } from '@/components/inbox/actionOperations/ProjectCommandOutputFrame';
 import { ProjectManifestEditor } from './ProjectManifestEditor';
 import { WorkspaceWorkerSettings, useWorkspaceWorkerPreference } from '@/components/projects/workers/WorkspaceWorkerSettings';
-import { useWorkerDestinationLabel } from '@/components/projects/workers/useWorkerDestinationLabel';
+import { formatWorkersScriptsRowSummary, useWorkerDestinationLabel } from '@/components/projects/workers/useWorkerDestinationLabel';
 import {
   describeProjectCommandSource,
   describeProjectToolchain,
@@ -818,16 +818,7 @@ function WorkersSummarySection(
   const choice: ProjectExecutionChoiceV1 | null = props.preference?.destination
     ? { kind: 'workers', destination: props.preference.destination } : null;
   const label = useWorkerDestinationLabel(props.workspace.serverId, choice, props.workspace.machineId);
-  const destination = props.preference?.destination;
-  const summary = !props.preference
-    ? t('projectWorkers.loading')
-    : !props.preference.enabled || !destination
-      ? t('projectWorkers.scriptsRowOff')
-      : t('projectWorkers.scriptsRowOn', {
-          destination: destination.kind === 'pool'
-            ? t(destination.selection === 'ask' ? 'projectWorkers.scriptsRowAsk' : 'projectWorkers.scriptsRowAutomatic', { pool: label.name ?? '' })
-            : label.name ?? '',
-        });
+  const summary = formatWorkersScriptsRowSummary(props.preference, label);
   // One navigation row names itself ("Workers"); a section title above it would only repeat the word.
   return (
     <ItemGroup>

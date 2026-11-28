@@ -150,6 +150,9 @@ describe('Coder native bootstrap at a fake executable process boundary',()=>{
     const result=await h.transport.exec({resource,argv:['sh','-c','echo ok'],allowWake:false});
     expect(result).toMatchObject({termination:{observed:{kind:'exit',exitCode:0},requestedBy:{kind:'none'}}});
     const script=h.spawned[0]?.request.args?.find(arg=>arg.includes('stop_group'))??'';
+    expect(script).toContain('decode_b64()');
+    expect(script).toContain('Darwin');
+    expect(script).toContain('base64 -D');
     expect(script).toContain('sleep 0.2 2>/dev/null || sleep 1');
     // Plain kill must be attempted before sudo fallback so normal non-sudo Coder sessions avoid sudo noise.
     const plainKillIndex=script.indexOf('kill -TERM');
@@ -166,7 +169,7 @@ describe('Coder native bootstrap at a fake executable process boundary',()=>{
     await writeFile(sudoShim,`#!/bin/sh\necho "$@" >> '${sudoLog}'\nexit 1\n`);
     await chmod(sudoShim,0o755);
     const {execFileSync}=await import('node:child_process');
-    for(const tool of ['sh','base64','setsid','sleep','cat','kill','echo']){
+    for(const tool of ['sh','base64','setsid','sleep','cat','kill','echo','uname']){
       try{
         const resolved=execFileSync('which',[tool],{encoding:'utf8'}).trim();
         if(resolved){

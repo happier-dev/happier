@@ -462,4 +462,58 @@ describe('Machine fresh-copy model', () => {
       expect(rpc.machine.mock.calls.filter(([input]) => input.method === 'projects.worker.copy.retire')).toHaveLength(1);
     } finally { await hook.unmount(); }
   });
+
+  it('preserves structured details and failureCause when copy preview fails before retire', async () => {
+    await seed(); answerFacts(); await waiveRetirement();
+    const workspaceSyncOps = await import('@/sync/ops/workspaceSync');
+    const structuredFailure = {
+      ok: false as const,
+      errorCode: 'target_unavailable',
+      error: 'target_unavailable',
+      details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+      failureCause: { phase: 'daemon.rpc', errorClass: 'RpcError', errorCode: 'target_unavailable' },
+    };
+    const hook = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
+    try {
+      await waitForHomeGovernance(() => expect(hook.getCurrent().copies?.[0]?.review?.ok).toBe(true));
+      const previewSpy = vi.spyOn(workspaceSyncOps, 'getWorkspaceSyncCommittedCopyPreview')
+        .mockResolvedValueOnce(structuredFailure as unknown as Awaited<ReturnType<typeof workspaceSyncOps.getWorkspaceSyncCommittedCopyPreview>>);
+      await act(async () => { await hook.getCurrent().remove(hook.getCurrent().copies![0]!, { removeFiles: true }); });
+      expect(previewSpy).toHaveBeenCalled();
+      expect(hook.getCurrent().notices.get('copy')).toMatchObject({
+        kind: 'failed',
+        failure: {
+          errorCode: 'target_unavailable',
+          details: structuredFailure.details,
+          failureCause: structuredFailure.failureCause,
+        },
+      });
+      expect(rpc.machine.mock.calls.filter(([input]) => input.method === 'projects.worker.copy.retire')).toHaveLength(0);
+    } finally { await hook.unmount(); }
+  });
+
+  it('classifies workspace_copy_removal_unknown as unknown with filesUnknown even without details.kind', async () => {
+    await seed(); answerFacts(); await waiveRetirement();
+    const readFacts = rpc.machine.getMockImplementation()!;
+    let attempted = false;
+    rpc.machine.mockImplementation(async input => {
+      if (input.method === 'projects.worker.copy.retire') {
+        attempted = true;
+        return { ok: false, errorCode: 'workspace_copy_removal_unknown', error: 'unknown' };
+      }
+      if (attempted && input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT) {
+        return { ok: false, errorCode: 'workspace_copy_not_owned' };
+      }
+      return await readFacts(input);
+    });
+    const hook = await renderHook(() => useMachineFreshCopies(serverId, 'worker'));
+    try {
+      await act(async () => { await hook.getCurrent().remove(hook.getCurrent().copies![0]!, { removeFiles: true }); });
+      expect(hook.getCurrent().notices.get('copy')).toMatchObject({
+        kind: 'unknown',
+        filesUnknown: true,
+        text: 'projectWorkers.removeFilesUnknown',
+      });
+    } finally { await hook.unmount(); }
+  });
 });

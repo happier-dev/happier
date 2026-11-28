@@ -1,11 +1,179 @@
 /** @moduleRealm any */
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectMachineProvisionerGuestCommandFailure } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { PluginError } from '../errors.js';
+import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '../exec.js';
 import type { ManagedGuestCliBuildInputV1, MachineProvisionerNativeCauseV1 } from '../machineProvisioners.js';
 
 export { projectMachineProvisionerGuestCommandFailure };
 
 export const quoteMachineProvisionerShellArgument = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
 const quote = quoteMachineProvisionerShellArgument;
+
+const POSIX_LIFETIME_BOOTSTRAP = 'script=$1; shift; if command -v bash >/dev/null 2>&1; then exec bash -c "$script" happier-exec "$@"; fi; eval "$script"';
+const utf8Encoder = new TextEncoder();
+
+function buildPosixEofLifetimeScript(allowSudoKillFallback: boolean): string {
+  const sudoFallback = allowSudoKillFallback
+    ? `  elif sudo -n -- /bin/kill -TERM -- "-$command_group" 2>/dev/null; then
+    sleep 0.2 2>/dev/null || sleep 1
+    sudo -n -- /bin/kill -KILL -- "-$command_group" 2>/dev/null || true
+`
+    : '';
+  return `
+decode_b64() {
+  if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
+    base64 -D
+  else
+    base64 -d
+  fi
+}
+IFS= read -r payload || exit 1
+if [ -n "\${BASH_VERSION:-}" ]; then
+  set -m
+  (printf '%s' "$payload" | decode_b64 | "$@") &
+  command_group=$!
+  set +m
+elif command -v setsid >/dev/null 2>&1; then
+  printf '%s' "$payload" | decode_b64 | setsid "$@" &
+  command_group=$!
+else
+  printf '%s' "$payload" | decode_b64 | "$@" &
+  command_group=$!
+fi
+stop_group() {
+  if kill -TERM -- "-$command_group" 2>/dev/null ||
+     kill -TERM "-$command_group" 2>/dev/null ||
+     kill -TERM "$command_group" 2>/dev/null; then
+    sleep 0.2 2>/dev/null || sleep 1
+    kill -KILL -- "-$command_group" 2>/dev/null ||
+      kill -KILL "-$command_group" 2>/dev/null ||
+      kill -KILL "$command_group" 2>/dev/null || true
+${sudoFallback}  fi
+}
+supervisor=$$
+trap 'trap "" INT TERM HUP; stop_group; [ -n "\${watcher:-}" ] && kill "$watcher" 2>/dev/null; exit 143' INT TERM HUP
+exec 3<&0
+(
+  if ! IFS= read -r unused <&3; then
+    kill -TERM "$supervisor" 2>/dev/null
+  fi
+) </dev/null >/dev/null 2>&1 &
+watcher=$!
+exec 3<&-
+wait "$command_group" 2>/dev/null
+status=$?
+trap '' INT TERM HUP
+kill "$watcher" 2>/dev/null
+wait "$watcher" 2>/dev/null
+exit "$status"
+`;
+}
+
+/**
+ * Wrap a POSIX guest command in an EOF-watched process-group supervisor so
+ * closing a non-PTY remote carrier's stdin stops the command's entire process
+ * group (0 orphans) across Linux (`bash`, `dash`, `/bin/sh`, BusyBox) and
+ * macOS Darwin (`/bin/bash` `set -m` + BSD `base64 -D`).
+ */
+export function buildMachineProvisionerPosixLifetimeArgv(
+  argv: readonly string[],
+  options?: Readonly<{ allowSudoKillFallback?: boolean }>,
+): readonly string[] {
+  return [
+    'sh',
+    '-c',
+    POSIX_LIFETIME_BOOTSTRAP,
+    'happier-exec',
+    buildPosixEofLifetimeScript(options?.allowSudoKillFallback === true),
+    ...argv,
+  ];
+}
+
+export type RunMachineProvisionerPosixCommandWithEofLifetimeInput = Readonly<{
+  spawn: NonNullable<ExecService['spawn']>;
+  requestForArgv: (argv: readonly string[]) => PluginExecSpawnRequest;
+  argv: readonly string[];
+  stdin?: Uint8Array;
+  timeoutMs?: number | null;
+  signal: AbortSignal;
+  allowSudoKillFallback?: boolean;
+  cancelledMessage?: string;
+}>;
+
+function isClosedStdinWriteError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED') return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/**
+ * Execute a finite POSIX guest command over a non-PTY carrier (`ssh -T`,
+ * `coder ssh`, etc.) using `exec.spawn` + stdin-EOF process-group supervision.
+ * Maps caller abort to `PluginError({ code: 'cancelled' })` while preserving
+ * `timeout` and transport exit codes (`requestedBy: { kind: 'none' }`).
+ */
+export async function runMachineProvisionerPosixCommandWithEofLifetime(
+  input: RunMachineProvisionerPosixCommandWithEofLifetimeInput,
+): Promise<PluginProcessResult> {
+  input.signal.throwIfAborted();
+  const timeoutController = input.timeoutMs === undefined || input.timeoutMs === null ? null : new AbortController();
+  let timedOut = false;
+  const timer = timeoutController
+    ? setTimeout(() => { timedOut = true; timeoutController.abort(); }, input.timeoutMs!)
+    : undefined;
+  const spawnSignal = timeoutController ? AbortSignal.any([input.signal, timeoutController.signal]) : input.signal;
+  const wrappedArgv = buildMachineProvisionerPosixLifetimeArgv(input.argv, {
+    allowSudoKillFallback: input.allowSudoKillFallback,
+  });
+  const cancelledError = () => new PluginError({
+    code: 'cancelled',
+    ...(input.cancelledMessage ? { message: input.cancelledMessage } : {}),
+  });
+  let handle: Awaited<ReturnType<NonNullable<ExecService['spawn']>>> | undefined;
+  try {
+    handle = await input.spawn(input.requestForArgv(wrappedArgv), { signal: spawnSignal });
+    const payloadLine = utf8Encoder.encode(`${encodeBase64(input.stdin ?? new Uint8Array())}\n`);
+    try {
+      await handle.write(payloadLine);
+    } catch (error) {
+      if (input.signal.aborted) {
+        await handle.wait().catch(() => undefined);
+        throw cancelledError();
+      }
+      if (timedOut) {
+        const timedOutResult = await handle.wait().catch(() => undefined);
+        if (timedOutResult) {
+          return { ...timedOutResult, termination: { ...timedOutResult.termination, requestedBy: { kind: 'timeout' as const } } };
+        }
+        throw error;
+      }
+      if (!isClosedStdinWriteError(error)) {
+        throw error;
+      }
+    }
+    const result = await handle.wait();
+    const { observed, requestedBy } = result.termination;
+    if (input.signal.aborted && requestedBy.kind === 'abort' && (observed.kind === 'exit' || observed.kind === 'signal')) {
+      throw cancelledError();
+    }
+    if (timedOut && !input.signal.aborted && requestedBy.kind === 'abort') {
+      return { ...result, termination: { ...result.termination, requestedBy: { kind: 'timeout' as const } } };
+    }
+    return result;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    try {
+      await handle?.dispose();
+    } catch {
+      // Cleanup never replaces a settled process result or primary failure.
+    }
+  }
+}
 
 type NativeCommandFailure = Extract<MachineProvisionerNativeCauseV1, { localCause: 'native_command_failed' }>;
 

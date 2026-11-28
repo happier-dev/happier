@@ -142,6 +142,7 @@ describe('describeProjectAgentGuidance', () => {
     expect(text).not.toContain('lint: ');
     expect(text).toContain('projectWorkers.notAccepting');
     expect(text).toContain('projectWorkers.notAcceptingDetail');
+    expect(text).not.toContain('common.retry');
     // Neither CLI usage string is duplicated.
     expect(text.split(PROJECT_SCRIPT_RUN_CLI_USAGE).length - 1).toBe(1);
     expect(text.split(PROJECT_COMPUTE_EXEC_CLI_USAGE).length - 1).toBe(1);
@@ -158,6 +159,59 @@ describe('describeProjectAgentGuidance', () => {
     });
     expect(canonical).not.toBeNull();
     expect(text).toContain(canonical!.promptBlock);
+  });
+
+  it('uses resolved human destination and machine display names in canonical guidance and copy-missing details without spurious retry', () => {
+    const base = guidance('resolved');
+    const machineDest = { kind: 'machine', machineId: 'mach_123' } as const;
+    const machinePref = { ...createDefaultWorkspaceWorkerPreferenceV1(), enabled: true, allowAdHoc: true, destination: machineDest } as const;
+    const machineFacts: Guidance = {
+      ...base,
+      workerPreferences: { status: 'ready', preference: machinePref, revision: 1, provenance: 'saved' },
+      destination: {
+        configured: machineDest,
+        observation: {
+          eligible: false,
+          load: { kind: 'unknown' },
+          candidate: null,
+          explanation: 'worker_copy_missing',
+          workerCopy: {
+            serverId: 'home',
+            sourceWorkspaceRefId: 'source',
+            sourceMachineId: 'primary',
+            targetMachineId: 'mach_123',
+          },
+          lastCleanSyncAtMs: null,
+        },
+      },
+    };
+    const machineText = describeProjectAgentGuidance(machineFacts, 'happier', {
+      destinationName: 'Build Box',
+      machineNames: { mach_123: 'Build Box' },
+    });
+    expect(machineText).toContain('Build Box');
+    expect(machineText).not.toContain('mach_123');
+    expect(machineText).toContain('projectWorkers.setUpCopy {"machine":"Build Box"}');
+    expect(machineText).not.toContain('common.retry');
+
+    const poolDest = { kind: 'pool', poolId: 'pool_456', selection: 'automatic' } as const;
+    const poolPref = { ...createDefaultWorkspaceWorkerPreferenceV1(), enabled: true, allowAdHoc: false, destination: poolDest } as const;
+    const poolFacts: Guidance = {
+      ...base,
+      workerPreferences: { status: 'ready', preference: poolPref, revision: 1, provenance: 'saved' },
+      destination: {
+        configured: poolDest,
+        observation: { kind: 'resolved', machineId: 'mach_789', poolId: 'pool_456' } as unknown as NonNullable<NonNullable<Guidance['destination']> extends { observation: infer O } ? O : never>,
+      },
+    };
+    const poolText = describeProjectAgentGuidance(poolFacts, 'happier', {
+      destinationName: 'CI Runners',
+      machineNames: { mach_789: 'Linux Runner 1' },
+    });
+    expect(poolText).toContain('projectWorkers.poolAutomatic {"pool":"CI Runners"}');
+    expect(poolText).toContain('projectWorkers.destination: Linux Runner 1');
+    expect(poolText).not.toContain('pool_456');
+    expect(poolText).not.toContain('mach_789');
   });
 
   it('omits the canonical session prompt block when neither portable scripts nor enabled workers exist', () => {

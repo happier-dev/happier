@@ -1,6 +1,10 @@
-import { readFile, stat } from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import { MachineProvisionerNativeExecResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MANAGED_NATIVE_GUEST_PLATFORM_COMMAND } from '@happier-dev/plugin-sdk/machine-provisioners/ssh';
 import { ManagedMachineControllerError, prepareManagedWorkspaceAttachment } from '@happier-dev/cli-common/machines/managed';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -9,9 +13,14 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { PluginError, type PluginApi, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
-import type { PluginExecSpawnRequest } from '@happier-dev/plugin-sdk/exec';
+import type { PluginExecSpawnRequest, PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { acquire, binding, options, PLUGIN } from './manifest.js';
 import { putSshFile, runSshExec } from './transport.js';
+
+const sshCleanup: Array<() => Promise<void>> = [];
+afterEach(async () => {
+    for (const dispose of sshCleanup.splice(0)) await dispose();
+});
 
 describe('F6 SSH attachment', () => {
     it.each([
@@ -301,5 +310,167 @@ describe('SSH inspect and exec stderr contracts', () => {
         expect(networkDropResult).toMatchObject({
             termination: { observed: { kind: 'exit', exitCode: 255 }, requestedBy: { kind: 'none' } },
         });
+    });
+
+    it('wraps non-probing runSshExec via exec.spawn EOF supervisor without sudo, kills remote grandchildren on abort, and keeps probing direct', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'ssh-cancel-'));
+        sshCleanup.push(() => rm(dir, { recursive: true, force: true }));
+        const runRequests: PluginExecSpawnRequest[] = [];
+        const spawnRequests: PluginExecSpawnRequest[] = [];
+        const makeSpawnContext = (controller: AbortController, opts?: Readonly<{ networkDropExit?: number; stderrTruncated?: boolean }>) => ({
+            signal: controller.signal,
+            services: {
+                machineProvisioners: { async materializeBootstrapCredential() {
+                    const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, target: 'guest@outside-ssh', port: 22,
+                        authMode: 'password', knownHostsPath: '/qa/known_hosts', credential: 'pw' }));
+                    return { kind: 'bytes', bytes, async dispose() { bytes.fill(0); } };
+                } },
+                exec: {
+                    systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', toolId: 'ssh-client' } }) },
+                    async run(request: PluginExecSpawnRequest) {
+                        runRequests.push(request);
+                        return {
+                            termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+                            stdout: Buffer.from('%OS%\nLinux\nx86_64\n/home/guest\n'),
+                            stderr: Buffer.alloc(0), stdoutTruncated: false, stderrTruncated: false,
+                        };
+                    },
+                    async spawn(request: PluginExecSpawnRequest, spawnOptions?: Readonly<{ signal?: AbortSignal }>) {
+                        spawnRequests.push(request);
+                        if (opts?.networkDropExit !== undefined) {
+                            const dropped: PluginProcessResult = {
+                                stdout: Buffer.alloc(0),
+                                stderr: Buffer.from('Connection closed by remote host\n'),
+                                stdoutTruncated: false,
+                                stderrTruncated: false,
+                                termination: { observed: { kind: 'exit', exitCode: opts.networkDropExit }, requestedBy: { kind: 'none' } },
+                            };
+                            return {
+                                write: async () => {},
+                                closeStdin: async () => {},
+                                waitForExit: async () => dropped.termination,
+                                wait: async () => dropped,
+                                onOutput: () => ({ [Symbol.dispose]() {} }),
+                                dispose: async () => {},
+                            } as unknown as PluginProcessHandle;
+                        }
+                        const remoteCmd = request.args?.at(-1) ?? '';
+                        // Models OpenSSH `-T`: closing local ssh closes remote stdin without sending SIGTERM to remote children.
+                        const child = spawn('sh', ['-c', `exec ${remoteCmd}`], {
+                            stdio: ['pipe', 'pipe', 'pipe'],
+                            detached: true,
+                        });
+                        const listeners = new Set<(chunk: PluginProcessOutput) => void>();
+                        let sequence = 0;
+                        const stdout: Buffer[] = [];
+                        const stderr: Buffer[] = [];
+                        let aborted = false;
+                        child.stdout.on('data', (data: Buffer) => {
+                            stdout.push(data);
+                            for (const listener of listeners) listener({ sequence: ++sequence, stream: 'stdout', data });
+                        });
+                        child.stderr.on('data', (data: Buffer) => {
+                            stderr.push(data);
+                            for (const listener of listeners) listener({ sequence: ++sequence, stream: 'stderr', data });
+                        });
+                        const onAbort = () => { aborted = true; child.stdin.end(); };
+                        spawnOptions?.signal?.addEventListener('abort', onAbort, { once: true });
+                        const exited = new Promise<PluginProcessResult['termination']>(resolve => child.once('exit', (code, signal) => resolve({
+                            observed: signal ? { kind: 'signal', signal } : { kind: 'exit', exitCode: code ?? 255 },
+                            requestedBy: aborted ? { kind: 'abort' } : { kind: 'none' },
+                        })));
+                        const completed = new Promise<PluginProcessResult>((resolve, reject) => {
+                            child.once('error', reject);
+                            child.once('close', (code, signal) => {
+                                spawnOptions?.signal?.removeEventListener('abort', onAbort);
+                                resolve({
+                                    stdout: Buffer.concat(stdout),
+                                    stderr: Buffer.concat(stderr),
+                                    stdoutTruncated: false,
+                                    stderrTruncated: opts?.stderrTruncated ?? false,
+                                    termination: {
+                                        observed: signal ? { kind: 'signal', signal } : { kind: 'exit', exitCode: code ?? 255 },
+                                        requestedBy: aborted ? { kind: 'abort' } : { kind: 'none' },
+                                    },
+                                });
+                            });
+                        });
+                        if (spawnOptions?.signal?.aborted) onAbort();
+                        child.stdin.on('error', () => {});
+                        return {
+                            write: async (data: Uint8Array) => { child.stdin.write(data); },
+                            closeStdin: async () => { child.stdin.end(); },
+                            waitForExit: () => exited,
+                            wait: () => completed,
+                            onOutput: (listener: (chunk: PluginProcessOutput) => void) => {
+                                listeners.add(listener);
+                                return { [Symbol.dispose]() { listeners.delete(listener); } };
+                            },
+                            dispose: async () => { if (child.exitCode === null && child.signalCode === null) child.stdin.end(); },
+                        } as unknown as PluginProcessHandle;
+                    },
+                },
+            },
+        }) as unknown as PluginInvocationContext;
+
+        // 1. Probing stays direct (uses exec.run, never exec.spawn, preserving Windows %OS% probe).
+        const probeResult = MachineProvisionerNativeExecResultV1Schema.parse(await runSshExec(
+            { resource: { remoteHostId: 'outside-ssh' }, argv: ['sh', '-c', MANAGED_NATIVE_GUEST_PLATFORM_COMMAND], allowWake: false },
+            makeSpawnContext(new AbortController()),
+        ));
+        expect(runRequests).toHaveLength(1);
+        expect(spawnRequests).toHaveLength(0);
+        expect(runRequests[0]?.args?.at(-1)).toMatch(/^echo %OS% && /u);
+        if (!('stdoutBase64' in probeResult)) throw new Error('Expected probe output');
+        expect(Buffer.from(probeResult.stdoutBase64, 'base64').toString('utf8')).toContain('Linux');
+
+        // 2. Non-probing runs via exec.spawn wrapped in EOF supervisor (without sudo fallback) and preserves binary I/O + stderrTruncated + exit code.
+        const binaryInput = Buffer.from([0x00, 0x7f, 0xff, 0x0a]);
+        const normalResult = MachineProvisionerNativeExecResultV1Schema.parse(await runSshExec(
+            { resource: { remoteHostId: 'outside-ssh' }, argv: ['sh', '-c', 'cat; printf "ERR_LINE" >&2; exit 23'], inputBase64: binaryInput.toString('base64'), allowWake: false },
+            makeSpawnContext(new AbortController(), { stderrTruncated: true }),
+        ));
+        expect(spawnRequests).toHaveLength(1);
+        expect(spawnRequests[0]?.args?.at(-1)).toContain('stop_group');
+        expect(spawnRequests[0]?.args?.at(-1)).toContain('decode_b64()');
+        expect(spawnRequests[0]?.args?.at(-1)).not.toContain('sudo -n -- /bin/kill');
+        if (!('stdoutBase64' in normalResult)) throw new Error('Expected exec output');
+        expect(normalResult.termination).toEqual({ observed: { kind: 'exit', exitCode: 23 }, requestedBy: { kind: 'none' } });
+        expect(Buffer.from(normalResult.stdoutBase64, 'base64')).toEqual(binaryInput);
+        expect(Buffer.from(normalResult.stderrBase64, 'base64').toString('utf8')).toBe('ERR_LINE');
+        expect(normalResult.stderrTruncated).toBe(true);
+
+        // 3. Aborting kills remote grandchild process group with zero orphans and settles typed cancelled.
+        const abortController = new AbortController();
+        const pidFile = join(dir, 'ssh-grandchild.pid');
+        const running = runSshExec(
+            { resource: { remoteHostId: 'outside-ssh' }, argv: ['sh', '-s'], inputBase64: Buffer.from(`(sleep 30 & echo $! > '${pidFile}'; wait)\n`).toString('base64'), allowWake: false },
+            makeSpawnContext(abortController),
+        );
+        let grandchildPid = 0;
+        await expect.poll(async () => {
+            const raw = await readFile(pidFile, 'utf8').catch(() => '');
+            grandchildPid = Number.parseInt(raw.trim(), 10);
+            return Number.isInteger(grandchildPid) && grandchildPid > 0;
+        }, { timeout: 5_000 }).toBe(true);
+        sshCleanup.push(async () => { try { process.kill(grandchildPid, 'SIGKILL'); } catch {} });
+        abortController.abort();
+        await expect(running).rejects.toMatchObject({ code: 'cancelled', message: 'SSH command execution was cancelled' });
+        await expect.poll(() => {
+            try { process.kill(grandchildPid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+        }, { timeout: 5_000 }).toBe(false);
+
+        // 4. Timeout maps to requestedBy: timeout (NOT cancelled) and network drop returns raw exit 255 (NOT cancelled).
+        const timeoutResult = MachineProvisionerNativeExecResultV1Schema.parse(await runSshExec(
+            { resource: { remoteHostId: 'outside-ssh' }, argv: ['sh', '-c', 'sleep 30'], timeoutMs: 150, allowWake: false },
+            makeSpawnContext(new AbortController()),
+        ));
+        expect(timeoutResult.termination.requestedBy).toEqual({ kind: 'timeout' });
+
+        const dropResult = MachineProvisionerNativeExecResultV1Schema.parse(await runSshExec(
+            { resource: { remoteHostId: 'outside-ssh' }, argv: ['sleep', '30'], allowWake: false },
+            makeSpawnContext(new AbortController(), { networkDropExit: 255 }),
+        ));
+        expect(dropResult.termination).toEqual({ observed: { kind: 'exit', exitCode: 255 }, requestedBy: { kind: 'none' } });
     });
 });

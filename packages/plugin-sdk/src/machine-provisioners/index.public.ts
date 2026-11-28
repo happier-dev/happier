@@ -102,5 +102,7 @@ export {
 export { createMachineProvisionerFetch, createMachineProvisionerMaterializedFetch, isMachineProvisionerCreateRefusal, readMachineProvisionerCredentialRefusal } from './http.js';
 export {
   assertMachineProvisionerGuestCommandSucceeded, buildMachineProvisionerShellCommand, buildMachineProvisionerDaemonStartScript,
-  buildMachineProvisionerPreparationInstallScript, projectMachineProvisionerGuestCommandFailure, quoteMachineProvisionerShellArgument,
+  buildMachineProvisionerPosixLifetimeArgv, buildMachineProvisionerPreparationInstallScript,
+  projectMachineProvisionerGuestCommandFailure, quoteMachineProvisionerShellArgument,
+  runMachineProvisionerPosixCommandWithEofLifetime, type RunMachineProvisionerPosixCommandWithEofLifetimeInput,
 } from './guestShell.js';
