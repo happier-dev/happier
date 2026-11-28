@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -72,7 +73,17 @@ export type TriggerRowProps = Readonly<{
     menuActions?: readonly ItemAction[];
     /** The enclosing sheet's hairline decision (a sheet clones it onto its rows). */
     showDivider?: boolean;
+    /**
+     * The one recovery for the last outcome ("Open run" after a failure), in primary ink right under the outcome
+     * it answers (lab session-orchestration-1126 A1).
+     */
+    outcomeAction?: TriggerRowOutcomeAction;
 }>;
+
+export type TriggerRowOutcomeAction = Readonly<{ label: string; onPress: () => void; testID?: string }>;
+
+/** Carries a row's outcome action to the host row, which `HappierTriggerRow` renders without forwarding it. */
+const TriggerRowOutcomeActionContext = React.createContext<TriggerRowOutcomeAction | null>(null);
 
 const stylesheet = StyleSheet.create((theme) => ({
     // The switch and the ⋯ share the trailing column, the switch first (lab trigger rows, the trigger block's header).
@@ -89,27 +100,35 @@ function TriggerRowLineText({ tone, ...props }: React.ComponentProps<HappierTrig
         tone === 'neutral' ? null : workStatusWordStyle(tone)]} />;
 }
 
+function TriggerRowHostRow(props: React.ComponentProps<HappierTriggerRowHost['Row']>) {
+    const action = React.useContext(TriggerRowOutcomeActionContext);
+    const trailing = props.menu ? <View style={stylesheet.controls}>{props.toggle}{props.menu}</View> : props.toggle;
+    return props.presentation === 'column' && props.onPress ? (
+        <CollectionNavigationRow testID={props.testID} title={props.title}
+            {...(props.subtitleText ? { subtitle: props.subtitleText } : {})}
+            {...(props.attention ? { subtitleLeading: <View style={collectionListStyles.troubleDot} /> } : {})}
+            icon={props.icon} selected={false} rightElement={trailing} onPress={props.onPress} />
+    ) : (
+        <Item testID={props.testID} title={props.titleContent ?? props.title}
+            accessibilityLabel={props.accessibilityLabel ?? (props.titleContent ? [props.title, props.subtitleText].filter(Boolean).join('. ') : undefined)}
+            icon={props.icon} subtitleLines={props.subtitleLines} {...(props.multiline ? { titleLines: 0 } : {})}
+            {...(props.subtitle ? { subtitle: props.subtitle } : {})}
+            {...(action ? {
+                // Its own press target beside the row's: it stands outside the row's (a button in a button is invalid).
+                bottomElement: <TextLinkButton testID={action.testID} tone="strong" size="meta" label={action.label} onPress={action.onPress} />,
+                bottomElementOutsidePressable: true, bottomElementInset: 'text' as const,
+            } : {})}
+            {...(props.attention ? { subtitleStyle: workStatusWordStyle('attention') }
+                : { dimmed: !props.enabled })}
+            {...(props.onPress ? { onPress: props.onPress } : { mode: 'info' as const })}
+            showChevron={false} showDivider={props.showDivider === true} rightElementOutsidePressable rightElement={trailing} />
+    );
+}
+
 const triggerRowHost: HappierTriggerRowHost = {
     Toggle: Switch,
     Text: TriggerRowLineText,
-    Row: (props) => {
-        const trailing = props.menu ? <View style={stylesheet.controls}>{props.toggle}{props.menu}</View> : props.toggle;
-        return props.presentation === 'column' && props.onPress ? (
-            <CollectionNavigationRow testID={props.testID} title={props.title}
-                {...(props.subtitleText ? { subtitle: props.subtitleText } : {})}
-                {...(props.attention ? { subtitleLeading: <View style={collectionListStyles.troubleDot} /> } : {})}
-                icon={props.icon} selected={false} rightElement={trailing} onPress={props.onPress} />
-        ) : (
-            <Item testID={props.testID} title={props.titleContent ?? props.title}
-                accessibilityLabel={props.accessibilityLabel ?? (props.titleContent ? [props.title, props.subtitleText].filter(Boolean).join('. ') : undefined)}
-                icon={props.icon} subtitleLines={props.subtitleLines} {...(props.multiline ? { titleLines: 0 } : {})}
-                {...(props.subtitle ? { subtitle: props.subtitle } : {})}
-                {...(props.attention ? { subtitleStyle: workStatusWordStyle('attention') }
-                    : { dimmed: !props.enabled })}
-                {...(props.onPress ? { onPress: props.onPress } : { mode: 'info' as const })}
-                showChevron={false} showDivider={props.showDivider === true} rightElementOutsidePressable rightElement={trailing} />
-        );
-    },
+    Row: TriggerRowHostRow,
 };
 
 export const TriggerRow = React.memo(function TriggerRow(props: TriggerRowProps) {
@@ -147,7 +166,7 @@ export const TriggerRow = React.memo(function TriggerRow(props: TriggerRowProps)
     const qualifierAccessibilityLabel = qualifierTime && props.qualifierAccessibilityLabel
             ? formatNextScheduledRunAccessibilityLabel(qualifierTime.atMs, props.enabled, nowMs)
             : props.qualifierAccessibilityLabel ?? lead;
-    return <HappierTriggerRow testID={props.testID} title={props.title} {...(props.titleContent ? { titleContent: props.titleContent } : {})}
+    const row = <HappierTriggerRow testID={props.testID} title={props.title} {...(props.titleContent ? { titleContent: props.titleContent } : {})}
         qualifier={lead || null} provenance={editedLine}
         qualifierAccessibilityLabel={qualifierAccessibilityLabel || undefined} outcome={outcome}
         enabled={props.enabled} attention={Boolean(props.attention)} toggleDisabled={props.toggleDisabled}
@@ -155,4 +174,7 @@ export const TriggerRow = React.memo(function TriggerRow(props: TriggerRowProps)
         onToggle={props.onToggle} onPress={props.onPress} presentation={props.presentation} multiline={props.multiline}
         icon={props.glyph ? <Icon name={props.glyph} /> : undefined}
         menu={menu} showDivider={props.showDivider} host={triggerRowHost} />;
+    return props.outcomeAction
+        ? <TriggerRowOutcomeActionContext.Provider value={props.outcomeAction}>{row}</TriggerRowOutcomeActionContext.Provider>
+        : row;
 });

@@ -365,7 +365,7 @@ export function SessionCapabilitiesContent(
     return (
       <ItemGroup testID="session-connections.mcp" title={t('capabilities.session.mcpServers')}
         description={t('sessionWork.connections.mcpDescription')}
-        titleAccessory={model.state === 'ready' ? <Text variant="meta">{t('sessionWork.comingUp.enabledCount', { count: model.counts.mcp })}</Text> : undefined}
+        titleAccessory={model.state === 'ready' ? <Text variant="meta" style={styles.count}>{t('sessionWork.comingUp.enabledCount', { count: model.counts.mcp })}</Text> : undefined}
         action={<SectionActionButton title={t('common.add')} icon="plus"
           disabled={model.state !== 'ready'} onPress={() => setAdding(!adding)} />}>
         {body}
@@ -554,6 +554,8 @@ function SessionCapabilityRow(
       }
       action={action}
       dimmed={row.dimmed}
+      // The Connections pane's switch rows are its page section's own rows (lab session-orchestration-1126 C1).
+      {...(props.switchControl ? { rowRole: 'item' as const, divider: false as const } : {})}
       testID={props.testID}
     />
   );
@@ -756,6 +758,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.space.s4,
   },
   trailing: { color: theme.colors.text.tertiary },
+  // A section's live count beside its title reads in the quiet ink (lab session-orchestration-1126 C1 "MCP servers  3 on").
+  count: { color: theme.colors.text.secondary },
   reserved: { opacity: 0 },
   more: {
     paddingHorizontal: theme.space.s12,

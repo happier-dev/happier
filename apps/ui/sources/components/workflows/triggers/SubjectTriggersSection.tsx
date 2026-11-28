@@ -13,7 +13,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider, useListPresentation } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetGlanceRow } from '@/components/widgets/glance/WidgetGlanceRow';
@@ -168,7 +167,8 @@ function SectionActionBar(props: Readonly<{ anchor?: React.RefObject<View | null
   return <View {...(props.anchor ? { ref: props.anchor, collapsable: false } : {})} style={styles.actions}>{props.children}</View>;
 }
 
-const SECTION_BINDINGS = {
+/** The host's bindings for the shared section; the `/dev/bots-sidebars` specimen mounts the same composition. */
+export const SUBJECT_TRIGGERS_SECTION_BINDINGS = {
   // Read host components at render time, as the host did before extracting the section.
   get Group() { return ItemGroup; },
   get PagePresentation() { return ListPresentationProvider; },
@@ -188,7 +188,7 @@ const SECTION_BINDINGS = {
 export function SubjectTriggersSectionReadState(props: SubjectTriggersReadStateProps
   & Readonly<{ subjectKind: SubjectTriggersSectionProps['subject']['kind'] }>) {
   const page = useListPresentation() === 'page';
-  return <HappierAutomationsSection bindings={SECTION_BINDINGS} page={page} title={t('workflows.triggers.section.title')}
+  return <HappierAutomationsSection bindings={SUBJECT_TRIGGERS_SECTION_BINDINGS} page={page} title={t('workflows.triggers.section.title')}
     description={describeAutomationsSection(props.subjectKind, false)} readState={describeReadState(props)} />;
 }
 
@@ -316,7 +316,7 @@ export const SubjectTriggersSectionContent = React.memo(
     // An open editor owns its draft independently of the row read's availability.
     return (
       <>
-        <HappierAutomationsSection bindings={SECTION_BINDINGS} testID={props.testID} page={page} widget={widget}
+        <HappierAutomationsSection bindings={SUBJECT_TRIGGERS_SECTION_BINDINGS} testID={props.testID} page={page} widget={widget}
           title={t('workflows.triggers.section.title')} description={description}
           controls={{
             automateLabel: t('workflows.triggers.section.automate'), linkLabel: t('workflows.triggers.section.link'),
@@ -480,6 +480,12 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
   // A watcher that cannot observe (its typed source status) is said on its row, where a stuck start is looked for;
   // pressing the row opens the trigger to fix it (DEPLOY-AUDIT-1123).
   const sourceWarning = row.off ? null : formatAutomationSourceStatusWarning(row.attachment?.sourceStatus);
+  // A failed last Run ends its outcome line with the way to it (lab session-orchestration-1126 A1).
+  const { onOpenRun } = props;
+  const outcomeAction = React.useMemo(() => failedRunId && onOpenRun ? {
+    label: t('sessionWork.automationsPane.openRun'), testID: `subject-triggers:open-run:${failedRunId}`,
+    onPress: () => onOpenRun(failedRunId),
+  } : null, [failedRunId, onOpenRun]);
   return (
     <View ref={anchorRef} collapsable={false}>
       <TriggerRow
@@ -496,11 +502,8 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
         toggleDisabled={props.pending || props.row.sourceGone === true}
         onToggle={props.onToggle}
         onPress={() => props.onOpen(anchorRef)}
+        {...(outcomeAction ? { outcomeAction } : {})}
       />
-      {failedRunId && props.onOpenRun ? <View style={styles.actions}>
-        <TextLinkButton testID={`subject-triggers:open-run:${failedRunId}`} label={t('sessionWork.automationsPane.openRun')}
-          onPress={() => props.onOpenRun?.(failedRunId)} />
-      </View> : null}
     </View>
   );
 });

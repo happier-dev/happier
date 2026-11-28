@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useLocalSearchParams } from 'expo-router';
 import { View } from 'react-native';
 import { ScopedTheme, StyleSheet } from 'react-native-unistyles';
+import { HappierAutomationsSection } from '@happier-dev/plugin-ui/presentation';
 
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePublishedPaneHeaderContent } from '@/components/appShell/panes/paneHeaderSlot';
@@ -11,39 +12,49 @@ import { SessionAutomationsPaneContent } from '@/components/sessions/panes/Sessi
 import { SessionConnectionAccountsContent } from '@/components/sessions/panes/SessionConnectionAccounts';
 import { SessionConnectionsHeader, SessionConnectionsPaneContent } from '@/components/sessions/panes/SessionConnectionsPane';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
-import { TriggerRow } from '@/components/workflows/triggers/TriggerRow';
+import { SUBJECT_TRIGGERS_SECTION_BINDINGS } from '@/components/workflows/triggers/SubjectTriggersSection';
+import { TriggerRow, type TriggerRowOutcome } from '@/components/workflows/triggers/TriggerRow';
+import { t } from '@/text';
 
 const noop = () => {};
-const rows = [
-    { title: 'Check on Apple review', qualifier: 'Today 14:00 · reopens App Store review for rc.2' },
-    { title: 'Release readiness', qualifier: 'Fridays 16:00 · Next run: Fri 16:00' },
-    { title: 'When a release branch is cut', qualifier: 'GitHub · happier-dev/happier' },
-    { title: 'Nightly smoke test', qualifier: 'Every day 02:00 · Next run: in 13 h', failed: true },
-    { title: 'Tidy the changelog weekly', qualifier: 'Suggested by the Release captain template', off: true },
+const ROW_MENU = [{ id: 'edit', title: 'Edit trigger', icon: 'pencil-simple' as const, onPress: noop }];
+const OPEN_RUN = { label: 'Open run', onPress: noop, testID: 'bots-sidebars.open-run' };
+const AUTOMATION_ROWS: readonly Readonly<{
+    title: string; qualifier: string; glyph: IconName; outcome?: TriggerRowOutcome; failed?: boolean; off?: boolean;
+}>[] = [
+    { title: 'Check on Apple review', qualifier: 'Today 14:00 · reopens App Store review for rc.2', glyph: 'calendar' },
+    { title: 'Release readiness', qualifier: 'Fridays 16:00 · Next run: Fri 16:00', glyph: 'calendar',
+        outcome: { text: 'Ran Fri 16:02', tone: 'neutral' } },
+    { title: 'When a release branch is cut', qualifier: 'GitHub · happier-dev/happier', glyph: 'lightning',
+        outcome: { text: 'Ran Tue 11:20', tone: 'neutral' } },
+    { title: 'Nightly smoke test', qualifier: 'Every day 02:00 · Next run: in 13 h', glyph: 'calendar', failed: true,
+        outcome: { text: 'Failed 9h ago · Pixel 8 was offline', tone: 'danger' } },
+    { title: 'Tidy the changelog weekly', qualifier: 'Suggested by the Release captain template', glyph: 'sparkle', off: true },
 ];
 
+/** The live pane's composition: the shared automations section through the host's own bindings and rows. */
 function AutomationsSpecimen() {
     const [paused, setPaused] = React.useState(false);
     const [suggestions, setSuggestions] = React.useState(false);
+    const addAnchor = React.useRef<View>(null);
+    const linkAnchor = React.useRef<View>(null);
     return <SessionAutomationsPaneContent summary={{ enabledCount: 4, failedCount: 1 }}
         bot={{ title: 'Release captain', pause: { value: paused, change: setPaused }, suggestions: { value: suggestions, change: setSuggestions } }}>
-        <ItemGroup title="Automations" description="What starts from this session, and what writes into it."
-            action={<SectionActionButton icon="plus" title="Automate…" onPress={noop} />}>
-            {rows.map(row => <React.Fragment key={row.title}>
-                <TriggerRow testID={row.title} title={row.title} qualifier={row.qualifier}
-                    enabled={!row.off} glyph={row.failed ? 'warning' : 'calendar'} onToggle={noop} onPress={noop}
-                    outcome={row.failed ? { text: 'Failed 9h ago · Pixel 8 was offline', tone: 'danger' } : undefined} />
-                {row.failed ? <TextLinkButton label="Open run" onPress={noop} /> : null}
-            </React.Fragment>)}
-        </ItemGroup>
-        <ItemGroup title="Also runs here">
-            <Item title="Weekly status digest" subtitle="Workflow · writes its summary here · Mondays 09:00" icon={<Icon name="tree-structure" />} />
-        </ItemGroup>
+        <HappierAutomationsSection bindings={SUBJECT_TRIGGERS_SECTION_BINDINGS} page
+            title={t('workflows.triggers.section.title')} description={t('workflows.triggers.section.info')}
+            controls={{ automateLabel: t('workflows.triggers.section.automate'), linkLabel: t('workflows.triggers.section.link'),
+                link: null, addAnchor, linkAnchor, onAutomate: noop }}
+            rows={AUTOMATION_ROWS.map(row => <TriggerRow key={row.title} testID={row.title} title={row.title}
+                qualifier={row.qualifier} enabled={!row.off} glyph={row.glyph} onToggle={noop} onPress={noop}
+                menuActions={ROW_MENU} outcome={row.outcome ?? null} {...(row.failed ? { outcomeAction: OPEN_RUN } : {})} />)}
+            also={{ title: t('workflows.triggers.section.alsoRunsHere'), rows: <Item title="Weekly status digest"
+                subtitle="Workflow · writes its summary here · Mondays 09:00" icon={<Icon name="tree-structure" />} onPress={noop} /> }} />
     </SessionAutomationsPaneContent>;
 }
 
@@ -91,9 +102,11 @@ function ConnectionsSpecimen() {
                     return next;
                 })} />}
             accounts={<SessionConnectionAccountsContent accounts={[
-                { key: 'github', title: 'GitHub', subtitle: 'release-bot · Sign-in expired', onSignIn: noop },
-                { key: 'claude', title: 'Claude', subtitle: 'Max · Runs this session · 38% of the 5-hour window', onOpen: noop },
-                { key: 'app-store', title: 'App Store Connect', subtitle: 'API key · Happier team', onOpen: noop },
+                { key: 'github', title: 'GitHub', qualifier: 'release-bot', subtitle: 'Sign-in expired', attention: true,
+                    service: { pluginId: 'happier.scm.forge.github', localId: 'github' }, onSignIn: noop },
+                { key: 'claude', title: 'Claude', qualifier: 'Max', subtitle: 'Runs this session · 38% of the 5-hour window',
+                    service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, onOpen: noop },
+                { key: 'app-store', title: 'App Store Connect', qualifier: 'API key', subtitle: 'Happier team', onOpen: noop },
             ]} />} />
     </>;
 }
@@ -112,7 +125,10 @@ export default function BotsSidebarsSpecimen() {
                 <PaneHeaderSlotProvider>
                     <PaneHeaderSlotScope slotKey={pane}>
                         <SpecimenHeader pane={pane} />
-                        {pane === 'automations' ? <AutomationsSpecimen /> : <ConnectionsSpecimen />}
+                        {/* The body providers `SessionRightPanel` sets under its pane header. */}
+                        <SurfaceStateSizeProvider size="pane"><SidePaneBodyProvider>
+                            {pane === 'automations' ? <AutomationsSpecimen /> : <ConnectionsSpecimen />}
+                        </SidePaneBodyProvider></SurfaceStateSizeProvider>
                     </PaneHeaderSlotScope>
                 </PaneHeaderSlotProvider>
             </View>

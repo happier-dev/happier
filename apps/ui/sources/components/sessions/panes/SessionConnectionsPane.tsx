@@ -15,6 +15,7 @@ import type { useSessionPluginRuntime } from '@/components/sessions/plugins/useS
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 
@@ -38,14 +39,14 @@ export function SessionConnectionsPaneContent(props: Readonly<{
     mcp: React.ReactNode;
     accounts: React.ReactNode;
 }>) {
-    return <ItemList testID="session-connections">
+    return <ItemList testID="session-connections"><SidePaneInspectorSections>
         <ItemGroup testID="session-connections.conversations" title={t('sessionWork.connections.conversations')}
             action={props.linkAction} description={t('sessionWork.connections.conversationsDescription')}>
             {props.conversations}
         </ItemGroup>
         {props.mcp}
         {props.accounts}
-    </ItemList>;
+    </SidePaneInspectorSections></ItemList>;
 }
 export function SessionConnectionsHeader(props: Readonly<{ conversations: readonly PaneHeaderLineSegment[]; mcpCount: number | null }>) {
     const segments = props.mcpCount === null ? props.conversations : [

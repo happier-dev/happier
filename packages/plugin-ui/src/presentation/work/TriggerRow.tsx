@@ -132,10 +132,13 @@ export function HappierTriggerRow(props: HappierTriggerRowProps) {
   const line = [lead, outcome?.text, provenance].filter(Boolean).join(' · ');
   // The line keeps one order: what fires it, how it last went, then who changed it. Each fact keeps its
   // own tone, so a review pause stays amber while the provenance after it stays quiet; a plain line
-  // keeps the row's own ink (dimmed while the trigger is off).
+  // keeps the row's own ink (dimmed while the trigger is off). On a sheet the last outcome starts its own
+  // line (lab session-orchestration-1126 A1: "Fridays 16:00 · Next run: Fri 16:00" over "Ran Fri 16:02"),
+  // so a wrap never splits "Failed · 9h ago" across the schedule; a column row keeps one line.
+  const outcomeOwnLine = Boolean(lead && outcome) && props.presentation !== 'column';
   const subtitle = outcome || (provenance && props.attention) ? <Text tone="neutral">
     {lead ? <Text tone={props.attention ? 'attention' : 'neutral'}>{lead}</Text> : null}
-    {lead && outcome ? ' · ' : ''}
+    {lead && outcome ? (outcomeOwnLine ? '\n' : ' · ') : ''}
     {outcome ? <Text testID={`${props.testID}-outcome`} tone={outcome.tone}>{outcome.text}</Text> : null}
     {provenance ? `${lead || outcome ? ' · ' : ''}${provenance}` : ''}
   </Text> : line || lead;
@@ -150,7 +153,7 @@ export function HappierTriggerRow(props: HappierTriggerRowProps) {
       accessibilityLabel={props.qualifierAccessibilityLabel
         ? [props.title, lead, props.qualifierAccessibilityLabel, outcome?.text, provenance].filter(Boolean).join('. ')
         : undefined}
-      enabled={props.enabled} attention={props.attention === true} multiline={props.multiline} subtitleLines={props.multiline ? 0 : SUBTITLE_LINES}
+      enabled={props.enabled} attention={props.attention === true} multiline={props.multiline} subtitleLines={props.multiline ? 0 : SUBTITLE_LINES + (outcomeOwnLine ? 1 : 0)}
       presentation={props.presentation} icon={props.icon} onPress={props.onPress} toggle={toggleOnActions ? null : toggle}
       menu={toggleOnActions ? undefined : props.menu} showDivider={props.showDivider} />
     {props.actions ? <View testID={`${props.testID}-actions`} style={actionsStyle ?? {

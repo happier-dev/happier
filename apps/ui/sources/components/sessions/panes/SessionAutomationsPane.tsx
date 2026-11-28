@@ -11,6 +11,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { Modal } from '@/modal';
 import { readSessionListRenderableSharedMetadata } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -38,11 +39,11 @@ export function SessionAutomationsPaneContent(props: Readonly<{
     });
     const pauseTitle = bot ? t('sessionWork.automationsPane.pauseBot', { name: bot.title }) : '';
     const suggestionsTitle = t('sessionWork.automationsPane.lookAround');
-    return <ItemList testID="session-automations-pane">
+    return <ItemList testID="session-automations-pane"><SidePaneInspectorSections>
         {bot ? <>
-            <ItemGroup header="none">
+            <ItemGroup>
                 <Item title={pauseTitle} subtitle={t('sessionWork.automationsPane.pauseDescription')}
-                    icon={<Icon name="pause" />} showChevron={false}
+                    icon={<Icon name="pause-circle" />} showChevron={false}
                     rightElement={<Switch testID="session-automations-pause" accessibilityLabel={pauseTitle}
                         value={bot.pause.value} disabled={bot.pause.disabled} onValueChange={bot.pause.change} />} />
             </ItemGroup>
@@ -55,7 +56,7 @@ export function SessionAutomationsPaneContent(props: Readonly<{
             </ItemGroup>
         </> : null}
         {props.children}
-    </ItemList>;
+    </SidePaneInspectorSections></ItemList>;
 }
 
 const upkeep = buildBotMemoryUpkeepInitialTriggerV1(true);

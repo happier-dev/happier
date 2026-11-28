@@ -435,7 +435,7 @@ export const ItemGroupPageSheetBody = React.memo(function ItemGroupPageSheetBody
     virtualizedSegment?: ItemGroupVirtualizedSegment;
     containerStyle?: StyleProp<ViewStyle>;
     clipContent?: boolean;
-    /** `flat`: the same rows and hairlines laid on the pane, without the card. */
+    /** `flat`: the same rows laid on the pane, without the card (and, in a side pane, without hairlines). */
     flat?: boolean;
     /** Flat in a side pane: the rows start on the pane's text edge. */
     sidePane?: boolean;
@@ -455,6 +455,9 @@ export const ItemGroupPageSheetBody = React.memo(function ItemGroupPageSheetBody
             <HappierPageSheet
                 colors={colors}
                 surface={props.flat ? 'none' : undefined}
+                // The Happier sidebar anatomy (lab session-orchestration-1126 Info, Automations, Connections):
+                // open rows with no hairlines between them; space and section headings carry the structure.
+                rowDividers={props.flat && props.sidePane ? false : undefined}
                 gradient={resolveThemeSurfaceFinish(theme, 'card')}
                 renderMaterialSurface={renderThemeMaterialSurface}
                 // App callers pass React Native layout styles; the shared sheet keeps its own look under them.
@@ -642,8 +645,8 @@ const ItemGroupColumnedBody = React.memo(function ItemGroupColumnedBody(props: R
 
 /**
  * The surface a section takes when it does not choose one. A page hosted in a side pane (Session Info
- * beside its conversation, lab csinfo I2) lays its sections flat on the pane — rows and hairlines, no
- * card — so it reads as the pane's own content rather than a page of cards squeezed beside a page.
+ * beside its conversation, lab csinfo I2) lays its sections flat on the pane — open rows, no card (and in a
+ * side pane no hairlines) — so it reads as the pane's own content rather than a page of cards squeezed beside a page.
  */
 const ItemGroupDefaultSurfaceContext = React.createContext<'sheet' | 'flat'>('sheet');
 

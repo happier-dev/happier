@@ -1469,7 +1469,10 @@ function ItemRow(props: ItemProps & Readonly<{
             : isCozy
                 ? [styles.container, styles.containerCozy, rowEdgeStyle, isMenuRow ? MENU_ROW_HEIGHT_STYLE : null, pageContainerStyle, stackedContainerStyle]
             : [styles.container, rowEdgeStyle, isMenuRow ? MENU_ROW_HEIGHT_STYLE : null, pageContainerStyle, stackedContainerStyle];
-    const alignsToFirstLine = contentAlign === 'start';
+    // The Happier sidebar anatomy (lab session-orchestration-1126): on a flat section in a side pane a row's mark and
+    // its controls stand level with its title, however many lines its description runs to.
+    const sidePaneFlatRow = isPageRow && sidePaneTextEdge && pageSheet?.framed === false;
+    const alignsToFirstLine = contentAlign === 'start' || (contentAlign === undefined && sidePaneFlatRow);
     const containerCore = [alignsToFirstLine ? [containerBase, styles.containerAlignStart] : containerBase,
         directoryEdges ? DIRECTORY_ROW_CONTENT_STYLE : null,
         catalogGeometry ? { minHeight: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight }
@@ -2255,7 +2258,8 @@ function ItemRow(props: ItemProps & Readonly<{
         ? (bodyEdgeRow ? 0 : paneRow ? PANE_TEXT_INSET_PX : ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity]) + (iconBoxSize ?? resolvedIconBoxSize) + resolvedIconMarginRight
         : null;
     const bottomTextInset = bottomElementInset === 'text' && isPageRow && (icon != null || leftElement != null || reservesLeadingColumn)
-        ? PAGE_LIST_METRICS.rowLeadingColumnPx + resolvedIconMarginRight
+        // The page row's leading column and its gap (`pageLeadingColumnStyle`), the edge its title starts on.
+        ? PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx
         : 0;
     const bottomPaddingLeft = menuBottomText
         ? MENU_ROW_SHAPE.paddingHorizontal + MENU_ROW_METRICS.iconBoxSizePx + MENU_ROW_METRICS.iconMarginRightPx

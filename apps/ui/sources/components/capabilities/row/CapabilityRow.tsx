@@ -47,7 +47,9 @@ export type CapabilityRowProps = Readonly<{
   stackActionWhenNarrow?: boolean;
   /**
    * `item` for a genuinely title-only collection (a map's legend, a key): compact rows instead of the catalog floor
-   * (S10 §5.2). Described collections, and their peers missing a description, keep `catalogRow`.
+   * (S10 §5.2). Described collections, and their peers missing a description, keep `catalogRow`. A `menu` row asked
+   * for `item` keeps the menu composition on the host list's own row (a page section's rows in a side pane, the
+   * Connections pane's MCP servers) instead of the menu anatomy.
    */
   rowRole?: 'catalogRow' | 'item';
   selected?: boolean;
@@ -290,7 +292,7 @@ export const CapabilityRow = React.memo(function CapabilityRow(
               onFocus: () => props.onPreviewChange?.(true),
               onBlur: () => props.onPreviewChange?.(false),
             })}
-        rowRole={menu ? 'menu' : props.rowRole ?? anatomy.rowRole}
+        rowRole={menu ? (props.rowRole === 'item' ? 'item' : 'menu') : props.rowRole ?? anatomy.rowRole}
         {...(menu ? {} : { density: 'compact' as const })}
         {...(props.onPress === undefined ? {} : { onPress: props.onPress })}
         showChevron={false}

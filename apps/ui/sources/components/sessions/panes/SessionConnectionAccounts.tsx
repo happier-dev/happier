@@ -1,19 +1,22 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SessionModelSourceUsage } from '@/components/sessions/modelPicker/SessionModelSourceUsage';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { providerConnectionDetailRoute } from '@/components/settings/providers/collection/providerCollectionModel';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
+import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { useConnectedServiceQuotaSummaries } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import { useProjectedQualifiedConnectedAccountTargetPresentations, type ProjectedQualifiedConnectedAccountTarget } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
 import { useProviderConnectionUsageForSource } from '@/providers/hooks/useProviderConnectionUsageForSource';
@@ -29,7 +32,13 @@ import { t } from '@/text';
 export type SessionConnectionAccountRow = Readonly<{
     key: string;
     title: string;
+    /** The account it acts as, on the title's line ("GitHub  release-bot", "Claude  Max"). */
+    qualifier?: string | null;
     subtitle?: string;
+    /** The service's own mark; a row without one (a model Provider) takes the key glyph. */
+    service?: PluginContributionIdentityV1;
+    /** The account cannot act for this session until someone signs in again: its line speaks in the trouble tone. */
+    attention?: boolean;
     usage?: React.ReactNode;
     onOpen?: () => void;
     onSignIn?: () => void;
@@ -37,15 +46,17 @@ export type SessionConnectionAccountRow = Readonly<{
 
 export function SessionConnectionAccountsContent(props: Readonly<{ accounts: readonly SessionConnectionAccountRow[]; loading?: boolean }>) {
     return <ItemGroup testID="session-connections.accounts" title={t('sessionWork.connections.accounts')}
-        titleAccessory={props.loading ? undefined : <Text variant="meta">{props.accounts.length}</Text>}
+        titleAccessory={props.loading ? undefined : <Text variant="meta" style={styles.count}>{props.accounts.length}</Text>}
         description={t('sessionWork.connections.accountsDescription')}>
         {props.accounts.map(account => <Item key={account.key} testID={`session-connections.account:${account.key}`}
-            icon={<Icon name="key" />} title={account.title} subtitle={account.subtitle}
+            icon={account.service ? <ConnectedServiceMark service={account.service} size="inline" /> : <Icon name="key" />}
+            title={account.title} titleQualifier={account.qualifier} subtitle={account.subtitle}
+            {...(account.attention ? { subtitleStyle: workStatusWordStyle('danger') } : {})}
             onPress={account.onOpen} showChevron={Boolean(account.onOpen)}
             bottomElement={account.usage} bottomElementOutsidePressable
             rightElementOutsidePressable rightElement={account.onSignIn
-                ? <TextLinkButton testID={`session-connections.sign-in:${account.key}`}
-                    label={t('sessionWork.connections.signIn')} onPress={account.onSignIn} />
+                ? <RoundButton testID={`session-connections.sign-in:${account.key}`} size="small" display="secondary"
+                    title={t('sessionWork.connections.signIn')} onPress={account.onSignIn} />
                 : undefined} />)}
     </ItemGroup>;
 }
@@ -93,8 +104,10 @@ export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddr
         const title = serviceTitleByKey[key] || t('common.unavailable');
         return {
             key, title,
-            subtitle: joinHappierFacts(presentation?.primaryLabel === title ? null : presentation?.primaryLabel,
-                presentation?.summaryLabel,
+            service: parseQualifiedPluginContributionKey(key) ?? undefined,
+            qualifier: presentation?.primaryLabel === title ? null : presentation?.primaryLabel,
+            attention: Boolean(signIn),
+            subtitle: joinHappierFacts(presentation?.summaryLabel,
                 signIn ? t('sessionWork.connections.signInRequired') : presentation?.unavailableReason,
                 meter?.utilizationPct != null ? t('sessionWork.connections.usage', { meter: meter.label, percent: meter.utilizationPct }) : null),
             onOpen: () => router.pushRetainingCurrent(SETTINGS_ROUTES.connectedServices as never),
@@ -106,11 +119,15 @@ export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddr
     if (provider) {
         const { connectionId, displaySnapshot } = provider;
         accounts.push({
-            key: connectionId, title: displaySnapshot.providerName,
-            subtitle: joinHappierFacts(displaySnapshot.connectionName, t('sessionWork.connections.runsThisSession')),
+            key: connectionId, title: displaySnapshot.providerName, qualifier: displaySnapshot.connectionName,
+            subtitle: t('sessionWork.connections.runsThisSession'),
             onOpen: () => router.pushRetainingCurrent(providerConnectionDetailRoute(connectionId) as never),
             usage: <ActiveProviderUsage address={address} machineId={metadata?.machineId ?? null} connectionId={connectionId} active={props.active} />,
         });
     }
     return <SessionConnectionAccountsContent accounts={accounts} loading={session === null || loading} />;
 }
+
+const styles = StyleSheet.create((theme) => ({
+    count: { color: theme.colors.text.secondary },
+}));
