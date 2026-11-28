@@ -14,6 +14,7 @@ import { ensureUiWebWorkspacePrebuild } from '../process/uiWebWorkspacePrebuild'
 import { approveTerminalConnect } from './approveTerminalConnect';
 import { buildCredentialsAuthBootstrapStorageSnapshot } from './buildAuthBootstrapStorageSnapshot';
 import type { WorkbenchFixtureReply, WorkbenchFixtureRequest } from './databaseWorkbenchFixtureProcess';
+import { gotoDomContentLoadedWithRetries } from './pageNavigation';
 import { installAuthBootstrapStorageSnapshot } from './readLegacyAuthSecretFromLocalStorage';
 
 export async function startDatabaseWorkbenchBrowser(params: Readonly<{
@@ -109,7 +110,7 @@ export async function startDatabaseWorkbenchBrowser(params: Readonly<{
     services.searchParams.set('happier_hmr', '0');
     return { ui, runtime, stop,
       async openDatabase(label: string) {
-        await page.goto(services.href, { waitUntil: 'domcontentloaded' });
+        await gotoDomContentLoadedWithRetries(page, services.href);
         await page.getByTestId('project-services-screen').getByTestId('project-services-page')
           .getByText(label, { exact: true }).filter({ visible: true }).click({ timeout: 40_000 });
       },
