@@ -1,3 +1,4 @@
+import { resolveHappierListMultiSelectionKeyboardIntent } from '@happier-dev/plugin-ui/presentation';
 import {
     normalizeSessionAddress,
     sessionAddressKey as audienceSessionAddressKey,
@@ -289,24 +290,6 @@ function resolveSessionTreeRowId(
     const entry = knownSessionEntries.find((candidate) => candidate.occurrenceKey === sessionKey)
         ?? knownSessionEntries.find((candidate) => candidate.sessionKey === sessionKey);
     return entry?.serverId ? treeRowId.session(entry.serverId, entry.sessionId, undefined, entry.occurrenceRole) : null;
-}
-
-function resolveAdjacentSessionSelectionKey(params: Readonly<{
-    visibleKeys: readonly string[];
-    currentKey: string | null;
-    direction: 'previous' | 'next';
-}>): string | null {
-    if (params.visibleKeys.length === 0) return null;
-    const currentIndex = params.currentKey ? params.visibleKeys.indexOf(params.currentKey) : -1;
-    if (currentIndex < 0) {
-        return params.direction === 'previous'
-            ? params.visibleKeys[params.visibleKeys.length - 1] ?? null
-            : params.visibleKeys[0] ?? null;
-    }
-    const targetIndex = params.direction === 'previous'
-        ? Math.max(0, currentIndex - 1)
-        : Math.min(params.visibleKeys.length - 1, currentIndex + 1);
-    return params.visibleKeys[targetIndex] ?? null;
 }
 
 function buildSessionBulkActionTargetFromSessionItem(params: Readonly<{
@@ -1431,11 +1414,13 @@ export function useSessionListViewStateFromPaneState(
         const snapshot = sessionListSelectionStore.getSnapshot();
         const currentKey = resolveSelectionKeyboardCurrentKey();
         if (!currentKey) return;
-        const targetKey = resolveAdjacentSessionSelectionKey({
-            visibleKeys: visibleSessionSelectionKeys,
-            currentKey,
-            direction,
+        const intent = resolveHappierListMultiSelectionKeyboardIntent({
+            key: direction === 'previous' ? 'ArrowUp' : 'ArrowDown',
+            shiftKey: true, ctrlKey: false, metaKey: false, platform: 'web', rtl: false,
+            entries: visibleSessionSelectionKeys.map(() => ({ disabled: false })),
+            currentIndex: visibleSessionSelectionKeys.indexOf(currentKey),
         });
+        const targetKey = intent?.kind === 'extendRange' ? visibleSessionSelectionKeys[intent.toIndex] : null;
         if (!targetKey) return;
         attentionInteraction?.zoneProps.onKeyDownCapture({ key: 'ArrowDown' });
         if (snapshot.selectedKeys.size === 0 || snapshot.anchorKey == null) {

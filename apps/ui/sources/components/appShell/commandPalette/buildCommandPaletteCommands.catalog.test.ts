@@ -189,3 +189,27 @@ it('uses the selected Session menu launcher for a catalog run shortcut', async (
   await commands.find(command => command.id === 'action:review.start')!.action();
   expect(launched).toEqual(['one', 'two']);
 });
+
+it('binds selected Machines only to Actions accepting Machine contextual defaults', async () => {
+  mockedState = { settings: {} };
+  const execute = vi.fn(async () => ({ ok: true, result: {} }));
+  const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: null,
+    selectedActionTargets: [
+      { kind: 'machine', id: 'm1', serverId: 'home-a', label: 'First' },
+      { kind: 'machine', id: 'm1', serverId: 'home-a', label: 'Mirror' },
+      { kind: 'machine', id: 'm2', serverId: 'home-b', label: 'Second' },
+    ],
+    features: { executionRunsEnabled: false, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+    actions: { execute }, alert: () => {},
+  });
+  await commands.find(command => command.id === 'action:memory.search')!.action();
+  const { Modal } = await import('@/modal');
+  const shown = vi.mocked(Modal.show).mock.calls.at(-1)![0] as unknown as { props: { form: import('@/components/plugins/actions/actionInputForm').ActionInputForm } };
+  shown.props.form.replaceInput({ ...shown.props.form.getInput(), query: { v: 1, query: 'selection', scope: { type: 'global' }, mode: 'auto' } });
+  await shown.props.form.submit();
+  expect(execute.mock.calls).toEqual([
+    ['memory.search', expect.objectContaining({ machineId: 'm1' }), { defaultSessionId: null, surface: 'ui', serverId: 'home-a' }],
+    ['memory.search', expect.objectContaining({ machineId: 'm2' }), { defaultSessionId: null, surface: 'ui', serverId: 'home-b' }],
+  ]);
+});

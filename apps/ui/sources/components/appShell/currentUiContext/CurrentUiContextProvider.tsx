@@ -122,6 +122,7 @@ export type CurrentUiContextReader = Readonly<{
     readCurrentUiContext: () => CurrentUiContextSnapshotV1 | null;
     /** Host-private Action scope authority; never serialized into the safe snapshot. */
     readCurrentSessionId?: () => string | null;
+    readSelectedActionTargets?: () => readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
     resolveCurrentUiCommand: (commandId: string) => CurrentUiContextResolvedCommand | null;
     subscribe: (listener: () => void) => () => void;
 }>;
@@ -218,6 +219,7 @@ function createMountRecord(input: Readonly<{
             ...(entry.workspaceHosted === undefined ? {} : { workspaceHosted: entry.workspaceHosted }) });
     }));
     const projection: CurrentUiContextMountProjection = Object.freeze({
+        selectedActionTargets: input.enrichment.selectedActionTargets,
         ...(input.enrichment.entity === undefined ? {} : { entity: input.enrichment.entity }),
         ...(input.enrichment.detail === undefined ? {} : { detail: input.enrichment.detail }),
         commands: Object.freeze((input.enrichment.commands ?? []).map((entry, index) => Object.freeze({
@@ -458,6 +460,13 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
 
     const reader = React.useMemo<CurrentUiContextReader>(() => Object.freeze({
         readCurrentUiContext,
+        readSelectedActionTargets: () => {
+            const snapshot = readCurrentUiContext();
+            const committed = committedSnapshotRef.current;
+            const record = currentMountRecordRef.current;
+            if (!snapshot || !committed || !record || snapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) return [];
+            return currentMountProjection(record, snapshot.navigation.area, committed.visibleModalId, committed.modalVisible)?.selectedActionTargets ?? [];
+        },
         readCurrentSessionId: () => readHostActivelyViewed()
             ? committedSnapshotRef.current?.sessionId ?? null
             : null,

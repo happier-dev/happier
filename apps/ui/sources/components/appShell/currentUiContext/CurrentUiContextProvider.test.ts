@@ -250,6 +250,21 @@ afterEach(async () => {
 });
 
 describe('CurrentUiContextProvider', () => {
+    it('publishes selected typed identities privately and withdraws them with their focused mount', async () => {
+        const hook = await renderHook(() => ({ publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader() }),
+            { wrapper: CurrentUiContextTestProvider });
+        const reader = requireCurrentUiContextReader(hook.getCurrent().reader);
+        const publication = hook.getCurrent().publisher!.createMount();
+        const selectedActionTargets = [{ kind: 'machine' as const, id: 'machine-a', serverId: 'home-a', label: 'Build machine' }];
+        try {
+            await act(async () => { publication.publish({ selectedActionTargets }); });
+            expect(reader.readSelectedActionTargets?.()).toBe(selectedActionTargets);
+            expect(reader.readCurrentUiContext()).not.toHaveProperty('selectedActionTargets');
+            await act(async () => { publication.clear(); });
+            expect(reader.readSelectedActionTargets?.()).toEqual([]);
+        } finally { publication.dispose(); await hook.unmount(); }
+    });
+
     it('reuses the committed descriptor projection while resolving commands from one publication', async () => {
         const hook = await renderHook(() => ({ publisher: useCurrentUiContextMountPublisher(), reader: useOptionalCurrentUiContextReader() }),
             { wrapper: CurrentUiContextTestProvider });

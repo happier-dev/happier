@@ -362,6 +362,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             isDev: __DEV__ === true,
             activeSessionId: focusedSessionTargets !== null ? listTarget?.sessionId ?? null : requestedActiveSessionId,
             sessionActionTargets,
+            selectedActionTargets: exactSessionContext ? currentUiContextReader?.readSelectedActionTargets?.() : undefined,
             activeSessionServerId: focusedSessionTargets !== null ? listTarget?.serverId ?? null : requestedScope?.serverId
                 ?? (requestedActiveSessionId === commandContextSessionId ? commandContextServerId : null),
             features: { executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled },

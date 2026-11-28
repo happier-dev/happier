@@ -5,6 +5,7 @@ import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from 
 import { listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
+import { resolveSelectedActionTargets, type CurrentUiSelectedActionTarget } from '../currentUiContext/currentUiContextSelection';
 import { openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
 import { readFocusedSessionActionCommandSource } from '@/components/sessions/actions/focusedSessionActionTargets';
@@ -132,6 +133,7 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
   activeSessionServerId?: string | null;
   /** The focused list has already decided highlighted/selected Session targets. */
   sessionActionTargets?: readonly SessionActionTarget[];
+  selectedActionTargets?: readonly CurrentUiSelectedActionTarget[];
   features: Readonly<{
     executionRunsEnabled: boolean;
     voiceEnabled: boolean;
@@ -788,34 +790,36 @@ export function buildCommandPaletteCommands(
   for (const command of cmds) if (command.actionSpecId) handled.add(command.actionSpecId);
   // The desktop opener decides Notch availability, including unsupported hosts.
   if (notch) handled.add(notch.id);
+  const selection = params.selectedActionTargets?.length ? params.selectedActionTargets
+    : params.sessionActionTargets?.map(target => {
+        const metadata = readSessionOwnerMetadataView(target.session);
+        return { kind: 'session' as const, id: target.sessionId, serverId: target.serverId ?? '',
+          label: getSessionName(target.session, target.serverId), machineId: metadata?.machineId, rootPath: metadata?.path };
+      }) ?? [];
   for (const spec of commandPaletteActionSpecs) {
     if (handled.has(spec.id)) continue;
     const input = buildActionDraftInput({ actionId: spec.id, context });
     const parsed = spec.inputSchema.safeParse(input);
     const sessionScoped = spec.contextualDefaults?.sessionId === 'current_session'
       || spec.inputHints?.fields.some(field => field.path === 'sessionId');
-    const targets = sessionScoped && params.sessionActionTargets?.length ? params.sessionActionTargets : null;
+    const selected = resolveSelectedActionTargets(spec, selection);
     cmds.push({
       id: `action:${spec.id}`, actionSpecId: spec.id,
       // A spec's description is written for agents; the person reads and searches the title.
       title: spec.title,
       icon: 'lightning', category: t('commandPalette.commands.actionsCategory'),
       ...(sessionScoped && contextCategory ? { contextCategory } : {}),
-      ...(parsed.success && !targets ? { invokeAction: caller => caller.executeOrdinaryChildAction!(spec.id, parsed.data) } : {}),
+      ...(parsed.success && selected.length === 0 ? { invokeAction: caller => caller.executeOrdinaryChildAction!(spec.id, parsed.data) } : {}),
       action: async () => {
-        if (targets) {
-          const executions = targets.map(target => {
-            const targetMetadata = readSessionOwnerMetadataView(target.session);
-            const targetContext = { defaultSessionId: target.sessionId,
-              defaultSessionMachineId: targetMetadata?.machineId, defaultSessionRootPath: targetMetadata?.path };
-            return { context: targetContext, label: getSessionName(target.session, target.serverId),
-              execute: async (input: unknown) => await actions.execute(spec.id, input, {
-                defaultSessionId: target.sessionId, surface: 'ui', serverId: target.serverId ?? undefined,
-              }) as ActionExecuteResult,
-            };
-          });
+        if (selected.length) {
+          const executions = selected.map(({ target, context: targetContext }) => ({
+            context: targetContext, label: target.label,
+            execute: async (input: unknown) => await actions.execute(spec.id, input, {
+              defaultSessionId: targetContext.defaultSessionId ?? null, surface: 'ui', serverId: target.serverId || undefined,
+            }) as ActionExecuteResult,
+          }));
           await openCatalogAction({ spec, context: executions[0]!.context, targets: executions,
-            pickerContext: { sessionId: targets[0]!.sessionId, serverId: targets[0]!.serverId },
+            pickerContext: { sessionId: executions[0]!.context.defaultSessionId, serverId: selected[0]!.target.serverId, machineId: executions[0]!.context.defaultSessionMachineId ?? undefined },
             execute: executions[0]!.execute });
           return;
         }

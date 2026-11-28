@@ -100,6 +100,7 @@ type CurrentUiContextFrameworkPrivacy = Readonly<{
  * payloads.
  */
 export type CurrentUiContextMountedEnrichment = Readonly<{
+    selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands?: readonly Readonly<{
@@ -113,8 +114,9 @@ export type CurrentUiContextMountedEnrichment = Readonly<{
     }>[];
 }>;
 
-/** The safe, descriptor-only projection admitted into the current snapshot. */
+/** Host projection; the snapshot composer explicitly omits private selected identities. */
 export type CurrentUiContextMountProjection = Readonly<{
+    selectedActionTargets?: readonly import('./currentUiContextSelection').CurrentUiSelectedActionTarget[];
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands: readonly CurrentUiCommandDescriptorV1[];
