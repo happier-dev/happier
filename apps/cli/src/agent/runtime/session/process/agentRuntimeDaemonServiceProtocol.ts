@@ -570,7 +570,12 @@ function createAgentRuntimeDaemonServiceResultSchema(): z.ZodMiniUnion<AgentRunt
   ]);
 }
 
-function createSuccessResponseSchema() {
+export type AgentRuntimeDaemonServiceSuccessResponseSchema = z.ZodMiniObject<{
+  ok: z.ZodMiniLiteral<true>;
+  result: ReturnType<typeof createAgentRuntimeDaemonServiceResultSchema>;
+}, z.core.$strict>;
+
+function createSuccessResponseSchema(): AgentRuntimeDaemonServiceSuccessResponseSchema {
   return z.strictObject({ ok: z.literal(true), result: createAgentRuntimeDaemonServiceResultSchema() });
 }
 
@@ -588,7 +593,7 @@ function createFailureResponseSchema() {
 }
 
 type AgentRuntimeDaemonServiceResponseSchema = z.ZodMiniDiscriminatedUnion<readonly [
-  ReturnType<typeof createSuccessResponseSchema>,
+  AgentRuntimeDaemonServiceSuccessResponseSchema,
   ReturnType<typeof createFailureResponseSchema>,
 ], 'ok'>;
 
