@@ -1474,7 +1474,7 @@ export const ca: TranslationStructure = {
           cancel: 'Cancel·la',
           primaryModifierBypassWarning: {
               title: 'Avís',
-              body: ({ modifier }: { modifier: string }) => `Si mantens ${modifier} mentre fas clic en aquest control, s’ometrà la confirmació.`,
+              body: ({ modifier }: { modifier: string }) => `Si mantens ${modifier} mentre fas clic en aquest control, s’ometrà la confirmació. Només cal confirmar-ho una vegada en aquest dispositiu. S’aplica tant a aturar sessions com a eliminar missatges.`,
               acknowledge: 'Ho entenc',
               abort: 'Interromp',
           },

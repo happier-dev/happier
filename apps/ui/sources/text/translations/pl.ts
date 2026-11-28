@@ -1559,7 +1559,7 @@ export const pl: TranslationStructure = {
     cancel: "Anuluj",
     primaryModifierBypassWarning: {
         title: 'Ostrzeżenie',
-        body: ({ modifier }: { modifier: string }) => `Przytrzymanie ${modifier} podczas klikania tego elementu spowoduje pominięcie potwierdzenia.`,
+        body: ({ modifier }: { modifier: string }) => `Przytrzymanie ${modifier} podczas klikania tego elementu spowoduje pominięcie potwierdzenia. Wystarczy potwierdzić to raz na tym urządzeniu. Dotyczy to zarówno zatrzymywania sesji, jak i usuwania wiadomości.`,
         acknowledge: 'Rozumiem',
         abort: 'Przerwij',
     },

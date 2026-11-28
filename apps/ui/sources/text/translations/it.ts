@@ -1533,7 +1533,7 @@ export const it: TranslationStructure = {
     cancel: "Annulla",
     primaryModifierBypassWarning: {
         title: 'Avviso',
-        body: ({ modifier }: { modifier: string }) => `Mantenendo ${modifier} mentre fai clic su questo controllo, la conferma verrà bypassata.`,
+        body: ({ modifier }: { modifier: string }) => `Mantenendo ${modifier} mentre fai clic su questo controllo, la conferma verrà bypassata. Devi confermarlo una sola volta su questo dispositivo. Vale sia per l’interruzione delle sessioni sia per la rimozione dei messaggi.`,
         acknowledge: 'Ho capito',
         abort: 'Interrompi',
     },

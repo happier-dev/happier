@@ -27,7 +27,7 @@ describe('confirmPrimaryModifierConfirmationBypass', () => {
 
         expect(Modal.confirm).toHaveBeenCalledWith(
             'Warning',
-            'Holding CTRL while clicking this control will bypass confirmation.',
+            'Holding CTRL while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.',
             expect.objectContaining({
                 cancelText: 'Abort',
                 confirmText: 'Acknowledge',
@@ -43,7 +43,7 @@ describe('confirmPrimaryModifierConfirmationBypass', () => {
 
         expect(Modal.confirm).toHaveBeenCalledWith(
             'Warning',
-            'Holding CMD while clicking this control will bypass confirmation.',
+            'Holding CMD while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to both stopping sessions and removing messages.',
             expect.anything(),
         );
     });
