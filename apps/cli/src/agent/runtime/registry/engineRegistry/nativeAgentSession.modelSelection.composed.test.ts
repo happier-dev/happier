@@ -134,6 +134,12 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
         }
         if (providerBinding) {
             expect(opens[0]!.providerBinding).toEqual(providerBinding);
+            if (delivery === 'team' && providerBinding.source.kind === 'team_resource') {
+                expect(created.operations.readAppliedTeamCredentialModel?.()).toMatchObject({
+                    resourceId: providerBinding.source.resourceId,
+                    expectedResourceRevision: providerBinding.source.resourceRevision,
+                });
+            }
             expect(created.operations.models?.read().currentModelId).toBe(selection.modelId);
             let subscribedModelId: string | null | undefined;
             const subscription = created.operations.models?.subscribe(snapshot => { subscribedModelId = snapshot.currentModelId; });
@@ -204,6 +210,14 @@ describe('native model selection provenance', () => {
             model: { id: selection.modelId, name: 'Selected model' }, materialization: { v: 1, kind: 'spawnEnv' },
         };
         expect((await readOpenedConfiguration({}, true, binding, delivery, 'revision')).model.value).toBe('muse-spark-1.3');
+    });
+    it('projects the broker revision opened by the daemon for a retained selection', async () => {
+        const binding: AgentSessionProviderBinding = {
+            source: { kind: 'team_resource', resourceId: 'shared-resource', resourceRevision: 5 },
+            upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' },
+            model: { id: selection.modelId, name: 'Selected model' }, materialization: { v: 1, kind: 'spawnEnv' },
+        };
+        await readOpenedConfiguration({}, true, binding, 'team');
     });
     it('preserves an exact target-qualified launch choice as explicit', async () => {
         expect((await readOpenedConfiguration({}, true)).model).toEqual({

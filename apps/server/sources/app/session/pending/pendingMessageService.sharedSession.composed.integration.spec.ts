@@ -8210,6 +8210,37 @@ describe("pendingMessageService (shared sessions)", () => {
             expect(refused.json()).toMatchObject({ message: { inputDeliveryIssue: typed ? runtimeIssueV1 : {
                 code: 'team_access_removed', failureCause: { phase: 'turn_start', providerErrorCode: 'team_access_removed' },
             } } });
+            if (!typed) return;
+
+            const outsider = await createAccount('unrelated-account');
+            const pendingPath = `/v2/sessions/${session.id}/pending`;
+            const recover = (actorId = owner.id) => app.inject({
+                method: 'POST', url: `${pendingPath}/${localId}/delivery/send-as-new`,
+                headers: { 'x-test-user-id': actorId }, payload: {},
+            });
+            expect((await recover(outsider.id)).statusCode).toBe(404);
+            const originalKey = { sessionId_localId: { sessionId: session.id, localId } };
+            const original = await db.sessionPendingMessage.findUniqueOrThrow({ where: originalKey });
+            expect(original.replyProgress).toMatchObject({ mode: 'wait', outcome: { kind: 'failed' } });
+
+            const listed = await app.inject({ method: 'GET', url: pendingPath, headers: { 'x-test-user-id': owner.id } });
+            expect.soft(listed.json().pending).toContainEqual(expect.objectContaining({
+                localId, recovery: { canSendAsNew: true },
+            }));
+            const resent = await recover();
+            expect(resent.statusCode, resent.body).toBe(200);
+            const { newLocalId } = resent.json<{ newLocalId: string }>();
+            expect(newLocalId).not.toBe(localId);
+            expect((await recover()).json()).toMatchObject({ ok: true, newLocalId });
+            expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: originalKey })).toMatchObject({
+                status: 'discarded', discardedReason: 'resent_as_new', replyProgress: original.replyProgress,
+            });
+            expect(await db.sessionPendingMessage.findUniqueOrThrow({
+                where: { sessionId_localId: { sessionId: session.id, localId: newLocalId } },
+            })).toMatchObject({
+                status: 'queued', deliveryState: null, replyProgress: null, content: original.content,
+                authorAccountId: original.authorAccountId,
+            });
         });
     });
 

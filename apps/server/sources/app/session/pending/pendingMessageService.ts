@@ -4546,15 +4546,18 @@ export async function sendPendingDeliveryAsNew(params: {
                 },
             });
             if (!existing) return { ok: false, error: "not-found" } as const;
-            if (!projectPendingDeliveryRecovery(existing).canSendAsNew) return { ok: false, error: 'delivery-settlement-conflict' } as const;
             const existingStatus = readPendingDeliveryStatus(existing);
+            const alreadyResent = existingStatus.status === "discarded" && existingStatus.reason === "resent_as_new";
+            if (!alreadyResent && !projectPendingDeliveryRecovery(existingStatus, existing.replyProgress).canSendAsNew) {
+                return { ok: false, error: "delivery-settlement-conflict" } as const;
+            }
 
             const replacement = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId: newLocalId } },
                 select: { targetExecutionRunId: true, status: true, deliveryState: true, messageRole: true, content: true, requestedAction: true },
             });
             const replacementAction = { v: 1, kind: "enqueue" } as const;
-            if (existingStatus.status === "discarded" && existingStatus.reason === "resent_as_new") {
+            if (alreadyResent) {
                 if (
                     replacement
                     && replacement.targetExecutionRunId === targetExecutionRunId
@@ -4567,9 +4570,6 @@ export async function sendPendingDeliveryAsNew(params: {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didWrite: false, newLocalId };
                 }
                 return { ok: false, error: "identity-conflict" } as const;
-            }
-            if (existingStatus.status !== "blocked" || !isPendingDeliveryProviderEffectPossibleV1(existingStatus)) {
-                return { ok: false, error: "delivery-settlement-conflict" } as const;
             }
             if (replacement) return { ok: false, error: "identity-conflict" } as const;
             const transcriptCollision = await tx.sessionMessage.findUnique({

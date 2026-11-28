@@ -2664,6 +2664,10 @@ use `intent: 'agent'` and `sessionId: null`. The signed Start carries the
 requester's Account custody to the installed receiver. Direct Run starts,
 Workflow starts and guest Sessions use their requester's Account and Home to
 read the Team Provider catalog, open the broker, or acquire Direct material.
+When a brokered Session reopens its binding after a grant is restored, the
+daemon uses the current revision from that Session's accepted Home binding
+for the same resource. The broker still checks the requester's current
+entitlement and exact model. Inheriting Runs use the revision the Session opened.
 
 For a detached Workflow step using a Team model, put the Team in the step's
 `modelSelection.ref.teamId`. Use `primaryTeamId` only for Session launch placement.

@@ -13404,12 +13404,14 @@ export async function startDaemonSessionControlRuntime(
                   const binding = await (async (): Promise<Readonly<{
                     teamId: string;
                     deliveryMode: TeamCredentialProviderModelSelectionV1['deliveryMode'];
+                    expectedResourceRevision: number;
                     nativeDelivery?: TeamCredentialProviderModelSelectionV1['nativeDelivery'];
                   }> | null> => {
                     if (carriesRunSelection) {
                       return operation.consumer?.kind === 'execution_run'
                         && operation.teamId !== undefined && operation.deliveryMode !== undefined
-                        ? { teamId: operation.teamId, deliveryMode: operation.deliveryMode } : null;
+                        ? { teamId: operation.teamId, deliveryMode: operation.deliveryMode,
+                            expectedResourceRevision: operation.expectedResourceRevision } : null;
                     }
                     // A new materialization is a natural admission boundary.
                     // Consume Home's accepted source, not the launch-time copy.
@@ -13417,14 +13419,19 @@ export async function startDaemonSessionControlRuntime(
                       token: requester?.bootstrap.credentials.token ?? params.credentials.token, signal });
                     const teamBinding = current?.acceptedTeamCredentialBinding;
                     if (teamBinding?.slot.kind !== 'provider_model'
-                      || teamBinding.resourceId !== operation.resourceId
-                      || teamBinding.expectedResourceRevision !== operation.expectedResourceRevision) return null;
+                      || teamBinding.resourceId !== operation.resourceId) return null;
+                    // A warm Session runner can retain the previous revision across a reopen.
+                    // Home's accepted binding supplies the revision for the fresh broker open.
+                    const canRefreshRevision = operation.consumer?.kind !== 'execution_run'
+                      && teamBinding.deliveryMode === 'brokered'
+                      && operation.expectedResourceRevision < teamBinding.expectedResourceRevision;
+                    if (teamBinding.expectedResourceRevision !== operation.expectedResourceRevision && !canRefreshRevision) return null;
                     const selection = teamBinding.providerModelSelection ?? tracked.spawnOptions?.modelSelection?.ref;
                     const teamId = teamBinding.teamId ?? tracked.spawnOptions?.primaryTeamId;
                     if (typeof teamId !== 'string'
                       || selection?.agentTargetKey !== operation.agentTargetKey
                       || (teamBinding.deliveryMode !== 'brokered' && selection.modelId !== operation.modelId)) return null;
-                    return { teamId, deliveryMode: teamBinding.deliveryMode,
+                    return { teamId, deliveryMode: teamBinding.deliveryMode, expectedResourceRevision: teamBinding.expectedResourceRevision,
                       ...(teamBinding.nativeDelivery ? { nativeDelivery: teamBinding.nativeDelivery } : {}) };
                   })();
                   if (!binding) throw new SessionTeamCredentialLaunchUnavailableError();
@@ -13436,8 +13443,7 @@ export async function startDaemonSessionControlRuntime(
                   sessionId,
                   teamId: binding.teamId,
                   resourceId: operation.resourceId,
-                  expectedResourceRevision:
-                    operation.expectedResourceRevision,
+                  expectedResourceRevision: binding.expectedResourceRevision,
                   deliveryMode: binding.deliveryMode,
                   ...(binding.nativeDelivery ? { nativeDelivery: binding.nativeDelivery } : {}),
                   agentId: consumerAgentId,

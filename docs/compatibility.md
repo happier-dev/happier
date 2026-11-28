@@ -1530,8 +1530,10 @@ publication and ends the input's Pending settlement. Readers also settle a final
 rejection without a reason, retaining an unknown cause rather than inventing a
 withdrawal. Pending records `team_access_removed` when Home refuses Turn
 publication for a withdrawn grant after native acceptance. That retained state
-allows confirmed **Send as new** with a fresh ID and returns
-`session_input_turn_outcome_unknown` for same-ID resubmission. Send keeps
+allows confirmed **Send as new** with a fresh ID, including when the original
+has a failed standalone wait-for-reply record and no accepted Turn. The reply
+record stays with the original. Same-ID resubmission returns
+`session_input_turn_outcome_unknown`. Send keeps
 following Pending to settlement after a user row commits. A retained Team
 refusal allows fresh input to advance after regrant.
 

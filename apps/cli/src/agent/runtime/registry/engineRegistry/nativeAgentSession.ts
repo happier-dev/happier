@@ -5525,10 +5525,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 if (teamCredentialBinding.deliveryMode === 'brokered') {
                     placedProviderEnvironmentKeys = teamBinding.environmentOverlay.map(entry => entry.name);
                 }
+                const openedSource = teamBinding.providerBinding.source;
                 liveTeamCredentialOpen = Object.freeze({
                     resourceId: teamCredentialBinding.resourceId,
                     ...(teamCredentialBinding.teamId ? { teamId: teamCredentialBinding.teamId } : {}),
-                    expectedResourceRevision: teamCredentialBinding.expectedResourceRevision,
+                    expectedResourceRevision: openedSource.kind === 'team_resource'
+                        ? openedSource.resourceRevision
+                        : teamCredentialBinding.expectedResourceRevision,
                     deliveryMode: teamCredentialBinding.deliveryMode,
                     agentTargetKey: modelSelection.ref.agentTargetKey,
                     modelId: modelSelection.ref.modelId,

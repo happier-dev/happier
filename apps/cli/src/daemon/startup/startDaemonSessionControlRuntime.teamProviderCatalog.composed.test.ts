@@ -378,12 +378,15 @@ it.each(['before readiness', 'after readiness', 'replacement pid', 'replacement 
     }
   });
 
-it('opens the current accepted Team tuple after an active Session revision change', async () => {
+it('reopens a guest Session with the restored broker revision when the runner retains the old revision', async () => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
   let revision = 0;
+  let entitled = true;
   const openedRevisions: number[] = [];
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
     openTeamCredentialProviderBinding: async input => {
+      expect(input.providerSettingsOperationContext?.credentials.token).toBe(h.requester.bootstrap.credentials.token);
+      expect(input.providerSettingsOperationContext?.credentials.token).not.toBe('custodian-token');
       openedRevisions.push(input.expectedResourceRevision);
       return { providerBinding: {
         source: { kind: 'team_resource', resourceId: input.resourceId, resourceRevision: input.expectedResourceRevision },
@@ -398,14 +401,25 @@ it('opens the current accepted Team tuple after an active Session revision chang
   h.tracked.spawnOptions = { ...h.tracked.spawnOptions, teamCredentialBindings: [binding],
     modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: 'current-model' } } };
   const get = vi.mocked(axios.get).getMockImplementation()!;
-  vi.mocked(axios.get).mockImplementation(async (url, options) => String(url).endsWith(`/v2/sessions/${h.sessionId}`)
-    ? { status: 200, data: { session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain',
-        acceptedTeamCredentialBinding: { ...binding, expectedResourceRevision: revision } }) } } : get(url, options));
-  const open = () => h.dispatch({ kind: 'provider_broker.binding.open', requestId: `current-${revision}`,
-    resourceId: binding.resourceId, expectedResourceRevision: revision, agentTargetKey, modelId: 'current-model' });
+  vi.mocked(axios.get).mockImplementation(async (url, options) => {
+    if (!String(url).endsWith(`/v2/sessions/${h.sessionId}`)) return get(url, options);
+    expect(options?.headers?.Authorization).toBe(`Bearer ${h.requester.bootstrap.credentials.token}`);
+    return { status: 200, data: { session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain',
+      acceptedTeamCredentialBinding: entitled ? { ...binding, expectedResourceRevision: revision } : null }) } };
+  });
+  const open = (resourceId = binding.resourceId, expectedResourceRevision = binding.expectedResourceRevision) =>
+    h.dispatch({ kind: 'provider_broker.binding.open', requestId: `current-${revision}`,
+      resourceId, expectedResourceRevision, agentTargetKey, modelId: 'current-model' });
   expect(await open()).toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
+  revision = 1;
+  entitled = false;
+  await expect(open()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
   revision = 2;
-  expect(await open()).toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
+  entitled = true;
+  await expect(open('another-account-resource')).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+  await expect(open(binding.resourceId, 3)).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+  await expect(open()).resolves.toMatchObject({ ok: true, result: { kind: 'provider_broker.binding',
+    providerBinding: { source: { resourceId: binding.resourceId, resourceRevision: 2 } } } });
   expect(openedRevisions).toEqual([0, 2]);
   expect(h.tracked.spawnOptions.teamCredentialBindings?.[0]?.expectedResourceRevision).toBe(0);
 });
