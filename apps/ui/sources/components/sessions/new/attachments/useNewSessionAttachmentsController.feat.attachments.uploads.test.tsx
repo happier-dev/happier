@@ -264,13 +264,15 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
 
     it('merges the composer structured-input envelope with the attachments envelope', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const uploadedPath = '.happier/uploads/messages/m1/screen.png';
         uploadAttachmentDraftsToSessionSpy.mockResolvedValue({
             uploaded: [{
-                name: 'note.txt',
-                path: '.happier/uploads/note.txt',
-                mimeType: 'text/plain',
+                name: 'screen.png',
+                path: uploadedPath,
+                mimeType: 'image/png',
                 sizeBytes: 12,
-                sha256: 'sha-note',
+                sha256: '0'.repeat(64),
+                structuredInput: { type: 'localImage', localPath: uploadedPath },
             }],
         });
         const handleCreateSession = vi.fn();
@@ -287,10 +289,10 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await act(async () => {
             hook.getCurrent().addPickedAttachments([{
                 kind: 'native',
-                uri: 'file:///tmp/note.txt',
-                name: 'note.txt',
+                uri: 'file:///tmp/screen.png',
+                name: 'screen.png',
                 sizeBytes: 12,
-                mimeType: 'text/plain',
+                mimeType: 'image/png',
             }]);
             await flushHookEffects({ cycles: 1, turns: 1 });
         });
@@ -316,7 +318,14 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(followUpSpawnedSessionWithServerScopeSpy).toHaveBeenCalledWith(expect.objectContaining({
             metaOverrides: expect.objectContaining({
                 happier: expect.objectContaining({ kind: 'attachments.v1' }),
-                happierStructuredInputV1: STRUCTURED_INPUT_ENVELOPE,
+                happierStructuredInputV1: {
+                    ...STRUCTURED_INPUT_ENVELOPE,
+                    attachments: [{
+                        type: 'localImage',
+                        localPath: uploadedPath,
+                        provenance: { kind: 'sessionAttachmentUpload' },
+                    }],
+                },
             }),
         }));
         await hook.unmount();

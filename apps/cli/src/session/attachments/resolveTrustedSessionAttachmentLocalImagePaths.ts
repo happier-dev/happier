@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants as bufferConstants } from 'node:buffer';
+import { constants as fsConstants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,8 @@ import { resolveSessionMediaTempUploadBasePath } from '@/transfers/sessionMedia/
 import { normalizeSessionMediaWorkspaceRelativeDir } from '@/transfers/sessionMedia/sessionMediaConfig';
 import { sanitizeSessionMediaFileName } from '@/transfers/sessionMedia/sanitizeSessionMediaFileName';
 import { configuration } from '@/configuration';
+
+const UPLOAD_VERIFICATION_CHUNK_BYTES = 64 * 1024;
 
 export const SESSION_ATTACHMENT_FILE_EXCEEDS_UPLOAD_LIMIT = 'SESSION_ATTACHMENT_FILE_EXCEEDS_UPLOAD_LIMIT';
 
@@ -26,6 +29,7 @@ export class SessionAttachmentFileExceedsUploadLimitError extends Error {
 function readConfiguredWorkspaceUploadPath(upload: ReturnType<typeof readAttachmentEnvelopeUploads>[number]): string | null {
   // Workspace upload storage can use a custom relative root. Confirm the
   // transfer owner's filename and /messages/<message-id>/ layout.
+  if (upload.path.includes('\0') || /^[a-z][a-z0-9+.-]*:\/\//i.test(upload.path)) return null;
   const relative = normalizeSessionMediaWorkspaceRelativeDir(upload.path);
   if (!relative || !upload.name || path.posix.basename(path.posix.dirname(path.posix.dirname(relative))) !== 'messages') return null;
   const filename = path.posix.basename(relative);
@@ -59,10 +63,14 @@ async function readMatchingDeclaredUpload(params: Readonly<{
   sha256: string;
   sizeBytes: number | null;
   maxBytes: number;
-}>): Promise<Buffer | null> {
+  retainBytes: boolean;
+}>): Promise<Buffer | true | null> {
   let file: Awaited<ReturnType<typeof open>> | null = null;
   try {
-    file = await open(params.absolutePath, 'r');
+    // On platforms that support these flags, opening a FIFO cannot block
+    // verification, and a replaced final symlink is not followed.
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0);
+    file = await open(params.absolutePath, flags);
     const fileStat = await file.stat();
     if (!fileStat.isFile()) return null;
     if (params.sizeBytes !== null && fileStat.size !== params.sizeBytes) return null;
@@ -70,27 +78,29 @@ async function readMatchingDeclaredUpload(params: Readonly<{
       throw new SessionAttachmentFileExceedsUploadLimitError(params.maxBytes);
     }
 
-    // Read from the same handle that was statted and reserve one sentinel byte.
-    // This keeps the allocation bounded while detecting a file that grows between
-    // stat and read instead of letting readFile allocate from its new size.
-    const contentWithSentinel = Buffer.alloc(fileStat.size + 1);
+    // Read from the same handle and look one byte past the stat size to detect
+    // growth. Path-only verification hashes chunks without retaining file contents.
+    const readLimit = fileStat.size + 1;
+    const buffer = Buffer.alloc(params.retainBytes ? readLimit : Math.min(readLimit, UPLOAD_VERIFICATION_CHUNK_BYTES));
+    const hash = createHash('sha256');
     let bytesReadTotal = 0;
-    while (bytesReadTotal < contentWithSentinel.byteLength) {
+    while (bytesReadTotal < readLimit) {
+      const offset = params.retainBytes ? bytesReadTotal : 0;
       const { bytesRead } = await file.read(
-        contentWithSentinel,
-        bytesReadTotal,
-        contentWithSentinel.byteLength - bytesReadTotal,
+        buffer,
+        offset,
+        Math.min(buffer.byteLength - offset, readLimit - bytesReadTotal),
         bytesReadTotal,
       );
       if (bytesRead === 0) break;
+      hash.update(buffer.subarray(offset, offset + bytesRead));
       bytesReadTotal += bytesRead;
     }
     if (bytesReadTotal > params.maxBytes) {
       throw new SessionAttachmentFileExceedsUploadLimitError(params.maxBytes);
     }
-    if (params.sizeBytes !== null && bytesReadTotal !== params.sizeBytes) return null;
-    const content = contentWithSentinel.subarray(0, bytesReadTotal);
-    return createHash('sha256').update(content).digest('hex') === params.sha256 ? content : null;
+    if (bytesReadTotal !== fileStat.size || hash.digest('hex') !== params.sha256) return null;
+    return params.retainBytes ? buffer.subarray(0, bytesReadTotal) : true;
   } catch (error) {
     if (error instanceof SessionAttachmentFileExceedsUploadLimitError) throw error;
     return null;
@@ -105,19 +115,29 @@ async function* readTrustedSessionAttachmentUploads(params: Readonly<{
   includeOrdinaryFiles: boolean;
   maxBytes?: number;
 }>) {
-  const configuredMaxBytes = params.maxBytes ?? configuration.filesUploadMaxFileBytes;
-  const maxBytes = Math.min(configuredMaxBytes, bufferConstants.MAX_LENGTH - 1);
+  const maxBytes = params.includeOrdinaryFiles
+    ? configuration.filesUploadMaxFileBytes
+    : Math.min(params.maxBytes ?? configuration.filesImageReadMaxBytes, bufferConstants.MAX_LENGTH - 1);
 
   for (const upload of readAttachmentEnvelopeUploads(params.metadata)) {
     if (!upload.sha256 || (!params.includeOrdinaryFiles && !upload.isImage)) continue;
-    const uploadPath = normalizeSessionAttachmentUploadPath(upload.path)
-      ?? (params.includeOrdinaryFiles ? readConfiguredWorkspaceUploadPath(upload) : null);
+    const standardPath = normalizeSessionAttachmentUploadPath(upload.path);
+    const isStandardUpload = standardPath
+      && (path.isAbsolute(standardPath) || standardPath.startsWith('.happier/uploads/messages/'));
+    const uploadPath = isStandardUpload ? standardPath
+      : params.includeOrdinaryFiles ? readConfiguredWorkspaceUploadPath(upload) : null;
     if (!uploadPath) continue;
     const readPath = await resolveUploadReadPath(params.cwd, uploadPath);
     if (!readPath) continue;
-    let bytes: Buffer | null;
+    let bytes: Buffer | true | null;
     try {
-      bytes = await readMatchingDeclaredUpload({ absolutePath: readPath, sha256: upload.sha256, sizeBytes: upload.sizeBytes, maxBytes });
+      bytes = await readMatchingDeclaredUpload({
+        absolutePath: readPath,
+        sha256: upload.sha256,
+        sizeBytes: upload.sizeBytes,
+        maxBytes,
+        retainBytes: !params.includeOrdinaryFiles,
+      });
     } catch (error) {
       // The Claude prompt can still deliver the user's message and other uploads
       // if a retained upload no longer fits the local read budget.
@@ -135,7 +155,7 @@ export async function readTrustedSessionAttachmentLocalImages(params: Readonly<{
 }>): Promise<ReadonlyMap<string, Buffer>> {
   const trusted = new Map<string, Buffer>();
   for await (const upload of readTrustedSessionAttachmentUploads({ ...params, includeOrdinaryFiles: false })) {
-    trusted.set(upload.uploadPath, upload.bytes);
+    if (Buffer.isBuffer(upload.bytes)) trusted.set(upload.uploadPath, upload.bytes);
   }
   return trusted;
 }

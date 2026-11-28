@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,6 +8,7 @@ import { reloadConfiguration } from '@/configuration';
 import {
   SESSION_ATTACHMENT_FILE_EXCEEDS_UPLOAD_LIMIT,
   readTrustedSessionAttachmentLocalImages,
+  resolveTrustedSessionAttachmentFilePaths,
 } from './resolveTrustedSessionAttachmentLocalImagePaths';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -16,6 +18,45 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     open: vi.fn(),
     realpath: async (path: string) => path,
   };
+});
+
+describe('resolveTrustedSessionAttachmentFilePaths', () => {
+  it('verifies ordinary uploads above the image read limit in bounded chunks', async () => {
+    const uploadPath = '.happier/uploads/messages/message-1/notes.txt';
+    const bytes = Buffer.alloc(256 * 1024, 'x');
+    const cwd = process.cwd();
+    vi.stubEnv('HAPPIER_FILES_IMAGE_READ_MAX_BYTES', '1024');
+    vi.stubEnv('HAPPIER_FILES_UPLOAD_MAX_FILE_BYTES', String(bytes.byteLength));
+    reloadConfiguration();
+
+    try {
+      const opened = mockOpenedFile(bytes);
+      const trusted = await resolveTrustedSessionAttachmentFilePaths({
+        cwd,
+        metadata: {
+          happier: {
+            kind: 'attachments.v1',
+            payload: {
+              attachments: [{
+                path: uploadPath,
+                mimeType: 'text/plain',
+                sizeBytes: bytes.byteLength,
+                sha256: createHash('sha256').update(bytes).digest('hex'),
+              }],
+            },
+          },
+        },
+      });
+
+      expect(trusted).toEqual(new Set([resolve(cwd, uploadPath)]));
+      expect(opened.read.mock.calls.length).toBeGreaterThan(2);
+      expect(Math.max(...opened.read.mock.calls.map(([buffer]) => buffer.byteLength))).toBeLessThan(bytes.byteLength);
+      expect(opened.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+    }
+  });
 });
 
 function mockOpenedFile(content: Buffer, statSize = content.byteLength) {

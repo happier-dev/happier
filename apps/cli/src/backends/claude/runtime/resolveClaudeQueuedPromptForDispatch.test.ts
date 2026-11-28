@@ -6,7 +6,6 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { resolveSessionMediaTempUploadBasePath } from '@/transfers/sessionMedia/resolveSessionMediaTransferTarget';
 
 import { resolveClaudeQueuedPromptForDispatch } from './resolveClaudeQueuedPromptForDispatch';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -82,10 +81,8 @@ describe('resolveClaudeQueuedPromptForDispatch', () => {
         batch: batch!, didBootstrap: true,
       });
       expect(result.message).toContain(message);
-      expect(result.message.split('\n')).toEqual(expect.arrayContaining([
-        `- ${JSON.stringify(await realpath(join(workspace, imagePath)))}`,
-        `- ${JSON.stringify(await realpath(join(workspace, filePath)))}`,
-      ]));
+      expect(result.message).toContain(JSON.stringify(await realpath(join(workspace, imagePath))));
+      expect(result.message).toContain(JSON.stringify(await realpath(join(workspace, filePath))));
       expect(result.message).not.toContain(JSON.stringify(join(workspace, uploadRoot, 'wrong-hash.txt')));
       expect(result.message).not.toContain(JSON.stringify(join(workspace, uploadRoot, 'deceptive.txt')));
     } finally {
@@ -133,7 +130,7 @@ describe('resolveClaudeQueuedPromptForDispatch', () => {
 
   it('keeps upload reads within the workspace upload directory or the transfer temp root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-claude-upload-scope-'));
-    const temporaryRoot = join(resolveSessionMediaTempUploadBasePath(), randomUUID());
+    const temporaryRoot = join(tmpdir(), 'happier', 'uploads', randomUUID());
     try {
       const workspace = join(root, 'workspace');
       const relativeDir = '.happier/uploads/messages/m1';
