@@ -560,20 +560,22 @@ describe('captured Account Action response decoding', () => {
         expect(result).toMatchObject({ ok: true, result: { kind: 'accepted', managedId: input.managedId } });
         expect(homes.requestsFor(actionPath)).toHaveLength(1);
     });
-    it('sends unbound host repair Actions through the Home action.invoke owner', async () => {
+    it.each([undefined, 'mounted-session'])('sends an unbound host Action to Home with Session %s in its requester context', async sessionId => {
+        const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
         const boundary = await answerExternalActionAccountForHome(homes, serverId, {
             actionId: 'action.invoke', machineId: 'machine-1', tokenEpoch: 0,
             execute: (input, { invocation }) => {
-                expect(input).toEqual({ action: { pluginId: 'happier.machine.crabbox', localId: 'install' },
+                expect(ActionInvokeInputSchema.parse(input)).toEqual({ action: { pluginId: 'happier.machine.crabbox', localId: 'install' },
                     expectedContributorOccurrenceId: 'crabbox-current', input: {} });
                 expect(invocation).toMatchObject({ surface: 'ui', authority: 'present_user',
                     presentUserConfirmation: { actionId: 'action.invoke' } });
+                expect(invocation?.defaultSessionId).toBe(sessionId);
                 return { installed: true };
             },
         });
         expect(await machinePluginStructuredMessageActionExecute(boundary.machine.id, { serverId,
             qualifiedActionId: 'happier.machine.crabbox/install', expectedContributorOccurrenceId: 'crabbox-current',
-            executionSurface: 'ui', input: {}, presentUserIntent: 'confirmed',
+            executionSurface: 'ui', input: {}, presentUserIntent: 'confirmed', sessionId,
         })).toEqual({ supported: true, result: { ok: true, result: { installed: true } } });
         expect(homes.requestsFor('/v1/actions/action.invoke')).toHaveLength(1);
     });

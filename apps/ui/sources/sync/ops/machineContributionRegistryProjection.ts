@@ -1046,9 +1046,8 @@ export async function machinePluginStructuredMessageActionExecute(
                     return { supported: false, reason: 'error' };
                 }
                 const requestId = payload.requestId ?? randomUUID();
-                // Retain the established host repair wrapper. Mounted selection
-                // uses only the contributed Action's allowed wrapper fields.
-                const input = !mounted && payload.sessionId !== undefined ? { ...actionInput, sessionId: payload.sessionId } : actionInput;
+                // The containing Session belongs to requester context. The
+                // Action wrapper carries only the contributor and its operands.
                 const target = { kind: 'machine' as const, machineId };
                 const pluginInvocation = environmentDatabase && opts.presentedByPerson ? undefined : mounted;
                 const authority = pluginInvocation ? 'account_automation' as const : 'present_user' as const;
@@ -1064,23 +1063,23 @@ export async function machinePluginStructuredMessageActionExecute(
                     externalActionTarget: target };
                 const invocation = projectExternalActionRequesterInvocationV1({ actionId: ACTION_INVOKE_ACTION_ID_V1,
                     context: payload.presentUserIntent === 'confirmed'
-                        ? bindPresentUserActionConfirmation(ACTION_INVOKE_ACTION_ID_V1, input, context) : context,
+                        ? bindPresentUserActionConfirmation(ACTION_INVOKE_ACTION_ID_V1, actionInput, context) : context,
                     account, target });
                 if (mounted && !invocation) return {
                     supported: true, result: { ok: false, code: 'plugin_selected_action_input_unavailable' },
                 };
                 let result = await executeOriginalAccountMachineAction({ account, actionId: ACTION_INVOKE_ACTION_ID_V1,
-                    requestId, machineId, authority, input,
+                    requestId, machineId, authority, input: actionInput,
                     ...(pluginInvocation ? { pluginInvocation } : {}),
                     ...(invocation ? { invocation: { ...invocation,
                         ...(mounted && payload.selectedActionInputCarrier ? { selectedActionInput: {
-                            carrier: payload.selectedActionInputCarrier, input: projectNativeJsonValueForTransport(input),
+                            carrier: payload.selectedActionInputCarrier, input: projectNativeJsonValueForTransport(actionInput),
                         } } : {}),
                     } } : {}),
                     ...(opts.signal ? { signal: opts.signal } : {}),
                     ...(opts.timeoutMs == null ? {} : { timeoutMs: opts.timeoutMs }), onTransportIssued: onIssued });
                 if (opts.onApprovalPending) {
-                    result = await resumeActionExecutionResult({ result, actionId: 'action.invoke', actionInput: input,
+                    result = await resumeActionExecutionResult({ result, actionId: 'action.invoke', actionInput,
                         requestId, scope: account.accountLifetime.scope, signal: opts.signal,
                         onApprovalPending: opts.onApprovalPending });
                 } else if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
