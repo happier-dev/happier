@@ -165,3 +165,56 @@ describe('getRecentMachinesFromSessions', () => {
         })).toEqual([targetMachine]);
     });
 });
+
+describe('resolveMostRecentSessionMachineIdFromState', () => {
+    function sessionEntry(machineId: string, updatedAt: number) {
+        return { active: false, updatedAt, metadata: createSession({ id: 'unused', machineId }).metadata };
+    }
+
+    it('returns the machine of the most recently active session, not the first listed machine', async () => {
+        const { resolveMostRecentSessionMachineIdFromState } = await import('./recentMachines');
+
+        const state = {
+            machines: {
+                'machine-laptop': createMachine('machine-laptop'),
+                'machine-server': createMachine('machine-server'),
+            },
+            sessions: {
+                'session-old': sessionEntry('machine-laptop', 10),
+                'session-latest': sessionEntry('machine-server', 30),
+                'session-middle': sessionEntry('machine-laptop', 20),
+            },
+            getProjectForSession: () => null,
+        };
+
+        expect(resolveMostRecentSessionMachineIdFromState({
+            state,
+            candidateMachineIds: ['machine-laptop', 'machine-server'],
+        })).toBe('machine-server');
+    });
+
+    it('ignores sessions on machines outside the candidates and returns null without a match', async () => {
+        const { resolveMostRecentSessionMachineIdFromState } = await import('./recentMachines');
+
+        const state = {
+            machines: {
+                'machine-laptop': createMachine('machine-laptop'),
+                'machine-elsewhere': createMachine('machine-elsewhere'),
+            },
+            sessions: {
+                'session-laptop': sessionEntry('machine-laptop', 10),
+                'session-elsewhere': sessionEntry('machine-elsewhere', 50),
+            },
+            getProjectForSession: () => null,
+        };
+
+        expect(resolveMostRecentSessionMachineIdFromState({
+            state,
+            candidateMachineIds: ['machine-laptop'],
+        })).toBe('machine-laptop');
+        expect(resolveMostRecentSessionMachineIdFromState({
+            state,
+            candidateMachineIds: ['machine-unused'],
+        })).toBeNull();
+    });
+});

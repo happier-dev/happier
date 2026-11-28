@@ -117,6 +117,12 @@ let machineListStatusByServerIdState = {
     server1: { status: 'ready' },
     server2: { status: 'ready' },
 };
+// Store state read by the most-recent-session machine selector.
+let sessionStoreState: Record<string, unknown> = { isDataReady: false, sessions: {}, machines: {} };
+const sessionStore = Object.assign(
+    (selector: (state: any) => unknown) => selector(sessionStoreState),
+    { getState: () => sessionStoreState },
+);
 let activeServerSnapshot: ActiveServerSnapshot = {
     serverId: 'server1',
     serverUrl: 'http://localhost:3000',
@@ -211,6 +217,7 @@ installSessionSettingsEntryModuleMocks({
                     return undefined;
                 },
                 useMachine: () => null,
+                storage: sessionStore as any,
             },
         }),
     storeHooksModule: (importOriginal) =>
@@ -566,6 +573,7 @@ describe('ProviderSettingsScreen', () => {
         settingsState.contextSelectionsV1 = undefined;
         settingsState.opencodeServerBaseUrl = '';
         settingsState.opencodeServerBaseUrlByServerIdV1 = {};
+        sessionStoreState = { isDataReady: false, sessions: {}, machines: {} };
         machinesState = [
             { id: 'm1', metadata: { displayName: 'Machine One', host: 'm1', homeDir: '/Users/m1' } },
             { id: 'm2', metadata: { displayName: 'Machine Two', host: 'm2', homeDir: '/Users/m2' } },
@@ -662,6 +670,23 @@ describe('ProviderSettingsScreen', () => {
         expect(contextBar.props.mode).toBe('machine_only');
         expect(contextBar.props.machine.selectedId).toBe('m1');
         expect(contextBar.props.machine.items.map((item: any) => item.id)).toEqual(['m1', 'm2']);
+    });
+
+    it('defaults the machine to the one that ran the most recent session', async () => {
+        sessionStoreState = {
+            isDataReady: true,
+            machines: {},
+            sessions: {
+                's-old': { updatedAt: 10, metadata: { machineId: 'm1', path: '/Users/m1/p' } },
+                's-new': { updatedAt: 30, metadata: { machineId: 'm2', path: '/Users/m2/p' } },
+                's-other-server': { updatedAt: 50, metadata: { machineId: 'm3', path: '/Users/m3/p' } },
+            },
+            getProjectForSession: () => null,
+        };
+
+        const screen = await renderProviderSettingsScreen();
+        const contextBar = screen.findByType('ContextBar' as any);
+        expect(contextBar.props.machine.selectedId).toBe('m2');
     });
 
     it('falls back to active server machines when the server-scoped machine cache is not populated yet', async () => {

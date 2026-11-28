@@ -15,6 +15,7 @@ import { Typography } from '@/constants/Typography';
 import { BadgeGrid, type BadgeGridItem } from '@/components/ui/layout/BadgeGrid';
 import { useAllMachines, useMachineListByServerId, useSettings } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useMostRecentSessionMachineId } from '@/utils/sessions/recentMachines';
 import { useApplySettings } from '@/sync/store/settingsWriters';
 import { isAgentId, getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import { getProviderSettingsPlugin } from '@/agents/providers/registry/providerSettingsRegistry';
@@ -300,7 +301,9 @@ const ProviderSettingsScreenInner = React.memo(function ProviderSettingsScreenIn
             .map((machineId: string) => machineMap.get(machineId) ?? null)
             .filter((machine: MachineRecord | null): machine is MachineRecord => machine !== null);
     }, [activeServerMachineIds, machines]);
-    const defaultMachineId = activeServerMachines[0]?.id ?? null;
+    // Default to the machine that ran the most recent session (of any agent); list order is arbitrary.
+    const mostRecentSessionMachineId = useMostRecentSessionMachineId(activeServerMachineIds);
+    const defaultMachineId = mostRecentSessionMachineId ?? activeServerMachines[0]?.id ?? null;
     const {
         machineId: selectedMachineId,
         setMachineId: setSelectedMachineId,
