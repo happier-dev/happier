@@ -113,10 +113,24 @@ async function connectSocketWithTimeout(socket: SocketLike, timeoutMs: number, s
     if (socket.connected) return;
     await new Promise<void>((resolve, reject) => {
         let settled = false;
+        // A timed-out or aborted attempt can leave Socket.IO's Manager mid-handshake
+        // (engine readyState "opening") when the underlying request died without an error
+        // event - the Android background-freeze failure mode. Socket.connect() is a no-op
+        // while the Manager is "opening" or "open", so a reused pooled entry would wait for
+        // events that never arrive and time out on every later acquire. Force the Manager
+        // back to "closed" so the next connect() starts a fresh handshake.
+        const resetSocketForNextAttempt = () => {
+            try {
+                socket.disconnect();
+            } catch {
+                // Best-effort reset; the next attempt re-runs connect() regardless.
+            }
+        };
         const timeoutId = setTimeout(() => {
             if (settled) return;
             settled = true;
             cleanup();
+            resetSocketForNextAttempt();
             reject(new Error('Scoped RPC socket connection timeout'));
         }, Math.max(1, timeoutMs));
 
@@ -146,6 +160,7 @@ async function connectSocketWithTimeout(socket: SocketLike, timeoutMs: number, s
             if (settled) return;
             settled = true;
             cleanup();
+            resetSocketForNextAttempt();
             reject(new Error('Scoped RPC socket connection aborted'));
         };
 

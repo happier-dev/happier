@@ -184,7 +184,9 @@ describe('serverScopedRpcSocketPool', () => {
         const assertion = expect(connection).rejects.toThrow('Scoped RPC socket connection timeout');
         await vi.advanceTimersByTimeAsync(1000);
         await assertion;
-        expect(disconnectSpy).toHaveBeenCalledTimes(1);
+        // The timeout reset and the wrapper's own cleanup may each disconnect (idempotent on
+        // Socket.IO); what matters is that the timed-out background socket was disposed.
+        expect(disconnectSpy).toHaveBeenCalled();
         expect(waitForReachable).not.toHaveBeenCalled();
         expect(startReachability).not.toHaveBeenCalled();
         await pool.stopAll();
@@ -287,4 +289,89 @@ describe('serverScopedRpcSocketPool', () => {
 	        pool.resetForTests();
 	    });
 
+});
+
+describe('serverScopedRpcSocketPool Android reconnect wedge regression', () => {
+    // Models the real Socket.IO 4.8 Manager behavior (verified against socket.io-client
+    // 4.8.3): Socket.connect() is a no-op while a handshake attempt is unresolved, and a
+    // request killed without an error event (Android background freeze) never settles.
+    // Only disconnect() resets the Manager so a later connect() starts a fresh handshake.
+    function createWedgeableSocket(firstHandshakeBlackholes: boolean): Readonly<{
+        socket: any;
+        connectSpy: ReturnType<typeof vi.fn>;
+        disconnectSpy: ReturnType<typeof vi.fn>;
+    }> {
+        const listeners = new Map<string, Set<Listener>>();
+        const on = (event: string, cb: Listener) => {
+            const set = listeners.get(event) ?? new Set<Listener>();
+            set.add(cb);
+            listeners.set(event, set);
+        };
+        const off = (event: string, cb: Listener) => {
+            listeners.get(event)?.delete(cb);
+        };
+        const emit = (event: string, ...args: any[]) => {
+            for (const cb of Array.from(listeners.get(event) ?? [])) cb(...args);
+        };
+
+        let managerState: 'closed' | 'opening' | 'open' = 'closed';
+        let blackholeNext = firstHandshakeBlackholes;
+        const socket: any = {
+            connected: false,
+            on,
+            off,
+            timeout: (_ms: number) => ({ emitWithAck: vi.fn(async () => ({ ok: true })) }),
+            emitWithAck: vi.fn(async () => ({ ok: true })),
+            emit: vi.fn(),
+        };
+        const connectSpy = vi.fn(() => {
+            if (managerState === 'opening' || managerState === 'open') return; // Socket.connect() no-op while handshake is unresolved
+            managerState = 'opening';
+            if (blackholeNext) {
+                blackholeNext = false;
+                return; // handshake request killed without an error event
+            }
+            managerState = 'open';
+            socket.connected = true;
+            emit('connect');
+        });
+        const disconnectSpy = vi.fn(() => {
+            managerState = 'closed';
+            socket.connected = false;
+        });
+        socket.connect = connectSpy;
+        socket.disconnect = disconnectSpy;
+        return { socket, connectSpy, disconnectSpy };
+    }
+
+    it('resets a wedged pooled socket after a connect timeout so the next acquire reconnects', async () => {
+        vi.useFakeTimers();
+        const { socket, connectSpy, disconnectSpy } = createWedgeableSocket(true);
+        const pool = createServerScopedRpcSocketPool({
+            createSocket: () => socket,
+            reachability: {
+                waitForReachable: async () => {},
+                startReachability: async () => {},
+                subscribeNetworkAllowed: () => () => {},
+            },
+            readIdleDisconnectMs: () => 5000,
+        });
+
+        // First acquire: the handshake is silently killed (Android background freeze).
+        const firstAttempt = pool.acquire({ serverUrl: 'https://server.example.test', token: 'token-a', timeoutMs: 1000 });
+        const firstAssertion = expect(firstAttempt).rejects.toThrow('Scoped RPC socket connection timeout');
+        await vi.advanceTimersByTimeAsync(1000);
+        await firstAssertion;
+        // The failed attempt must have reset the Manager, otherwise the entry is poisoned.
+        expect(disconnectSpy).toHaveBeenCalled();
+
+        // Second acquire on the same pooled entry must start a fresh handshake and connect.
+        const client = await pool.acquire({ serverUrl: 'https://server.example.test', token: 'token-a', timeoutMs: 1000 });
+        expect(connectSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+        client.disconnect();
+
+        await pool.stopAll();
+        pool.resetForTests();
+        vi.useRealTimers();
+    });
 });
