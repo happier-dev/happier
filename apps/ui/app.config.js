@@ -532,6 +532,7 @@ const baseExpoConfig = {
             "expo-updates",
             "expo-asset",
             "expo-localization",
+            ["expo-local-authentication", { faceIDPermission: "Unlock to show your recovery key" }],
             [
                 "expo-widgets",
                 {
