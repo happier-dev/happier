@@ -100,11 +100,11 @@ export function createProjectWorkerAdmission(options: Readonly<{
     reason?: 'memory_insufficient' | 'memory_unavailable';
     observedMemory?: ProjectWorkerMemoryObservation;
   }> {
-    if (!memoryDemand) return {};
     const observation = memory();
+    if (!memoryDemand) return observation ? { observedMemory: observation } : {};
     if (!observation) return { reason: 'memory_unavailable' };
     if (memoryDemand.bytes > observation.totalBytes) return { reason: 'memory_insufficient', observedMemory: observation };
-    return {};
+    return { observedMemory: observation };
   }
   function observeServiceEligibility(memoryDemand: ProjectMemoryDemandV1 | undefined,
     options: Readonly<{ includeLoad: false }>): Promise<Omit<ProjectWorkerServiceEligibility, 'load'>>;

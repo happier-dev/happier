@@ -65,6 +65,8 @@ export const projectWorkers: ProjectWorkersTranslations = {
     accessRefused: '你无权在此运行工作。',
     policyUnavailable: '工作机设置不可用。',
     workspaceUnavailable: '工作机检出不可用。',
+    syncPaused: '工作机副本的同步已暂停。恢复同步后即可在此运行任务。',
+    syncConflicted: '工作机副本存在同步冲突。请先解决冲突再在此运行任务。',
     statusUnavailable: '工作机状态不可用。',
     free: '空闲',
     runningCount: ({ count }: { count: number }) => `${count} 个运行中`,

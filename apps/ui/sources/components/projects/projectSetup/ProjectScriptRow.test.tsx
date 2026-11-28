@@ -204,6 +204,22 @@ describe('Script output before a terminal exists', () => {
     });
     expect(onRun).not.toHaveBeenCalled();
   });
+
+  it('describes paused and conflicted worker sync refusals without copy-setup guidance', async () => {
+    const workspace: WorkspaceAddressV1 = { serverId: 'source-home', machineId: 'source-machine', workspaceId: 'source-workspace', rootPath: '/source' };
+    for (const [reason, expectedKey] of [
+      ['workspace_sync_paused', 'projectWorkers.syncPaused'],
+      ['workspace_sync_conflicted', 'projectWorkers.syncConflicted'],
+    ] as const) {
+      const screen = await renderScreen(<ProjectScriptRow testID="script" workspace={workspace}
+        name="Build" badge={null} command="build" portable operation={null}
+        idleText="Not run" pending={false} failureCode={null} compact={false} onRun={() => {}}
+        workerRefusal={{ kind: 'no_worker_can_accept', reason, unavailable: 'fail' }} />);
+      expect(screen.getTextContent()).toContain(expectedKey);
+      expect(screen.findByTestId('script.noWorker.setUpCopy')).toBeNull();
+      await screen.unmount();
+    }
+  });
 });
 
 describe('A refusal newer than the retained run', () => {

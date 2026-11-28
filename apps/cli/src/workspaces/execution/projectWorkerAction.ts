@@ -98,6 +98,9 @@ export function createProjectWorkerAction(options: Readonly<{
               failureCause: projectActionFailureCauseV1({ code: basis.errorCode }, 'worker_status.topology', { allowUnknownErrorCode: true }),
               details: { targetCount: basis.targetCount },
             };
+            if (basis.errorCode === 'workspace_sync_conflicted' || basis.errorCode === 'workspace_sync_paused') {
+              return refused(basis.errorCode);
+            }
             if (basis.errorCode === 'worker_copy_missing') {
               const source = resolveWorkspaceRefById(snapshot.workspaceRefs, request.workspace.refId, request.workspace.serverId);
               if (source) return { ...refused('worker_copy_missing'), workerCopy: {
@@ -122,6 +125,7 @@ export function createProjectWorkerAction(options: Readonly<{
         if (!observation.eligible) return refused(observation.reason ?? 'unavailable', observation.load, observation.observedMemory);
         return { eligible: true, candidate: { serverId: request.workspace.serverId, machineId: options.machineId },
           load: observation.load, explanation: observation.load.kind === 'unknown' ? 'load_unknown' : 'eligible',
+          ...(observation.observedMemory ? { observedMemory: observation.observedMemory } : {}),
           ...(lastCleanSyncAtMs !== undefined ? { lastCleanSyncAtMs } : {}) };
       } catch (error) {
         rethrowRequesterHomeReadFailure(error);

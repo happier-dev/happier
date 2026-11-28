@@ -397,6 +397,8 @@ function describeNoWorkerReason(reason: ProjectWorkerNoAcceptanceFailureDetailsV
     case 'unsupported': return t('projectWorkers.unsupported');
     case 'forbidden': return t('projectWorkers.accessRefused');
     case 'worker_copy_missing': return t('projectWorkers.copyMissingFact');
+    case 'workspace_sync_paused': return t('projectWorkers.syncPaused');
+    case 'workspace_sync_conflicted': return t('projectWorkers.syncConflicted');
     case 'workspace_unavailable': return t('projectWorkers.workspaceUnavailable');
     case 'memory_insufficient': return t('projectWorkers.tooSmallGeneric');
   }

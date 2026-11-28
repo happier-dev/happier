@@ -200,3 +200,64 @@ it.skipIf(process.platform !== 'linux')('resolves requester custody once through
         } finally { await launch.release(); }
     });
 });
+
+it.skipIf(process.platform !== 'linux')('skips deleted unrelated historical workspaceRoots while failing closed on missing or escaped target roots', async () => {
+    await withTempDir('member-historical-roots-', async root => {
+        const activeRoot = join(root, 'active-copy');
+        const outsideDir = join(root, 'outside');
+        const deletedHistoricalRoot = join(root, 'deleted-historical-copy');
+        const escapeLink = join(activeRoot, 'escape-link');
+        await filesystem.mkdir(activeRoot);
+        await filesystem.mkdir(outsideDir);
+        await filesystem.symlink(outsideDir, escapeLink);
+        const base = snapshot(activeRoot);
+        const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+
+        // (a) A deleted unrelated historical root must not brick a valid cwd inside another admitted root.
+        await expect(admitAgentIsolationLaunchForHost({
+            cwd: activeRoot, requesterIdentity: requester, agentLaunchKind: 'exec',
+            context: { read: () => ({ ...base, workspaceRoots: [deletedHistoricalRoot, activeRoot] }) },
+        })).resolves.toMatchObject({ cwd: activeRoot });
+
+        // (b.1) A missing target root that matches requestedCwd still fails closed with root_unavailable.
+        diagnostic.mockClear();
+        await expect(admitAgentIsolationLaunchForHost({
+            cwd: activeRoot, requestedCwd: join(deletedHistoricalRoot, 'sub'),
+            requesterIdentity: requester, agentLaunchKind: 'exec',
+            context: { read: () => ({ ...base, workspaceRoots: [deletedHistoricalRoot, activeRoot] }) },
+        })).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'workspace_not_ready' } });
+        expect(diagnostic).toHaveBeenCalledWith('[P11] Workspace admission refused', expect.objectContaining({
+            branch: 'root_unavailable', root: deletedHistoricalRoot,
+        }));
+
+        // (b.2) When all configured roots are missing, admission still fails closed with root_unavailable.
+        diagnostic.mockClear();
+        await expect(admitAgentIsolationLaunchForHost({
+            cwd: activeRoot, requesterIdentity: requester, agentLaunchKind: 'exec',
+            context: { read: () => ({ ...base, workspaceRoots: [deletedHistoricalRoot] }) },
+        })).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'workspace_not_ready' } });
+        expect(diagnostic).toHaveBeenCalledWith('[P11] Workspace admission refused', expect.objectContaining({
+            branch: 'root_unavailable', root: deletedHistoricalRoot,
+        }));
+
+        // (b.3) A symlink-escaped cwd inside a valid root still fails closed with root_escape.
+        diagnostic.mockClear();
+        await expect(admitAgentIsolationLaunchForHost({
+            cwd: escapeLink, requesterIdentity: requester, agentLaunchKind: 'exec',
+            context: { read: () => ({ ...base, workspaceRoots: [deletedHistoricalRoot, activeRoot] }) },
+        })).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'workspace_not_ready' } });
+        expect(diagnostic).toHaveBeenCalledWith('[P11] Workspace admission refused', expect.objectContaining({
+            branch: 'root_escape', root: activeRoot,
+        }));
+
+        // (b.4) When cwd is outside every surviving root and a historical root is missing, still fail closed with root_unavailable.
+        diagnostic.mockClear();
+        await expect(admitAgentIsolationLaunchForHost({
+            cwd: outsideDir, requesterIdentity: requester, agentLaunchKind: 'exec',
+            context: { read: () => ({ ...base, workspaceRoots: [deletedHistoricalRoot, activeRoot] }) },
+        })).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'workspace_not_ready' } });
+        expect(diagnostic).toHaveBeenCalledWith('[P11] Workspace admission refused', expect.objectContaining({
+            branch: 'root_unavailable', root: deletedHistoricalRoot,
+        }));
+    });
+});

@@ -3,7 +3,7 @@ import { PROJECT_ACTION_INPUT_SCHEMAS_V1, ProjectWorkerNoAcceptanceFailureDetail
 import { ProjectDefinitionInspectOutputSchema } from '../projectDefinitionActionFamily.js';
 import { ProjectWorkerActionOutputSchemasV1 } from '../specs/projectWorkers.js';
 import { isProjectExecutionPrimaryOnlyRefusalV1, resolveProjectExecutionChoiceV1 } from '../../workspaces/projectWorkerPreferencesV1.js';
-import { MachinePoolResolveResultV1Schema } from '../../machines/pools/v1.js';
+import { MachinePoolResolveResultV1Schema, MachinePoolViewV1Schema } from '../../machines/pools/v1.js';
 import { resolveProjectMemoryDemandV1 } from '../../workspaces/projectSetup/projectMemoryDemandV1.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecutionResult.js';
 import type { ActionExecutorContext } from './types.js';
@@ -129,14 +129,31 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
         kind: 'no_worker_can_accept', unavailable: observed.data.preference.unavailable, reason,
         ...(workerCopy ? { workerCopy } : {}),
       }) : null;
-      return failure(reason === 'worker_copy_missing' ? reason : unavailableReason(reason), details?.success ? details.data : undefined);
+      return failure(reason === 'worker_copy_missing' || reason === 'workspace_sync_paused' || reason === 'workspace_sync_conflicted'
+        ? reason : unavailableReason(reason), details?.success ? details.data : undefined);
     };
     const execution = actionId === 'projects.compute.exec' ? ('execution' in parsed.data ? parsed.data.execution ?? 'portable' : 'portable')
       : named?.execution ?? 'primary';
+    let acceptedMachineMatchesInvocationPool = false;
+    if (context.executionRunTargetMachineId
+      && choice?.kind === 'workers' && choice.destination.kind === 'pool'
+      && choice.destination.selection === 'automatic') {
+      const poolRead = await executeRead('machines.pools.get', { poolId: choice.destination.poolId });
+      if (poolRead.ok) {
+        const view = MachinePoolViewV1Schema.safeParse(poolRead.result);
+        acceptedMachineMatchesInvocationPool = view.success
+          && view.data.pool.id === choice.destination.poolId
+          && view.data.pool.members.some(member =>
+            member.machineId === context.executionRunTargetMachineId
+            && member.enabled
+            && member.state === 'connected');
+      }
+    }
     const resolved = resolveProjectExecutionChoiceV1({ execution, sourceMachineId: workspace.machineId,
       adHoc: actionId === 'projects.compute.exec', invocation: choice,
       ...(script?.selection.kind === 'named' ? { scriptName: script.selection.name } : {}),
       ...(context.executionRunTargetMachineId ? { acceptedMachineId: context.executionRunTargetMachineId } : {}),
+      ...(acceptedMachineMatchesInvocationPool ? { acceptedMachineMatchesInvocationPool: true } : {}),
       preference: observed.data.status === 'ready' ? { status: 'ready', value: observed.data.preference } : { status: observed.data.status },
     });
     if (resolved.status === 'refused') return failure(resolved.reason);

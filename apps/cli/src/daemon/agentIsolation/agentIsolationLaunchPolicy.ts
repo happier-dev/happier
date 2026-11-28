@@ -683,14 +683,33 @@ export async function admitAgentIsolationLaunchForHost(input: Readonly<{
     }
     if (snapshot.workspaceRoots.length === 0) return workspaceNotReady('workspace_roots_empty');
     let workspaceExec = false;
+    let resolvedRootCount = 0;
+    let firstMissingRoot: string | undefined;
     for (const root of snapshot.workspaceRoots) {
         if (!isAbsolute(root)) return workspaceNotReady('root_invalid', root);
-        const canonicalRoot = memberRoots.get(root) ?? await realpath(root).catch(() => null);
-        if (!canonicalRoot) return workspaceNotReady('root_unavailable', root);
         const lexicalMatch = isCanonicalAbsolutePathInsideRoot(root, requestedCwd);
+        let canonicalRoot: string | null = memberRoots.get(root) ?? null;
+        if (canonicalRoot === null) {
+            try {
+                canonicalRoot = await realpath(root);
+            } catch (error) {
+                const errCode = typeof error === 'object' && error !== null && 'code' in error
+                    ? (error as { code?: unknown }).code : undefined;
+                if (lexicalMatch || (errCode !== 'ENOENT' && errCode !== 'ENOTDIR')) {
+                    return workspaceNotReady('root_unavailable', root);
+                }
+                firstMissingRoot ??= root;
+                continue;
+            }
+        }
+        resolvedRootCount += 1;
         const canonicalMatch = isCanonicalAbsolutePathInsideRoot(canonicalRoot, canonicalCwd);
         if (lexicalMatch && !canonicalMatch) return workspaceNotReady('root_escape', root);
         workspaceExec ||= canonicalMatch;
+    }
+    if (resolvedRootCount === 0) return workspaceNotReady('root_unavailable', firstMissingRoot);
+    if (requesterLaunch && !workspaceExec && firstMissingRoot !== undefined) {
+        return workspaceNotReady('root_unavailable', firstMissingRoot);
     }
     // An explicit kind is issued by a trusted native/Project owner. Its admitted
     // Workspace can belong to a different requester from the daemon's held

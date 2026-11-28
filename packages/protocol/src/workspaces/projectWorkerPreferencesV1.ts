@@ -151,6 +151,8 @@ export type ProjectExecutionChoiceResolutionV1 = Readonly<{
 type ProjectExecutionConstraintV1 = Readonly<{
   execution: 'primary' | 'portable'; invocation?: ProjectExecutionChoiceV1;
   sourceMachineId?: string; acceptedMachineId?: string; reviewedOverride?: boolean;
+  /** Caller-verified proof that acceptedMachineId is an eligible member of invocation's automatic pool. */
+  acceptedMachineMatchesInvocationPool?: boolean;
 }>;
 
 /** A primary-only selection cannot acquire a Worker by choosing one. */
@@ -172,13 +174,17 @@ export function resolveProjectExecutionChoiceV1(input: ProjectExecutionConstrain
   if (input.execution === 'primary') return { status: 'resolved', choice: { kind: 'primary' }, provenance: 'declaration' };
   if (input.acceptedMachineId !== undefined && !input.reviewedOverride) {
     // An accepted Machine constrains placement. An explicit worker choice
-    // targeting SOURCE still satisfies that same Machine ceiling.
+    // targeting SOURCE still satisfies that same Machine ceiling, and an
+    // explicit automatic pool choice satisfies it when the accepted Machine
+    // is proven an eligible member of that pool.
     const exactAcceptedWorker = input.invocation?.kind === 'workers' && input.invocation.destination.kind === 'machine'
       && input.invocation.destination.machineId === input.acceptedMachineId ? input.invocation : undefined;
+    const acceptedPoolMember = input.invocation?.kind === 'workers' && input.invocation.destination.kind === 'pool'
+      && input.invocation.destination.selection === 'automatic' && input.acceptedMachineMatchesInvocationPool === true;
     const baseline: ProjectExecutionChoiceV1 = exactAcceptedWorker ?? (input.acceptedMachineId === input.sourceMachineId
       ? { kind: 'primary' }
       : { kind: 'workers', destination: { kind: 'machine', machineId: input.acceptedMachineId } });
-    if (input.invocation && !projectExecutionChoicesEqualV1(input.invocation, baseline)) {
+    if (input.invocation && !acceptedPoolMember && !projectExecutionChoicesEqualV1(input.invocation, baseline)) {
       return { status: 'refused', reason: 'override_requires_review' };
     }
     return { status: 'resolved', choice: baseline, provenance: 'workflow' };

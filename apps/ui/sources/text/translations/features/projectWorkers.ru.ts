@@ -65,6 +65,8 @@ export const projectWorkers: ProjectWorkersTranslations = {
     accessRefused: 'У вас нет доступа к запуску работы здесь.',
     policyUnavailable: 'Настройки воркеров недоступны.',
     workspaceUnavailable: 'Checkout воркера недоступен.',
+    syncPaused: 'Синхронизация копии воркера приостановлена. Возобновите синхронизацию, чтобы запускать задачи здесь.',
+    syncConflicted: 'В копии воркера есть конфликты синхронизации. Разрешите их перед запуском задач здесь.',
     statusUnavailable: 'Состояние воркера недоступно.',
     free: 'Свободен',
     runningCount: ({ count }: { count: number }) => `Выполняется: ${count}`,

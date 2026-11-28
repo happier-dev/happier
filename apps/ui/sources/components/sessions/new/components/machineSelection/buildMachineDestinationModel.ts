@@ -163,6 +163,8 @@ export function describeMachineDestinationWorkerFacts(
         case 'policy_unavailable': return t('projectWorkers.policyUnavailable');
         case 'forbidden': return t('projectWorkers.accessRefused');
         case 'worker_copy_missing': return t('projectWorkers.copyMissingFact');
+        case 'workspace_sync_paused': return t('projectWorkers.syncPaused');
+        case 'workspace_sync_conflicted': return t('projectWorkers.syncConflicted');
         case 'workspace_unavailable': return t('projectWorkers.workspaceUnavailable');
         case 'unsupported':
         case 'capability_unknown': return t('projectWorkers.unsupported');

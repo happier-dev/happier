@@ -347,4 +347,45 @@ describe('createWorkspaceSyncWorkerPreparation', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('refuses paused and conflicted worker copies with honest typed codes instead of worker_copy_missing', () => {
+    const dedicated = workerCopy(relationship('ab', 'a', 'b', 'keep_synced'));
+    const baseInput = {
+      serverId: 's', sourceWorkspaceRefId: 'a', targetMachineId: 'mb', workspaceRefs: refs,
+    };
+    // Paused by relationship.enabled === false
+    expect(resolveWorkspaceSyncWorkerTarget({
+      ...baseInput,
+      relationships: [{ ...dedicated, enabled: false }],
+      relationshipStatuses: [{ ...status('ab'), state: 'paused' }],
+    })).toEqual({ ok: false, errorCode: 'workspace_sync_paused' });
+
+    // Paused by runtime status.state === 'paused' even when enabled === true
+    expect(resolveWorkspaceSyncWorkerTarget({
+      ...baseInput,
+      relationships: [dedicated],
+      relationshipStatuses: [{ ...status('ab'), state: 'paused' }],
+    })).toEqual({ ok: false, errorCode: 'workspace_sync_paused' });
+
+    // Conflicted by status.state === 'conflicted'
+    expect(resolveWorkspaceSyncWorkerTarget({
+      ...baseInput,
+      relationships: [dedicated],
+      relationshipStatuses: [{ ...status('ab'), state: 'conflicted', conflictCount: 1 }],
+    })).toEqual({ ok: false, errorCode: 'workspace_sync_conflicted' });
+
+    // Conflicted by conflictCount > 0 even while state is watching
+    expect(resolveWorkspaceSyncWorkerTarget({
+      ...baseInput,
+      relationships: [dedicated],
+      relationshipStatuses: [{ ...status('ab'), state: 'watching', conflictCount: 2 }],
+    })).toEqual({ ok: false, errorCode: 'workspace_sync_conflicted' });
+
+    // Truly missing worker copy still returns worker_copy_missing
+    expect(resolveWorkspaceSyncWorkerTarget({
+      ...baseInput,
+      relationships: [],
+      relationshipStatuses: [],
+    })).toEqual({ ok: false, errorCode: 'worker_copy_missing' });
+  });
 });

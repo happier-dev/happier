@@ -1,6 +1,23 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
-import { MachinePoolViewV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachinePoolViewV1Schema, type MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
+
+export function isMachineEligibleInPoolView(view: MachinePoolViewV1, poolId: string, machineId: string): boolean {
+    return view.pool.id === poolId && view.pool.members.some(member =>
+        member.machineId === machineId && member.enabled && member.state === 'connected');
+}
+
+export async function isReceivingMachineEligibleInPool(input: Readonly<{
+    poolId: string;
+    receivingMachineId: string;
+    readPool?: (poolId: string) => Promise<ActionExecuteResult>;
+}>): Promise<boolean> {
+    if (!input.readPool) return false;
+    const result = await input.readPool(input.poolId);
+    if (!result.ok) return false;
+    const view = MachinePoolViewV1Schema.safeParse(result.result);
+    return view.success && isMachineEligibleInPoolView(view.data, input.poolId, input.receivingMachineId);
+}
 
 /** Receiving admission validates the already addressed Machine; it never selects or reranks. */
 export async function assertProjectReceivingPlacement(input: Readonly<{
@@ -27,6 +44,5 @@ export async function assertProjectReceivingPlacement(input: Readonly<{
     // Receiving admission consumes its rendered result and only decides membership.
     const view = MachinePoolViewV1Schema.safeParse(result.result);
     if (!view.success) return fail('preferences_unavailable');
-    if (view.data.pool.id !== destination.poolId || !view.data.pool.members.some(member =>
-        member.machineId === input.receivingMachineId && member.enabled && member.state === 'connected')) fail('target_not_local');
+    if (!isMachineEligibleInPoolView(view.data, destination.poolId, input.receivingMachineId)) fail('target_not_local');
 }

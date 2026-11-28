@@ -16,7 +16,12 @@ const native = { kind: 'native', tool: 'make', file: 'Makefile', target: 'check'
 const exact = { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } } as const satisfies ProjectExecutionChoiceV1;
 const pool = { kind: 'workers', destination: { kind: 'pool', poolId: '4e9648b6-6b2d-47dc-9e3f-d927a430102d', selection: 'automatic' } } as const satisfies ProjectExecutionChoiceV1;
 
-function sourceReads(manifest?: ProjectManifestV1, workerStatus?: unknown, managed?: ManagedMachineReadV1) {
+function sourceReads(
+  manifest?: ProjectManifestV1,
+  workerStatus?: unknown,
+  managed?: ManagedMachineReadV1,
+  poolMembers?: Array<{ machineId: string; priorityTier: number; enabled: boolean; state: 'connected' | 'offline' }>,
+) {
   const bytes = JSON.stringify(manifest);
   const inspection = ProjectDefinitionInspectOutputSchema.parse({
     definition: manifest ? { basis: { kind: 'present', hash: createHash('sha256').update(bytes!).digest('hex') },
@@ -40,6 +45,25 @@ function sourceReads(manifest?: ProjectManifestV1, workerStatus?: unknown, manag
     if (actionId === 'machines.managed.list') return { ok: true, result: { machines: managed ? [managed] : [] } };
     if (actionId === 'machines.pools.resolve') return { ok: true, result: { kind: 'resolved', poolId: pool.destination.poolId,
       machineId: 'worker', priorityTier: 0 } };
+    if (actionId === 'machines.pools.get') {
+      if (!poolMembers) return { ok: false, errorCode: 'machine_pool_not_found', error: 'machine_pool_not_found' };
+      return { ok: true, result: {
+        pool: {
+          id: pool.destination.poolId,
+          name: 'Workers',
+          description: null,
+          revision: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          members: poolMembers,
+        },
+        availability: {
+          state: 'known',
+          connectedCount: poolMembers.filter(m => m.enabled && m.state === 'connected').length,
+          enabledCount: poolMembers.filter(m => m.enabled).length,
+        },
+      } };
+    }
     throw new Error(`Unexpected placement read: ${actionId}`);
   };
   return { reads, executeCanonicalAction, place: (selection: { kind: 'native'; source: typeof native } | { kind: 'named'; name: string },
@@ -304,5 +328,72 @@ describe('Project Action declaration placement ceiling', () => {
     for (const childCtx of capturedChildContexts) {
       expect(childCtx.admittedProjectActionPlacement).toBeUndefined();
     }
+  });
+
+  it('retains pre-approval projects.worker.status validation for pinned explicit single-machine compute.exec', async () => {
+    const workerCopy = { serverId: 'home', sourceWorkspaceRefId: 'checkout', sourceMachineId: 'source', targetMachineId: 'worker' };
+    for (const [explanation, extra] of [
+      ['worker_copy_missing', { workerCopy }],
+      ['workspace_sync_paused', {}],
+      ['workspace_sync_conflicted', {}],
+      ['not_accepting', {}],
+    ] as const) {
+      const h = sourceReads(undefined, { eligible: false, candidate: null, load: { kind: 'unknown' }, explanation, ...extra });
+      const executeCanonicalAction: ProjectPlacementActionExecutorV1 = async (id, input) => {
+        const result = await h.executeCanonicalAction(id, input);
+        return id === 'projects.worker.preferences.get' ? { ok: true, result: {
+          status: 'ready', revision: 1, provenance: 'saved', preference: { enabled: true,
+            destination: exact.destination, unavailable: 'fail', allowAdHoc: true, scriptOverrides: {} },
+        } } : result;
+      };
+      const placed = await resolveProjectActionMachineV1({
+        actionId: 'projects.compute.exec',
+        input: { workspace, executable: '/usr/bin/tool', argv: [], cwd: '/repo', choice: exact },
+        context: { executionRunTargetMachineId: 'worker' },
+        executeCanonicalAction,
+        createRequestKey: () => 'request',
+      });
+      expect(h.reads).toContain('projects.worker.status');
+      expect(placed).toMatchObject({
+        ok: false,
+        errorCode: explanation,
+        details: { kind: 'no_worker_can_accept', unavailable: 'fail', reason: explanation, ...extra },
+      });
+    }
+  });
+
+  it('propagates pool membership verification in outer resolveProjectActionMachineV1 for automatic pool replay', async () => {
+    const manifest: ProjectManifestV1 = { version: 1, scripts: { check: { execution: 'portable', source: native } } };
+    const askPool = { kind: 'workers', destination: { kind: 'pool', poolId: pool.destination.poolId, selection: 'ask' } } as const satisfies ProjectExecutionChoiceV1;
+
+    // Eligible connected pool member resolves to the admitted machine after validating worker status.
+    const eligible = sourceReads(manifest, undefined, undefined, [
+      { machineId: 'worker', priorityTier: 0, enabled: true, state: 'connected' },
+    ]);
+    expect(await eligible.place({ kind: 'named', name: 'check' }, pool, { executionRunTargetMachineId: 'worker' }))
+      .toEqual({ ok: true, machineId: 'worker' });
+    expect(eligible.reads).toContain('machines.pools.get');
+    expect(eligible.reads).toContain('projects.worker.status');
+
+    // Non-member, offline member, and disabled member refuse with override_requires_review.
+    for (const members of [
+      [{ machineId: 'other-worker', priorityTier: 0, enabled: true, state: 'connected' as const }],
+      [{ machineId: 'worker', priorityTier: 0, enabled: true, state: 'offline' as const }],
+      [{ machineId: 'worker', priorityTier: 0, enabled: false, state: 'connected' as const }],
+    ]) {
+      const refused = sourceReads(manifest, undefined, undefined, members);
+      expect(await refused.place({ kind: 'named', name: 'check' }, pool, { executionRunTargetMachineId: 'worker' }))
+        .toMatchObject({ ok: false, errorCode: 'override_requires_review' });
+      expect(refused.reads).toContain('machines.pools.get');
+      expect(refused.reads).not.toContain('projects.worker.status');
+    }
+
+    // selection: 'ask' still refuses with override_requires_review without accepting pool membership.
+    const ask = sourceReads(manifest, undefined, undefined, [
+      { machineId: 'worker', priorityTier: 0, enabled: true, state: 'connected' },
+    ]);
+    expect(await ask.place({ kind: 'named', name: 'check' }, askPool, { executionRunTargetMachineId: 'worker' }))
+      .toMatchObject({ ok: false, errorCode: 'override_requires_review' });
+    expect(ask.reads).not.toContain('machines.pools.get');
   });
 });

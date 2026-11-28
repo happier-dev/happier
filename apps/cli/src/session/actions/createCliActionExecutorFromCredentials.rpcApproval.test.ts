@@ -127,3 +127,140 @@ it('reads an Account approval through an external CLI client without a daemon, a
       .toMatchObject({ ok: false, errorCode: 'approval_not_found' });
   });
 });
+
+it('skips approval probes on ordinary read-only actions, keeps live_only reads on live approval, and scopes encryption mode cache per invocation', async () => {
+  const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
+  const { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema,
+    bindExternalActionExecutionAuthorizationHttpPathV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+  const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const nacl = (await import('tweetnacl')).default;
+  const socket = await createRequesterCurrentnessSocketHarness();
+  try {
+    await withApprovalHome('cli-cost-contract-', async ({ home, serverId, serverIdentityId, alice, artifactId, features }) => {
+      let accountMode: 'plain' | 'e2ee' = 'plain';
+      let encryptionModeGets = 0;
+      let artifact404Probes = 0;
+      let socketConnections = 0;
+      let notifyLiveOnlyProbe: (() => void) | undefined;
+      socket.server.on('connection', () => {
+        socketConnections += 1;
+        notifyLiveOnlyProbe?.();
+      });
+
+      const installation = nacl.sign.keyPair();
+      const machine = { id: 'worker-1', kind: 'persistent', active: true, activeAt: Date.now(), metadata: null, metadataVersion: 1,
+        daemonState: null, daemonStateVersion: 0, seq: 1, createdAt: 1, updatedAt: 1, revokedAt: null, replacedByMachineId: null,
+        installationId: 'inst-1', installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), storageMode: 'plain',
+        access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+
+      const prevGet = vi.mocked(axios.get).getMockImplementation()!;
+      vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption') {
+          encryptionModeGets += 1;
+          return { status: 200, data: { mode: accountMode, updatedAt: encryptionModeGets } };
+        }
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return { status: 200, data: features };
+        if (path === `/v1/machines/${machine.id}`) return { status: 200, data: { machine } };
+        if (path === '/v1/machines') return { status: 200, data: [machine] };
+        const res = await prevGet(url, config);
+        if (path.startsWith('/v1/artifacts/') && res.status === 404) {
+          artifact404Probes += 1;
+          notifyLiveOnlyProbe?.();
+        }
+        return res;
+      });
+      const prevPost = vi.mocked(axios.post).getMockImplementation()!;
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        const path = new URL(String(url)).pathname;
+        for (const actionId of ['projects.worker.status', 'usage.sources.get'] as const) {
+          if (path === bindExternalActionExecutionAuthorizationHttpPathV1(actionId)) {
+            const req = body as { envelope: unknown; machineId: string };
+            const env = ExternalActionRequestEnvelopeSchema.parse(req.envelope);
+            return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
+              v: 1, token: 'auth-tok', binding: {
+                accountId: 'alice', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
+                serverIdentityId, machineId: machine.id, installationId: machine.installationId,
+                accountEncryptionMode: accountMode, actionId, requestId: env.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(env),
+                target: env.target,
+              },
+            }) };
+          }
+        }
+        if (path === '/v1/actions/projects.worker.status') {
+          const req = body as { envelope: { requestId: string } };
+          return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({
+            v: 1, actionId: 'projects.worker.status', requestId: req.envelope.requestId,
+            execution: { ok: true, result: {
+              eligible: true, candidate: { serverId: serverIdentityId, machineId: machine.id },
+              load: { kind: 'unknown' }, explanation: 'load_unknown',
+            } },
+          }) };
+        }
+        if (path === '/v1/actions/usage.sources.get') {
+          // Hold the HTTP action open briefly so executeOriginalAccountCliApprovalRequest can start its live approval observer.
+          await new Promise<void>(resolve => {
+            if (artifact404Probes > 0 || socketConnections > 0) { resolve(); return; }
+            const timer = setTimeout(resolve, 1_500);
+            notifyLiveOnlyProbe = () => { clearTimeout(timer); resolve(); };
+          });
+          notifyLiveOnlyProbe = undefined;
+          const req = body as { envelope: { requestId: string } };
+          return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({
+            v: 1, actionId: 'usage.sources.get', requestId: req.envelope.requestId,
+            execution: { ok: true, result: { sources: [] } },
+          }) };
+        }
+        return await prevPost(url, body, config);
+      });
+
+      const executor = createCliActionExecutorFromCredentials({
+        credentials: alice, serverId, serverApiUrl: home, serverIdentityId,
+        readCredentials: async () => alice, externalActionClient: true,
+        onApprovalRequested: () => undefined,
+        resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+      });
+      const ctx = { surface: 'cli' as const, authority: 'present_user' as const };
+
+      // 1. Ordinary read-only machine action executes with 0 approval socket connects and 0 404 artifact probes.
+      const statusRead = await executor.execute('projects.worker.status', {
+        workspace: { serverId: serverIdentityId, refId: 'ws-1' },
+        destination: { kind: 'machine', machineId: machine.id },
+        purpose: 'finite',
+      }, { ...ctx, actionRequestId: 'req-status-read-1' });
+      expect(statusRead, JSON.stringify(statusRead)).toMatchObject({ ok: true, result: { eligible: true } });
+      expect(socketConnections).toBe(0);
+      expect(artifact404Probes).toBe(0);
+
+      // 2. A read-only action with approvalResultCustody: 'live_only' (usage.sources.get) STILL enters
+      //    executeOriginalAccountCliApprovalRequest while the HTTP action is open.
+      const liveOnlyRead = await executor.execute('usage.sources.get', {
+        serverId: serverIdentityId,
+        machineId: machine.id,
+      }, { ...ctx, actionRequestId: 'req-live-only-read-1' });
+      expect(liveOnlyRead, JSON.stringify(liveOnlyRead)).toMatchObject({ ok: true, result: { sources: [] } });
+      expect(artifact404Probes + socketConnections).toBeGreaterThan(0);
+
+      // 3. Within one invocation, identity encryption mode reads coalesce to <= 1 GET /v1/account/encryption.
+      encryptionModeGets = 0;
+      expect(await executor.execute('approval.request.get', { artifactId }, { ...ctx, actionRequestId: 'req-get-1' }))
+        .toMatchObject({ ok: true, result: { artifactId } });
+      expect(encryptionModeGets).toBeLessThanOrEqual(1);
+
+      // 4. Across separate invocations on the SAME long-lived executor, a plain -> e2ee upgrade is
+      //    immediately observed (never cached across invocations, and sealing paths fail closed without E2EE keys).
+      accountMode = 'e2ee';
+      const getsBeforeUpgrade = encryptionModeGets;
+      const afterUpgrade = await executor.execute('projects.worker.status', {
+        workspace: { serverId: serverIdentityId, refId: 'ws-1' },
+        destination: { kind: 'machine', machineId: machine.id },
+        purpose: 'finite',
+      }, { ...ctx, actionRequestId: 'req-status-read-after-e2ee-upgrade' });
+      expect(encryptionModeGets).toBeGreaterThan(getsBeforeUpgrade);
+      expect(afterUpgrade).toMatchObject({ ok: false });
+    });
+  } finally {
+    await socket.close();
+  }
+});

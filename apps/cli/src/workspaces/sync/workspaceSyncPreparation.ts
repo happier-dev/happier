@@ -198,12 +198,17 @@ export function resolveWorkspaceSyncWorkerTarget(input: Readonly<{
     relationship.alphaWorkspaceRefId === sourceEndpoint.endpoint.id || relationship.betaWorkspaceRefId === sourceEndpoint.endpoint.id));
   if (!component) return { ok: false, errorCode: 'worker_copy_missing' };
   const statuses = new Map(input.relationshipStatuses.map(status => [status.relationshipId, status]));
+  const matchingCopyTargets: Array<Readonly<{ ref: WorkspaceRefV1; endpointId: string }>> = [];
   const targets = input.workspaceRefs.filter(ref => ref.serverId === input.serverId
     && (input.targetWorkspaceRefId === undefined || ref.id === input.targetWorkspaceRefId)
     && ref.machineId === input.targetMachineId && (() => {
       const resolved = resolveWorkspaceSyncEndpoint({ ...input, workspace: ref });
-      if (!resolved.ok || !component.relationships.some(relationship =>
-        relationship.enabled && getWorkspaceSyncWorkerCopyV1(relationship)?.targetWorkspaceRefId === resolved.endpoint.id)) return false;
+      if (!resolved.ok) return false;
+      const copyLinks = component.relationships.filter(relationship =>
+        getWorkspaceSyncWorkerCopyV1(relationship)?.targetWorkspaceRefId === resolved.endpoint.id);
+      if (copyLinks.length === 0) return false;
+      matchingCopyTargets.push({ ref, endpointId: resolved.endpoint.id });
+      if (!copyLinks.some(relationship => relationship.enabled)) return false;
       // The parent already admitted this exact copy; replay consumes its route.
       if (input.targetWorkspaceRefId !== undefined) return true;
       const route = resolveWorkspaceSyncTransferRoute({ ...input, targetWorkspaceRefId: ref.id });
@@ -211,12 +216,37 @@ export function resolveWorkspaceSyncWorkerTarget(input: Readonly<{
       return route.relationships.every(relationship => {
         const status = statuses.get(relationship.relationshipId);
         return status?.controllerMachineId === relationship.controllerMachineId
+          && status.conflictCount === 0
           && (status.state === 'starting' || status.state === 'watching' || status.state === 'flushing');
       });
     })());
-  if (targets.length !== 1) return { ok: false,
-    errorCode: targets.length ? 'workspace_sync_target_ambiguous' : 'worker_copy_missing',
-    ...(targets.length ? { targetCount: targets.length } : {}) };
+  if (targets.length !== 1) {
+    if (targets.length > 1) return { ok: false, errorCode: 'workspace_sync_target_ambiguous', targetCount: targets.length };
+    if (matchingCopyTargets.length > 0) {
+      let hasConflicted = false;
+      let hasPaused = false;
+      for (const candidate of matchingCopyTargets) {
+        const copyLinks = component.relationships.filter(relationship =>
+          getWorkspaceSyncWorkerCopyV1(relationship)?.targetWorkspaceRefId === candidate.endpointId);
+        const route = resolveWorkspaceSyncTransferRoute({ ...input, targetWorkspaceRefId: candidate.ref.id });
+        const inspectedLinks = route.ok && route.kind !== 'same_workspace' ? route.relationships : copyLinks;
+        for (const relationship of inspectedLinks) {
+          const status = statuses.get(relationship.relationshipId);
+          if (status?.controllerMachineId === relationship.controllerMachineId
+            && (status.state === 'conflicted' || status.conflictCount > 0)) {
+            hasConflicted = true;
+          }
+          if (!relationship.enabled || (status?.controllerMachineId === relationship.controllerMachineId && status.state === 'paused')) {
+            hasPaused = true;
+          }
+        }
+        if (!route.ok && route.code === 'relationship_paused') hasPaused = true;
+      }
+      if (hasConflicted) return { ok: false, errorCode: 'workspace_sync_conflicted' };
+      if (hasPaused) return { ok: false, errorCode: 'workspace_sync_paused' };
+    }
+    return { ok: false, errorCode: 'worker_copy_missing' };
+  }
   const target = targets[0]!;
   const route = resolveWorkspaceSyncTransferRoute({ ...input, targetWorkspaceRefId: target.id });
   if (!route.ok) return { ok: false, errorCode: route.code };

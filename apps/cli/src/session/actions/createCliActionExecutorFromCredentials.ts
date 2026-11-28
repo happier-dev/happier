@@ -118,6 +118,7 @@ import { isControllerDeploymentMutationAction } from './createCliActionDeps';
 import { consumeDeferredCliApprovalResult, isUnpreservableOriginalCliApproval, type RecordedApprovalExecutionObservationArgs } from './createCliActionExecutorHarness';
 import { executeLiveCliApprovalRequest } from './approvals/deferredResult';
 import { executeOriginalAccountCliApprovalRequest } from './approvals/originalAccountRequest';
+import { createScopedAccountEncryptionModeCache, runWithScopedAccountEncryptionModeCache } from '@/api/client/accountEncryptionMode';
 import { readControllerDeploymentDispatch } from './controllerDeploymentDispatch';
 import { createCredentialedWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
 import { readWorkflowActionPolicyContext } from '@/daemon/workflows/workflowActionContext';
@@ -1072,9 +1073,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       || params.pluginActionExecutionOwner === 'current_process'),
     hasClientPort: Boolean(params.clientActionExecute || getDaemonClientActionExecutor(approvalServerId)) });
   const resolveActionServerApiUrl = (): string => fixedServerApiUrl ?? resolveServerHttpBaseUrl();
-  const runWithActionServer = <T>(run: () => T): T => fixedServerApiUrl
-    ? runWithServerHttpBaseUrl(fixedServerApiUrl, run)
-    : run();
+  const runWithActionServer = <T>(run: () => T): T => runWithScopedAccountEncryptionModeCache(
+    createScopedAccountEncryptionModeCache(),
+    () => (fixedServerApiUrl ? runWithServerHttpBaseUrl(fixedServerApiUrl, run) : run()),
+  );
   const { resolveServerFeaturesSnapshotForCredentials, enrichApprovalRoutingContext, resolveInvocationRoutingContext } =
     createApprovalRoutingContext(params, fixedServerId, approvalServerApiUrl);
   const bindExecutorToActionServer = (source: CliActionExecutor): CliActionExecutor => ({
@@ -2492,7 +2494,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   ...(ordinary && localPublication && !localPublication.accountId ? { foreignTargetOnly: true as const } : {}),
                   ...(originalContext.authority ? { authority: originalContext.authority } : {}),
                   ...(requestSignal ? { signal: requestSignal } : {}) });
-                const requester = params.onApprovalRequested && accountId && context.serverIdentityId
+                // Deferred proposals return immediately and are consumed below;
+                // read-only non-blocking actions without live-only custody cannot hold HTTP open for an Ask.
+                const canHoldForLiveApproval = parsedActionId.data === ACTION_INVOKE_ACTION_ID_V1
+                  || spec.approvalInputCustody === 'live_only'
+                  || spec.approvalResultCustody === 'live_only'
+                  || (spec.approval?.flow !== 'deferred'
+                    && (spec.sideEffectClass !== 'read' || spec.approval?.flow === 'blocking'));
+                const requester = params.onApprovalRequested && accountId && context.serverIdentityId && canHoldForLiveApproval
                   ? await executeOriginalAccountCliApprovalRequest({ actionId: parsedActionId.data, input: admittedInput, requestId,
                     target: requesterTarget, accountId, homeId: context.serverIdentityId,
                     token: credentials.token, serverHttpBaseUrl: resolveActionServerApiUrl(),

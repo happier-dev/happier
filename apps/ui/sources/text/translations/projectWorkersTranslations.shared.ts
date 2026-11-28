@@ -72,6 +72,8 @@ export const projectWorkersEn = {
     accessRefused: 'You don’t have access to run work here.',
     policyUnavailable: 'Worker settings are unavailable.',
     workspaceUnavailable: 'The worker checkout is unavailable.',
+    syncPaused: 'Worker copy sync is paused. Resume sync to run work here.',
+    syncConflicted: 'Worker copy has sync conflicts. Resolve them before running work here.',
     statusUnavailable: 'Worker status is unavailable.',
     free: 'Free',
     runningCount: ({ count }: { count: number }) => `${count} running`,

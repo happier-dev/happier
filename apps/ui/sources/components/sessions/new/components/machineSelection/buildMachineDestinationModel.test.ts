@@ -488,6 +488,8 @@ describe('describeMachineDestinationWorkerFacts', () => {
         expect(describeMachineDestinationWorkerFacts(refused('not_accepting'))).toBe(t('projectWorkers.notAccepting'));
         expect(describeMachineDestinationWorkerFacts(refused('draining'))).toBe(t('projectWorkers.draining'));
         expect(describeMachineDestinationWorkerFacts(refused('forbidden'))).toBe(t('projectWorkers.accessRefused'));
+        expect(describeMachineDestinationWorkerFacts(refused('workspace_sync_paused'))).toBe(t('projectWorkers.syncPaused'));
+        expect(describeMachineDestinationWorkerFacts(refused('workspace_sync_conflicted'))).toBe(t('projectWorkers.syncConflicted'));
         expect(describeMachineDestinationWorkerFacts(refused('memory_insufficient'), subject))
             .toBe(t('projectWorkers.tooSmall', { script: 'test', need: '8 GiB' }));
         const observedMemory = { totalBytes: 4 * 1024 ** 3, availableBytes: 1024 ** 3 };

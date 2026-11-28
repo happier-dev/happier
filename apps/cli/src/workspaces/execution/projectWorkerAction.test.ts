@@ -633,4 +633,115 @@ describe('exact target worker status Action', () => {
       await rm(rootPath, { recursive: true, force: true });
     }
   });
+
+  it('surfaces workspace_sync_paused and workspace_sync_conflicted without workerCopy creation guidance', async () => {
+    for (const mode of ['paused_disabled', 'conflicted'] as const) {
+      await withTempDir(`worker-sync-refusal-${mode}-`, async rootPath => {
+        const credentials = { token: `worker-sync-refusal-${mode}`, encryption: null };
+        const source = { id: 'source', serverId: 'home', machineId: 'source', rootPath: '/source', createdAtMs: 1 };
+        const target = { ...source, id: 'copy', machineId: 'target', rootPath };
+        const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const relationship = { v: 1 as const, relationshipId: 'source-copy', controllerMachineId: 'source',
+          alphaWorkspaceRefId: source.id, betaWorkspaceRefId: target.id, mode: 'keep_both_in_sync' as const,
+          enabled: mode !== 'paused_disabled',
+          contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1,
+          provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: source.id, targetWorkspaceRefId: target.id } };
+        const graphKey = { kind: 'relationship-graph' };
+        vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: workerHomeGetData(url) }));
+        vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'listed', coverage: 'complete', rows: [
+          ...[source, target].map(value => { const key = { kind: 'workspace-ref', serverId: 'home', id: value.id };
+            return { key, revision: 0, content: { t: 'plain', v: { key, value } } }; }),
+          { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships: [relationship] } } } },
+        ] } });
+        vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({
+          statuses: [{
+            ...workerControllerStatus(relationship),
+            state: mode === 'conflicted' ? 'conflicted' : 'paused',
+            conflictCount: mode === 'conflicted' ? 1 : 0,
+          }],
+        });
+        const admission = createProjectWorkerAdmission({ machineId: 'target', admissionDrain: createDaemonAdmissionDrain(),
+          readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'stored', metadataVersion: 1 }),
+          readMemory: () => ({ totalBytes: 8 * 1024 ** 3, availableBytes: 4 * 1024 ** 3 }) });
+        const producer = createProjectWorkerAction({ machineId: 'target', serverId: 'home',
+          serverHttpBaseUrl: 'https://home.invalid', credentials, admission, isFiniteExecutionLive: () => true });
+        const output = await producer({ actionId: 'projects.worker.status', input: {
+          workspace: { serverId: 'home', refId: source.id }, destination: { kind: 'machine', machineId: 'target' },
+          purpose: 'finite',
+        }, context: { serverId: 'home' } });
+        assertActionOutputContract('projects.worker.status', output);
+        expect(output).toMatchObject({
+          eligible: false,
+          explanation: mode === 'conflicted' ? 'workspace_sync_conflicted' : 'workspace_sync_paused',
+        });
+        expect(output).not.toHaveProperty('workerCopy');
+      });
+    }
+  });
+
+  it('emits live observedMemory on eligible workers and drives memory-aware pool candidate tiebreaking', async () => {
+    const { resolveMachinePoolWorkerCandidateV1 } = await import('@happier-dev/protocol/machines/pools/machinePoolWorkerPlacement');
+    await withTempDir('worker-observed-memory-', async rootPath => {
+      const gib = 1024 ** 3;
+      const credentials = { token: 'worker-observed-memory-owner', encryption: null };
+      const source = { id: 'source', serverId: 'home', machineId: 'source', rootPath: '/source', createdAtMs: 1 };
+      const copyLow = { ...source, id: 'copy-low', machineId: 'worker-low', rootPath };
+      const copyHigh = { ...source, id: 'copy-high', machineId: 'worker-high', rootPath };
+      const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+      const makeRel = (id: string, targetId: string) => ({ v: 1 as const, relationshipId: id, controllerMachineId: 'source',
+        alphaWorkspaceRefId: source.id, betaWorkspaceRefId: targetId, mode: 'keep_synced' as const, enabled: true,
+        contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1,
+        provenance: { kind: 'worker_clean_copy' as const, sourceWorkspaceRefId: source.id, targetWorkspaceRefId: targetId } });
+      const rels = [makeRel('rel-low', copyLow.id), makeRel('rel-high', copyHigh.id)];
+      const graphKey = { kind: 'relationship-graph' };
+      vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: workerHomeGetData(url) }));
+      vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'listed', coverage: 'complete', rows: [
+        ...[source, copyLow, copyHigh].map(value => { const key = { kind: 'workspace-ref', serverId: 'home', id: value.id };
+          return { key, revision: 0, content: { t: 'plain', v: { key, value } } }; }),
+        { key: graphKey, revision: 0, content: { t: 'plain', v: { key: graphKey, value: { relationships: rels } } } },
+      ] } });
+      vi.spyOn(machineRpcTransport, 'callMachineRpc').mockResolvedValue({
+        statuses: rels.map(rel => workerControllerStatus(rel)),
+      });
+      const makeProducer = (machineId: string, memory: ProjectWorkerMemoryObservation) => createProjectWorkerAction({
+        machineId, serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', credentials, isFiniteExecutionLive: () => true,
+        admission: createProjectWorkerAdmission({ machineId, admissionDrain: createDaemonAdmissionDrain(),
+          readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 2 }, source: 'stored', metadataVersion: 1 }),
+          readMemory: () => memory }),
+      });
+      const lowMemory = { totalBytes: 8 * gib, availableBytes: 2 * gib };
+      const highMemory = { totalBytes: 16 * gib, availableBytes: 12 * gib };
+      const producers = new Map([
+        ['worker-low', makeProducer('worker-low', lowMemory)],
+        ['worker-high', makeProducer('worker-high', highMemory)],
+      ]);
+
+      const highStatus = await producers.get('worker-high')!({ actionId: 'projects.worker.status', input: {
+        workspace: { serverId: 'home', refId: source.id }, destination: { kind: 'machine', machineId: 'worker-high' }, purpose: 'finite',
+      }, context: { serverId: 'home' } });
+      assertActionOutputContract('projects.worker.status', highStatus);
+      expect(highStatus).toMatchObject({ eligible: true, explanation: 'eligible', observedMemory: highMemory });
+
+      const poolId = '4e9648b6-6b2d-47dc-9e3f-d927a430102d';
+      for (const requestKey of ['req-1', 'req-2', 'req-3', 'req-4', 'req-5']) {
+        const selected = await resolveMachinePoolWorkerCandidateV1({
+          request: { poolId, requestKey, purpose: 'finite', workspace: { serverId: 'home', refId: source.id } },
+          pool: {
+            pool: {
+              id: poolId, name: 'Workers', revision: 1,
+              members: [
+                { machineId: 'worker-low', priorityTier: 0, enabled: true, state: 'connected' },
+                { machineId: 'worker-high', priorityTier: 0, enabled: true, state: 'connected' },
+              ],
+            },
+            availability: { state: 'ready', connectedCount: 2, enabledCount: 2 },
+          },
+          status: async req => ({ ok: true, result: await producers.get(req.destination.machineId)!({
+            actionId: 'projects.worker.status', input: req, context: { serverId: 'home' },
+          }) }),
+        });
+        expect(selected).toEqual({ kind: 'resolved', poolId, machineId: 'worker-high', priorityTier: 0 });
+      }
+    });
+  });
 });

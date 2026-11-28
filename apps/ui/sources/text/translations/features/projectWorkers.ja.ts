@@ -65,6 +65,8 @@ export const projectWorkers: ProjectWorkersTranslations = {
     accessRefused: 'ここで作業を実行する権限がありません。',
     policyUnavailable: 'ワーカー設定を利用できません。',
     workspaceUnavailable: 'ワーカーのチェックアウトを利用できません。',
+    syncPaused: 'ワーカーコピーの同期が一時停止されています。ここで作業を実行するには同期を再開してください。',
+    syncConflicted: 'ワーカーコピーに同期の競合があります。ここで作業を実行する前に解消してください。',
     statusUnavailable: 'ワーカーの状態を利用できません。',
     free: '空き',
     runningCount: ({ count }: { count: number }) => `${count} 件実行中`,

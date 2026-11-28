@@ -65,6 +65,8 @@ export const projectWorkers: ProjectWorkersTranslations = {
     accessRefused: 'Non hai accesso per eseguire lavoro qui.',
     policyUnavailable: 'Le impostazioni dei worker non sono disponibili.',
     workspaceUnavailable: 'Il checkout del worker non è disponibile.',
+    syncPaused: 'La sincronizzazione della copia del worker è in pausa. Riprendi la sincronizzazione per eseguire lavoro qui.',
+    syncConflicted: 'La copia del worker presenta conflitti di sincronizzazione. Risolvili prima di eseguire lavoro qui.',
     statusUnavailable: 'Lo stato del worker non è disponibile.',
     free: 'Libero',
     runningCount: ({ count }: { count: number }) => `${count} in esecuzione`,

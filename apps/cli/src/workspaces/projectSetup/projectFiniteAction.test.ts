@@ -2003,6 +2003,22 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.workspaceRefs).toHaveLength(kind === 'ordinary' ? 2 : 1);
     });
 
+    it.each(['workspace_sync_paused', 'workspace_sync_conflicted'] as const)('wraps %s worker target refusal in structured ProjectWorkerNoAcceptanceFailureDetailsV1 without workerCopy', async code => {
+        const h = await harness({ version: 1, scripts: { checked: { execution: 'portable', source: { kind: 'command', command: 'echo checked' } } } }, 1, 'source-machine');
+        await h.addWorkerTarget();
+        h.runtime.resolveWorkerTarget = async () => {
+            throw Object.assign(new Error(code), { code });
+        };
+        const result = await h.rpcInvoke('projects.script.run', { workspace: h.address, selection: { kind: 'named', name: 'checked' },
+            choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } } });
+        expect(result).toEqual({
+            ok: false,
+            errorCode: code,
+            error: code,
+            details: { kind: 'no_worker_can_accept', reason: code, unavailable: 'ask' },
+        });
+    });
+
     it.each(['command', 'native config', 'native executable', 'ordinary data', 'native ordinary data'] as const)('retains the accepted portable Script effect through worker copy while allowing fresh %s', async changed => {
         const native = changed === 'native config' || changed === 'native executable' || changed === 'native ordinary data';
         const localExecutable = changed === 'native executable' ? 'project-make' : changed === 'native ordinary data' ? 'a-project-make' : undefined;
@@ -3902,5 +3918,69 @@ describe('authenticated finite Project Action owner', () => {
             APP_COMPUTE_TEST_VAR: 'from-literal-env',
             CUSTOM_MODE: 'fast',
         });
+    });
+
+    it('accepts approved pool choice replay for an eligible automatic pool member while refusing non-members and selection ask', async () => {
+        const poolId = '4e9648b6-6b2d-47dc-9e3f-d927a430102d';
+        const h = await harness({ version: 1 }, null, 'source-machine');
+        const target = await h.addWorkerTarget();
+        h.allowAdHoc();
+        h.setWorkerPool(poolId);
+        h.setWorkerUnavailable('fail');
+        h.get.mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/v1/account/encryption/currentness')
+            ? { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
+            : { mode: 'plain', updatedAt: 1 } }));
+        let poolMembers: Array<{ machineId: string; priorityTier: number; enabled: boolean; state: 'connected' | 'offline' }> = [
+            { machineId: 'machine', priorityTier: 0, enabled: true, state: 'connected' },
+        ];
+        vi.spyOn(axios, 'request').mockImplementation(async config => {
+            if (config.url === 'https://home.example/v1/account/encryption') {
+                return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            }
+            if (String(config.url).endsWith('/v1/machines/pools/get')) {
+                const view: MachinePoolPrivateViewV1 = {
+                    pool: {
+                        id: poolId,
+                        name: { kind: 'available', label: { content: { t: 'plain', v: 'Workers' }, recipientEnvelope: null } },
+                        description: null,
+                        revision: 1,
+                        createdAt: 1,
+                        updatedAt: 1,
+                        members: poolMembers,
+                    },
+                    availability: {
+                        state: 'known',
+                        connectedCount: poolMembers.filter(m => m.enabled && m.state === 'connected').length,
+                        enabledCount: poolMembers.filter(m => m.enabled).length,
+                    },
+                };
+                return { status: 200, data: view };
+            }
+            throw new Error(`Unexpected axios.request ${String(config.url)}`);
+        });
+        const replayContext = {
+            ...h.context,
+            localActionContext: { surface: 'rpc' as const, authority: 'present_user' as const, executionRunTargetMachineId: 'machine' },
+        };
+        const baseComputeInput = { workspace: h.address, executable: '/bin/echo', argv: ['pool-replay-ok'], cwd: h.root };
+
+        // (a) selection: 'automatic' succeeds when admitted target machine is an eligible enabled connected pool member.
+        const autoChoice = { kind: 'workers' as const, destination: { kind: 'pool' as const, poolId, selection: 'automatic' as const } };
+        const accepted = await h.rpcInvoke('projects.compute.exec', { ...baseComputeInput, choice: autoChoice }, replayContext);
+        expect(accepted).toMatchObject({ operation: { operationId: 'operation', domainRef: { workspaceRefId: target.id } } });
+        h.continueCopy();
+        await expect.poll(() => h.spawned.length).toBe(1);
+        h.spawned[0]!.pty.exit(0);
+        await expect.poll(() => h.runtime.workerAdmission.dependencies()).toEqual([]);
+
+        // (b) selection: 'ask' still fails closed even when admitted target machine is in the pool.
+        const askChoice = { kind: 'workers' as const, destination: { kind: 'pool' as const, poolId, selection: 'ask' as const } };
+        await expect(h.rpcInvoke('projects.compute.exec', { ...baseComputeInput, choice: askChoice }, replayContext))
+            .resolves.toMatchObject({ ok: false, errorCode: 'override_requires_review' });
+
+        // (c) selection: 'automatic' refuses with override_requires_review when admitted target machine is NOT an eligible pool member.
+        poolMembers = [{ machineId: 'other-worker', priorityTier: 0, enabled: true, state: 'connected' }];
+        await expect(h.rpcInvoke('projects.compute.exec', { ...baseComputeInput, choice: autoChoice }, replayContext))
+            .resolves.toMatchObject({ ok: false, errorCode: 'override_requires_review' });
     });
 });

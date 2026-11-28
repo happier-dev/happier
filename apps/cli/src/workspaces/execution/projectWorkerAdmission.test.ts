@@ -155,9 +155,11 @@ describe('finite target admission and real reservation custody', () => {
     expect(h.started).toEqual(['resident']);
     h.setPolicy({ accepting: false, runAtMost: 1 });
     expect(await h.admission.observeServiceEligibility(demand)).toEqual({ eligible: true,
-      load: { kind: 'known', running: 1, queued: 1, accepting: false, runAtMost: 1 } });
+      load: { kind: 'known', running: 1, queued: 1, accepting: false, runAtMost: 1 },
+      observedMemory: { totalBytes: 100, availableBytes: 100 } });
     h.setPolicyUnavailable(true);
-    expect(await h.admission.observeServiceEligibility(demand)).toEqual({ eligible: true, load: { kind: 'unknown' } });
+    expect(await h.admission.observeServiceEligibility(demand)).toEqual({ eligible: true, load: { kind: 'unknown' },
+      observedMemory: { totalBytes: 100, availableBytes: 100 } });
     h.setMemory({ totalBytes: 100, availableBytes: 1 });
     expect(await h.admission.observeServiceEligibility(demand)).toMatchObject({ eligible: true });
     expect(await h.admission.observeServiceEligibility({ ...demand, bytes: 101 }))
@@ -181,7 +183,8 @@ describe('finite target admission and real reservation custody', () => {
     const observer = h.admission;
     h.setMemory({ totalBytes: 100, availableBytes: 10 });
     expect(await observer.observeFiniteEligibility(demand)).toEqual({ eligible: true,
-      load: { kind: 'known', running: 0, queued: 0, accepting: true, runAtMost: 1 } });
+      load: { kind: 'known', running: 0, queued: 0, accepting: true, runAtMost: 1 },
+      observedMemory: { totalBytes: 100, availableBytes: 10 } });
     expect(await observer.observeFiniteEligibility({ ...demand, bytes: 101 }))
       .toMatchObject({ eligible: false, reason: 'memory_insufficient' });
     h.setMemory(null);
@@ -200,7 +203,8 @@ describe('finite target admission and real reservation custody', () => {
     await h.run('resident'); await h.run('pressure', demand); await turn();
     h.setPolicy({ accepting: true, runAtMost: null }); h.setMemory({ totalBytes: 100, availableBytes: 100 });
     expect(await observer.observeFiniteEligibility(demand)).toEqual({ eligible: true,
-      load: { kind: 'known', running: 1, queued: 1, accepting: true, runAtMost: null } });
+      load: { kind: 'known', running: 1, queued: 1, accepting: true, runAtMost: null },
+      observedMemory: { totalBytes: 100, availableBytes: 100 } });
     expect(h.started).toEqual(['resident']);
     h.gates.get('resident')!.resolve(success); await turn();
     h.gates.get('pressure')!.resolve(success); await turn();

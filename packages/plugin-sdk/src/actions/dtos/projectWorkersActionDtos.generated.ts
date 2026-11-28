@@ -90,7 +90,7 @@ export type ProjectWorkersActionResultById = {
         eligible: false;
         load: ActionDtoShape_676369f8c0fe4503;
         candidate: null;
-        explanation: 'capability_unknown' | 'draining' | 'forbidden' | 'memory_insufficient' | 'memory_unavailable' | 'not_accepting' | 'policy_unavailable' | 'unavailable' | 'unsupported' | 'worker_copy_missing' | 'workspace_unavailable';
+        explanation: 'capability_unknown' | 'draining' | 'forbidden' | 'memory_insufficient' | 'memory_unavailable' | 'not_accepting' | 'policy_unavailable' | 'unavailable' | 'unsupported' | 'worker_copy_missing' | 'workspace_sync_conflicted' | 'workspace_sync_paused' | 'workspace_unavailable';
         observedMemory?: ActionDtoShape_3618e0471fc30b1b;
         lastCleanSyncAtMs?: null | number | undefined;
         workerCopy?: ActionDtoShape_73b72393c6279b56;

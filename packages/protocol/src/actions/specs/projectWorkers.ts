@@ -55,7 +55,8 @@ export const ProjectWorkerStatusResultV1Schema = lazyZodSchema(() => z.discrimin
     observedMemory: z.optional(ProjectWorkerMemoryObservationV1Schema),
     lastCleanSyncAtMs: WorkspaceSyncStatusV1Schema.shape.lastCleanSyncAtMs,
     explanation: z.enum(['not_accepting', 'draining', 'policy_unavailable', 'unsupported', 'forbidden',
-      'workspace_unavailable', 'worker_copy_missing', 'unavailable', 'capability_unknown', 'memory_insufficient', 'memory_unavailable']),
+      'workspace_unavailable', 'worker_copy_missing', 'workspace_sync_paused', 'workspace_sync_conflicted',
+      'unavailable', 'capability_unknown', 'memory_insufficient', 'memory_unavailable']),
     workerCopy: ProjectWorkerNoAcceptanceFailureDetailsV1Schema.shape.workerCopy,
   }).check(z.refine(value => (value.explanation === 'worker_copy_missing') === (value.workerCopy !== undefined))),
 ]));

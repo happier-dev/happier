@@ -23,7 +23,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1, ProjectWorkerNoAcceptanceFailureDetailsV1Schema,
     readProjectSetupConsentFailureV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { resolveProjectExecutionChoiceV1, projectExecutionChoicesEqualV1, type ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
-import { assertProjectReceivingPlacement } from '@/workspaces/execution/projectReceivingPlacement';
+import { assertProjectReceivingPlacement, isReceivingMachineEligibleInPool } from '@/workspaces/execution/projectReceivingPlacement';
 import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWorktreeRuntime';
 import { PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { ActionExecuteResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -433,14 +433,32 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         const setupForTarget = (sourceSetup: ProjectSetupReadV1 | undefined) =>
             sourceAssociation.project.serverId === association.project.serverId
             && sourceAssociation.project.projectId === association.project.projectId ? sourceSetup : undefined;
+        const readPool = args.executeCanonicalAction ? async (poolId: string) => {
+            await assertNotCancelled();
+            const result = await args.executeCanonicalAction!('machines.pools.get', { poolId });
+            await assertNotCancelled();
+            return result;
+        } : undefined;
+        const poolMembershipByPoolId = new Map<string, boolean>();
+        const isAcceptedMachineInInvocationPool = async (): Promise<boolean> => {
+            if (request.actionId === 'projects.prepare') return false;
+            const acceptedMachineId = args.context.executionRunTargetMachineId;
+            const invocation = request.input.choice;
+            if (!acceptedMachineId || acceptedMachineId !== runtime.machineId
+                || invocation?.kind !== 'workers' || invocation.destination.kind !== 'pool'
+                || invocation.destination.selection !== 'automatic' || !readPool) {
+                return false;
+            }
+            const { poolId } = invocation.destination;
+            const cached = poolMembershipByPoolId.get(poolId);
+            if (cached !== undefined) return cached;
+            const eligible = await isReceivingMachineEligibleInPool({ poolId, receivingMachineId: runtime.machineId, readPool });
+            poolMembershipByPoolId.set(poolId, eligible);
+            return eligible;
+        };
         const assertReceivingPlacement = async (choice: ProjectExecutionChoiceV1) => {
             await assertProjectReceivingPlacement({ choice, sourceMachineId: sourceAssociation.workspace.machineId,
-                receivingMachineId: runtime.machineId, ...(args.executeCanonicalAction ? { readPool: async poolId => {
-                    await assertNotCancelled();
-                    const result = await args.executeCanonicalAction!('machines.pools.get', { poolId });
-                    await assertNotCancelled();
-                    return result;
-                } } : {}) });
+                receivingMachineId: runtime.machineId, ...(readPool ? { readPool } : {}) });
         };
         let acceptedChoice: ProjectExecutionChoiceV1 | undefined;
         let acceptedMemory: ProjectMemoryDemandV1 | undefined;
@@ -522,9 +540,11 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             if (policyRead.status === 'rejected') throw policyRead.reason;
             // projects.prepare returned above without reading preferences.
             const policy = policyRead.value!;
+            const acceptedMachineMatchesInvocationPool = await isAcceptedMachineInInvocationPool();
             const placement = resolveProjectExecutionChoiceV1({ execution, sourceMachineId: sourceAssociation.workspace.machineId,
                 adHoc: request.actionId === 'projects.compute.exec',
                 ...(args.context.executionRunTargetMachineId ? { acceptedMachineId: args.context.executionRunTargetMachineId } : {}),
+                ...(acceptedMachineMatchesInvocationPool ? { acceptedMachineMatchesInvocationPool: true } : {}),
                 ...(request.actionId === 'projects.script.run' && request.input.selection.kind === 'named' ? { scriptName: request.input.selection.name } : {}),
                 invocation: request.input.choice, preference: policy.status === 'ready' ? { status: 'ready', value: policy.preference } : { status: policy.status } });
             if (placement.status === 'refused') throw coded(placement.reason);
@@ -586,11 +606,22 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 association = { workspace: workerBasis.target, project: { serverId: targetProject.serverId, projectId: targetProject.projectKey } };
             } catch (error) {
                 const code = codeOf(error);
-                if (code === 'worker_copy_missing' && workerUnavailable) return failure(code,
-                    ProjectWorkerNoAcceptanceFailureDetailsV1Schema.parse({ kind: 'no_worker_can_accept', reason: code,
-                        unavailable: workerUnavailable, workerCopy: { serverId: sourceAssociation.workspace.serverId,
-                            sourceWorkspaceRefId: sourceAssociation.workspace.id, sourceMachineId: sourceAssociation.workspace.machineId,
-                            targetMachineId: runtime.machineId } }));
+                if (workerUnavailable && (code === 'worker_copy_missing'
+                    || code === 'workspace_sync_paused' || code === 'workspace_sync_conflicted')) {
+                    return failure(code, ProjectWorkerNoAcceptanceFailureDetailsV1Schema.parse({
+                        kind: 'no_worker_can_accept',
+                        reason: code,
+                        unavailable: workerUnavailable,
+                        ...(code === 'worker_copy_missing' ? {
+                            workerCopy: {
+                                serverId: sourceAssociation.workspace.serverId,
+                                sourceWorkspaceRefId: sourceAssociation.workspace.id,
+                                sourceMachineId: sourceAssociation.workspace.machineId,
+                                targetMachineId: runtime.machineId,
+                            },
+                        } : {}),
+                    }));
+                }
                 return failure(code);
             }
         } else if (sourceAssociation.workspace.machineId !== runtime.machineId) return failure('target_not_local');
@@ -903,8 +934,10 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 if (!cwd.valid || !cwd.resolvedPath) return { kind: 'failed', result: failure('outside_root') };
             }
             memoryDemand = maximumDemand(memoryDemand, plan.manifest?.workspace?.memoryDemand);
+            const acceptedMachineMatchesInvocationPool = await isAcceptedMachineInInvocationPool();
             const placement = resolveProjectExecutionChoiceV1({ execution, sourceMachineId: sourceAssociation.workspace.machineId,
                 ...(args.context.executionRunTargetMachineId ? { acceptedMachineId: args.context.executionRunTargetMachineId } : {}),
+                ...(acceptedMachineMatchesInvocationPool ? { acceptedMachineMatchesInvocationPool: true } : {}),
                 ...(request.actionId === 'projects.script.run' && request.input.selection.kind === 'named' ? { scriptName: request.input.selection.name } : {}),
                 adHoc: request.actionId === 'projects.compute.exec', invocation: request.input.choice,
                 preference: policy.status === 'ready' ? { status: 'ready', value: policy.preference } : { status: policy.status },

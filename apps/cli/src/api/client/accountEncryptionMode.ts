@@ -1,7 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { classifyServerEndpointError } from './classifyServerEndpointError';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { readObservedAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
 import { admitCliReportedAccountMode, type AccountModeRequestCredential } from './accountModeAdmission';
+import { normalizeServerHttpBaseUrl } from './serverHttpBaseUrl';
 
 type AccountEncryptionMode = 'plain' | 'e2ee';
 
@@ -9,6 +11,29 @@ export type AccountEncryptionModeReadResult =
   | Readonly<{ kind: 'resolved'; mode: AccountEncryptionMode }>
   | Readonly<{ kind: 'http_error'; status: number }>
   | Readonly<{ kind: 'invalid_response'; status: number }>;
+
+type ScopedAccountEncryptionModeEntry =
+  | Readonly<{ status: 'resolved'; mode: AccountEncryptionMode }>
+  | Readonly<{ status: 'pending'; promise: Promise<AccountEncryptionModeReadResult> }>;
+
+export type ScopedAccountEncryptionModeCache = Map<string, ScopedAccountEncryptionModeEntry>;
+
+const scopedAccountEncryptionModeCacheStorage = new AsyncLocalStorage<ScopedAccountEncryptionModeCache>();
+
+export function createScopedAccountEncryptionModeCache(): ScopedAccountEncryptionModeCache {
+  return new Map();
+}
+
+export function runWithScopedAccountEncryptionModeCache<T>(
+  cache: ScopedAccountEncryptionModeCache,
+  run: () => T,
+): T {
+  return scopedAccountEncryptionModeCacheStorage.run(cache, run);
+}
+
+function scopedCacheKey(scope: Readonly<{ token: string; serverBaseUrl: string }>): string {
+  return `${normalizeServerHttpBaseUrl(scope.serverBaseUrl)}\0${scope.token}`;
+}
 
 export async function readAccountEncryptionModeOnce(input: Readonly<{
   request: () => Promise<Readonly<{ status: number; data: unknown }>>;
@@ -31,12 +56,64 @@ export async function readAccountEncryptionModeOnce(input: Readonly<{
         && failure.kind !== 'network' && failure.kind !== 'timeout' && failure.kind !== 'server_error')) throw error;
     }
   }
-  const response = await input.request();
-  if (response.status < 200 || response.status >= 300) {
-    return { kind: 'http_error', status: response.status };
+  const scopedCache = input.scope ? scopedAccountEncryptionModeCacheStorage.getStore() : undefined;
+  const cacheKey = scopedCache && input.scope ? scopedCacheKey(input.scope) : undefined;
+  const admitResolved = async (result: AccountEncryptionModeReadResult): Promise<AccountEncryptionModeReadResult> => (
+    result.kind === 'resolved'
+      ? { kind: 'resolved', mode: await admitCliReportedAccountMode(result.mode, input.credentials) }
+      : result
+  );
+  if (input.usage === 'identity' && scopedCache && cacheKey) {
+    const cached = scopedCache.get(cacheKey);
+    if (cached?.status === 'resolved') {
+      return { kind: 'resolved', mode: await admitCliReportedAccountMode(cached.mode, input.credentials) };
+    }
+    if (cached?.status === 'pending') {
+      const signal = input.scope?.signal;
+      if (signal) {
+        if (signal.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+        const awaited = await new Promise<AccountEncryptionModeReadResult>((resolve, reject) => {
+          const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          signal.addEventListener('abort', onAbort, { once: true });
+          cached.promise.then(
+            value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+            error => { signal.removeEventListener('abort', onAbort); reject(error); },
+          );
+        });
+        return await admitResolved(awaited);
+      }
+      return await admitResolved(await cached.promise);
+    }
   }
-  const parsed = AccountEncryptionModeResponseSchema.safeParse(response.data);
-  return parsed.success
-    ? { kind: 'resolved', mode: await admitCliReportedAccountMode(parsed.data.mode, input.credentials) }
-    : { kind: 'invalid_response', status: response.status };
+  const executeRead = async (): Promise<AccountEncryptionModeReadResult> => {
+    const response = await input.request();
+    if (response.status < 200 || response.status >= 300) {
+      return { kind: 'http_error', status: response.status };
+    }
+    const parsed = AccountEncryptionModeResponseSchema.safeParse(response.data);
+    return parsed.success
+      ? { kind: 'resolved', mode: await admitCliReportedAccountMode(parsed.data.mode, input.credentials) }
+      : { kind: 'invalid_response', status: response.status };
+  };
+  if (!scopedCache || !cacheKey) return await executeRead();
+  if (input.usage !== 'identity') {
+    const result = await executeRead();
+    if (result.kind === 'resolved') scopedCache.set(cacheKey, { status: 'resolved', mode: result.mode });
+    return result;
+  }
+  const promise = executeRead();
+  const entry: ScopedAccountEncryptionModeEntry = { status: 'pending', promise };
+  scopedCache.set(cacheKey, entry);
+  try {
+    const result = await promise;
+    if (result.kind === 'resolved') {
+      if (scopedCache.get(cacheKey) === entry) scopedCache.set(cacheKey, { status: 'resolved', mode: result.mode });
+    } else if (scopedCache.get(cacheKey) === entry) {
+      scopedCache.delete(cacheKey);
+    }
+    return result;
+  } catch (error) {
+    if (scopedCache.get(cacheKey) === entry) scopedCache.delete(cacheKey);
+    throw error;
+  }
 }
