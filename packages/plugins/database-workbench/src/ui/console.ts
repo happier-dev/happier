@@ -14,7 +14,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import type { createConsoleState } from './consoleState.js';
 import type { WorkbenchClient, WorkbenchOptions, WorkbenchControlBinding } from './models.js';
 import { createKeyedState } from './state.js';
-import { selectConsoleStatements, type ConsoleSelection } from './consoleSelection.js';
+import { readConsoleStatementLayout, selectConsoleStatements, type ConsoleSelection } from './consoleSelection.js';
 import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from './consoleParameters.js';
 import { databaseActionSettlement } from './actionSettlement.js';
 
@@ -48,17 +48,24 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
                 if (closed || signal.aborted || execution.get('run').running) return null;
                 submittedMode = execution.get('run').mode;
                 const sql = text.get().sql;
+                const { engine, target } = instance.target(targetKey);
                 submitted = selectConsoleStatements(sql, selection.get('selection'), explainMode ? 'read' : submittedMode,
-                    instance.statementRanges(sql, instance.target(targetKey).engine));
+                    instance.statementRanges(sql, engine));
                 if (!submitted.length) return null;
-                const values = parameterInputs.get('parameters').map(inputs => inputs.map(readConsoleParameter));
+                const inputsByStatement = parameterInputs.get('parameters');
+                const values = submitted.map(({ sql: statement }, index) => {
+                    const inputs = inputsByStatement[index];
+                    if (!inputs?.length) return [];
+                    const slots = readConsoleStatementLayout(statement, engine).flatMap(layout => layout.parameterSlots);
+                    const lastIndex = slots.reduce((highest, slot) => Math.max(highest, slot.index), 0);
+                    return inputs.slice(0, lastIndex).map(readConsoleParameter);
+                });
                 if (values.some(inputs => inputs.some(value => value === undefined))) {
                     execution.set('run', { mode: submittedMode, running: false, error: { code: 'invalid_parameters', message: 'A parameter does not match its selected type.' } });
                     return null;
                 }
                 const operands: DatabaseStatementV1[] = submitted.map((statement, index) => ({ sql: statement.sql,
                     parameters: (values[index] ?? []).filter((value): value is DatabaseValueV1 => value !== undefined) }));
-                const target = instance.target(targetKey).target;
                 submittedSql = sql;
                 execution.set('run', { mode: submittedMode, running: true });
                 return { input: projectNativeJsonValueForTransport(explainMode
