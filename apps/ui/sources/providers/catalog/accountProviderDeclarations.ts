@@ -13,6 +13,7 @@ import {
     readProjectedProviderDeclarationsV1,
     resolveAgentTeamCredentialDemandV1,
     resolveAgentTeamCredentialBrokeredUseV1,
+    resolveMachineAgentTeamCredentialDemandV1,
     type AgentTeamCredentialDemandV1,
     type AgentTeamCredentialBrokeredUseV1,
 } from '@happier-dev/protocol/teams';
@@ -170,6 +171,7 @@ export function readAccountAgentCatalogConnectedServices(agentTargetKey: string,
 
 /** Which Team credential applications and services an Agent can use here, through the protocol owner. */
 export function resolveAccountAgentTeamCredentialDemand(agentTargetKey: string, context: ProviderDeclarationContext): AgentTeamCredentialDemandV1 {
+    if (context.kind === 'machine') return resolveMachineAgentTeamCredentialDemandV1(context.projection, agentTargetKey);
     return resolveAgentTeamCredentialDemandV1({ agentTargetKey,
         requirements: readAccountAgentProviderRequirements(agentTargetKey, context),
         connectedAccounts: readAccountAgentQualifiedConnectedAccounts(agentTargetKey, context),

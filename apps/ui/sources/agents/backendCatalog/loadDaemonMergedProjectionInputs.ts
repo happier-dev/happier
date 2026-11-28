@@ -345,8 +345,8 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
         && matchesProjectionCurrentness(entry, { projectionRevision: requestRevision, locale, accountScope });
     const incumbentRequest = LATEST_PROJECTION_REQUEST.get(requestKey);
     // Demand the in-flight request does not cover hydrates beside it from its
-    // manifest; shared bodies join its pending reads. Waiting for its whole
-    // answer queued a Session's Composer behind the complete UI catalogue.
+    // manifest; shared bodies join its pending reads. A covered reader can
+    // share the whole answer unless that broader read failed.
     let inFlightManifest: DaemonProjectionDeferredSectionsResponse | null = null;
     if (
         incumbentRequest?.revision === requestRevision
@@ -362,8 +362,13 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
             inFlightManifest = manifest;
         } else {
             const answer = await incumbentRequest.wait(accountLifetime, params.signal);
-            if (!answer || answer.kind !== 'ready' || daemonProjectionHasSections(answer, sections)) return answer;
-            return await loadDaemonMergedProjectionCacheEntry({ ...params, accountLifetime, reuseFreshReady: true });
+            if (answer?.kind === 'error' && manifest && !daemonProjectionSectionsCover(manifest,
+                demandedDaemonProjectionSections(manifest, sections), incumbentRequest.sections)) {
+                inFlightManifest = manifest;
+            } else {
+                if (!answer || answer.kind !== 'ready' || daemonProjectionHasSections(answer, sections)) return answer;
+                return await loadDaemonMergedProjectionCacheEntry({ ...params, accountLifetime, reuseFreshReady: true });
+            }
         }
     }
     if (!inFlightManifest && incumbentRequest && (incumbentRequest.accountScope === accountScope

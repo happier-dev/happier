@@ -50,6 +50,8 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     machineId?: string | null;
     /** The selected preset's controller supplies catalog compatibility before the guest exists. */
     managedPresetCatalogControllerId?: string | null;
+    /** An idle composer can use declarations already held for its Machine. */
+    loadMachineDeclarations?: boolean;
     /** A mounted caller's current projection for the catalog Machine; null means not admitted. */
     declarationProjection?: PluginProjectionV2 | null;
 }>): HomeTeamCredentialModelCatalog {
@@ -61,7 +63,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     const loadDeclarations = input.declarationProjection === undefined && enabled && Boolean(input.agentTargetKey && catalogMachineId);
     const [declarationRefreshKey, setDeclarationRefreshKey] = React.useState(0);
     const declarationState = useDaemonMergedProjectionInputs({ machineId: catalogMachineId, serverId,
-        enabled: loadDeclarations, refreshKey: declarationRefreshKey,
+        enabled: loadDeclarations, load: input.loadMachineDeclarations, refreshKey: declarationRefreshKey,
         sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
     const projection = input.declarationProjection !== undefined ? input.declarationProjection
         : declarationState.phase === 'ready' ? declarationState.inputs?.pluginProjectionV2 ?? null : null;
@@ -182,10 +184,12 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     });
     const refreshModels = modelProjection.refreshWithResult;
     const reload = React.useCallback(async () => {
-        if (loadDeclarations && declarationState.phase === 'error') setDeclarationRefreshKey(key => key + 1);
+        if (loadDeclarations && input.loadMachineDeclarations !== false && declarationState.phase === 'error') {
+            setDeclarationRefreshKey(key => key + 1);
+        }
         await reloadHomeCatalog();
         if (needsMachineProjection) await refreshModels(false);
-    }, [declarationState.phase, loadDeclarations, needsMachineProjection, refreshModels, reloadHomeCatalog]);
+    }, [declarationState.phase, input.loadMachineDeclarations, loadDeclarations, needsMachineProjection, refreshModels, reloadHomeCatalog]);
 
     const catalog = React.useMemo(() => {
         if (!needsMachineProjection) {

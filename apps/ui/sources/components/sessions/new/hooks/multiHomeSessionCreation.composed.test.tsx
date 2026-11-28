@@ -20,7 +20,8 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock, type LocalStorageMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { SessionSpawnNewResultV1} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionAuthoringCheckoutCreationDraftV1 } from '@happier-dev/protocol/sessions/authoring/index';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema,
+    DaemonContributionRegistryProjectionDescribeRequestSchema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import type { HomeViewStateV1, ServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -46,6 +47,7 @@ const socketBoundary = vi.hoisted(() => ({
     fetches: vi.fn(),
     result: null as SessionSpawnNewResultV1 | null,
     providerProjection: null as import('@happier-dev/protocol/rpc').DaemonProviderModelProjectionResponseV1 | null,
+    exactTeamProjection: null as ReturnType<typeof buildDeferredDaemonProjectionSections> | null,
     nativeSignInStatus: 'signedIn' as 'signedIn' | 'signedOut',
     controls: new Map<string, Readonly<{ disconnect: () => void; reconnect: () => void }>>(),
 }));
@@ -189,6 +191,15 @@ vi.mock('socket.io-client', async () => {
                             : socketBoundary.providerProjection };
                     }
                     if (payload.method.includes('contributionRegistryProjection.describe')) {
+                        const exact = socketBoundary.exactTeamProjection;
+                        if (exact) {
+                            const { sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload.params);
+                            if (!sectionRead) return { ok: true, result: exact.manifest };
+                            if ([sectionRead.digest, ...sectionRead.includeDigests ?? []].includes(exact.manifest.sections.settingsById!)) {
+                                return { ok: false, error: 'Machine settings section unavailable' };
+                            }
+                            return { ok: true, result: exact.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests) };
+                        }
                         const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
                         return { ok: true, result: { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({
                             v: 2, generation: 1, installedPackagesById: {},
@@ -360,6 +371,7 @@ describe('multi-Home Session creation composition', () => {
         machineHttpSnapshots.clear();
         socketBoundary.result = null;
         socketBoundary.providerProjection = null;
+        socketBoundary.exactTeamProjection = null;
         socketBoundary.nativeSignInStatus = 'signedIn';
         routeBoundary.replace.mockClear();
         routeBoundary.push.mockClear();
@@ -2234,7 +2246,8 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty') {
+    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model') {
+        const exactProjectionCase = journey === 'exact-projected-model';
         const managedPresetCase = journey === 'managed-preset' || journey === 'managed-preset-empty';
         const noSelectableTeamModels = journey === 'empty-team-models' || journey === 'incompatible-team-models' || journey === 'managed-preset-empty';
         const sourceCase = journey !== 'acquisition';
@@ -2274,7 +2287,8 @@ describe('multi-Home Session creation composition', () => {
         const scope = { serverId: homeBScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
         routeBoundary.params = { spawnServerId: homeBScopeId, draftServerId: homeBScopeId, draftAccountId: scope.accountId,
-            backendTargetKey: 'agent:happier.agent.codex/codex' };
+            backendTargetKey: 'agent:happier.agent.codex/codex',
+            ...(exactProjectionCase ? { machineId: 'machine-b' } : {}) };
         writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: {
             ...(launchCase ? { selectedPath: '/workspace/project' } : {}),
             text: 'Prepare on the original target Account', authoring: { agentTarget: { kind: 'agent',
@@ -2345,6 +2359,37 @@ describe('multi-Home Session creation composition', () => {
                 agentTargetKey: 'agent:happier.agent.codex/codex', groups: [],
             });
         }
+        if (exactProjectionCase) {
+            const { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENT_DECLARATIONS } =
+                await import('@/agents/registry/generatedBundledPluginEntries');
+            const { resolveMachineAgentTeamCredentialDemandV1 } = await import('@happier-dev/protocol/teams');
+            const provider = Object.values(BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS).find(
+                row => row.contributionKey === 'happier.provider.cliproxyapi/cliproxyapi',
+            )!;
+            const agent = BUNDLED_CANONICAL_AGENT_DECLARATIONS.codex;
+            const projection = PluginProjectionV2Schema.parse({
+                v: 2, generation: 1,
+                agentsById: { codex: { id: 'codex', identity: agent.identity, providerRequirements: agent.providerRequirements } },
+                settingsById: { 'settings-fixture': { id: 'settings-fixture', pluginId: 'example.settings', version: 1,
+                    title: 'Machine settings fixture', scope: { kind: 'account' },
+                    presentation: { sections: [], subagentSections: [] }, target: { kind: 'plugin' }, fields: [] } },
+                familiesById: { providers: { family: 'providers', entriesById: { [provider.contributionKey]: {
+                    id: provider.contributionKey, pluginId: 'happier.provider.cliproxyapi',
+                    provenance: provider.provenance, sourceKind: 'path', definition: provider.definition,
+                } } } },
+            });
+            socketBoundary.exactTeamProjection = buildDeferredDaemonProjectionSections(
+                DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+                    projection, projectionDigest: 'c'.repeat(64) }),
+            );
+            expect(socketBoundary.exactTeamProjection.manifest.sections.settingsById).toBeDefined();
+            const row = entitled.resources[0]!.providerModels[0]!;
+            const demand = resolveMachineAgentTeamCredentialDemandV1(projection, row.selection.agentTargetKey);
+            expect(demand.applications).toHaveLength(1);
+            row.application = demand.applications[0]!;
+            row.selection = { ...row.selection, modelId: 'muse-spark-1.3-contributor' };
+            row.descriptor = { ...row.descriptor, id: row.selection.modelId, name: 'Muse Spark 1.3 Contributor' };
+        }
         // D23: a Team choice never needs either member's experimental consent.
         const providerCatalog = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog;
         const publication = RunnerArtifactAvailabilityProjectionV1Schema.parse({ status: 'available', artifacts: [{
@@ -2378,6 +2423,12 @@ describe('multi-Home Session creation composition', () => {
             if (`${parsed.pathname}${parsed.search}` === teamPath) return Response.json(teams);
             if ([resourcesPath, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1].includes(`${parsed.pathname}${parsed.search}`)) {
                 catalogReads++;
+                const query = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+                if (exactProjectionCase) {
+                    if (!query.application) return Response.json({ resources: [], nextCursor: null, failures: [] });
+                    expect(query).toMatchObject({ executionMachineId: 'machine-b',
+                        application: entitled.resources[0]!.providerModels[0]!.application });
+                }
                 const catalogResponse = () => Response.json(parsed.pathname === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1
                     ? TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: entitled.resources, nextCursor: null, failures: [] })
                     : entitled);
@@ -2426,7 +2477,7 @@ describe('multi-Home Session creation composition', () => {
             return new Response('Unavailable publication', { status: 503 });
         });
         const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeBScopeId,
-            draftId, mountTemporaryController: !sourceCase, hydratePlainMachine: managedPresetCase });
+            draftId, mountTemporaryController: !sourceCase, hydratePlainMachine: managedPresetCase || exactProjectionCase });
         let hookMounted = true;
         let sending: Promise<void> | undefined;
         const useLimaPreset = async () => {
@@ -2449,6 +2500,15 @@ describe('multi-Home Session creation composition', () => {
             await vi.waitFor(() => expect(hook.getCurrent().managedMachineDraft?.selection).toEqual(selection));
         };
         try {
+            if (exactProjectionCase) {
+                await vi.waitFor(() => {
+                    const model = hook.getCurrent();
+                    if (model.variant !== 'wizard') throw new Error('Expected the production composer');
+                    expect(model.wizardProps.agent.teamCredentialResources?.flatMap(row => row.providerModels))
+                        .toMatchObject([{ selection: { modelId: 'muse-spark-1.3-contributor', deliveryMode: 'brokered' } }]);
+                });
+                return;
+            }
             await vi.waitFor(() => {
                 const model = hook.getCurrent();
                 expect(model.variant).toBe('wizard');
@@ -2713,6 +2773,10 @@ describe('multi-Home Session creation composition', () => {
 
     it('captures the initiating target Account before temporary artifact acquisition can outlive its credential', async () => {
         await runTemporaryTeamModelJourney('acquisition');
+    });
+
+    it('offers the exact Machine Team model when independent composer settings cannot load', async () => {
+        await runTemporaryTeamModelJourney('exact-projected-model');
     });
 
     it('retires a selected Team model when changing Agent without restoring its tuple as native on return', async () => {

@@ -1477,7 +1477,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineId: selectedMachineId,
         managedPresetCatalogControllerId,
         declarationProjection: (selectedMachineId ?? managedPresetCatalogControllerId) === agentCatalogMachineId
-            ? currentProjectionInputs?.pluginProjectionV2 ?? null : null,
+            ? currentProjectionInputs?.pluginProjectionV2 ?? undefined : undefined,
+        loadMachineDeclarations: hostDemanded,
         enabled: credentialResourcesEnabled,
         agentTargetKey: selectedBackendTargetKey,
     });
