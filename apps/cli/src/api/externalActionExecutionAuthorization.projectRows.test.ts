@@ -17,7 +17,9 @@ import { projectExternalActionRequesterHttpAuthorization } from './externalActio
 it.each([SCM_WORKTREE_CREATE_ACTION_ID_V1, ...ACTION_IDS.filter(isProjectCheckoutRemovalActionIdV1),
     // A Use guest's own Project file save pins to its own checkout (live W30, 2026-11-24).
     'projects.inspect', 'projects.worktree.ports.reassign', 'projects.manifest.update',
-    'review.start', 'review.new_round', 'review.follow_up', 'review.walkthrough', 'review.explain_findings'])(
+    'review.start', 'review.new_round', 'review.follow_up', 'review.walkthrough', 'review.explain_findings',
+    // Fresh Review launches through the generic Run Action without changing its signed root.
+    'execution.run.action'])(
     'reads the admitted requester source association through its own Account HTTP custody for %s', async actionId => {
     const app = fastify();
     const channel = await createRequesterCurrentnessSocketHarness();

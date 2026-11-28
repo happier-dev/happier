@@ -2098,6 +2098,8 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
     || authorization.binding.actionId === 'execution.run.ensure'
     || authorization.binding.actionId === 'execution.run.send'
     || authorization.binding.actionId === 'execution.run.ensure_or_start'
+    // Fresh Review launches on the admitted generic Run root.
+    || authorization.binding.actionId === 'execution.run.action'
     || isReviewAgentRunActionIdV1(authorization.binding.actionId)
     || isScmDiffSummaryRunAction(authorization.binding.actionId)
     ? input.forwardedMove ?? (requesterContext ? {
