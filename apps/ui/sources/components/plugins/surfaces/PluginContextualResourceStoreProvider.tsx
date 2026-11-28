@@ -319,10 +319,8 @@ function createPluginContextualResourceStoreOwner(): PluginContextualResourceSto
                                 const finish = () => {
                                     const snapshot = child.entry.getSnapshot();
                                     if (invocation.signal.aborted || !invocation.isCurrent()) { reject(Object.assign(new Error('Resource operation was aborted'), { code: 'plugin_resource_aborted' })); return; }
-                                    // Readmission keeps the withdrawal visible while it replaces the
-                                    // watch. A reconnecting child is only recovering its snapshot.
-                                    if (snapshot.error?.code === 'expired_resource' && snapshot.pending === 'initial'
-                                        && (snapshot.subscription === 'ended' || snapshot.subscription === 'establishing')) return;
+                                    // The withdrawal describes the old authority while the child readmits.
+                                    if (snapshot.error?.code === 'expired_resource' && snapshot.pending === 'initial') return;
                                     const collectionRefusal = snapshot.error?.retryable === false
                                         && PluginCollectionReadErrorCodeV1Schema.safeParse(snapshot.error.code).success;
                                     if (snapshot.error && !collectionRefusal) {
@@ -330,7 +328,10 @@ function createPluginContextualResourceStoreOwner(): PluginContextualResourceSto
                                             ...(snapshot.error.code === 'plugin_resource_dependency_cycle' ? { retryable: false } : {}) }));
                                         return;
                                     }
-                                    if (snapshot.subscription === 'live') resolve();
+                                    // A replacement can recover the snapshot before it can reopen the
+                                    // upstream watch. The dependency already observes the shared entry.
+                                    if (snapshot.subscription === 'live' || (snapshot.subscription === 'reconnecting'
+                                        && snapshot.pending === 'idle' && snapshot.freshness === 'fresh')) resolve();
                                     else if (snapshot.subscription === 'ended' || snapshot.subscription === 'unsupported' && snapshot.pending === 'idle') {
                                         reject(Object.assign(new Error('Resource observation is unavailable'), { code: 'plugin_resource_observation_unavailable' }));
                                     }

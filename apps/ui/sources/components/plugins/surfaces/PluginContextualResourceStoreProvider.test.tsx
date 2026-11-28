@@ -1360,7 +1360,7 @@ it('shares one portable Account Resource read for the exact Session and withdraw
     }
 });
 
-it.each(['initial observation', 'live observation', 'dependent watch'] as const)('readmits a retired Account Resource projection during %s', async (phase) => {
+it.each(['initial observation', 'live observation', 'dependent watch', 'repeated retirement with a fresh snapshot'] as const)('readmits a retired Account Resource projection during %s', async (phase) => {
     installNativeRuntimeFetchBoundaryForTest();
     const account = await createAccountLifetime({ accountId: 'nested-read-retirement' });
     const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
@@ -1460,10 +1460,12 @@ it.each(['initial observation', 'live observation', 'dependent watch'] as const)
         resourcesById: fixture.projection.resourcesById, resourceDeclarationsComplete: true, sessionId: 'read-retirement-session' });
     if (!store) throw new Error('Expected current Account Resource store');
     const entry = store.getEntry('status');
-    if (phase === 'dependent watch') {
+    if (phase === 'dependent watch' || phase === 'repeated retirement with a fresh snapshot') {
         const releaseSource = entry.subscribe(() => {}, true);
         const dependent = store.getEntry('dependent');
         let releaseDependent = () => {};
+        let mounted: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        let shown: PluginUiResourceSnapshot | null = null;
         try {
             await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
                 subscription: 'live', pending: 'idle', value: expect.anything(),
@@ -1475,6 +1477,41 @@ it.each(['initial observation', 'live observation', 'dependent watch'] as const)
             expect(entry.getSnapshot()).toMatchObject({
                 pending: 'initial', error: { code: 'expired_resource' },
             });
+            if (phase !== 'dependent watch') {
+                mounted = await renderScreen(<PluginContextualResourceStoreProvider>
+                    <PluginContextualResourceState binding={{ accountLifetime: account.lifetime, pluginId, machineId: null,
+                        serverId: account.lifetime.scope.serverId, accountResource: fixture.projection.resourcesById[`${pluginId}/dependent`]!,
+                        expectedCallerOccurrenceId: declaration.occurrenceId!, context: { kind: 'session', sessionId: 'read-retirement-session' } }}
+                    resource="dependent">
+                        {snapshot => { shown = snapshot; return null; }}
+                    </PluginContextualResourceState>
+                </PluginContextualResourceStoreProvider>);
+                await dependentObserving.promise;
+                await act(async () => {
+                    holdNative = false;
+                    invalidations[1]!.retire();
+                    replacementObservation.resolve();
+                    for (const pending of nativePending) pending.resolve({ value: projectionRevision });
+                });
+                await vi.waitFor(() => {
+                    expect(shown).toMatchObject({ freshness: 'fresh', pending: 'idle' });
+                    expect(shown?.error).toBeUndefined();
+                    expect(new TextDecoder().decode(shown!.value!.bytes)).toBe('{"value":"configured-source"}');
+                });
+                expect(invalidations).toHaveLength(2);
+                // The next Refresh reopens the child watch and the same mounted
+                // dependency continues receiving pushes from that entry.
+                await act(async () => { await entry.refresh(); });
+                await vi.waitFor(() => expect(entry.getSnapshot().subscription).toBe('live'));
+                await act(async () => {
+                    projectionRevision = 'updated-source';
+                    invalidations[2]!();
+                });
+                await vi.waitFor(() => {
+                    expect(shown?.value && new TextDecoder().decode(shown.value.bytes)).toBe('{"value":"updated-source"}');
+                });
+                return;
+            }
             releaseDependent = dependent.subscribe(() => {}, true);
             await dependentObserving.promise;
             const refreshed = dependent.refresh({ supersede: true });
@@ -1500,6 +1537,7 @@ it.each(['initial observation', 'live observation', 'dependent watch'] as const)
         } finally {
             replacementObservation.resolve();
             for (const pending of nativePending) pending.resolve({ value: projectionRevision });
+            await mounted?.unmount();
             releaseDependent(); releaseSource(); store.dispose(); await fixture.dispose();
         }
         return;
