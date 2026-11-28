@@ -56,9 +56,10 @@ describe('native review clarification through the Run and Action owners', () => 
 
     it.each([
         ...(['detached', 'attached'] as const).flatMap(scope => (['answer', 'freeText', 'reject', 'stop'] as const)
-            .map(completion => ({ scope, completion, runClass: 'bounded' as const }))),
-        ...(['detached', 'attached'] as const).map(scope => ({ scope, completion: 'answer' as const, runClass: 'long_lived' as const })),
-    ])('delivers a $scope $runClass reviewer $completion without authorizing writes', async ({ scope, completion, runClass }) => {
+            .map(completion => ({ scope, completion, runClass: 'bounded' as const, standalone: false }))),
+        ...(['detached', 'attached'] as const).map(scope => ({ scope, completion: 'answer' as const, runClass: 'long_lived' as const, standalone: false })),
+        ...(['answer', 'stop'] as const).map(completion => ({ scope: 'detached' as const, completion, runClass: 'bounded' as const, standalone: true })),
+    ])('delivers a $scope $runClass reviewer $completion without authorizing writes (standalone=$standalone)', async ({ scope, completion, runClass, standalone }) => {
         let state: AgentState = {};
         const publications: string[] = [];
         let attachedStore: AgentStateRequestStore | null = null;
@@ -150,7 +151,9 @@ describe('native review clarification through the Run and Action owners', () => 
             }),
             authorizeNewTurn: async () => ({ status: 'admitted' }),
         } });
+        const requester = { serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation' };
         const manager = new ExecutionRunHostBridge({ parentProvider: backendId, cwd: directory, sendAcp: async () => {},
+            runtimeAccountId: 'account',
             resolveRunReportPolicy: async () => ({ preset: 'important' }),
             resolveAccountSettings: async () => ({}),
             ...(scope === 'attached' ? { getPermissionRequestStore: readStore,
@@ -160,21 +163,30 @@ describe('native review clarification through the Run and Action owners', () => 
             resolveExecutionRunProfileCatalog: () => ({ profileCatalog: buildExecutionRunProfileCatalog([]), engineRegistry }) });
         const startReview = () => manager.start({ sessionId: scope === 'attached' ? session.sessionId : null, intent: 'review', instructions: 'Review the code',
             backendTarget: { kind: 'builtInAgent', agentId: backendId }, modelSelection: null,
-            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass,
-            ioMode: runClass === 'bounded' ? 'request_response' : 'streaming',
+            permissionMode: 'read_only', retentionPolicy: standalone ? 'resumable' : 'ephemeral', runClass,
+            ioMode: runClass === 'bounded' && !standalone ? 'request_response' : 'streaming',
             ...(runClass === 'long_lived' ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
             resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } }),
-            localInputId: 'review-input', getPermissionRequestStore: readStore });
+            ...(standalone ? { requesterWorkAttributionV1: requester }
+                : { localInputId: 'review-input', getPermissionRequestStore: readStore }) });
+        const readPendingIds = (runId: string) => standalone
+            ? (manager.getPublic(runId)?.attention?.requestIds ?? [])
+            : Object.keys(readState().requests ?? {});
         try {
             const started = await startReview();
             if (runClass === 'long_lived') {
                 expect(await manager.send(started.runId, { message: 'Review the code', localInputId: 'review-input',
                     permissionRequestStore: readStore()! })).toMatchObject({ ok: true });
             }
-            await vi.waitFor(() => expect(Object.keys(readState().requests ?? {}), JSON.stringify({
+            await vi.waitFor(() => expect(readPendingIds(started.runId), JSON.stringify({
                 run: manager.getPublic(started.runId), decisions,
             })).toHaveLength(1), { timeout: 10_000 });
-            const requestId = Object.keys(readState().requests ?? {})[0]!;
+            const requestId = readPendingIds(started.runId)[0]!;
+            if (standalone) {
+                expect(manager.getPublic(started.runId)?.attention).toMatchObject({ kind: 'user_action_required' });
+                await expect(manager.getForRequest(started.runId, null, requester)).resolves.toMatchObject({ runId: started.runId });
+                await expect(manager.getForRequest(started.runId, null, { ...requester, accountId: 'account' })).resolves.toBeNull();
+            }
             const executor = createActionExecutor({ executionRunCheckProtocolV2: async () => ({ ok: true }),
                 executionRunGet: async (_session, input) => ({ run: manager.getPublic(input.runId) }),
                 executionRunPermissionRespond: input => manager.completePermissionRequest(input.runId, ExecutionRunPermissionRespondInputSchema.parse(input)),
@@ -201,18 +213,18 @@ describe('native review clarification through the Run and Action owners', () => 
                 : executor.execute('execution.run.permission.respond', { runId, requestId: questionId,
                     ...(reject ? { approved: false } : { answers: { scope: completion === 'freeText' ? [] : ['src'] }, ...(completion === 'freeText'
                         ? { answerDetails: { scope: { freeText: 'src and tests', note: 'Include regressions' } } } : {}) }) },
-                { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account', executionRunTargetMachineId: 'machine' });
+                { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: standalone ? requester.accountId : 'account', executionRunTargetMachineId: 'machine' });
             if (completion === 'stop') {
                 await manager.stop(started.runId);
                 await vi.waitFor(() => expect(decisions[0]).toBeDefined());
                 expect(decisions[0]).not.toMatchObject({ status: 'answered' });
-                expect(readState().completedRequests?.[requestId]).toMatchObject({ status: 'canceled', decision: 'abort' });
+                if (!standalone) expect(readState().completedRequests?.[requestId]).toMatchObject({ status: 'canceled', decision: 'abort' });
                 expect(manager.getPublic(started.runId)).toMatchObject({ status: 'cancelled' });
-                expect(readStore()?.readOutstandingRequest(requestId)).toBeNull();
+                expect(readPendingIds(started.runId)).toEqual([]);
                 expect(await answerQuestion(started.runId, requestId)).toMatchObject({ ok: false });
                 const retry = await startReview();
-                await vi.waitFor(() => expect(Object.keys(readState().requests ?? {})).toHaveLength(1));
-                const retryRequestId = Object.keys(readState().requests ?? {})[0]!;
+                await vi.waitFor(() => expect(readPendingIds(retry.runId)).toHaveLength(1));
+                const retryRequestId = readPendingIds(retry.runId)[0]!;
                 expect(retryRequestId).not.toBe(requestId);
                 expect(await answerQuestion(retry.runId, retryRequestId)).toMatchObject({ ok: true });
                 await manager.waitForTerminal(retry.runId);
@@ -222,7 +234,7 @@ describe('native review clarification through the Run and Action owners', () => 
             }
             if (completion === 'answer' && scope === 'detached') {
                 expect(await answerQuestion('another-run', requestId)).toMatchObject({ ok: false });
-                expect(readStore()?.readOutstandingRequest(requestId)).not.toBeNull();
+                expect(readPendingIds(started.runId)).toEqual([requestId]);
                 expect(decisions).toEqual([]);
             }
             const answered = await answerQuestion(started.runId, requestId, completion === 'reject');
@@ -241,11 +253,11 @@ describe('native review clarification through the Run and Action owners', () => 
                     : { kind: 'text', value: 'src' } } });
             expect(decisions[1]).toMatchObject({ status: 'declined' });
             expect(decisions[2]).toMatchObject({ status: 'declined' });
-            expect(publications).toHaveLength(1);
+            if (!standalone) expect(publications).toHaveLength(1);
             expect(manager.get(started.runId)?.structuredMeta?.payload).toMatchObject({
                 questions: [{ id: 'final-question', status: 'open' }],
             });
-            expect(Object.keys(readState().requests ?? {})).toHaveLength(0);
+            expect(readPendingIds(started.runId)).toHaveLength(0);
             expect(await answerQuestion(started.runId, requestId)).toMatchObject({ ok: false });
         } finally { await manager.dispose(); }
     });

@@ -109,7 +109,7 @@ describe('execution run permission handler', () => {
 
     await expect(handler.handleToolCall('tool-auto-malformed', 'bash', {
       command: 'bash -lc "echo hi"',
-    })).resolves.toEqual({ decision: 'denied' });
+    })).resolves.toEqual({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
   });
 
   it('keeps provider ids only in response routing while host request ids and disposal are controller-occurrence-scoped', async () => {
@@ -402,7 +402,7 @@ describe('execution run permission handler', () => {
           admittedPermissionCeiling: 'unexpected-mode',
         } as never,
       },
-    )).resolves.toEqual({ decision: 'denied' });
+    )).resolves.toEqual({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
   });
 
   it('does not let an unsolicited approval authorize a missing active-turn authority', async () => {
@@ -418,7 +418,7 @@ describe('execution run permission handler', () => {
       'bash',
       { command: 'bash -lc "echo hi"' },
       { causalPermissionAuthority: null } as never,
-    )).resolves.toEqual({ decision: 'denied' });
+    )).resolves.toEqual({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
   });
 
   it('auto-approves read-like ACP tools for read-only execution runs', async () => {

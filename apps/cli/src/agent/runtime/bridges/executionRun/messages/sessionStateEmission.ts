@@ -351,7 +351,9 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       // Parent-prompt routing needs a stable host identity, not a provider
       // backend mode. `backendId` is already the canonical run-owned target.
       const runtimeKind = readNonEmptyString(run.backendId);
-      const requestStore = args.getPermissionRequestStore?.() ?? null;
+      const requestStore = parentSessionId === null
+        ? args.ctrl.currentInputPermissionRequestStore?.store ?? null
+        : args.getPermissionRequestStore?.() ?? null;
       const mode = resolveExecutionRunPermissionInteractionMode({
         requestKind: !providerMetadata?.nativeChoices && isAgentStructuredQuestionRequest({
           toolName,
