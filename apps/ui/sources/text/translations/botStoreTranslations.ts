@@ -18,12 +18,16 @@ const words = {
 export function botStoreTranslations(language: SupportedLanguage) {
     const [fromTemplate, storeDescription, storeSearch, fromStore, sharedWithYou, sharedWithYouDescription, fromStoreDescription, sharedEmptyTitle, sharedEmptyBody,
         newBotSearch, blankBot, blankBotHint, askHappierHint, newBotIdle] = words[language];
-    return { fromHappier: FROM_HAPPIER[language] ?? 'From Happier', automationOff: AUTOMATION_OFF[language], fromTemplate, storeDescription, storeSearch, fromStore, sharedWithYou, sharedWithYouDescription, fromStoreDescription, sharedEmptyTitle, sharedEmptyBody,
+    return { fromHappier: FROM_HAPPIER[language] ?? 'From Happier', fromHappierDescription: FROM_HAPPIER_DESCRIPTION[language], automationOff: AUTOMATION_OFF[language],
+        memoryUpdated: MEMORY_UPDATED[language][0], memoryChanges: memoryChanges(language),
+        automationDraftTitle: AUTOMATION_DRAFT[language].title, automationDraftProposed: AUTOMATION_DRAFT[language].proposed,
+        automationDraftOff: AUTOMATION_DRAFT[language].off, automationDraftState: AUTOMATION_DRAFT[language].state,
+        automationDraftOffUntilOn: AUTOMATION_DRAFT[language].offUntilOn, automationDraftNothingRuns: AUTOMATION_DRAFT[language].nothingRuns, fromTemplate, storeDescription, storeSearch, fromStore, sharedWithYou, sharedWithYouDescription, fromStoreDescription, sharedEmptyTitle, sharedEmptyBody,
         newBotSearch, blankBot, blankBotHint, askHappierHint, newBotIdle,
         newGroup: 'New group with Bots…', roomWhenMentioned: 'When mentioned', roomEveryMessage: 'To every message',
         roomWhenMentionedBody: 'The Bot answers when you @-mention it.',
         roomEveryMessageBody: 'The Bot answers each message a person posts.',
-        cancelAsk: 'Cancel ask', askAlreadyDelivered: 'The Bot has already received this ask.' };
+        cancelAsk: 'Cancel ask', askAlreadyDelivered: 'The Bot has already received this ask.', finishSetup: 'Finish setting up' };
 }
 
 const FROM_HAPPIER: Partial<Record<SupportedLanguage, string>> = {
@@ -31,6 +35,62 @@ const FROM_HAPPIER: Partial<Record<SupportedLanguage, string>> = {
     ca: 'De Happier', ja: 'Happier 提供', ru: 'От Happier', pl: 'Od Happier',
     'zh-Hans': '来自 Happier', 'zh-Hant': '來自 Happier',
 };
+
+/** Under From Happier on Store › Bots (lab session-orchestration G1): what each of these templates gives you. */
+const FROM_HAPPIER_DESCRIPTION: Record<SupportedLanguage, string> = {
+    en: 'Ready-made jobs. Each starts a Bot of your own; anything it would do on a schedule starts off.',
+    fr: 'Des tâches prêtes à l’emploi. Chacune crée votre propre Bot ; tout ce qu’il ferait selon un horaire démarre désactivé.',
+    de: 'Fertige Aufgaben. Jede startet deinen eigenen Bot; alles, was er nach Zeitplan tun würde, ist zunächst aus.',
+    es: 'Trabajos listos para usar. Cada uno crea un Bot propio; todo lo que haría según un horario empieza desactivado.',
+    it: 'Lavori già pronti. Ognuno avvia un Bot tutto tuo; tutto ciò che farebbe secondo un orario parte disattivato.',
+    pt: 'Tarefas prontas a usar. Cada uma cria um Bot teu; tudo o que faria segundo um horário começa desativado.',
+    ca: 'Feines a punt. Cadascuna crea un Bot propi; tot el que faria segons un horari comença desactivat.',
+    ja: 'すぐに使える仕事。それぞれが自分のBotを始めます。スケジュールで行う処理は最初はオフです。',
+    ru: 'Готовые задачи. Каждая создаёт вашего собственного Бота; всё, что он делал бы по расписанию, сначала выключено.',
+    pl: 'Gotowe zadania. Każde tworzy Twojego własnego Bota; wszystko, co robiłby według harmonogramu, startuje wyłączone.',
+    'zh-Hans': '现成的任务。每个都会创建你自己的 Bot；它按计划要做的事情一开始都是关闭的。',
+    'zh-Hant': '現成的任務。每個都會建立你自己的 Bot；它按排程要做的事情一開始都是關閉的。',
+};
+
+/** The Automation a Bot drafts in chat (lab session-orchestration A5): proposed, off, and what turning it on starts. */
+const AUTOMATION_DRAFT: Record<SupportedLanguage, Readonly<{ title: string; proposed: string; off: string; state: string;
+    offUntilOn: string; nothingRuns: string }>> = {
+    en: { title: 'Automation', proposed: 'proposed', off: 'off', state: 'State', offUntilOn: 'Off until you turn it on', nothingRuns: 'Nothing runs until you turn it on' },
+    fr: { title: 'Automatisation', proposed: 'proposée', off: 'désactivée', state: 'État', offUntilOn: 'Désactivée tant que vous ne l’activez pas', nothingRuns: 'Rien ne s’exécute tant que vous ne l’activez pas' },
+    de: { title: 'Automatisierung', proposed: 'vorgeschlagen', off: 'aus', state: 'Status', offUntilOn: 'Aus, bis du sie einschaltest', nothingRuns: 'Nichts läuft, bis du sie einschaltest' },
+    es: { title: 'Automatización', proposed: 'propuesta', off: 'desactivada', state: 'Estado', offUntilOn: 'Desactivada hasta que la actives', nothingRuns: 'Nada se ejecuta hasta que la actives' },
+    it: { title: 'Automazione', proposed: 'proposta', off: 'disattivata', state: 'Stato', offUntilOn: 'Disattivata finché non la attivi', nothingRuns: 'Non parte nulla finché non la attivi' },
+    pt: { title: 'Automação', proposed: 'proposta', off: 'desativada', state: 'Estado', offUntilOn: 'Desativada até a ativares', nothingRuns: 'Nada corre até a ativares' },
+    ca: { title: 'Automatització', proposed: 'proposada', off: 'desactivada', state: 'Estat', offUntilOn: 'Desactivada fins que l’activis', nothingRuns: 'No s’executa res fins que l’activis' },
+    ja: { title: '自動化', proposed: '提案', off: 'オフ', state: '状態', offUntilOn: 'オンにするまでオフ', nothingRuns: 'オンにするまで何も実行されません' },
+    ru: { title: 'Автоматизация', proposed: 'предложена', off: 'выключена', state: 'Состояние', offUntilOn: 'Выключена, пока вы её не включите', nothingRuns: 'Ничего не запустится, пока вы её не включите' },
+    pl: { title: 'Automatyzacja', proposed: 'proponowana', off: 'wyłączona', state: 'Stan', offUntilOn: 'Wyłączona, dopóki jej nie włączysz', nothingRuns: 'Nic nie uruchomi się, dopóki jej nie włączysz' },
+    'zh-Hans': { title: '自动化', proposed: '建议', off: '关闭', state: '状态', offUntilOn: '在你开启前保持关闭', nothingRuns: '在你开启前不会运行任何内容' },
+    'zh-Hant': { title: '自動化', proposed: '建議', off: '關閉', state: '狀態', offUntilOn: '在你開啟前保持關閉', nothingRuns: '在你開啟前不會執行任何內容' },
+};
+
+/** A Bot's memory receipt in its transcript (lab session-orchestration M1): "Memory updated · 2 added, 1 changed". */
+const MEMORY_UPDATED: Record<SupportedLanguage, readonly [string, string, string, string]> = {
+    en: ['Memory updated', '{n} added', '{n} changed', '{n} removed'],
+    fr: ['Mémoire mise à jour', '{n} ajouté(s)', '{n} modifié(s)', '{n} retiré(s)'],
+    de: ['Gedächtnis aktualisiert', '{n} hinzugefügt', '{n} geändert', '{n} entfernt'],
+    es: ['Memoria actualizada', '{n} añadido(s)', '{n} cambiado(s)', '{n} quitado(s)'],
+    it: ['Memoria aggiornata', '{n} aggiunti', '{n} modificati', '{n} rimossi'],
+    pt: ['Memória atualizada', '{n} adicionado(s)', '{n} alterado(s)', '{n} removido(s)'],
+    ca: ['Memòria actualitzada', '{n} afegit(s)', '{n} canviat(s)', '{n} eliminat(s)'],
+    ja: ['記憶を更新しました', '{n}件追加', '{n}件変更', '{n}件削除'],
+    ru: ['Память обновлена', 'добавлено: {n}', 'изменено: {n}', 'удалено: {n}'],
+    pl: ['Pamięć zaktualizowana', 'dodano: {n}', 'zmieniono: {n}', 'usunięto: {n}'],
+    'zh-Hans': ['记忆已更新', '新增 {n} 条', '修改 {n} 条', '移除 {n} 条'],
+    'zh-Hant': ['記憶已更新', '新增 {n} 條', '修改 {n} 條', '移除 {n} 條'],
+};
+
+function memoryChanges(language: SupportedLanguage) {
+    const [, added, changed, removed] = MEMORY_UPDATED[language];
+    return ({ added: a, changed: c, removed: r }: { added: number; changed: number; removed: number }) =>
+        [[a, added], [c, changed], [r, removed]].filter(([count]) => Number(count) > 0)
+            .map(([count, words]) => String(words).replace('{n}', String(count))).join(', ');
+}
 
 /** A template's automations arrive paused: the card says so beside what the Bot needs (lab session-orchestration G1). */
 const AUTOMATION_OFF: Record<SupportedLanguage, string> = {

@@ -47,6 +47,7 @@ import { BookIcon } from 'phosphor-react-native/src/icons/Book';
 import { BookOpenIcon } from 'phosphor-react-native/src/icons/BookOpen';
 import { BookmarkIcon } from 'phosphor-react-native/src/icons/Bookmark';
 import { BooksIcon } from 'phosphor-react-native/src/icons/Books';
+import { BrainIcon } from 'phosphor-react-native/src/icons/Brain';
 import { BrowsersIcon } from 'phosphor-react-native/src/icons/Browsers';
 import { BugIcon } from 'phosphor-react-native/src/icons/Bug';
 import { CalendarIcon } from 'phosphor-react-native/src/icons/Calendar';
@@ -330,6 +331,7 @@ export const ICON_REGISTRY = {
     get 'bookmark'() { return BookmarkIcon; },
     get 'bookmark-plus'() { return BookmarkIcon; },
     get 'books'() { return BooksIcon; },
+    get 'brain'() { return BrainIcon; },
     get 'browsers'() { return BrowsersIcon; },
     get 'bug'() { return BugIcon; },
     get 'calendar'() { return CalendarIcon; },

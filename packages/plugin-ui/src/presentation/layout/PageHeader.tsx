@@ -536,6 +536,14 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
           ) : null;
   const actionsBlock = actionsContent && wrapPart ? wrapPart('supporting', actionsContent) : actionsContent;
 
+  // The kicker names what the page is over its title. Beside a mark it leads the title's own column, so the mark
+  // stands level with the kicker, title and facts as one identity (lab session-orchestration G2: "Bot template").
+  const kickerInColumn = Boolean(props.leading) && !centered;
+  const kicker = props.kicker && showTitle ? (
+    <View testID={props.testID ? `${props.testID}-kicker` : undefined}>
+      {renderText({ role: 'meta', text: props.kicker, header: false })}
+    </View>
+  ) : null;
   return (
     <View
       testID={props.testID}
@@ -563,11 +571,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
         }}
       >
         {backLine}
-        {props.kicker && showTitle ? (
-          <View testID={props.testID ? `${props.testID}-kicker` : undefined}>
-            {renderText({ role: 'meta', text: props.kicker, header: false })}
-          </View>
-        ) : null}
+        {kicker && !kickerInColumn ? kicker : null}
         <View
           testID={props.testID ? `${props.testID}-title-row` : undefined}
           // Inline actions (and the status line under them) hang from the title's top edge, so a status
@@ -592,6 +596,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
             onLayout={measureSplit || hangsFromTitle ? handleSplitLayout : undefined}
             style={{ flexGrow: centered ? 0 : 1, flexShrink: 1, flexBasis: centered ? 'auto' : HAPPIER_PAGE_METRICS.sectionTextMinWidthPx, minWidth: 0, ...(centered ? { width: '100%', alignItems: 'center' } : {}) }}
           >
+              {kicker && kickerInColumn ? kicker : null}
               <View
                 onLayout={measureSplit && !actionsBelowIdentity ? handleTitleLineLayout : undefined}
                 // Hanging, the controls stay on the title's line at any width and the title wraps beside them, so

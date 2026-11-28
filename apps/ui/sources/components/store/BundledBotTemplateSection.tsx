@@ -1,11 +1,14 @@
 import * as React from 'react';
 import { listBundledBotTemplates } from '@happier-dev/plugins-bot-templates/catalog';
 import type { BotTemplateReleaseSourceV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { t } from '@/text';
 import { Directory, type DirectoryRow } from './StoreKindPage';
+import { useStoreBotCardAnatomy } from './storeBotCardAnatomy';
 
 const TEMPLATES = listBundledBotTemplates();
 
@@ -36,6 +39,8 @@ export function BundledBotTemplateSection({ query, presented, open, minCardWidth
     open: (source: BotTemplateReleaseSourceV1) => void;
 }>) {
     const templates = useBundledBotTemplates(query);
+    const anatomy = useStoreBotCardAnatomy();
+    const { theme } = useUnistyles();
     const rows = React.useMemo((): readonly DirectoryRow[] => {
         return templates.map(({ source, identity, content }) => {
             const select = () => open(source);
@@ -47,9 +52,17 @@ export function BundledBotTemplateSection({ query, presented, open, minCardWidth
     }, [templates, open, presented, markSize]);
     if (!rows.length) return null;
     const title = t('botTemplates.fromHappier');
+    // Happier's own seal in the accent (lab G1), the count beside the title, and what these templates promise.
     return <>
-        <ItemGroup surface="none" testID="store.kind.bot.bundled" title={title} titleLeading={<Icon name="seal-check" />}>{null}</ItemGroup>
+        <ItemGroup surface="none" testID="store.kind.bot.bundled" title={title}
+            titleLeading={<Icon name="seal-check" color={theme.colors.accent.blue} />}
+            titleAccessory={<Text variant="meta" emphasis="medium" style={styles.count}>{rows.length}</Text>}
+            description={t('botTemplates.fromHappierDescription')}>{null}</ItemGroup>
         <Directory kind="bot" label={title} rows={rows} groups={[]} presentation="grid" minCardWidth={minCardWidth}
-            list={{ loading: false, hasNextPage: false }} query={query} sourceTitle={null} />
+            anatomy={anatomy} list={{ loading: false, hasNextPage: false }} query={query} sourceTitle={null} />
     </>;
 }
+
+const styles = StyleSheet.create((theme) => ({
+    count: { color: theme.colors.text.tertiary, fontVariant: ['tabular-nums'] },
+}));

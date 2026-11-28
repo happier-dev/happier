@@ -207,6 +207,20 @@ export type CollectionAnatomy<Item> = Readonly<{
       /** A measured domain band, scaled with the reader's text; never a clipping cap. */
       heightAtNormalText?: number;
     }>;
+    /**
+     * A grid card whose mark is the item's face (Store › Bots, lab session-orchestration G1): the mark stands on the
+     * title's line, as a board card's does, so the description and facts run from the card's own edge beneath them.
+     */
+    markBesideTitle?: boolean;
+    /**
+     * The card's own control at the end of its facts line ("Make my own"), outside the open target. It replaces the
+     * top-right `action` for a card that offers one labelled verb; the grid reserves its line height.
+     */
+    footer?: Readonly<{
+      render: (item: Item) => ReactNode;
+      /** The control's height at normal text, so the grid's exact geometry reserves its line. */
+      heightAtNormalText: number;
+    }>;
   }>;
   /** Shareable qualified page/location for this item, without transferring selection or navigation ownership. */
   destination?: (item: Item) => NavigationListDestination | null;

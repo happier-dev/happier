@@ -129,6 +129,7 @@ export function BotTemplateRecipientBody({ reader, source, serverId }: Readonly<
         footer={phone ? makeOwnButton : undefined}
         header={<BotTemplateHeader identity={preview.release.content.identity} pet={preview.release.content.pet} version={preview.release.version}
             author={isBundledBotTemplateSource(preview.source) ? t('botTemplates.fromHappier') : undefined}
+            fromHappier={isBundledBotTemplateSource(preview.source)}
             presentation={preview.presentation} descriptionPlacement="body"
             actions={phone ? undefined : makeOwnButton} />}
         notice={<>

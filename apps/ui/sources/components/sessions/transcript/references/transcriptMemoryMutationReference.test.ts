@@ -34,14 +34,18 @@ describe('transcript Memory receipts', () => {
         }
     });
 
-    it('renders a retained receipt without offering Undo in a read-only transcript', async () => {
-        const completed = { ...tool, name: direct, result, state: 'completed' as const };
+    it('renders a retained receipt in the fact’s own words, never its ids, without Undo in a read-only transcript', async () => {
+        const words = 'Smoke tests run on the Pixel 8 and the iPhone 15.';
+        const completed = { ...tool, name: 'mcp__happier__action_execute', input: { actionId: 'memory.remember', input: { text: words } },
+            result: { ok: true, result }, state: 'completed' as const };
         const screen = await renderWithSessionTranscriptSource(createElement(TranscriptToolResultCard, {
             tool: completed, serverId: 'source-home', mediaPreviewEnabled: false,
         }), createTestSessionTranscriptSource({ serverId: 'source-home' }));
         expect(screen.findByTestId('transcript-memory-receipt')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('current-fact');
-        expect(screen.getTextContent()).toContain('previous-fact');
+        expect(screen.findByTestId('transcript-memory-receipt-details')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(words);
+        expect(screen.getTextContent()).not.toContain('current-fact');
+        expect(screen.getTextContent()).not.toContain('previous-fact');
         expect(screen.findByTestId('transcript-memory-receipt-undo')).toBeNull();
     });
 });

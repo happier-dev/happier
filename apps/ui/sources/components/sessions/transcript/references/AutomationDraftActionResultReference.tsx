@@ -1,11 +1,12 @@
 import * as React from 'react';
 import type { ToolCall } from '@happier-dev/session-core/messages';
-import { HappierWorkUpdateCard } from '@happier-dev/plugin-ui/presentation';
+import { HappierWorkUpdateCard, HappierWorkUpdateDetailTable, joinHappierFacts, type HappierWorkUpdateDetail } from '@happier-dev/plugin-ui/presentation';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { resolveHref } from 'expo-router/build/link/href';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { useUnistyles } from 'react-native-unistyles';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { renderWorkUpdateCardSurface, useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
@@ -78,30 +79,42 @@ function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draft; serv
     };
 
     const canEnable = binding && state !== 'on' && (typeof state !== 'object' || state.canRetry);
+    const { theme: appTheme } = useUnistyles();
+    const factIcon = (name: 'chat-circle' | 'calendar' | 'pause') =>
+        <Icon name={name} size={ICON_SIZE.xs} color={appTheme.colors.text.tertiary} />;
+    // Where it runs, when, and the state it waits in (lab session-orchestration A5): the facts the sentence stands on.
+    const details: HappierWorkUpdateDetail[] = [
+        ...(runsIn ? [{ id: 'runs-in', icon: factIcon('chat-circle'), label: t('workflows.triggers.then.runsIn'), value: runsIn }] : []),
+        { id: 'when', icon: factIcon('calendar'), label: t('workflows.triggers.card.when'), value: formatTriggerSummary(trigger) },
+        ...(state === 'on' ? [] : [{ id: 'state', icon: factIcon('pause'), label: t('botTemplates.automationDraftState'), value: t('botTemplates.automationDraftOffUntilOn') }]),
+    ];
     return <HappierWorkUpdateCard
         testID="transcript-automation-draft"
         theme={theme}
         host={WORK_HOST}
         renderSurface={renderWorkUpdateCardSurface}
-        mark={<Icon name="clock" size={16} />}
-        title={set.name ?? t('workflows.triggers.section.title')}
+        mark={<Icon name="calendar" size={ICON_SIZE.sm} />}
+        title={t('botTemplates.automationDraftTitle')}
         tone="neutral"
-        meta={formatTriggerSummary(trigger)}
-        state={t(state === 'on' ? 'common.done' : 'workflows.triggers.row.off')}
-        leadingAction={review && <RoundButton testID="transcript-automation-draft-review" size="small"
-            display="inverted" title={t('approvals.review')} onPress={review} />}
-        actions={canEnable && <RoundButton
-            testID="transcript-automation-draft-enable"
-            size="small"
-            display="secondary"
-            title={t('workflows.triggers.popover.turnOn')}
-            loading={state === 'pending'}
-            disabled={state === 'pending'}
-            action={enable}
-        />}
+        state={state === 'on' ? t('common.done') : joinHappierFacts(t('botTemplates.automationDraftProposed'), t('botTemplates.automationDraftOff'))}
+        details={<HappierWorkUpdateDetailTable testID="transcript-automation-draft-detail" rows={details} theme={theme} host={WORK_HOST} />}
+        // One quiet promise, then Edit and the one primary (lab A5): nothing starts until the person turns it on.
+        facts={state === 'on' ? undefined : [{ id: 'note', label: t('botTemplates.automationDraftNothingRuns') }]}
+        actions={review || canEnable ? <>
+            {review ? <RoundButton testID="transcript-automation-draft-review" size="small"
+                display="secondary" title={t('common.edit')} onPress={review} /> : null}
+            {canEnable ? <RoundButton
+                testID="transcript-automation-draft-enable"
+                size="small"
+                display="default"
+                title={t('workflows.triggers.popover.turnOn')}
+                loading={state === 'pending'}
+                disabled={state === 'pending'}
+                action={enable}
+            /> : null}
+        </> : undefined}
     >
-        {runsIn ? <Text variant="meta">{t('workflows.triggers.then.runsIn')} · {runsIn}</Text> : null}
-        <Text variant="body">{body}</Text>
+        <Text variant="body" selectable style={{ color: appTheme.colors.text.primary }}>{body}</Text>
         {typeof state === 'object' ? <Text variant="meta" accessibilityLiveRegion="polite">{state.message}</Text> : null}
     </HappierWorkUpdateCard>;
 }

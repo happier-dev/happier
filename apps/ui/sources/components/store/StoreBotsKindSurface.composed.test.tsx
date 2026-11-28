@@ -93,7 +93,8 @@ it.each(['open', 'add', 'bundled'] as const)('reaches the shared preview from th
     await screen.pressByTestIdAsync('store.kind.bot.shared.refresh');
     await waitForHomeGovernance(() => expect(sharedReads()).toBeGreaterThan(readsBefore));
     const rowId = `store.kind.bot.row.${row.key}`;
-    await screen.pressByTestIdAsync(path === 'add' ? `${rowId}.add` : rowId);
+    // The card's one verb, Make my own, is its own control at the foot (lab G1); it opens the same preview the card does.
+    await screen.pressByTestIdAsync(path === 'add' ? `${rowId}.make` : rowId);
     await waitForHomeGovernance(() => expect(promptRegistriesRouterPushSpy).toHaveBeenCalled());
     const href = promptRegistriesRouterPushSpy.mock.lastCall![0];
     expect(href.pathname).toBe('/bot-template');

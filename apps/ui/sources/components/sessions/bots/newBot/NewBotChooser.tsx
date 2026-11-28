@@ -21,7 +21,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -183,7 +183,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
     const next: CatalogRow[] = [];
     if (bundledRows.length > 0) {
       next.push({ key: 'bundled', content: <ItemGroup testID="new-bot.bundled" title={t('botTemplates.fromHappier')}
-        titleLeading={<Icon name="seal-check" />}
+        titleLeading={<Icon name="seal-check" size={ICON_SIZE.sm} color={theme.colors.accent.blue} />}
         action={<Text variant="meta" emphasis="medium" style={styles.count}>{bundledRows.length}</Text>}
         surface="none">{null}</ItemGroup> }, ...bundledRows);
     }
@@ -208,7 +208,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
     }
     return next;
   }, [bundledRows, receivedRows, received.hasNextPage, received.nextPage, received.loading,
-    storeRows, store.loading, store.error, store.refresh, store.hasNextPage, store.nextPage]);
+    storeRows, store.loading, store.error, store.refresh, store.hasNextPage, store.nextPage, theme.colors.accent.blue]);
   const firstBundledKey = firstBundled ? `bundled.${firstBundled.source.contributionId}` : undefined;
   const list = <TemplateCatalog
     header={listHeader}

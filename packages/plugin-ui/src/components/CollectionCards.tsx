@@ -212,8 +212,11 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   // A name still arriving (`titlePending`) holds the loading rows' title bar on the card's title line.
   const pendingTitle = anatomy.titlePending?.(item) === true ? <HappierSkeletonTitle theme={theme} lineHeight={cardText.title}
     {...(testID === undefined ? {} : { testID: `${testID}:title-pending` })} /> : null;
-  // The mark centres on the title's first line, so a wrapped title keeps the mark beside its opening words.
-  const boardMark = board ? <View style={[boardMarkStyle, { height: cardText.title }]}>{anatomy.glyph(item)}</View> : null;
+  // A board card's mark centres on the title's first line, so a wrapped title keeps the mark beside its opening
+  // words. A face card's mark (`markBesideTitle`) is its full identity box, the title centred beside it.
+  const inlineMark = board || anatomy.card?.markBesideTitle === true;
+  const boardMark = inlineMark ? <View style={[boardMarkStyle, board ? { height: cardText.title } : null]}>{anatomy.glyph(item)}</View> : null;
+  const footer = anatomy.card?.footer?.render(item);
   // On a board the reason moves to the facts line, so the top-right slot holds only the item's own control.
   const headerReason = board || previewCard ? undefined : reason;
   const headerRight = anatomy.card?.headerRight ? anatomy.card.headerRight(item) : (
@@ -228,8 +231,10 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   const boardReason = (board || previewCard) && present(reason) ? <Passive key="reason"><Slot value={reason} tone={previewCard ? 'muted' : undefined} /></Passive> : null;
   const place = anatomy.byline ? anatomy.byline(item) : anatomy.where?.(item);
   const placeUnderTitle = previewCard && !anatomy.card?.description && !hasDescription(description);
-  const facts = anatomy.card?.facts ? [...(boardReason ? [boardReason] : []), <Passive key="facts" grow>{anatomy.card.facts(item)}</Passive>] : [
-    ...(placeUnderTitle ? [] : [place]).filter(present).map((value) => <Passive key="place"><Slot value={value} tone="muted" /></Passive>),
+  // Beside a footer control the facts take the line's remaining width and end in an ellipsis, so the control keeps
+  // the facts' line instead of wrapping beneath them (lab session-orchestration G1, a phone's single column).
+  const facts = anatomy.card?.facts ? [...(boardReason ? [boardReason] : []), <Passive key="facts" grow fill={present(footer)}>{anatomy.card.facts(item)}</Passive>] : [
+    ...(placeUnderTitle ? [] : [place]).filter(present).map((value) => <Passive key="place" fill={present(footer)}><Slot value={value} tone="muted" /></Passive>),
     ...(boardReason ? [boardReason] : []),
     ...[anatomy.signal?.(item), anatomy.agent?.(item), anatomy.age?.(item)]
       .filter(present).map((value, index) => <Passive key={index} alignEnd={previewCard && index === 0}><Slot value={value} tone="muted" /></Passive>),
@@ -240,7 +245,7 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   return <HappierWidgetFrame frameStyle="card" placement="board" anatomy={previewCard ? 'previewItem' : 'item'} testID={testID === undefined ? undefined : `${testID}:chrome`}
     cardStyle={[boardCardStyle, { backgroundColor: palette.sheet, borderColor: palette.sheetBorder }, props.minHeight === undefined ? null : { minHeight: props.minHeight },
       props.previewInset ? { paddingTop: props.previewInset } : null, props.fillsCell && Platform.OS === 'web' ? CELL_FILL_STYLE : null]}
-    mark={board ? undefined : anatomy.glyph(item)} title={titleSuffix || anatomy.titleMeta ? <View pointerEvents="none" style={[card.lineStyle, { flexWrap: 'wrap' }]}>
+    mark={inlineMark ? undefined : anatomy.glyph(item)} title={titleSuffix || anatomy.titleMeta ? <View pointerEvents="none" style={[card.lineStyle, { flexWrap: 'wrap' }]}>
       {boardMark}
       {pendingTitle ?? <HappierText variant="heading" tone="neutral">{anatomy.title(item)}</HappierText>}
       <Slot value={titleSuffix?.(item)} />
@@ -248,12 +253,16 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
     </View> : board ? <View pointerEvents="none" style={[card.lineStyle, { alignItems: 'flex-start' }]}>
       {boardMark}
       {pendingTitle ?? <HappierText variant="heading" tone="neutral" numberOfLines={2} accessibilityRole="header" style={shrinkStyle}>{anatomy.title(item)}</HappierText>}
+    </View> : inlineMark ? <View pointerEvents="none" style={card.lineStyle}>
+      {boardMark}
+      {pendingTitle ?? <HappierText variant="heading" tone="neutral" numberOfLines={1} accessibilityRole="header" style={shrinkStyle}>{anatomy.title(item)}</HappierText>}
     </View> : pendingTitle ?? anatomy.title(item)}
     source={anatomy.card?.description ? <Passive>{anatomy.card.description(item)}</Passive>
       : hasDescription(description) ? <Passive><HappierText variant="body" tone="secondary" numberOfLines={2} testID={testID === undefined ? undefined : `${testID}:description`}>{description}</HappierText></Passive>
       : placeUnderTitle && present(place) ? <Passive><Slot value={place} tone="muted" /></Passive> : null}
     accessory={props.reserveActions ? <View style={{ paddingRight: CARD.markSize, minWidth: 0 }}>{headerRight}</View> : headerRight}
     facts={Array.isArray(facts) && facts.length === 0 ? null : facts}
+    footer={present(footer) ? <View pointerEvents="auto" style={footerControlStyle}>{footer}</View> : undefined}
     bodyStyle={body?.heightAtNormalText === undefined ? undefined : { minHeight: Math.ceil(body.heightAtNormalText * textScale) }}
     overlay={props.selected ? <SelectedRing color={palette.selection} /> : null}
   >{body ? <View pointerEvents="none" style={passiveBodyStyle}>{body.render(item)}</View> : null}</HappierWidgetFrame>;
@@ -265,14 +274,19 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
  * are `box-none`, which hands pointer hits back to their children; this is what keeps those children passive.
  * Controls stay in `headerRight` and the card's actions corner, outside these slots (CollectionAnatomy.card).
  */
-function Passive(props: Readonly<{ children: ReactNode; alignEnd?: boolean; grow?: boolean }>): ReactElement {
-  return <View pointerEvents="none" style={props.alignEnd ? passiveEndSlotStyle : props.grow ? passiveGrowSlotStyle : passiveSlotStyle}>{props.children}</View>;
+function Passive(props: Readonly<{ children: ReactNode; alignEnd?: boolean; grow?: boolean; fill?: boolean }>): ReactElement {
+  return <View pointerEvents="none" style={props.alignEnd ? passiveEndSlotStyle : props.fill ? passiveFillSlotStyle
+    : props.grow ? passiveGrowSlotStyle : passiveSlotStyle}>{props.children}</View>;
 }
 const passiveSlotStyle: HappierPortableStyle = { minWidth: 0, flexShrink: 1 };
 const passiveEndSlotStyle: HappierPortableStyle = { ...passiveSlotStyle, marginLeft: 'auto' };
 /** An anatomy's own facts node takes the foot's width, so it can set its own start and end (a workflow card's marks and strip). */
 const passiveGrowSlotStyle: HappierPortableStyle = { ...passiveSlotStyle, flexGrow: 1 };
+/** Facts sharing their line with a footer control: they take what the control leaves, never a line of their own. */
+const passiveFillSlotStyle: HappierPortableStyle = { ...passiveGrowSlotStyle, flexBasis: 0, overflow: 'hidden' };
 const boardMarkStyle: HappierPortableStyle = { justifyContent: 'center', flexShrink: 0 };
+/** A card's own footer control ends its facts line, outside the open target beneath the card. */
+const footerControlStyle: HappierPortableStyle = { marginLeft: 'auto', flexShrink: 0 };
 const passiveBodyStyle: HappierPortableStyle = { flexGrow: 1, minWidth: 0 };
 
 function BoardCardRow<Item>(props: Readonly<{
@@ -563,6 +577,10 @@ type GridGeometry = Readonly<{
 
 /** Which of a card's optional slots this grid keeps: those at least one of its cards fills (every card keeps them). */
 type GridSlots = Readonly<{ description: boolean; facts: boolean; body: boolean; headerRight: boolean; preview: boolean;
+  /** The card's own footer control's height at normal text (`card.footer`), or 0. */
+  footer: number;
+  /** The mark stands on the title's line (`card.markBesideTitle`): no identity row above the title. */
+  markBesideTitle: boolean;
   /** A preview card's `where` line under its title: kept only when a card says where it came from. */
   place: boolean }>;
 
@@ -586,6 +604,8 @@ function useGridSlots<Item>(model: HappierCollectionModel<Item>, anatomy: Collec
         headerRight: anatomy.card?.headerRight !== undefined || anatomy.reason !== undefined || anatomy.action !== undefined,
         preview: anatomy.preview !== undefined,
         place: anatomy.where !== undefined || anatomy.byline !== undefined,
+        footer: anatomy.card?.footer?.heightAtNormalText ?? 0,
+        markBesideTitle: anatomy.card?.markBesideTitle === true,
       };
     }
     return readGridSlots(items, anatomy);
@@ -604,7 +624,9 @@ function readGridSlots<Item>(items: readonly Item[], anatomy: CollectionAnatomy<
     if (!facts && (present(anatomy.card?.facts?.(item)) || present(anatomy.where?.(item)) || present(anatomy.byline?.(item)) || present(anatomy.age?.(item)) || present(anatomy.agent?.(item)) || present(anatomy.signal?.(item)))) facts = true;
     if (!headerRight && (present(anatomy.card?.headerRight?.(item)) || present(anatomy.reason?.(item)) || present(anatomy.action?.(item)))) headerRight = true;
   }
-  return { description, facts, headerRight, body: anatomy.card?.body !== undefined, preview: anatomy.preview !== undefined, place };
+  return { description, facts: facts || anatomy.card?.footer !== undefined, headerRight, body: anatomy.card?.body !== undefined,
+    preview: anatomy.preview !== undefined, place, footer: anatomy.card?.footer?.heightAtNormalText ?? 0,
+    markBesideTitle: anatomy.card?.markBesideTitle === true };
 }
 
 /**
@@ -636,10 +658,14 @@ function useGridGeometryResolver(width: number | null, minCardWidth: number, con
       return { compact: false, columns, cardWidth, cardHeight, previewHeight, fitContent: columns === 1 };
     }
     const content = contentHeightAtNormalText === null ? 0 : Math.ceil(contentHeightAtNormalText * textScale);
-    const cardHeight = CARD.rowLayerEdge + 2 + card.padding + CARD.markSize + F.cardTitleGapPx + text.title + previewHeight
+    // A face card's mark shares the title's line; a catalog card's stands on its own identity row above the title.
+    const identity = slots.markBesideTitle ? Math.max(CARD.markSize, text.title) : CARD.markSize + F.cardTitleGapPx + text.title;
+    // A footer control (Make my own) is taller than the facts' text: their shared line takes the control's height.
+    const factsLine = Math.max(text.meta, Math.ceil(slots.footer * textScale));
+    const cardHeight = CARD.rowLayerEdge + 2 + card.padding + identity + previewHeight
       + (slots.description ? F.cardDescriptionGapPx + 2 * text.description : 0)
       + (slots.body ? card.padding + content + F.bodyBottomInsetPx : 0)
-      + (slots.facts ? (slots.body ? 0 : F.cardFactsGapPx) + text.meta + card.padding : slots.body ? 0 : card.padding);
+      + (slots.facts ? (slots.body ? 0 : F.cardFactsGapPx) + factsLine + card.padding : slots.body ? 0 : card.padding);
     return { compact: false, columns, cardWidth, cardHeight, previewHeight,
       fitContent: columns === 1 };
   }, [card, contentHeightAtNormalText, minCardWidth, previewAspectRatio, text, textScale, width]);
@@ -800,9 +826,9 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
     return pageWidth === null || resolved.columns > 1 ? resolved
       : { ...resolved, cardWidth: pageWidth, fitContent: false, paged: true };
   }, [pageWidth, resolveGeometry]);
-  const { description, facts, body, headerRight, preview, place } = gridSlots;
-  const geometry = useMemo(() => resolvePageableGeometry({ description, facts, body, headerRight, preview, place }),
-    [description, facts, body, headerRight, preview, place, resolvePageableGeometry]);
+  const { description, facts, body, headerRight, preview, place, footer, markBesideTitle } = gridSlots;
+  const geometry = useMemo(() => resolvePageableGeometry({ description, facts, body, headerRight, preview, place, footer, markBesideTitle }),
+    [description, facts, body, headerRight, preview, place, footer, markBesideTitle, resolvePageableGeometry]);
   const paged = geometry.paged === true;
   // A paged row holds its whole group; the keyboard walks it with ← and →.
   const rowColumns = paged ? Math.max(1, longestGroup) : geometry.columns;

@@ -1523,6 +1523,8 @@ export {
   HAPPIER_WORK_UPDATE_CARD_FACT_ICON_SIZE_PX,
   HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX,
   HappierWorkUpdateCard,
+  HappierWorkUpdateDetailTable,
+  type HappierWorkUpdateDetail,
   type HappierWorkUpdateCardFact,
   type HappierWorkUpdateCardProps,
   type HappierWorkUpdateCardSurface,

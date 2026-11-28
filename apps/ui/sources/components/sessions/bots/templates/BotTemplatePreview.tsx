@@ -14,6 +14,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Icon } from '@/components/ui/icons/Icon';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { FileViewerBody } from '@/components/workspaces/files/file/FileViewerBody';
 import { Text } from '@/components/ui/text/Text';
 import { UserMessageBubble, userMessageBubbleAlignerStyle } from '@/components/sessions/transcript/UserMessageBubble';
@@ -80,14 +81,22 @@ function PreviewFile(props: Readonly<{ file: SkillFile; skillKey: string; onDown
 }
 
 type Need = NonNullable<BotTemplateContentV1['needs'][keyof BotTemplateContentV1['needs']]>[number];
+/**
+ * A template's Automations as they arrive (lab session-orchestration G2): each under its clock mark, with what it needs
+ * or follows beneath, and the state it arrives in said once at the row's end. Memory upkeep follows the Account's
+ * setting, so it carries no state word of its own.
+ */
 export function BotTemplateSuggestedAutomationRows({ workflows }: Readonly<{ workflows: BotTemplateContentV1['pausedWorkflows'] }>) {
     if (!workflows?.length) return null;
     return <ItemGroup title={t('botTemplateRecipient.suggestedAutomations')}>
         {workflows.map(workflow => <Item key={workflow.key} testID={`bot-template-automation:${workflow.key}`} mode="info"
+            icon={<Icon name="calendar" />}
             title={workflow.kind === 'memoryUpkeep' ? t('botTemplateRecipient.memoryUpkeep') : workflow.title}
             subtitle={workflow.kind === 'sourceBound'
                 ? t('botTemplateRecipient.automationNeedsSource', { source: workflow.source.name })
                 : t(workflow.kind === 'memoryUpkeep' ? 'botTemplateRecipient.usesMemoryUpkeepDefault' : 'botTemplateRecipient.automationStartsOff')}
+            rightElement={workflow.kind === 'memoryUpkeep' ? undefined
+                : <StatusPill variant="neutral" hideDot label={t('botTemplateRecipient.startsOff')} testID={`bot-template-automation:${workflow.key}:state`} />}
             subtitleLines={0} showChevron={false} />)}
     </ItemGroup>;
 }
@@ -177,7 +186,7 @@ export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true }
             <SectionContentRow><MarkdownView testID="bot-template-instructions-document" markdown={content.instructions.markdown} selectable /></SectionContentRow>
         </BotTemplateInstructions>
         {content.memoryRules.length > 0 ? <ItemGroup title={t('botTemplateRecipient.memoryRules')}>
-            {content.memoryRules.map(rule => <Item key={rule.key} title={rule.text} subtitle={rule.topic} showChevron={false} />)}
+            {content.memoryRules.map(rule => <Item key={rule.key} title={rule.text} subtitle={rule.topic} icon={<Icon name="brain" />} showChevron={false} />)}
         </ItemGroup> : null}
         {content.skills.length > 0 ? <ItemGroup title={t('botTemplateRecipient.skills')}>
             {content.skills.map(skill => <PreviewSkill key={skill.key} skill={skill} onDownloadFile={onDownloadFile} />)}

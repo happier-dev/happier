@@ -21,6 +21,7 @@ import { useStoreBotTemplateItem, type StoreBotTemplateItemRef } from './catalog
 import { StoreDirectoryUnavailable } from './StoreDirectoryUnavailable';
 import { useStoreDirectorySources } from './StoreSearch';
 import { BundledBotTemplateSection } from './BundledBotTemplateSection';
+import { useStoreBotCardAnatomy } from './storeBotCardAnatomy';
 
 const NO_FILTERS = {};
 /** Each source is its own titled section, so neither section's rows wait on, or are hidden by, the other's read. */
@@ -43,6 +44,7 @@ export default function StoreBotsKindSurface(props: Readonly<{ kind: string; inp
     const list = useRegistryItems({ kind: 'plugin', contributionFamily: 'botTemplates', query, sourceIds }, presented && directory.state !== null);
     const received = useReceivedBotTemplates(query, presented && directory.state !== null);
     const sourceTitle = useSourceTitle();
+    const anatomy = useStoreBotCardAnatomy();
     const router = useRouter();
     const scope = useAccountSettingsScope();
     const [selected, setSelected] = React.useState<StoreBotTemplateItemRef | null>(null);
@@ -103,13 +105,13 @@ export default function StoreBotsKindSurface(props: Readonly<{ kind: string; inp
                     onPress={() => { void received.refresh(); }} />}>{null}</ItemGroup> : null}
             {/* The section header alone: its rows stand on the page's directory inset, as every other kind page's do. */}
             {showShared ? <Directory kind="bot" label={t('botTemplates.sharedWithYou')} rows={receivedRows} groups={NO_GROUPS}
-                presentation="grid" minCardWidth={BOT_CARD_MIN_WIDTH}
+                presentation="grid" minCardWidth={BOT_CARD_MIN_WIDTH} anatomy={anatomy}
                 list={received} query={query} sourceTitle={null}
                 emptyState={<EmptyState testID="store.kind.bot.shared.empty" layout="inline" iconName={BOTS_GLYPH}
                     title={t('botTemplates.sharedEmptyTitle')} subtitle={t('botTemplates.sharedEmptyBody')} />} /> : null}
             <ItemGroup surface="none" title={t('botTemplates.fromStore')} description={t('botTemplates.fromStoreDescription')}>{null}</ItemGroup>
             <Directory kind="bot" label={t('botTemplates.fromStore')} rows={storeRows} groups={NO_GROUPS}
-                presentation="grid" minCardWidth={BOT_CARD_MIN_WIDTH}
+                presentation="grid" minCardWidth={BOT_CARD_MIN_WIDTH} anatomy={anatomy}
                 list={list} query={query} sourceTitle={sourceTitle}
                 emptyState={<EmptyState testID="store.kind.bot.store.empty" layout="line" title={t('capabilities.store.emptyBody')} />} />
         </>}

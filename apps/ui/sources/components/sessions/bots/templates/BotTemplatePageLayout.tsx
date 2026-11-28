@@ -91,13 +91,13 @@ export function BotTemplatePinnedFooter(
   );
 }
 
-/** "What it does": the description, said once, as the page's first section. */
+/** What it does: the description, said once, as the page's lead paragraph under the header (lab G2: no title). */
 export function BotTemplateWhatItDoes({
   description,
 }: Readonly<{ description: string }>) {
   if (!description.trim()) return null;
   return (
-    <ItemGroup title={t('botTemplates.whatItDoes')} surface="none">
+    <ItemGroup accessibilityLabel={t('botTemplates.whatItDoes')} surface="none">
       <Text variant="reading" selectable style={styles.reading}>{description}</Text>
     </ItemGroup>
   );

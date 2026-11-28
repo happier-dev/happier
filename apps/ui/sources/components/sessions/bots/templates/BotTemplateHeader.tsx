@@ -7,7 +7,8 @@ import { PageHeader, type PageHeaderTextEditor } from '@/components/ui/layout/Pa
 import { PAGE_HEADER_MARK_SLOT_SIZE_PX, PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Text } from '@/components/ui/text/Text';
 import { Avatar } from '@/components/ui/avatar/Avatar';
-import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useUnistyles } from 'react-native-unistyles';
 import { BotTemplateFace } from './BotTemplateFace';
 import { t } from '@/text';
 
@@ -22,6 +23,8 @@ export function BotTemplateHeader(props: Readonly<{
     /** The pet that travels with the template (PET-SHARE): drawn as the face when present. */
     pet?: BotTemplateContentV1['pet'];
     author?: string;
+    /** Happier's own template: its seal leads the byline, in the accent, where a person's avatar would stand. */
+    fromHappier?: boolean;
     version: string;
     sharing?: string;
     presentation?: BotTemplateArtifactPresentationV1;
@@ -32,6 +35,7 @@ export function BotTemplateHeader(props: Readonly<{
     status?: React.ReactNode;
     descriptionPlacement?: 'header' | 'body';
 }>) {
+    const { theme } = useUnistyles();
     const author = props.presentation ? props.presentation.ownerDisplayName ?? undefined : props.author;
     const sharing = props.presentation ? props.presentation.shared === true ? t('botTemplates.shared')
         : props.presentation.shared === false ? t('botTemplates.private') : undefined : props.sharing;
@@ -40,7 +44,8 @@ export function BotTemplateHeader(props: Readonly<{
     const byline = author && sharing
         ? t('botTemplates.byline', { author, version, sharing })
         : [author, version, sharing].filter(Boolean).join(' · ');
-    return <PageHeader title={props.identity.name}
+    // What the page is leads the title on its quiet line (lab session-orchestration G2: "Bot template").
+    return <PageHeader title={props.identity.name} kicker={t('botTemplates.title')}
         description={props.descriptionPlacement === 'body' ? undefined : props.identity.description}
         titleEditor={props.titleEditor} descriptionEditor={props.descriptionPlacement === 'body' ? undefined : props.descriptionEditor}
         leading={<PageHeaderMarkSlot testID="bot-template-header-mark">{props.leading
@@ -48,18 +53,19 @@ export function BotTemplateHeader(props: Readonly<{
         details={<View style={styles.identityLines}>
             {/* The byline leads with the author's own mark (lab r2 R10 header); a template with no known author has none. */}
             <View style={styles.bylineRow}>
-                {author ? <Avatar id={author} monogram={author} title size={ICON_SIZE.md} /> : null}
+                {props.fromHappier ? <Icon name="seal-check" size={ICON_SIZE.sm} color={theme.colors.accent.blue} testID="bot-template-byline-seal" />
+                    : author ? <Avatar id={author} monogram={author} title size={ICON_SIZE.md} /> : null}
                 <Text variant="body" style={styles.byline} testID="bot-template-byline">{byline}</Text>
             </View>
-            <Text variant="meta" style={styles.madeFrom}>{props.identity.madeFromName
-                ? t('botTemplates.madeFrom', { name: props.identity.madeFromName }) : t('botTemplates.title')}</Text>
+            {props.identity.madeFromName ? <Text variant="meta" style={styles.madeFrom}>
+                {t('botTemplates.madeFrom', { name: props.identity.madeFromName })}</Text> : null}
         </View>}
         actions={props.actions} actionsPlacement="page" status={props.status} alwaysShowTitle testID="bot-template-header" />;
 }
 
 const styles = StyleSheet.create(theme => ({
     identityLines: { gap: theme.space.s2 },
-    bylineRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    bylineRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
     byline: { flexShrink: 1, color: theme.colors.text.secondary },
     madeFrom: { color: theme.colors.text.tertiary },
 }));

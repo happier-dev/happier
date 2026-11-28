@@ -190,6 +190,15 @@ const stylesheet = StyleSheet.create((theme) => {
         },
         // U8.5 craft S2: grouped section titles (menus, pickers, sheets) are sentence case in the
         // secondary colour, medium weight — never an uppercase eyebrow.
+        groupedHeaderRow: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            columnGap: theme.space.s6,
+        },
+        groupedHeaderTitle: {
+            flex: 1,
+            minWidth: 0,
+        },
         headerText: {
 
             color: theme.colors.text.secondary,
@@ -817,14 +826,18 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                 ) : isPage ? (
                     virtualizedSegment?.first !== false && !nested ? <View style={[styles.pageHeaderNoTitle, inspector ? styles.pageHeaderNoTitleInspector : null, headerStyle]} /> : null
                 ) : title ? (
-                    <View style={[styles.header, headerStyle]}>
+                    // A grouped list (a picker, a dialog's list) draws the same mark and trailing action a page section
+                    // does, on the eyebrow's quieter line (lab session-orchestration N1: "✓ From Happier · 10").
+                    <View style={[styles.header, titleLeading || action ? styles.groupedHeaderRow : null, headerStyle]}>
+                        {titleLeading ?? null}
                         {typeof title === 'string' ? (
-                            <Eyebrow style={[styles.headerText, titleStyle]}>
+                            <Eyebrow style={[styles.headerText, titleLeading || action ? styles.groupedHeaderTitle : null, titleStyle]}>
                                 {title}
                             </Eyebrow>
                         ) : (
                             title
                         )}
+                        {action ?? null}
                     </View>
                 ) : virtualizedSegment?.first !== false ? (
                     // Add top margin when there's no title
