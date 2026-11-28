@@ -1,5 +1,6 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync, writeFileSync, unlinkSync, promises as fsPromises } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync, writeFileSync, unlinkSync, promises as fsPromises } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -78,6 +79,35 @@ test('Metro admits a newly generated locale bundle before its index is published
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
 
+
+test('CI Metro bundles a generated locale as an opaque asset', () => {
+  const fixture = realpathSync(mkdtempSync(path.join(tmpdir(), 'metro-locale-bundle-')));
+  const previousCi = process.env.CI;
+  try {
+    process.env.CI = '1';
+    const origin = path.join(fixture, 'sources/text/localeAssets.generated.js');
+    const moduleName = `../../.expo/hstack/locales/${'b'.repeat(64)}.locale.bundle`;
+    const locale = path.resolve(path.dirname(origin), moduleName);
+    mkdirSync(path.dirname(locale), { recursive: true });
+    writeFileSync(locale, 'export default {};');
+    const { resolver } = require(path.join(uiRoot, 'metro.config.js'));
+    const { resolve } = require('metro-resolver');
+    const resolved = resolver.resolveRequest({
+      originModulePath: origin,
+      assetExts: new Set(resolver.assetExts),
+      sourceExts: resolver.sourceExts,
+      resolveRequest: resolve,
+      getPackageForModule: () => null,
+      fileSystemLookup: file => existsSync(file) ? { exists: true, type: 'f', realPath: file } : { exists: false },
+      resolveAsset: (dir, name, ext) => [path.join(dir, name + ext)].filter(existsSync),
+    }, moduleName, 'web');
+    assert.deepEqual(resolved, { type: 'assetFiles', filePaths: [locale] });
+  } finally {
+    if (previousCi === undefined) delete process.env.CI;
+    else process.env.CI = previousCi;
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
 
 test('running and replacement Metro each serve the dependency generation they watch', async () => {
   const fixture = realpathSync(mkdtempSync(path.join(tmpdir(), 'metro-generation-replacement-')));

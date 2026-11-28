@@ -717,13 +717,16 @@ function isFileBlockedByMetro(blockList, filePath) {
   return false;
 }
 
-function resolveExplicitRelativeImportFromOrigin({ originModulePath, moduleName, blockList }) {
+function resolveExplicitRelativeImportFromOrigin({ originModulePath, moduleName, blockList, assetExts }) {
   if (typeof originModulePath !== 'string' || originModulePath.length === 0) return null;
   if (typeof moduleName !== 'string' || moduleName.length === 0) return null;
   if (!moduleName.startsWith('.')) return null;
 
   const ext = path.extname(moduleName);
   if (!ext) return null;
+  // Relative assets must go through Metro's asset resolver, including its file-map
+  // lookup and platform/scale variants. This shortcut only resolves source files.
+  if (assetExts?.has(ext.slice(1))) return null;
 
   // Respect packages that explicitly import `*.node.js` files but ship a browser mapping
   // (via package.json "browser") that rewrites them to the non-node variant. Our CI/stack
@@ -1045,6 +1048,7 @@ const resolveAppRequest = (context, moduleName, platform) => {
       originModulePath: context?.originModulePath,
       moduleName: resolvedModuleName,
       blockList: config.resolver.blockList,
+      assetExts: context?.assetExts,
     });
     if (explicit) {
       return { type: "sourceFile", filePath: explicit };
