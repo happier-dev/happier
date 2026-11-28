@@ -80,7 +80,7 @@ export const TELEMETRY_SERVICE_ISSUE_RESOURCES = {
 
 export const TELEMETRY_ACCOUNT_DEFINITION = {
     id: 'happier.telemetry', version: '0.0.0', displayName: 'Telemetry',
-    hostAccess: { required: [], optional: [{ id: 'account-storage', capability: 'storage.account', reason: 'Read the Project capture preference and keep native exception issues.', scope: { enabled: true } }] },
+    hostAccess: { required: [{ id: 'account-storage', capability: 'storage.account', reason: 'Read the Project capture preference and keep native exception issues.', scope: { enabled: true } }], optional: [] },
     actions: TELEMETRY_EXCEPTION_SOURCE_ACTIONS,
     resources: TELEMETRY_SERVICE_ISSUE_RESOURCES,
 } as const;
