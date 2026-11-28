@@ -28,6 +28,7 @@ import { BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, rea
     parseBuiltInAccountSettingValueV1, readBuiltInAccountSettingValueV1, buildBuiltInAccountSettingMutationV1,
     type PortableSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { BUILT_IN_SETTINGS_METADATA_V1 } from '@happier-dev/protocol/actions/settings/builtInSettingsMetadata';
+import { readPortableAccountSettingBindingV1 } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import type { AtmospherePresentation, ProjectAtmosphere } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { homeAtmosphereStorageBinding } from '@/components/atmosphere/atmosphereSettings';
@@ -357,6 +358,14 @@ const portableLabelsByAnchor = new Map([
     ...portableUiLabels.map(declaration => [declaration.anchor, declaration] as const),
 ]);
 
+function readPortableUiLabels(anchor: string, portable: PortableSettingDeclarationV1 | null): (typeof portableUiLabels)[number] | undefined {
+    const labels = portableLabelsByAnchor.get(anchor);
+    if (labels || !portable) return labels;
+    // Dynamic preferences reuse their canonical section's typed labels.
+    const section = portableLabelsByAnchor.get(portable.sectionId);
+    return section ? { anchor, sectionId: portable.sectionId, titleKey: section.titleKey, sectionTitleKey: section.titleKey } : undefined;
+}
+
 /** Settings and their sections share the authored labels used by pages and search. */
 export function readBuiltInSettingUiIdentifierTitleKey(identifier: string): TranslationKeyNoParams | undefined {
     return portableLabelsByAnchor.get(identifier)?.titleKey;
@@ -383,6 +392,7 @@ function portableStorageBinding(declaration: PortableSettingDeclarationV1): Sett
     if (declaration.anchor === 'appearance.collectionColumns') return collectionColumnsStorageBinding;
     const binding = declaration.storage;
     if (!binding) return undefined;
+    if (binding.scope === 'account' && binding.owner === 'commandStorage') return readPortableAccountSettingBindingV1(declaration) ?? undefined;
     if (declaration.anchor === COLLECTION_RAIL_WIDTH_SETTING_ANCHOR && binding.owner === COLLECTION_RAIL_WIDTH_SETTING_OWNER) {
         return collectionRailWidthStorageBinding;
     }
@@ -427,7 +437,7 @@ export function readBuiltInSettingUiStorage(anchor: string) {
 
 function projectPortableDeclaration(anchor: string, adapter: SettingDeclaration, labelVariant?: string): SettingDeclaration & { titleKey: TranslationKeyNoParams } {
     const portable = readBuiltInSettingDeclarationV1(anchor);
-    const baseLabels = portableLabelsByAnchor.get(anchor);
+    const baseLabels = readPortableUiLabels(anchor, portable);
     const labels = labelVariant ? baseLabels?.labelVariants?.[labelVariant] ?? baseLabels : baseLabels;
     if (!portable || !labels) {
         // Plugin contributions retain their activation-owned projection, not a second built-in list.
@@ -475,7 +485,7 @@ export function readBuiltInSettingUiRef(anchor: string, ownerBinding?: Readonly<
     storage: Extract<SettingStorageBinding, { scope: 'account'; kind: 'owner' }>;
 }>): SettingRef | null {
     const portable = readBuiltInSettingDeclarationV1(anchor);
-    const labels = portableLabelsByAnchor.get(anchor);
+    const labels = readPortableUiLabels(anchor, portable);
     if (!portable || !labels || portable.operation) return null;
     if (ownerBinding && portable.storage?.owner !== ownerBinding.owner) return null;
     const declaration = projectPortableDeclaration(anchor, ownerBinding ? { storage: ownerBinding.storage } : {});

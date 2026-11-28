@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { useSavedWorkflowKeyboardCommands } from '@/components/workflows/run/useSavedWorkflowCommands';
+import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -51,7 +53,10 @@ export const KeyboardShortcutsSettingsView = React.memo(function KeyboardShortcu
     const webHost = resolveKeyboardWebHost();
     const inspectKey = useKeyboardKeyInspection();
     const pluginCommands = usePluginKeyboardCommands();
-    const commands = React.useMemo(() => resolveKeyboardCommands(settings.keyboardShortcutOverridesV1, pluginCommands), [settings.keyboardShortcutOverridesV1, pluginCommands]);
+    const { available: workflowsEnabled } = useWorkflowsAvailability();
+    const savedWorkflows = useSavedWorkflowKeyboardCommands(workflowsEnabled);
+    const commands = React.useMemo(() => resolveKeyboardCommands(settings.keyboardShortcutOverridesV1, [...pluginCommands, ...savedWorkflows.commands]),
+        [settings.keyboardShortcutOverridesV1, pluginCommands, savedWorkflows.commands]);
     const commandSettings: Readonly<Record<string, SettingRef>> = React.useMemo(() => Object.assign({}, KEYBOARD_SETTINGS.settings,
         ...getPluginKeyboardSettingsDeclarations(commands).map(declaration => declaration.settings)), [commands]);
     const model = React.useMemo(() => buildKeyboardShortcutSettingsModel({

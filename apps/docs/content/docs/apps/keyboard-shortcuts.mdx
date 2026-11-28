@@ -40,6 +40,15 @@ Assign an Action shortcut in **Settings → Keyboard shortcuts**, in the Action'
 its Search row. These commands have no default binding and use the same execution
 path as their Search row.
 
+Saved Workflows also appear by name in Search and **Settings → Keyboard shortcuts**
+in unreleased 0.3 development source. They have no default binding. A shortcut runs
+the saved recipe with defaults from the current Session when all required inputs
+are ready; otherwise it opens the existing Workflow start preparation. A saved
+review preset keeps its detached review placement and uses this Session as its
+source. Each start retains ordinary Action approvals and paid-run confirmation.
+Deleting a recipe keeps its configured shortcut available for repair; it never
+runs a different recipe.
+
 In unreleased 0.3 development source, file quick open uses this same Search
 surface, scoped to the workspace. Its registered shortcut is
 `Mod+P` (desktop) · `Mod+P` (browser) · `Mod+P` (everywhere else).

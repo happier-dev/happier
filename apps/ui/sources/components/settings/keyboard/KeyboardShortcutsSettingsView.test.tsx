@@ -121,6 +121,26 @@ describe('KeyboardShortcutsSettingsView', () => {
         expect(conflict?.props.title).toBe('settingsKeyboard.commands.commandPaletteOpen · settingsKeyboard.commands.sessionNew');
     });
 
+    it('keeps a saved Workflow shortcut visible and editable when its recipe is unavailable', async () => {
+        const commandId = 'workflow:missing-saved-review';
+        storage.setState({ settings: { ...settingsFixture, keyboardShortcutOverridesV1: {
+            [commandId]: [{ binding: 'Mod+Shift+9' }],
+        } } });
+        const { getPluginKeyboardSettingsDeclarations } = await import('./keyboardSettings');
+        const { getKeyboardCommand } = await import('@/keyboard/commands');
+        const command = getKeyboardCommand(commandId);
+        if (!command) throw new Error('Expected the saved Workflow command reference');
+        expect(getPluginKeyboardSettingsDeclarations([command])[0]?.settings[commandId]?.anchor).toBe(`keyboard.${commandId}`);
+        const { KeyboardShortcutsSettingsView } = await import('./KeyboardShortcutsSettingsView');
+        const screen = await renderSettingsView(<KeyboardShortcutsSettingsView />);
+        await screen.pressByTestIdAsync(`settings-keyboard-shortcut-row-${commandId}`);
+        expect(screen.findByTestId(`settings-keyboard-shortcut-reset-${commandId}`)).toBeTruthy();
+        await screen.pressByTestIdAsync(`settings-keyboard-shortcut-set-${commandId}`);
+        await act(async () => { capturedShortcutModalProps?.onResolve('Alt+Shift+9'); });
+        await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutOverridesV1[commandId])
+            .toEqual([{ binding: 'Alt+Shift+9' }]));
+    });
+
     it('mounts and highlights an off-screen Session action requested by Settings search with its catalog title', async () => {
         const { SESSION_ACTION_MARK_UNREAD_ID } = await import('@happier-dev/protocol/sessions/actions/sessionActionIds');
         const commandId = `session.action:${SESSION_ACTION_MARK_UNREAD_ID}`;

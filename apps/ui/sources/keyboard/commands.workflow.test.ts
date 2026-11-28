@@ -4,7 +4,7 @@ import { buildKeyboardShortcutSettingsModel } from '@/components/settings/keyboa
 import type { Settings } from '@/sync/domains/settings/settings';
 
 import { browserShortcutConflicts, keybindingRulesAreSemanticallyEqual } from './bindings';
-import { defaultKeyboardCommands, getDefaultKeybinding, getKeyboardCommandSettingsTitleKey } from './commands';
+import { defaultKeyboardCommands, getDefaultKeybinding, getKeyboardCommandSettingsTitleKey, getKeyboardCommand, resolveKeyboardCommands } from './commands';
 import { createKeyboardShortcutDispatcher, isKeybindingRuleAvailable } from './runtime';
 import type { KeyboardShortcutHandlers } from './runtime';
 import type { KeyboardCommandId, KeyboardSurface, KeybindingRule, NormalizedKeyboardEvent } from './types';
@@ -71,6 +71,18 @@ const baseSettings = {
 >;
 
 describe('workflow authoring keyboard commands', () => {
+    it('keeps a saved recipe bindable without a default chord, including after deletion', () => {
+        const id = 'workflow:saved-review';
+        expect(getKeyboardCommand(id)).toMatchObject({ id, allowInEditable: true });
+        expect(getDefaultKeybinding(id)).toBeUndefined();
+        expect(resolveKeyboardCommands({ [id]: [{ binding: 'Mod+Shift+9' }] }).some(command => command.id === id)).toBe(true);
+        const run = vi.fn();
+        const dispatch = createKeyboardShortcutDispatcher({ platform: 'macos', surface: 'web',
+            singleKeyShortcutsEnabled: false, disabledCommandIds: [], overrides: { [id]: [{ binding: 'Mod+Shift+9' }] },
+            handlers: { [id]: run }, getContext: () => ({ isEditableTarget: true, isComposing: false }) });
+        expect(dispatch({ ...baseEvent, key: '9', code: 'Digit9', metaKey: true, shiftKey: true })).toBe(true);
+        expect(run).toHaveBeenCalledOnce();
+    });
     it('registers save and run in the canonical command catalog', () => {
         expect(getDefaultKeybinding('workflow.save')).toBeDefined();
         expect(getDefaultKeybinding('workflow.run')).toBeDefined();

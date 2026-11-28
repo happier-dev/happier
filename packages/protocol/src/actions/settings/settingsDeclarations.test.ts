@@ -47,6 +47,18 @@ it('lets Settings Actions configure the existing Connected Account quota summari
   expect(parseBuiltInAccountSettingValueV1(declaration, { 'anthropic/work': 'unknown' })).toEqual({ success: false });
 });
 
+it('stores a saved Workflow binding as an exact recipe reference through commandStorage', () => {
+  const commandId = 'workflow:saved-review';
+  const declaration = readBuiltInSettingDeclarationV1(`keyboard.${commandId}`);
+  expect(declaration).toMatchObject({ storage: { owner: 'commandStorage', options: [commandId] } });
+  if (!declaration) throw new Error('Saved Workflow shortcut is not declared');
+  expect(buildBuiltInAccountSettingMutationV1(declaration, accountSettingsParse({}), { enabled: true, binding: 'Mod+Shift+9' }))
+    .toMatchObject({ keyboardShortcutOverridesV1: { [commandId]: [{ binding: 'Mod+Shift+9' }] } });
+  for (const invalid of ['workflow:', 'workflow:%', 'workflow:%20review', 'workflow:review%2fid']) {
+    expect(readBuiltInSettingDeclarationV1(`keyboard.${invalid}`)).toBeNull();
+  }
+});
+
 it('exposes deletion reminder lead time to the existing Settings Actions with one shared default', () => {
   const declaration = readBuiltInSettingDeclarationV1('machines.defaults.deletionReminderLeadTime');
   expect(declaration).toMatchObject({ storage: {

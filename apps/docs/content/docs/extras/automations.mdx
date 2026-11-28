@@ -826,6 +826,16 @@ Add `--json` for a structured result.
 
 ## Structured workflows (development source)
 
+Saved Workflows appear by name in Search and in **Settings → Keyboard shortcuts**
+in unreleased 0.3 development source. Assign a shortcut to run one from the current
+Session. Required inputs use their declared defaults, including the invoking
+Session; if more information is needed, the existing start preparation opens.
+Complete inputs start the Run immediately, with ordinary approvals and paid-run
+confirmation still applied. A review saved through **Advanced → Save as workflow**
+keeps its detached review behavior and takes the current Session as its source.
+Deleted recipes leave configured shortcuts available for repair and never fall
+back to another recipe.
+
 A Workflow is a JSON-compatible program that can be started directly, referenced
 by a trigger, or authored inline in a trigger. A direct Run has its own Account-scoped identity and does
 not create a hidden Session or saved Workflow. A triggered Run also keeps its

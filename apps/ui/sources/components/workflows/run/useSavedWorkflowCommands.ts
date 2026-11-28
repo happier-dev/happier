@@ -1,0 +1,69 @@
+import * as React from 'react';
+import { useRouter } from 'expo-router';
+import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { Modal } from '@/modal';
+import { resolveWorkflowProblemPresentation, formatWorkflowDefinitionLibraryTitle } from '../presentation/workflowProblemPresentation';
+import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
+import { useWorkflowRunNowController } from './useWorkflowRunNowController';
+import { useWorkflowRunComposerModal } from './useWorkflowRunComposerModal';
+import { useWorkflowComposerStart } from './useWorkflowComposerStart';
+import { buildSavedWorkflowCommands, prepareSavedWorkflowInputs } from './savedWorkflowCommands';
+import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
+import { getKeyboardCommand } from '@/keyboard/commands';
+import { t } from '@/text';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+
+/** Listing demands headers only, shared with the library and kept current by its existing push owner. */
+export function useSavedWorkflowKeyboardCommands(enabled: boolean) {
+    const library = useWorkflowDefinitionLibrary({ enabled });
+    React.useEffect(() => {
+        if (enabled && library.hasMore && !library.loadingMore && !library.loadMoreFailed) library.loadMore();
+    }, [enabled, library.hasMore, library.loadingMore, library.loadMoreFailed, library.loadMore, library.definitions]);
+    const commands = React.useMemo(() => library.definitions.flatMap(definition => {
+        const command = getKeyboardCommand(`workflow:${encodeURIComponent(definition.definitionId)}`);
+        return command ? [{ ...command, settingsTitle: formatWorkflowDefinitionLibraryTitle(definition) }] : [];
+    }), [library.definitions]);
+    return { commands, definitions: library.definitions };
+}
+
+/** Palette and key share exact revision lookup, declared defaults, preparation and ordinary admission. */
+export function useSavedWorkflowCommands(enabled: boolean, configuredIds: readonly string[]) {
+    const lifetime = useActiveServerAccountScopeLifetime();
+    const library = useSavedWorkflowKeyboardCommands(enabled);
+    const runNow = useWorkflowRunNowController(lifetime);
+    const preparation = useWorkflowComposerStart({ accountLifetime: lifetime, onStarted: () => {} });
+    const router = useRouter();
+    const invoke = React.useCallback(async (definitionId: string, originSession?: ActionSessionAddressV1) => {
+        try {
+            if (originSession && !areServerProfileIdentifiersEquivalent(originSession.serverId, lifetime?.scope.serverId)) {
+                throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
+            }
+            const saved = await getWorkflowDefinition({ definitionId, accountLifetime: lifetime });
+            if (!lifetime?.isCurrent()) return;
+            // Home's existing editor owns placement selection when there is no invoking Session.
+            const prepared = prepareSavedWorkflowInputs(saved.definition.inputs, originSession);
+            if (!prepared.complete && !originSession) {
+                router.push({ pathname: '/workflows/[id]', params: { id: definitionId, intent: 'run' } } as never);
+                return;
+            }
+            if (!prepared.complete) {
+                preparation.start({ id: saved.definitionId, name: saved.metadata.title, description: '', definition: saved.definition,
+                    source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision } }, { originSession });
+                return;
+            }
+            await runNow.runNow({ source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+                reviewedDefinition: saved.definition, metadata: { title: saved.metadata.title },
+                inputs: prepared.inputs, originSessionId: originSession?.sessionId });
+        } catch (error) {
+            const problem = resolveWorkflowProblemPresentation(error);
+            await Modal.alertAsync(t('workflows.start.workflow'), problem.message);
+        }
+    }, [lifetime, router, runNow, preparation]);
+    useWorkflowRunComposerModal({ open: preparation.composerProps !== null, props: preparation.composerProps, accountLifetime: lifetime });
+    const build = React.useCallback((originSession?: ActionSessionAddressV1) => buildSavedWorkflowCommands({
+        definitions: library.definitions, configuredIds, invoke: definitionId => invoke(definitionId, originSession),
+    }), [library.definitions, configuredIds, invoke]);
+    return { build, commands: library.commands };
+}

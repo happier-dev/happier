@@ -13,6 +13,7 @@ import {
   createAccountTokenForTests,
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
+  waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
   installDisconnectedServerSocketBoundary,
@@ -27,6 +28,8 @@ import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflow
 
 import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 const executeMock = vi.hoisted(() =>
   vi.fn<
@@ -87,6 +90,7 @@ const { setActiveServerId } =
   await import('@/sync/domains/server/serverProfiles');
 let homeA: string;
 let homeB: string;
+let savedDefinitions: ReturnType<typeof createArtifactStoreBoundary> | null = null;
 let connection:
   | Awaited<ReturnType<typeof restoreServerAccountForTest>>
   | undefined;
@@ -130,6 +134,78 @@ function admitted(admission: 'created' | 'existing') {
 }
 
 describe('useWorkflowRunNowController', () => {
+  it('starts the exact saved recipe from palette and key with the invoking Session, and retires captured Account context', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const session = createSessionFixture({ id: 'invoking-session' });
+    homes.answer(homeA, '/v2/sessions/invoking-session', { body: createPlainSessionByIdResponseFixture(session) });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const definitionId = '00000000-0000-4000-8000-000000001128';
+    const { buildReviewStartWorkflowDraftSeed } = await import('@/components/sessions/runs/launcher/reviewStartWorkflowDraft');
+    const { validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const seed = buildReviewStartWorkflowDraftSeed({ input: { sessionId: 'authoring-session',
+      reviewers: [{ kind: 'engine', engineId: 'claude', includeSessionTranscript: true }] },
+      name: 'Saved review recipe', instructions: 'Review the changes',
+      sourceSession: { serverId: homeA, sessionId: 'authoring-session' }, project: undefined, executionTarget: 'session' });
+    if (!seed.draft) throw new Error('Expected saved review draft');
+    const definition = validateWorkflowEditorDraft(seed.draft).normalizedDefinition;
+    if (!definition) throw new Error('Expected valid saved review definition');
+    const saved = await createWorkflowDefinition({ definitionId, metadata: { title: seed.name }, definition });
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const { executeCommandPaletteKeyboardCommand, registerCommandPaletteActionCatalog } = await import('@/components/appShell/commandPalette/commandPaletteActionRuntime');
+    const ids = [`workflow:${definitionId}`];
+    const hook = await renderHook(() => useSavedWorkflowCommands(false, ids));
+    const commands = hook.getCurrent().build({ serverId: homeA, sessionId: session.id });
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    await act(async () => { await commands[0]!.action(); });
+    expect(startInput()).toMatchObject({ source: { kind: 'saved', definitionId, revision: saved.revision },
+      inputs: { sourceSession: { serverId: homeA, sessionId: session.id } } });
+    const release = registerCommandPaletteActionCatalog(() => hook.getCurrent().build({ serverId: homeA, sessionId: session.id }));
+    try {
+      await act(async () => { expect(executeCommandPaletteKeyboardCommand(`workflow:${definitionId}`)).toBe('handled'); });
+      await waitForHomeGovernance(() => expect(executeMock.mock.calls).toHaveLength(2));
+      expect(startInput(1)).toMatchObject({ source: startInput().source, inputs: startInput().inputs });
+      const before = executeMock.mock.calls.length;
+      await act(async () => { setAccountScope({ serverId: 'server-b', accountId: 'account-b' }); });
+      await act(async () => { void commands[0]!.action(); });
+      expect(executeMock.mock.calls).toHaveLength(before);
+      expect(modals.length).toBeGreaterThan(0);
+    } finally { release(); }
+  });
+  it('prepares missing saved inputs, then refuses the deleted recipe visibly without a fallback', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const session = createSessionFixture({ id: 'invoking-session' });
+    homes.answer(homeA, '/v2/sessions/invoking-session', { body: createPlainSessionByIdResponseFixture(session) });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const definitionId = '00000000-0000-4000-8000-000000001129';
+    await createWorkflowDefinition({ definitionId, metadata: { title: 'Needs instructions' },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      }, inputs: [{ name: 'instructions', valueType: 'string', required: true }] }) });
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const ids = [`workflow:${definitionId}`];
+    const hook = await renderHook(() => useSavedWorkflowCommands(false, ids));
+    const origin = { serverId: homeA, sessionId: session.id };
+    await act(async () => { await hook.getCurrent().build(origin)[0]!.action(); });
+    expect(executeMock).not.toHaveBeenCalled();
+    const preparation = modals.find(entry => entry.type === 'custom');
+    if (preparation?.type !== 'custom') throw new Error('Expected the existing Workflow input composer');
+    expect(preparation.props).toMatchObject({ sourceArtifactId: definitionId, originSession: origin,
+      inputs: [{ name: 'instructions', valueType: 'string', required: true }] });
+    const onRun: unknown = preparation.props?.onRun;
+    if (typeof onRun !== 'function') throw new Error('Expected Start from the input composer');
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    await act(async () => { onRun({ instructions: 'Use these instructions' }); });
+    await waitForHomeGovernance(() => expect(executeMock).toHaveBeenCalledTimes(1));
+    expect(startInput()).toMatchObject({ source: { kind: 'saved', definitionId }, inputs: { instructions: 'Use these instructions' } });
+    // Another client deleted the recipe at the genuine Artifact persistence boundary.
+    savedDefinitions.clear();
+    expect(hook.getCurrent().build(origin).map(command => command.id)).toContain(ids[0]);
+    await act(async () => { void hook.getCurrent().build(origin)[0]!.action(); });
+    await waitForHomeGovernance(() => expect(modals.some(entry => entry.type === 'alert')).toBe(true));
+    expect(executeMock).toHaveBeenCalledTimes(1);
+  });
   it.each([true, false])('settles the receiving Machine command review before Start (confirm: %s)', async confirmed => {
     const commandSource: WorkflowRunNowRequest['source'] = { kind: 'inline', definition: {
       version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'command',
@@ -350,6 +426,7 @@ describe('useWorkflowRunNowController', () => {
         }),
       },
       request: async (url, init) =>
+        (await savedDefinitions?.handle(new URL(String(url)).pathname + new URL(String(url)).search, init)) ??
         (await actions.handle(new URL(String(url)), init)) ??
         homes.request(url, init),
     });
@@ -366,6 +443,7 @@ describe('useWorkflowRunNowController', () => {
   });
 
   afterEach(async () => {
+    savedDefinitions = null;
     vi.useRealTimers();
     vi.mocked(Modal.confirm).mockRestore();
     await connection?.dispose();

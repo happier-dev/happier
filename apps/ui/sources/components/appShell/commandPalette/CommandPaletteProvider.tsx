@@ -57,6 +57,7 @@ import { useWorkflowsAvailability } from '@/components/workflows/gating/workflow
 import { useWorkflowAgentAuthoring } from '@/components/workflows/authoring/useWorkflowAgentAuthoring';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { executeCommandPaletteKeyboardCommand, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
+import { useSavedWorkflowCommands } from '@/components/workflows/run/useSavedWorkflowCommands';
 import { resolveKeyboardCommands } from '@/keyboard/commands';
 import { KeyboardShortcutProvider, buildKeyboardShortcutLabels, resolveKeyboardPlatform, type KeyboardShortcutHandlers } from '@/keyboard';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -175,6 +176,9 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
     const voiceEnabled = useFeatureEnabled('voice');
     const petsCompanionEnabled = useFeatureEnabled('pets.companion');
     const { available: workflowsEnabled } = useWorkflowsAvailability();
+    const configuredWorkflowIds = React.useMemo(() => Object.keys(keyboardShortcutOverridesV1 ?? {}).filter(id => id.startsWith('workflow:')),
+        [keyboardShortcutOverridesV1]);
+    const savedWorkflows = useSavedWorkflowCommands(workflowsEnabled && (paletteOpen || universalSearchRouteActive), configuredWorkflowIds);
     const openWorkflowAgentDraft = useWorkflowAgentAuthoring();
     const { start: startAskHappier } = useAskHappierStarter();
     const openNewWorkflow = useCallback(() => { router.push('/workflows/new' as never); }, [router]);
@@ -193,8 +197,8 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
     const keyboardPlatform = useMemo(resolveKeyboardPlatform, []);
     const derivedKeyboardCommands = useMemo(
         () => resolveKeyboardCommands(keyboardShortcutOverridesV1 ?? {})
-            .filter(({ id }) => id.startsWith('action:') || id.startsWith('session.action:')),
-        [keyboardShortcutOverridesV1],
+            .filter(({ id }) => id.startsWith('action:') || id.startsWith('session.action:') || (workflowsEnabled && id.startsWith('workflow:'))),
+        [keyboardShortcutOverridesV1, workflowsEnabled],
     );
     const labelHandlers = useMemo<KeyboardShortcutHandlers>(
         () => ({
@@ -368,6 +372,9 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             activeSessionServerId: focusedSessionTargets !== null ? listTarget?.serverId ?? null : requestedScope?.serverId
                 ?? (requestedActiveSessionId === commandContextSessionId ? commandContextServerId : null),
             features: { executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled },
+            savedWorkflowCommands: exactSessionContext && workflowsEnabled ? savedWorkflows.build(requestedActiveSessionId && askHappierLifetime
+                ? { serverId: requestedScope?.serverId ?? commandContextServerId ?? askHappierLifetime.scope.serverId, sessionId: requestedActiveSessionId }
+                : undefined) : [],
             ...(scriptCheckout ? { projectScripts: {
                 open: () => openScripts(scriptCheckout), runLast: () => openScripts(scriptCheckout, true),
             } } : {}),
@@ -425,7 +432,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                 await Modal.alertAsync(title, message);
             },
         });
-    }, [derivedKeyboardCommands,openExecutionRunDraft, isExactSessionContext, commandContextSessionId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
+    }, [derivedKeyboardCommands, savedWorkflows.build, openExecutionRunDraft, isExactSessionContext, commandContextSessionId, commandContextServerId, currentUiContextReader, executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled, paletteDestinations, activateCompactAppDestination, shortcutLabels, petControls, pluginActionPresentation, router, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, navigateToSession, actionExecutor, desktopWindowCommands, fileViewControls, loadThemeCommands, startAskHappier, togglePaneArrangement]);
 
     const actionCommandBuilder = React.useRef(buildCommands);
     actionCommandBuilder.current = buildCommands;

@@ -148,6 +148,7 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
   /** The focused transcript message's actions (the message cursor), read as the palette opens; listed first. */
   focusedMessageActions?: readonly Readonly<{ commandId: KeyboardCommandId; run: () => void }>[];
   sessionCommands?: readonly Command[];
+  savedWorkflowCommands?: readonly Command[];
   keyboardCommands?: KeyboardCommandControls;
   projectScripts?: Readonly<{ open: () => void | Promise<void>; runLast: () => void | Promise<void> }>;
   petControls?: PetCommandControls;
@@ -249,6 +250,7 @@ export function buildCommandPaletteCommands(
   const session = params.sessionActionTargets?.[0]?.session ?? (activeSessionId ? sessionsById[activeSessionId] : null);
   const contextCategory = session ? getSessionName(session) : undefined;
   const cmds: Command[] = [
+    ...(features.workflowsEnabled ? params.savedWorkflowCommands ?? [] : []),
     ...(params.projectScripts ? [
       { id: 'project.script.pick', title: t('settingsKeyboard.runScript'), contextCategory,
         shortcut: params.shortcutLabels?.['project.script.pick'], action: params.projectScripts.open },

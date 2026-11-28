@@ -1,5 +1,5 @@
 import type { KeyboardCommand, KeyboardCommandId, KeyboardCommandSettingsTitleKey, KeybindingRule } from './types';
-import { DERIVED_KEYBOARD_COMMAND_METADATA, readCatalogActionKeyboardCommandMetadata } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
+import { DERIVED_KEYBOARD_COMMAND_METADATA, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 /** Session panel commands share their destination and title across Settings, palette and tab controls. */
@@ -914,6 +914,9 @@ export function getKeyboardCommand(commandId: string): KeyboardCommand | undefin
     const catalogAction = readCatalogActionKeyboardCommandMetadata(commandId);
     if (catalogAction) return { id: catalogAction.id, settingsTitleKey: catalogAction.titleKey,
         settingsTitle: catalogAction.title, nativeConsumable: true, allowInEditable: true };
+    const definitionId = readSavedWorkflowKeyboardCommandId(commandId);
+    if (definitionId !== null) return { id: `workflow:${encodeURIComponent(definitionId)}`, settingsTitleKey: 'workflows.start.workflow',
+        settingsTitle: definitionId, nativeConsumable: true, allowInEditable: true };
     if (!commandId.startsWith('action:')) return undefined;
     const identity = parseQualifiedPluginActionId(commandId.slice('action:'.length));
     if (!identity) return undefined;

@@ -19,7 +19,7 @@ import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPrese
 type PendingStart = Readonly<{
     entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'] }>;
     lifetime: ActiveServerAccountScopeLifetime;
-    project: WorkflowProjectTargetV1;
+    project?: WorkflowProjectTargetV1;
     originSession?: Readonly<{ serverId?: string; sessionId: string }>;
     origin?: WorkflowRunNowRequest['origin'];
     onComplete?: WorkflowRunNowRequest['onComplete'];
@@ -38,7 +38,8 @@ type PendingStart = Readonly<{
  * with the selected source; the caller supplies navigation after the existing start owner settles.
  */
 export function useWorkflowComposerStart(params: Readonly<{
-    project: WorkflowProjectTargetV1 | null;
+    /** Undefined lets ordinary admission derive placement from the invoking Session; null is unavailable. */
+    project?: WorkflowProjectTargetV1 | null;
     originSession?: Readonly<{ serverId?: string; sessionId: string }>;
     origin?: WorkflowRunNowRequest['origin'];
     onComplete?: WorkflowRunNowRequest['onComplete'];
@@ -102,13 +103,14 @@ export function useWorkflowComposerStart(params: Readonly<{
 
     const start = React.useCallback((
         workflow: string | WorkflowPluginSourceV1 | WorkflowStartSelection,
-        options?: Readonly<{ retainedDraft?: string; reuseInputs?: boolean }>,
+        options?: Readonly<{ retainedDraft?: string; reuseInputs?: boolean; originSession?: PendingStart['originSession'] }>,
     ) => {
         const existingRunId = params.intentKey === undefined ? pendingRunIdRef.current : runNow.pendingRunId;
         if (pendingRef.current !== null && options?.reuseInputs && existingRunId !== null
             && runNow.hasUnsettledAdmission(existingRunId)) return false;
         const lifetime = params.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : params.accountLifetime;
-        if (lifetime === null || !lifetime.isCurrent() || !machineId || !directory || params.project === null) return false;
+        if (lifetime === null || !lifetime.isCurrent() || params.project === null
+            || (params.project !== undefined && (!machineId || !directory))) return false;
         let entry: PendingStart['entry'];
         if (typeof workflow === 'string') {
             const builtin = BUILTIN_WORKFLOW_CATALOG_V1.find((candidate) => candidate.id === workflow);
@@ -133,7 +135,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             && (options?.reuseInputs || JSON.stringify(dismissed.source) === JSON.stringify(entry.source)) ? dismissed : null;
         const next = { entry, lifetime, values: retained?.values ?? draft, rawTextValues: retained?.rawTextValues ?? draft,
             roleOverrides: retained?.roleOverrides, visibleTeamId: retained?.visibleTeamId, project: params.project,
-            origin: params.origin, originSession: params.originSession, onComplete: params.onComplete,
+            origin: params.origin, originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,
             retainedDraft: text, mainInputName: main?.name ?? null, prepareOrigin: params.prepareOrigin };
         pendingRef.current = next;
         runNow.retainReviewedSetup({ source: entry.source, retainedDraft: text, values: next.values, rawTextValues: next.rawTextValues,
@@ -162,9 +164,9 @@ export function useWorkflowComposerStart(params: Readonly<{
     const changeVisibleTeamId = React.useCallback((visibleTeamId: string) => changeSetup({ visibleTeamId }), [changeSetup]);
     const hasUnsettledAdmission = runNow.hasUnsettledAdmission(pendingRunId ?? '');
     React.useEffect(() => {
-        if (params.project === null || hasUnsettledAdmission) return;
+        if (!params.project || hasUnsettledAdmission) return;
         const project = params.project;
-        setPending(current => current && (current.project.machineId !== project.machineId || current.project.directory !== project.directory)
+        setPending(current => current && (current.project?.machineId !== project.machineId || current.project?.directory !== project.directory)
             ? { ...current, project } : current);
     }, [hasUnsettledAdmission, params.project]);
     // The review of an unknown outcome is the request this selection already sent. A new selection
@@ -189,8 +191,8 @@ export function useWorkflowComposerStart(params: Readonly<{
         onChangeVisibleTeamId: changeVisibleTeamId,
         workflowName: pending.entry.title,
         preview: pending.entry.description,
-        machineId: pending.project.machineId,
-        directory: pending.project.directory,
+        machineId: pending.project?.machineId,
+        directory: pending.project?.directory,
         serverId: pending.lifetime.scope.serverId,
         originSession: pending.originSession ? { serverId: pending.originSession.serverId ?? pending.lifetime.scope.serverId,
             sessionId: pending.originSession.sessionId } : undefined,

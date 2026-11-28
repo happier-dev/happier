@@ -4,7 +4,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { SESSION_ACTION_METADATA, type SessionActionMetadataId } from '../../sessions/actions/sessionActionMetadata.js';
 import type { QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 
-export type DerivedKeyboardCommandId = `action:${ActionId | QualifiedPluginActionId}` | `session.action:${SessionActionMetadataId}`;
+export type DerivedKeyboardCommandId = `action:${ActionId | QualifiedPluginActionId}` | `session.action:${SessionActionMetadataId}` | `workflow:${string}`;
 
 /** Resolve configured host shortcuts without materializing the full Action catalog at startup. */
 export function readCatalogActionKeyboardCommandMetadata(commandId: string): Readonly<{
@@ -18,6 +18,16 @@ export function readCatalogActionKeyboardCommandMetadata(commandId: string): Rea
     const spec = findActionSpec(commandId.slice('action:'.length));
     return spec?.surfaces.ui ? { id: `action:${spec.id}`, actionId: spec.id,
         titleKey: 'settingsKeyboard.groupApp', title: spec.title, group: 'general' } : null;
+}
+
+/** Shortcut preferences retain only an exact saved definition identity, never recipe inputs or consent. */
+export function readSavedWorkflowKeyboardCommandId(commandId: string): string | null {
+    if (!commandId.startsWith('workflow:')) return null;
+    const encoded = commandId.slice('workflow:'.length);
+    try {
+        const id = decodeURIComponent(encoded);
+        return id.length > 0 && id.trim() === id && encodeURIComponent(id) === encoded ? id : null;
+    } catch { return null; }
 }
 
 /** Bindable palette commands share their identity and presentation with their catalog owner. */
