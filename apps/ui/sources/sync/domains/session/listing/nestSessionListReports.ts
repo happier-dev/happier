@@ -30,25 +30,15 @@ export function projectOlderSessionRows(input: Readonly<{
     const groups = new Map<string, { rows: SessionItem[] }>();
     const held = input.frozen && new Map([...input.frozen].map(([key, group]) =>
         [key, new Set(group.rows.map(buildSessionListIndexNodeId))]));
-    let groupKey: string | undefined;
-    let precedingRows = 0;
     let headerKey: string | undefined;
     for (const item of input.items) {
         if (item.type === 'header') {
             headerKey = item.groupKey ?? buildSessionListIndexNodeId(item);
-            groupKey = undefined;
-            precedingRows = 0;
             continue;
         }
         if (item.type !== 'session' || isSessionListShortcutOccurrence(item)) continue;
         const key = item.groupKey ?? headerKey;
-        if (key === undefined) continue;
-        if (key !== groupKey) {
-            groupKey = key;
-            precedingRows = 0;
-        }
-        precedingRows += 1;
-        if (precedingRows <= 2 || item.reportsParent) continue;
+        if (key === undefined || item.reportsParent) continue;
         if (held && !held.get(key)?.has(buildSessionListIndexNodeId(item))) continue;
         const { settledAt, lastFocusedAt, active, needsYou, selected } = input.readFacts(item, input.nowMs);
         if (active || needsYou || selected || settledAt === null || !Number.isFinite(settledAt)) continue;

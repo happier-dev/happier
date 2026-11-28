@@ -26,10 +26,10 @@ function shape(items: SessionListIndexItem[]) {
 }
 
 describe('nestSessionListReports', () => {
-    it('keeps two rows and protects current work, recent focus, undated rows and ancestors while folding old rows', () => {
+    it('folds two eligible leaves and protects current work, recent focus, undated rows and ancestors while folding old rows', () => {
         const nowMs = 200_000_000;
         const day = 24 * 60 * 60 * 1_000;
-        const ids = ['keep-one', 'keep-two', 'stale', 'focused', 'active', 'needs-you', 'selected', 'undated', 'lead', 'child'];
+        const ids = ['stale', 'focused', 'active', 'needs-you', 'selected', 'undated', 'lead', 'child'];
         const items = nestSessionListReports([header('g1'), ...ids.map(id => session(id))], rows({ lead: null, child: 'lead' }));
         const readFacts = (item: Extract<SessionListIndexItem, { type: 'session' }>) => ({
             settledAt: item.sessionId === 'undated' ? null : nowMs - day,
