@@ -16032,6 +16032,10 @@ const de: typeof en = {
         conversations: "Unterhaltungen",
         conversationAttention: ({ count }) => `${count} brauchen Aufmerksamkeit`,
         accounts: "Sitzungskonten",
+        conversationsDescription: "Chats, Kanäle und Postfächer, die mit dieser Sitzung sprechen.",
+        allConversations: "Alle Unterhaltungen",
+        mcpDescription: "Was sie bei der Arbeit nutzen kann. Ein Schalter hier ändert nur diese Sitzung.",
+        accountsDescription: "Als wer sie handelt. Einmal in den Einstellungen angemeldet.",
     },
     map: {
         folded: ({ names }) => `Erledigte Arbeit bleibt in Liste: ${names}`,

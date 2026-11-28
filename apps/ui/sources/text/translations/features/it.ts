@@ -16034,6 +16034,10 @@ const it: typeof en = {
         conversations: "Conversazioni",
         conversationAttention: ({ count }) => `${count} richiedono attenzione`,
         accounts: "Account della sessione",
+        conversationsDescription: "Chat, canali e caselle di posta che parlano con questa sessione.",
+        allConversations: "Tutte le conversazioni",
+        mcpDescription: "Cosa può usare mentre lavora. Un interruttore qui cambia solo questa sessione.",
+        accountsDescription: "Per conto di chi agisce. Accesso una volta in Impostazioni.",
     },
     map: {
         folded: ({ names }) => `Il lavoro finito resta in Elenco: ${names}`,

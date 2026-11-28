@@ -16026,6 +16026,10 @@ const ca: typeof en = {
         conversations: "Converses",
         conversationAttention: ({ count }) => `${count} necessiten atenció`,
         accounts: "Comptes de la sessió",
+        conversationsDescription: "Xats, canals i bústies que parlen amb aquesta sessió.",
+        allConversations: "Totes les converses",
+        mcpDescription: "El que pot fer servir mentre treballa. Un interruptor aquí només canvia aquesta sessió.",
+        accountsDescription: "Amb quin compte actua. S’inicia la sessió un cop a Configuració.",
     },
     map: {
         folded: ({ names }) => `La feina acabada queda a Llista: ${names}`,

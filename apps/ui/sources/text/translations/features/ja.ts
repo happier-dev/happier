@@ -15970,6 +15970,10 @@ const ja: typeof en = {
         conversations: "会話",
         conversationAttention: ({ count }) => `対応が必要な会話：${count} 件`,
         accounts: "セッションのアカウント",
+        conversationsDescription: "このセッションとやり取りするチャット、チャンネル、メールボックス。",
+        allConversations: "すべての会話",
+        mcpDescription: "作業中に使えるもの。ここのスイッチはこのセッションだけを変更します。",
+        accountsDescription: "誰として動くか。サインインは設定で一度だけ。",
     },
     map: {
         folded: ({ names }) => `完了した作業はリストに残ります: ${names}`,

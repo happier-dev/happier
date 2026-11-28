@@ -18,7 +18,7 @@ const words = {
 export function botStoreTranslations(language: SupportedLanguage) {
     const [fromTemplate, storeDescription, storeSearch, fromStore, sharedWithYou, sharedWithYouDescription, fromStoreDescription, sharedEmptyTitle, sharedEmptyBody,
         newBotSearch, blankBot, blankBotHint, askHappierHint, newBotIdle] = words[language];
-    return { fromHappier: FROM_HAPPIER[language] ?? 'From Happier', fromTemplate, storeDescription, storeSearch, fromStore, sharedWithYou, sharedWithYouDescription, fromStoreDescription, sharedEmptyTitle, sharedEmptyBody,
+    return { fromHappier: FROM_HAPPIER[language] ?? 'From Happier', automationOff: AUTOMATION_OFF[language], fromTemplate, storeDescription, storeSearch, fromStore, sharedWithYou, sharedWithYouDescription, fromStoreDescription, sharedEmptyTitle, sharedEmptyBody,
         newBotSearch, blankBot, blankBotHint, askHappierHint, newBotIdle,
         newGroup: 'New group with Bots…', roomWhenMentioned: 'When mentioned', roomEveryMessage: 'To every message',
         roomWhenMentionedBody: 'The Bot answers when you @-mention it.',
@@ -30,4 +30,11 @@ const FROM_HAPPIER: Partial<Record<SupportedLanguage, string>> = {
     fr: 'Par Happier', de: 'Von Happier', es: 'De Happier', it: 'Da Happier', pt: 'Da Happier',
     ca: 'De Happier', ja: 'Happier 提供', ru: 'От Happier', pl: 'Od Happier',
     'zh-Hans': '来自 Happier', 'zh-Hant': '來自 Happier',
+};
+
+/** A template's automations arrive paused: the card says so beside what the Bot needs (lab session-orchestration G1). */
+const AUTOMATION_OFF: Record<SupportedLanguage, string> = {
+    en: 'Automation off', fr: 'Automatisation désactivée', de: 'Automatisierung aus', es: 'Automatización desactivada',
+    it: 'Automazione disattivata', pt: 'Automação desativada', ca: 'Automatització desactivada', ja: '自動化はオフ',
+    ru: 'Автоматизация выключена', pl: 'Automatyzacja wyłączona', 'zh-Hans': '自动化已关闭', 'zh-Hant': '自動化已關閉',
 };

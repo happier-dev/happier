@@ -15925,6 +15925,10 @@ const es: typeof en = {
         conversations: "Conversaciones",
         conversationAttention: ({ count }) => `${count} necesitan atención`,
         accounts: "Cuentas de la sesión",
+        conversationsDescription: "Chats, canales y buzones que hablan con esta sesión.",
+        allConversations: "Todas las conversaciones",
+        mcpDescription: "Lo que puede usar mientras trabaja. Un interruptor aquí solo cambia esta sesión.",
+        accountsDescription: "Con qué cuenta actúa. Se inicia sesión una vez en Ajustes.",
     },
     map: {
         folded: ({ names }) => `El trabajo terminado queda en Lista: ${names}`,

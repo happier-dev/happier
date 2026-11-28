@@ -25,13 +25,17 @@ export const bundledBotTemplateContributions = Object.fromEntries(
 );
 
 export function listBundledBotTemplates() {
-    return Object.entries(releases).map(([contributionId, release]) => ({
-        source: {
-            kind: 'plugin', contributionId,
-            registryItem: { sourceId, itemId: BOT_TEMPLATES_BUNDLE_ID, version: release.version },
-        } satisfies PluginTemplateSource,
-        identity: readBotTemplateReleaseV1(release).content.identity,
-    }));
+    return Object.entries(releases).map(([contributionId, release]) => {
+        const content = readBotTemplateReleaseV1(release).content;
+        return {
+            source: {
+                kind: 'plugin', contributionId,
+                registryItem: { sourceId, itemId: BOT_TEMPLATES_BUNDLE_ID, version: release.version },
+            } satisfies PluginTemplateSource,
+            identity: content.identity,
+            content,
+        };
+    });
 }
 
 export function isBundledBotTemplateSource(source: BotTemplateReleaseSourceV1): boolean {

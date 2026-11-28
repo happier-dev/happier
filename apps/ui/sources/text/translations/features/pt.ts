@@ -16020,6 +16020,10 @@ const pt: typeof en = {
         conversations: "Conversas",
         conversationAttention: ({ count }) => `${count} precisam de atenção`,
         accounts: "Contas da sessão",
+        conversationsDescription: "Chats, canais e caixas de correio que falam com esta sessão.",
+        allConversations: "Todas as conversas",
+        mcpDescription: "O que ela pode usar enquanto trabalha. Uma chave aqui muda só esta sessão.",
+        accountsDescription: "Em nome de quem ela age. Login feito uma vez em Configurações.",
     },
     map: {
         folded: ({ names }) => `O trabalho concluído fica em Lista: ${names}`,

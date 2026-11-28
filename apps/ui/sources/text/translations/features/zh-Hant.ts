@@ -15910,6 +15910,10 @@ const zhHant: typeof en = {
         conversations: "對話",
         conversationAttention: ({ count }) => `${count} 個對話需要處理`,
         accounts: "工作階段帳號",
+        conversationsDescription: "與此工作階段對話的聊天、頻道和信箱。",
+        allConversations: "所有對話",
+        mcpDescription: "它工作時可以使用的內容。這裡的開關只會變更此工作階段。",
+        accountsDescription: "它以誰的身分行事。在設定中登入一次。",
     },
     map: {
         folded: ({ names }) => `已完成的工作保留在清單中：${names}`,

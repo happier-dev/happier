@@ -16057,6 +16057,10 @@ const pl: typeof en = {
         conversations: "Rozmowy",
         conversationAttention: ({ count }) => `${count} wymaga uwagi`,
         accounts: "Konta sesji",
+        conversationsDescription: "Czaty, kanały i skrzynki, które rozmawiają z tą sesją.",
+        allConversations: "Wszystkie rozmowy",
+        mcpDescription: "Z czego może korzystać podczas pracy. Przełącznik tutaj zmienia tylko tę sesję.",
+        accountsDescription: "W czyim imieniu działa. Logowanie raz w Ustawieniach.",
     },
     map: {
         folded: ({ names }) => `Ukończona praca zostaje na liście: ${names}`,

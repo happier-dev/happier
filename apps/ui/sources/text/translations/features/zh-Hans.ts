@@ -15910,6 +15910,10 @@ const zhHans: typeof en = {
         conversations: "对话",
         conversationAttention: ({ count }) => `${count} 个对话需要处理`,
         accounts: "会话帐号",
+        conversationsDescription: "与此会话对话的聊天、频道和邮箱。",
+        allConversations: "所有对话",
+        mcpDescription: "它工作时可以使用的内容。这里的开关只更改此会话。",
+        accountsDescription: "它以谁的身份行事。在设置中登录一次。",
     },
     map: {
         folded: ({ names }) => `已完成的工作保留在列表中：${names}`,

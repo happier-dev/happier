@@ -16060,6 +16060,10 @@ const ru: typeof en = {
         conversations: "Переписки",
         conversationAttention: ({ count }) => `Требуют внимания: ${count}`,
         accounts: "Аккаунты сеанса",
+        conversationsDescription: "Чаты, каналы и почтовые ящики, которые общаются с этим сеансом.",
+        allConversations: "Все переписки",
+        mcpDescription: "Что он может использовать в работе. Переключатель здесь меняет только этот сеанс.",
+        accountsDescription: "От чьего имени он действует. Вход выполняется один раз в настройках.",
     },
     map: {
         folded: ({ names }) => `Завершённая работа остаётся в списке: ${names}`,

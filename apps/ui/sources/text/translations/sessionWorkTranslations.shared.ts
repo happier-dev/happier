@@ -89,6 +89,10 @@ export const en = {
         conversations: 'Conversations',
         conversationAttention: ({ count }: { count: number }) => `${count} need attention`,
         accounts: 'Session accounts',
+        conversationsDescription: 'Chats, channels and mailboxes that talk to this session.',
+        allConversations: 'All conversations',
+        mcpDescription: 'What it can use while it works. A switch here changes this session only.',
+        accountsDescription: 'Who it acts as. Signed in once in Settings.',
     },
     botControls: {
         pause: 'Pause',

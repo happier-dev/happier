@@ -20,18 +20,29 @@ export function useBundledBotTemplates(query: string) {
     }, [query]);
 }
 
+/**
+ * What a card says under the job (lab session-orchestration G1): what the Bot needs, then whether its automation
+ * arrives off. Two needs at most; the template page lists the rest.
+ */
+function describeBundledTemplate(content: BundledBotTemplate['content']): string[] {
+    const needs = [...content.needs.connectedAccounts, ...content.needs.mcpServers, ...content.needs.channels ?? [], ...content.needs.software]
+        .map(need => need.name);
+    return [...needs.slice(0, 2), ...(content.pausedWorkflows?.length ? [t('botTemplates.automationOff')] : [])];
+}
+type BundledBotTemplate = ReturnType<typeof listBundledBotTemplates>[number];
+
 export function BundledBotTemplateSection({ query, presented, open, minCardWidth, markSize }: Readonly<{
     query: string; presented: boolean; minCardWidth: number; markSize: number;
     open: (source: BotTemplateReleaseSourceV1) => void;
 }>) {
     const templates = useBundledBotTemplates(query);
     const rows = React.useMemo((): readonly DirectoryRow[] => {
-        return templates.map(({ source, identity }) => {
+        return templates.map(({ source, identity, content }) => {
             const select = () => open(source);
             return { key: source.contributionId, title: identity.name, description: identity.description, group: 'bundled',
                 mark: <SessionBotFace facts={{ seed: source.contributionId, face: identity.face ?? null }}
                     size={markSize} motion={false} visible={presented} />,
-                facts: { extra: [source.registryItem.version] }, open: select, add: select, addLabel: t('botTemplateRecipient.makeOwn') };
+                facts: { extra: describeBundledTemplate(content) }, open: select, add: select, addLabel: t('botTemplateRecipient.makeOwn') };
         });
     }, [templates, open, presented, markSize]);
     if (!rows.length) return null;
