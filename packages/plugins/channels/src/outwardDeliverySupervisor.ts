@@ -729,6 +729,7 @@ export async function runConversationOutwardDeliveryCycle(
         actions: context.services.actions,
         store: projectionStore,
         bindingId,
+        bindingRow,
         signal: context.signal,
         now,
         onAcceptedInput: async ({ localId }) => {

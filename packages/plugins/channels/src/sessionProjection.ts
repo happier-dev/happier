@@ -76,6 +76,8 @@ export interface ConversationSessionProjectionStore {
   read(input: Readonly<{
     bindingId: string;
     signal: AbortSignal;
+    /** Binding row already opened when choosing the initial projection kind. */
+    bindingRow?: StoredCollectionRow;
   }>): Promise<
     | Readonly<{
       kind: 'ready';
@@ -282,7 +284,7 @@ export function createConversationSessionProjectionCollectionStore(
       if (readInput.signal.aborted || input.signal.aborted) return { kind: 'bindingUnavailable' };
       let bindingRow: StoredCollectionRow | undefined;
       try {
-        bindingRow = asStoredCollectionRow(
+        bindingRow = readInput.bindingRow ?? asStoredCollectionRow(
           await input.stateCollection.get(readInput.bindingId, { signal: readInput.signal }),
         );
       } catch {
@@ -613,6 +615,7 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
     sourceRevisionOrEpoch: string;
   }>) => Promise<void>;
   bindingId: string;
+  bindingRow?: StoredCollectionRow;
   signal: AbortSignal;
   now?: () => number;
   deliver: (input: Readonly<{
@@ -626,7 +629,11 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
 
   let current: Awaited<ReturnType<ConversationSessionProjectionStore['read']>>;
   try {
-    current = await input.store.read({ bindingId: input.bindingId, signal: input.signal });
+    current = await input.store.read({
+      bindingId: input.bindingId,
+      signal: input.signal,
+      ...(input.bindingRow === undefined ? {} : { bindingRow: input.bindingRow }),
+    });
   } catch {
     return {
       kind: 'unavailable',

@@ -1,5 +1,6 @@
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, type PluginCollectionInvalidation } from '@happier-dev/plugin-sdk/collections';
+import type { HostEventEnvelope } from '@happier-dev/plugin-sdk/events';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import {
   MAX_CONVERSATION_RECEIVE_WAIT_MS,
@@ -90,25 +91,37 @@ function backgroundContext(
 }
 
 describe('Checkpointed poll supervisor', () => {
-  it('wakes provider reconciliation on Event source arm/disarm without polling the source catalog', async () => {
+  it('skips Collection reads on Machine-only notices and wakes provider reconciliation on Event source changes', async () => {
     const controller = new AbortController();
-    type SourceInvalidation = Readonly<{ payload: Readonly<{ definitionsChanged?: boolean }> }>;
+    type SourceInvalidation = Pick<HostEventEnvelope<'@happier/automation/event-sources-invalidated'>, 'payload'>;
     let notify: ((event: SourceInvalidation) => void) | undefined;
     const disposed = vi.fn();
     const emit = vi.fn(async () => ({ status: 'admitted' as const, sequence: 1, subscriberCount: 1 }));
-    const base = backgroundContext(controller.signal, async () => ({ rows: [], changeCursor: 1 }));
+    const query = vi.fn(async () => ({ rows: [], changeCursor: 1 }));
+    const base = backgroundContext(controller.signal, query);
     const context = { ...base, services: { ...base.services,
       events: { host: { subscribe(target: { eventId: string }, listener: (event: SourceInvalidation) => void) {
         if (target.eventId === '@happier/automation/event-sources-invalidated') notify = listener;
         return { dispose: disposed };
       } }, plugin: { emit } },
     } } as unknown as BackgroundServiceContext;
-    const supervisor = createIngressSupervisor({ runDueWork: async () => 0 });
+    const supervisor = createIngressSupervisor();
     const run = supervisor.run(context);
     try {
-      await vi.waitFor(() => expect(notify).toBeTypeOf('function'));
+      // Drain the initial discovery and due-work microtasks before counting wakes.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(notify).toBeTypeOf('function');
+      expect(query).toHaveBeenCalled();
+      query.mockClear();
       expect(emit).not.toHaveBeenCalled();
-      notify?.({ payload: { definitionsChanged: false } });
+      for (const revision of [1, 2, 3]) {
+        notify?.({ payload: { definitionsChanged: false, machinePresenceOccurrences: [{
+          v: 1, serverId: 'home-1', machineId: 'machine-1', transition: 'online',
+          revision, occurredAt: revision, definitions: [],
+        }] } });
+      }
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(query).not.toHaveBeenCalled();
       expect(emit).not.toHaveBeenCalled();
       notify?.({ payload: {} });
       notify?.({ payload: { definitionsChanged: true } });

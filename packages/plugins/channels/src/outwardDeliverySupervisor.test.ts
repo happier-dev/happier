@@ -908,8 +908,11 @@ describe('Channels outward-delivery supervisor', () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
+    const read = vi.spyOn(state, 'get');
+    let bindingReadsBeforeTranscript = 0;
     const execute = vi.fn(async (action: string) => {
       if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      bindingReadsBeforeTranscript = read.mock.calls.filter(([id]) => id === 'binding-1').length;
       const connection = connectionRow();
       await state.put({ ...connection, payload: { ...connection.payload, authorityEpoch: 5,
         transportOrigin: { serverIdentityId: providerTransportOrigin.serverIdentityId, machineId: 'replacement-machine' },
@@ -921,6 +924,8 @@ describe('Channels outward-delivery supervisor', () => {
     const deliver = vi.fn(async () => ({ result: { kind: 'delivered', providerMessageIds: ['wrong-runtime'] }, executionOrigin: providerTransportOrigin }));
     await runConversationOutwardDeliveryCycle({ context: backgroundContext({ state, deliveries, execute,
       executeAdmittedTargetedOperationWithExecutionOrigin: deliver }), now: () => 100 });
+    // Permission mediation and the single transcript admission each read the binding.
+    expect(bindingReadsBeforeTranscript).toBe(2);
     expect(deliveries.rows.size).toBe(0);
     expect(deliver).not.toHaveBeenCalled();
     expect(state.rows.get(createConversationSessionProjectionFrontierRowId('binding-1'))?.value.payload).toMatchObject({ lastScannedSeq: 0 });
