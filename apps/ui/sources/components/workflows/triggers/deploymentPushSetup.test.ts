@@ -43,7 +43,11 @@ describe('Environment push setup', () => {
     const request = buildDeploymentPushRequest(config, trigger, undefined, 'main');
     expect(WorkflowTriggerAddRequestV1Schema.safeParse(request).success).toBe(true);
     expect(request).toMatchObject({ project: config.project, deployment: { branch: 'main' },
-      executionTarget: { kind: 'detached_run' }, inputs: { serverId: 'home', environmentId: 'staging', targetLinkId: 'runtime' } });
+      executionTarget: { kind: 'detached_run' }, inputs: { serverId: 'home', environmentId: 'staging', targetLinkId: 'runtime' },
+      deploymentEnvironment: config.environment });
+    expect(WorkflowTriggerAddRequestV1Schema.safeParse({
+      ...request, deploymentEnvironment: { ...config.environment, environmentId: 'other' },
+    }).success).toBe(false);
     expect(request.inputs).not.toHaveProperty('sha');
     expect(request.inputs).not.toHaveProperty('requestKey');
     expect(request).not.toHaveProperty('actionApproval'); // owner prepares non-production/Production default

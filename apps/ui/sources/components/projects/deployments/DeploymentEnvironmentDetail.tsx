@@ -1590,8 +1590,9 @@ export const DeploymentEnvironmentDetail = React.memo(
                   controllerMachineId={detail.environment.controllerMachineId}
                   offlineStatedAbove={attention?.kind === 'machineOffline'
                     || (attention?.kind === 'controllerPaused' && triggerMachineId === detail.controller?.machineId)}
-                  pushSetup={detail.content.definition.kind === 'repository' && detail.environment.runtimeTargetLinkId ? {
-                    environment: { serverId: props.serverId, projectSourceId: detail.environment.projectSourceId,
+                  pushSetup={detail.environment.capabilities.manage && detail.content.definition.kind === 'repository'
+                    && detail.environment.runtimeTargetLinkId ? {
+                    environment: { serverId: detail.environment.serverId, projectSourceId: detail.environment.projectSourceId,
                       environmentId: detail.environment.id },
                     targetLinkId: detail.environment.runtimeTargetLinkId,
                     project: { machineId: detail.environment.controllerMachineId, directory: '~' },

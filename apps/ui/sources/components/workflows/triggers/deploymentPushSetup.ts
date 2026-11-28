@@ -65,6 +65,8 @@ export function buildDeploymentPushRequest(
     inputs: { serverId: config.environment.serverId, environmentId: config.environment.environmentId,
       targetLinkId: config.targetLinkId },
     deployment: buildDeploymentPushFilter(branch ?? ''),
+    deploymentEnvironment: { serverId: config.environment.serverId, projectSourceId: config.environment.projectSourceId,
+      environmentId: config.environment.environmentId },
     ...(actionApproval === undefined ? {} : { actionApproval }),
   };
 }

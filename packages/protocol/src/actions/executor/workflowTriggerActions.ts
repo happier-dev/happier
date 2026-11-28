@@ -1444,7 +1444,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         mode: input.actionApproval, initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
         parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
       const prepared = await prepareTriggerProjection({ target, context }, scope?.sessionId, admittedSource);
-      const executionRecipe = await deps.sealContext({ automationId, templateVersion: 1, context, caller });
+      const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
+      const executionRecipe = await deps.sealContext({ automationId, templateVersion: 1, context, caller,
+        ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }) });
       const row = await deps.automations.create({ automationId, name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null, enabled: true,
         workflowDefinitionId: target.kind === 'workflow' ? target.ref : null, scopeSessionId: scope?.sessionId ?? null,
         executionRecipe, ...dispatchSettings(input),

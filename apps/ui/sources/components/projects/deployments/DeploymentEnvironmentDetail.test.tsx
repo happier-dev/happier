@@ -570,6 +570,69 @@ it.each(['update_available', 'removed_from_source', 'unchecked', 'cold', 'settin
 
 // PAGE-ACCEPT-176 R13-D4 (lab rdEnv-envOv): what runs leads under the facts; the Definition is one section with one
 // Compose file row (the deployed revision is compared from there), never a second "Deployed definition" document row.
+it.each(['manager', 'deployer', 'reader'] as const)(
+  'mounts Deploy on push for a %s only with Environment manage and deploys through its Home identity',
+  async role => {
+    const { SubjectTriggersSection } = await import('@/components/workflows/triggers/SubjectTriggersSection');
+    const { buildDeploymentPushRequest } = await import('@/components/workflows/triggers/deploymentPushSetup');
+    const { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } = await import(
+      '@happier-dev/protocol/automations/event-setup-result');
+    const { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const { DeploymentDeployActionInputV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const { bindWorkflowActionInputV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+    const { executeDeploymentAction } = await import('@happier-dev/protocol/actions/executor/deploymentAction');
+    const base = environmentDetailForHome();
+    const profileId = 'local-profile';
+    const homeId = 'srv_workflow_home';
+    const manage = role === 'manager';
+    const detail = { ...base, environment: { ...base.environment, serverId: homeId,
+      capabilities: { role, manage, deploy: role !== 'reader', read: true, editData: false,
+        manageBindings: manage, manageTargets: manage, delete: manage } } };
+    const { controller } = controllerFor({ detail, homeId });
+    const lifetime = { scope: { ...scope, serverId: profileId }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={profileId} phone={false} deploy={null}
+      review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findAllByType(SubjectTriggersSection)).toHaveLength(1));
+      const [section] = screen.findAllByType(SubjectTriggersSection);
+      const setup: Parameters<typeof buildDeploymentPushRequest>[0] | undefined = section?.props.pushSetup;
+      if (!manage) {
+        expect(setup).toBeUndefined();
+        return;
+      }
+      if (!setup) throw new Error('Expected the Environment Push starter');
+      const eventRef = { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 };
+      const request = buildDeploymentPushRequest(setup, { kind: 'pluginEvent', enabled: true, eventRef,
+        sourceInstanceId: 'github:repository:123', sourceContractVersion: 1, sourceConfig: {},
+        displayLabel: 'Repository', filter: null, maximumObservationAgeMs: null,
+        observationTransport: { kind: 'checkpointedPull',
+          watcherMaterializationRef: { machineId: setup.project.machineId, materializationId: 'github', pluginId: eventRef.pluginId } } });
+      const [leaf] = request.target.definition.blocks;
+      if (!leaf || leaf.kind !== 'action' || leaf.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
+        throw new Error('Expected the Deploy on push Action');
+      }
+      const sha = 'a'.repeat(40);
+      const input = DeploymentDeployActionInputV1Schema.parse(bindWorkflowActionInputV1(leaf.input, {
+        inputs: { ...request.inputs, sha, requestKey: 'push-1' },
+      }, leaf.id, 'run'));
+      const deploymentAction = vi.fn<NonNullable<import('@happier-dev/protocol/actions').ActionExecutorDeps['deploymentAction']>>()
+        .mockResolvedValue({ ok: false, error: 'deployment_image_unavailable' });
+      const result = await executeDeploymentAction(DEPLOYMENT_DEPLOY_ACTION_ID_V1, input, {
+        surface: 'agent', authority: 'account_automation', serverId: profileId, serverIdentityId: homeId,
+      }, { deploymentAction });
+      expect(result).toMatchObject({ ok: false, errorCode: 'deployment_image_unavailable' });
+      expect(deploymentAction.mock.calls.map(([actionId, args]) => [actionId, args])).toEqual([
+        [DEPLOYMENT_DEPLOY_ACTION_ID_V1, { serverId: homeId, environmentId: detail.environment.id,
+          targetLinkId: detail.environment.runtimeTargetLinkId, sha, requestKey: 'push-1', whenBusy: 'supersede' }],
+      ]);
+    } finally {
+      await screen.unmount();
+      await act(async () => { controller.retire(); });
+    }
+  },
+);
+
 it('leads the deployed Overview with what runs, then one Definition with one Compose file row', async () => {
   const { t } = await import('@/text');
   const base = environmentDetailForHome();
@@ -1012,6 +1075,7 @@ it.each(['current', 'predecessor-only', 'unlinked', 'edited-primary'] as const)(
 function controllerFor(
   input: Readonly<{
     detail?: ReturnType<typeof createDeploymentEnvironmentDetailV1>;
+    homeId?: string;
     receipt?: ReturnType<typeof createDeploymentReceiptDetailV1>;
     history?: readonly ReturnType<typeof createDeploymentReceiptDetailV1>[];
     destinations?: readonly ReturnType<typeof createDeploymentEnvironmentHeaderV1>[];
@@ -1070,7 +1134,7 @@ function controllerFor(
       value: retained.find(row => row.deployment.id === id) ?? (id === receipt.deployment.id ? receipt : serving) })),
   };
   return {
-    controller: createDeploymentReadControllerV1({ scope, transport }),
+    controller: createDeploymentReadControllerV1({ scope: input.homeId ? { ...scope, serverId: input.homeId } : scope, transport }),
     detail,
     receipt,
   };

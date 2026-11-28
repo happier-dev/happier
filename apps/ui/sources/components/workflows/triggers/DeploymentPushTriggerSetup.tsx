@@ -39,7 +39,7 @@ export function DeploymentPushTriggerSetup(props: Readonly<{
     workflowOptions={NO_WORKFLOWS}
     machineId={props.config.project.machineId}
     directory={props.config.project.directory}
-    serverId={props.config.environment.serverId}
+    serverId={props.accountLifetime?.scope.serverId ?? props.config.environment.serverId}
     afterRows={when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
       approval={displayedApproval} inherited={approval === undefined} onApprovalChange={setApproval}
       source={when.kind === 'pluginEvent' ? when.value : undefined} />}

@@ -554,6 +554,11 @@ export type WorkflowsActionInputById = {
         trigger: ActionDtoShape_e0a53c7f5ade8210 | ActionDtoShape_9ee90e6f659192fe | ActionDtoShape_da684a12beaf534f | ActionDtoShape_36078ad7f7141074 | ActionDtoShape_d3b5172a21f57b9c | ActionDtoShape_44730498494303ae | ActionDtoShape_14ca56260a37297b | ActionDtoShape_d681651e90854a1a | ActionDtoShape_5e5c417373457f2b | ActionDtoShape_bc923c82b8af4725 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_45e2bcabb7f63fed;
         managedGithubRepositoryId?: string | undefined;
         deployment?: undefined | ActionDtoShape_75fedb7c38ebbb75;
+        deploymentEnvironment?: undefined | {
+            serverId: string;
+            environmentId: string;
+            projectSourceId: string;
+        };
         actionApproval?: 'ask' | 'automatic' | undefined;
         display?: ActionDtoShape_54a00f4925a8002f;
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
