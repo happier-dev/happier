@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -28,20 +28,22 @@ import {
   createWorkspaceSyncNativeProcessTestBoundary,
 } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 
-async function setupManagedSessionFixture(serverId: string) {
+async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 'empty' = 'git') {
   const directory = await mkdtemp(join(tmpdir(), 'managed-session-seed-'));
   const sourceRootPath = join(directory, 'host-source');
   const targetRootPath = join(directory, 'guest', 'workspace');
   const home = join(directory, 'guest-home');
   await Promise.all([mkdir(sourceRootPath, { recursive: true }), mkdir(dirname(targetRootPath), { recursive: true }), mkdir(home, { recursive: true })]);
   const binaryPayload = Buffer.from([0, 1, 2, 255, 128, 0, 42, 10]);
-  await writeFile(join(sourceRootPath, 'README.md'), 'pf10-source-sentinel\n');
-  await writeFile(join(sourceRootPath, 'data.bin'), binaryPayload);
-  await writeFile(join(sourceRootPath, '.gitignore'), 'ignored.secret\n');
-  runScmExecutable(sourceRootPath, 'git', ['init', '-q']);
-  runScmExecutable(sourceRootPath, 'git', ['add', 'README.md', 'data.bin', '.gitignore']);
-  runScmExecutable(sourceRootPath, 'git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-qm', 'base']);
-  await writeFile(join(sourceRootPath, 'ignored.secret'), 'must-not-copy\n');
+  if (sourceKind === 'git') {
+    await writeFile(join(sourceRootPath, 'README.md'), 'pf10-source-sentinel\n');
+    await writeFile(join(sourceRootPath, 'data.bin'), binaryPayload);
+    await writeFile(join(sourceRootPath, '.gitignore'), 'ignored.secret\n');
+    runScmExecutable(sourceRootPath, 'git', ['init', '-q']);
+    runScmExecutable(sourceRootPath, 'git', ['add', 'README.md', 'data.bin', '.gitignore']);
+    runScmExecutable(sourceRootPath, 'git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-qm', 'base']);
+    await writeFile(join(sourceRootPath, 'ignored.secret'), 'must-not-copy\n');
+  }
 
   const scmRuntime = await acquireWorkspaceSyncTestScmRuntime();
   const holderPath = resolveSessionHolderExecutablePath();
@@ -240,6 +242,38 @@ async function setupManagedSessionFixture(serverId: string) {
     buildSessionSpawnContext, openThroughProjectOpen, openThroughProjectOpenRaw,
   };
 }
+
+describe('same-Machine managed Session project files with a locally staged Sync target', () => {
+  it.each(['empty', 'git'] as const)('enforces the default Git selection for a %s seed', async sourceKind => {
+    const f = await setupManagedSessionFixture(`srv_p03_fresh_${sourceKind}`, sourceKind);
+    // Model the guest-side tree after the Session transport promotes its local seed.
+    await cp(f.sourceRootPath, f.targetRootPath, { recursive: true });
+    const result = runWithServerHttpBaseUrl(f.serverUrl, () => f.runtime.prepareManagedProjectFilesSync({
+      sourceRootPath: f.sourceRootPath,
+      targetRootPath: f.targetRootPath,
+      targetManaged: { managedId: 'sandbox', controller: { machineId: 'host', installationId: 'installation' } },
+      requesterAccountId: 'owner',
+      credentials: f.credentials,
+      mode: 'keep_synced',
+    }));
+    if (sourceKind === 'empty') {
+      await expect(result).rejects.toMatchObject({ code: 'target_bootstrap_required' });
+    } else {
+      const ready = await result;
+      const snapshot = await runWithServerHttpBaseUrl(f.serverUrl, () => readProjectAccountRows({
+        credentials: f.credentials,
+        serverId: f.serverId,
+        selection: { kinds: ['workspace-ref', 'relationship-graph'] },
+      }));
+      expect(snapshot.relationships).toContainEqual(expect.objectContaining({
+        relationshipId: ready.relationshipId,
+        mode: 'keep_synced',
+        enabled: true,
+      }));
+      expect(await readFile(join(f.targetRootPath, 'data.bin'))).toEqual(f.binaryPayload);
+    }
+  });
+});
 
 describe('same-Machine managed Session project files through reviewed session.spawn_new projects.open child (PF10)', () => {
   it.each([
