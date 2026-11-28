@@ -1916,6 +1916,9 @@ describe('AskUserQuestionView', () => {
 
         await act(async () => advance(1));
         expect(screen.findByTestId('ask-user-question.answering-in-tray')).toBeTruthy();
+        // The folded transcript line keeps what was asked; the tray says that the turn waits on it.
+        expect(screen.findByTestId('ask-user-question.answering-in-tray.question').props.children).toBe('Which file should I inspect?');
+        expect(screen.findByTestId('user-action-prompt-card.waits')).toBeTruthy();
         expect(fields()).toHaveLength(1);
         expect(fields()[0]?.props).toMatchObject({ editable: true, value: 'kept across surfaces' });
 

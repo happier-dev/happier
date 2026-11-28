@@ -11332,6 +11332,10 @@ localTailscale: {
       rememberThis: '記憶する',
       remembered: '保存しました',
       answeringBelow: '下で回答中',
+      askedLead: '質問',
+      replyInOwnWords: 'または自分の言葉で返信…',
+      trayAsks: ({ name }: { name: string }) => `${name} が質問中 · このターンは回答待ち`,
+      trayWaits: 'このターンは回答待ち',
     },
     exitPlanMode: {
       approve: "プランを承認",

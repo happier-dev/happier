@@ -10752,6 +10752,10 @@ export const zhHans: TranslationStructure = {
       rememberThis: '记住',
       remembered: '已保存',
       answeringBelow: '在下方回答',
+      askedLead: '已提问',
+      replyInOwnWords: '或用你自己的话回复…',
+      trayAsks: ({ name }: { name: string }) => `${name} 在提问 · 它的回合在等你`,
+      trayWaits: '它的回合在等你',
     },
     exitPlanMode: {
       approve: "批准计划",

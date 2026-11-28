@@ -10952,6 +10952,10 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       rememberThis: 'Запомнить',
       remembered: 'Сохранено',
       answeringBelow: 'Ответ ниже',
+      askedLead: 'Вопрос',
+      replyInOwnWords: 'Или ответьте своими словами…',
+      trayAsks: ({ name }: { name: string }) => `${name} спрашивает · его ход ждёт ответа`,
+      trayWaits: 'Его ход ждёт ответа',
     },
     exitPlanMode: {
       approve: "Одобрить план",

@@ -21,6 +21,7 @@ import type { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { t } from '@/text';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
 type AttentionRequest =
     | Readonly<{ kind: 'permission'; request: PendingPermissionRequest }>
@@ -236,6 +237,12 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
         };
     }, [shownRequests.length, cardHeights, trayMaxHeightPx, reportCardHeights]);
 
+    // A question's header says who asks and that its turn waits on the answer (lab R6 A1).
+    const askerAddresses = React.useMemo(() => [{ sessionId: props.sessionId, serverId: props.serverId ?? null }],
+        [props.serverId, props.sessionId]);
+    const askerName = useSessionDisplayTitles(askerAddresses)[0] ?? null;
+    const questionWaitsLine = askerName ? t('tools.askUserQuestion.trayAsks', { name: askerName }) : t('tools.askUserQuestion.trayWaits');
+
     const onTrayContentSizeChange = (width: number, height: number) => {
         props.onContentSizeChange(width, height);
         // Each card reports its height after it mounts and the tray re-lays out; scroll once that has settled.
@@ -260,6 +267,7 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
                 <UserActionPromptCard
                     chrome="inline"
                     questionPresentation="tray"
+                    waitsLine={questionWaitsLine}
                     request={item.request}
                     location={props.permissionLocationsById.get(item.request.id) ?? null}
                     sessionId={props.sessionId}

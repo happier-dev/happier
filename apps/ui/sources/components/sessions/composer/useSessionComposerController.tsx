@@ -6590,6 +6590,9 @@ export function useSessionComposerController({
                         ? t(externalSessionOperationShell.composerPlaceholderKey)
                         : walkthroughRecipient
                             ? t('agentStart.pane.replyTo', { agent: t('walkthrough.eyebrow') })
+                        // A question waits in the tray above: typing here answers it too (lab R6 A1).
+                        : pendingQuestionRequests.length > 0
+                            ? t('tools.askUserQuestion.replyInOwnWords')
                             // An open Session invites a reply to its agent (calm-shell C2); without a known agent it keeps the open question.
                             : embedded?.composerPlaceholder ?? (agentInputAgentType
                                 ? t('agentStart.pane.replyTo', { agent: currentAgentLabel })

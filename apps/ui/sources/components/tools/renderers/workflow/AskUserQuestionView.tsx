@@ -630,11 +630,31 @@ const styles = StyleSheet.create((theme) => ({
     trayAnchor: {
         flexDirection: 'row',
         alignItems: 'center',
+        gap: theme.space.s6,
+        minWidth: 0,
+    },
+    trayAnchorLead: {
+        ...Typography.variant('meta', 'semiBold'),
+        flexShrink: 0,
+        color: theme.colors.text.primary,
+    },
+    trayAnchorQuestion: {
+        ...Typography.variant('meta'),
+        flexShrink: 1,
+        minWidth: 0,
+        color: theme.colors.text.secondary,
+    },
+    trayAnchorTail: {
+        flexDirection: 'row',
+        alignItems: 'center',
         gap: theme.space.s4,
+        flexShrink: 0,
+        marginLeft: 'auto',
+        paddingLeft: theme.space.s12,
     },
     trayAnchorText: {
         ...Typography.variant('meta', 'medium'),
-        color: theme.colors.text.secondary,
+        color: theme.colors.text.tertiary,
     },
     footerActions: {
         flexDirection: 'row',
@@ -1284,9 +1304,19 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     if (isRunning && otherPresentation === 'tray') {
         return (
             <ToolSectionView>
+                {/* One quiet line keeps what was asked where it was asked (lab R6 A1): ? Asked · <question> ··· Answering below ↓ */}
                 <View testID="ask-user-question.answering-in-tray" style={styles.trayAnchor}>
-                    <Text style={styles.trayAnchorText}>{t('tools.askUserQuestion.answeringBelow')}</Text>
-                    <Icon name="arrow-down" size={14} color={theme.colors.text.secondary} />
+                    <Icon name="question" size={14} color={theme.colors.state.attention.textForeground} />
+                    <Text style={styles.trayAnchorLead}>{t('tools.askUserQuestion.askedLead')}</Text>
+                    {questions?.[0]?.question ? (
+                        <Text testID="ask-user-question.answering-in-tray.question" numberOfLines={1} style={styles.trayAnchorQuestion}>
+                            {questions[0].question}
+                        </Text>
+                    ) : null}
+                    <View style={styles.trayAnchorTail}>
+                        <Text style={styles.trayAnchorText}>{t('tools.askUserQuestion.answeringBelow')}</Text>
+                        <Icon name="arrow-down" size={14} color={theme.colors.text.tertiary} />
+                    </View>
                 </View>
             </ToolSectionView>
         );

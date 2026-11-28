@@ -12752,6 +12752,10 @@ const enTools = {
     rememberThis: 'Remember this',
     remembered: 'Saved',
     answeringBelow: 'Answering below',
+    askedLead: 'Asked',
+    replyInOwnWords: 'Or reply in your own words…',
+    trayAsks: ({ name }: { name: string }) => `${name} asks · its turn waits on this`,
+    trayWaits: 'Its turn waits on this',
   },
   exitPlanMode: {
     approve: 'Approve Plan',

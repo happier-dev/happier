@@ -34,6 +34,8 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     disabledReason?: TranscriptPermissionDisabledReason;
     chrome?: 'card' | 'inline';
     questionPresentation?: QuestionPresentation;
+    /** The composer tray's line under the title: who asks and that its turn waits on this (lab R6 A1). */
+    waitsLine?: string;
 }>;
 
 const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptCard(props: UserActionPromptCardProps) {
@@ -77,7 +79,12 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
                     <Text style={styles.title} numberOfLines={1}>
                         {headerText.title}
                     </Text>
-                    {/* A question's body states its title and prompt in full: a subtitle here would say it twice. */}
+                    {/* A question's body states its title and prompt in full: the subline only says who waits on it. */}
+                    {props.waitsLine ? (
+                        <Text testID="user-action-prompt-card.waits" style={styles.subtitle} numberOfLines={1}>
+                            {props.waitsLine}
+                        </Text>
+                    ) : null}
                 </View>
                 {headerActions ? <View style={styles.headerActions}>{headerActions}</View> : null}
                 {canOpenToolRoute ? (
@@ -172,6 +179,10 @@ const styles = StyleSheet.create((theme) => ({
     title: {
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.primary,
+    },
+    subtitle: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
     },
     viewButton: {
         padding: theme.space.s6,
