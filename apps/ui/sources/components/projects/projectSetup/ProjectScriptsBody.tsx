@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useLatestProjectScriptActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import type { ProjectDefinitionInspectRead } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ProjectManifestFileSnapshotSchema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
 import { View } from 'react-native';
@@ -131,6 +132,8 @@ export type ProjectScriptsBodyProps = Readonly<{
   onOpenScripts?: () => void;
   /** The host's pane scope whose bottom terminal shows script output; absent where the host has none. */
   outputScopeId?: string | null;
+  /** One explicit keyboard invocation, consumed after this checkout's inspection is ready. */
+  runLastScript?: boolean;
   testID?: string;
 }>;
 
@@ -156,6 +159,7 @@ export function ProjectScriptsBody({
   onOpenServices,
   onOpenScripts,
   outputScopeId,
+  runLastScript = false,
   initialManagedConfiguration,
   testID = 'project-scripts',
 }: ProjectScriptsBodyProps): React.ReactElement {
@@ -185,6 +189,20 @@ export function ProjectScriptsBody({
       .map(([name]) => projectScriptRowKey(workspace, name)) : [];
   }, [read, workspace]);
   const controller = useProjectScriptsController(workspace, retry, binding, { runChoiceKeys, environmentBindingsEnabled: presentation !== 'widget' });
+  const lastScript = useLatestProjectScriptActionOperation(runLastScript && accountId ? { accountId, workspace } : null);
+  const rerunConsumed = React.useRef(false);
+  const [noLastScript, setNoLastScript] = React.useState(false);
+  React.useEffect(() => {
+    if (!runLastScript || rerunConsumed.current || !controller.ready || !read || !('value' in read)) return;
+    rerunConsumed.current = true;
+    const attachment = lastScript?.snapshot.domainRef;
+    const script = attachment?.kind === 'projectCommand' ? attachment.script : null;
+    if (!script || (!script.name && script.source.kind === 'command')) { setNoLastScript(true); return; }
+    const selection = script.name ? { kind: 'named' as const, name: script.name }
+      : script.source.kind !== 'command' ? { kind: 'native' as const, source: script.source } : null;
+    if (selection) void controller.run(projectScriptRowKey(workspace, selection.kind === 'named' ? selection.name
+      : `native:${JSON.stringify(selection.source)}`), selection);
+  }, [runLastScript, controller.ready, controller.run, read, lastScript, workspace]);
   const router = useRouter();
   // Workers settings open in place, like the editor: Scripts › Workers and Run on › Worker settings….
   const [workersKey, setWorkersKey] = React.useState<string | null>(null);
@@ -330,11 +348,13 @@ export function ProjectScriptsBody({
       onOpenApproval={() => router.push(buildApprovalHref(controller.approvalId!, workspace.serverId))}
     />
   ) : null;
+  const lastScriptNotice = noLastScript ? <Text testID={`${testID}.noLastScript`}>{t('settingsKeyboard.noLastScript')}</Text> : null;
   if (!page)
     return (
       <ProjectCommandOutputHost scopeId={outputScopeId}>
         <View testID={testID} style={styles.body}>
           {approval}
+          {lastScriptNotice}
           {read && 'value' in read ? inspectionFailure : null}
           {content}
         </View>
@@ -344,6 +364,7 @@ export function ProjectScriptsBody({
     <ProjectCommandOutputHost scopeId={outputScopeId}>
       <View testID={testID} style={styles.phoneEditor}>
         {approval}
+        {lastScriptNotice}
         {read && 'value' in read ? inspectionFailure : null}
         {content}
       </View>
@@ -355,6 +376,7 @@ export function ProjectScriptsBody({
         decide={controller.decideSharedSetupUpdate} bindingClient={controller.client} />
       <ItemList testID={testID}>
         {approval}
+        {lastScriptNotice}
         {read && 'value' in read ? inspectionFailure : null}
         {content}
       </ItemList>

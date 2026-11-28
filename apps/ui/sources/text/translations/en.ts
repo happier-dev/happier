@@ -1454,6 +1454,9 @@ const enPluginSurfaces = {
 };
 
 const enSettingsKeyboard = {
+  runScript: 'Run script…',
+  runLastScript: 'Run last script again',
+  noLastScript: 'No previous script run for this checkout. Choose a script below.',
   ...keyboardEngineTranslations['en'],
   groupReview: 'Review',
   title: 'Keyboard shortcuts',

@@ -425,6 +425,41 @@ describe('action operation store', () => {
         expect(read({ ...query, workspace: { ...windowsWorkspace, rootPath: 'c:/project' }, selection: { kind: 'named', name: 'windows-build' } })?.snapshot.operationId).toBe('windows-script');
     });
 
+    it.each([
+        { latestKind: 'named', olderState: 'running' }, { latestKind: 'named', olderState: 'succeeded' },
+        { latestKind: 'native', olderState: 'running' }, { latestKind: 'native', olderState: 'succeeded' },
+    ] as const)('selects the latest $latestKind Script across selections despite an older $olderState run only for the exact Source checkout and Account', ({ latestKind, olderState }) => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        const workspace: WorkspaceAddressV1 = { serverId: SERVER_ID, machineId: 'source-machine', workspaceId: 'source-workspace', rootPath: '/source' };
+        const attachment: ProjectCommandAttachmentV1 = { kind: 'projectCommand', purpose: 'script', serverId: 'execution-home',
+            machineId: 'execution-machine', workspaceRefId: 'execution-workspace', cwd: '/execution', sourceWorkspace: workspace,
+            script: { name: 'build', source: { kind: 'command', command: 'build' } } };
+        const named = operation({ actionId: 'projects.script.run', operationId: 'named', state: 'succeeded',
+            createdAt: latestKind === 'named' ? 300 : 200, settledAt: latestKind === 'named' ? 400 : 350, domainRef: attachment });
+        const native = { ...named, operationId: 'native', createdAt: latestKind === 'native' ? 300 : 200, settledAt: latestKind === 'native' ? 400 : 350,
+            domainRef: { ...attachment, script: { source: { kind: 'native' as const, tool: 'package_script' as const, file: 'package.json', target: 'test' } } } };
+        merge(store, [named, native,
+            { ...named, operationId: 'other-account', settledAt: 999, scope: { ...named.scope, accountId: 'account-b' } },
+            ...[{ machineId: 'other-machine' }, { workspaceId: 'other-workspace' }, { rootPath: '/other' }].map(mismatch => ({
+                ...named, operationId: JSON.stringify(mismatch), settledAt: 999,
+                domainRef: { ...attachment, sourceWorkspace: { ...workspace, ...mismatch } },
+            })),
+            { ...named, operationId: 'setup', actionId: 'projects.prepare', settledAt: 999,
+                domainRef: { ...attachment, purpose: 'setup', script: undefined } },
+        ]);
+        store.mergeSnapshots({ serverId: 'other-home', snapshots: [{ ...named, operationId: 'other-home', settledAt: 999 }] });
+        store.dismissRecentSucceeded();
+        const query = { accountId: 'account-a', workspace };
+        const selected = selectors.selectLatestProjectScript(store.getSnapshot(), query);
+        expect(selected?.snapshot.operationId).toBe(latestKind);
+        merge(store, [{ ...named, operationId: 'older', createdAt: 100, state: olderState, settledAt: olderState === 'succeeded' ? 999 : undefined }]);
+        expect(selectors.selectLatestProjectScript(store.getSnapshot(), query)).toBe(selected);
+        expect(selectors.selectLatestProjectScript(store.getSnapshot(), { ...query, accountId: null })).toBeNull();
+        merge(store, [operation({ operationId: 'unrelated' })]);
+        expect(selectors.selectLatestProjectScript(store.getSnapshot(), query)).toBe(selected);
+    });
+
     it('selects unnamed native Scripts by the entire source reference rather than target text', () => {
         const store = createActionOperationStore();
         const selectors = createActionOperationSelectors();

@@ -37,6 +37,8 @@ export const triageKeyboardCommands: readonly KeyboardCommand[] = [
 ];
 
 export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
+    { id: 'project.script.pick', settingsTitleKey: 'settingsKeyboard.runScript', allowInEditable: true, nativeConsumable: true },
+    { id: 'project.script.runLast', settingsTitleKey: 'settingsKeyboard.runLastScript', allowInEditable: true, nativeConsumable: true },
     ...triageKeyboardCommands,
     ...DERIVED_KEYBOARD_COMMAND_METADATA.map((command): KeyboardCommand => ({
         id: command.id, settingsTitleKey: command.titleKey, nativeConsumable: true, allowInEditable: true,

@@ -6,7 +6,7 @@ import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { actionOperationStore } from './actionOperationStore';
-import { readAllActionOperations, useActionOperation, useActionOperationUnavailable, useActionOperationsHaveAttention, useManagedMachineActionOperation, useTerminalActionOperationState, useDeploymentTargetLinkOperations } from './useActionOperations';
+import { readAllActionOperations, useActionOperation, useActionOperationUnavailable, useActionOperationsHaveAttention, useManagedMachineActionOperation, useTerminalActionOperationState, useDeploymentTargetLinkOperations, useLatestProjectScriptActionOperation } from './useActionOperations';
 // Collect the real lazy reader graph before tests hold a finite owner answer pending.
 import './observeActionOperationByRequestId';
 
@@ -142,6 +142,39 @@ describe('useActionOperations', () => {
             scope: { accountId: 'requester', machineId: 'builder' }, title: 'Prepare preset', createdAt: 1, cancellation: 'supported' }] }));
         expect(hook.getCurrent().unavailable).toBe(false);
         expect(hook.getCurrent().operation?.snapshot.state).toBe('running');
+    });
+
+    it('follows the latest checkout Script without redrawing for unrelated operation pushes', async () => {
+        const workspace = { serverId: 'source-home', machineId: 'source-machine', workspaceId: 'source-workspace', rootPath: '/source' };
+        const observed: Array<string | null> = [];
+        function ScriptObserver() {
+            const operation = useLatestProjectScriptActionOperation({ accountId: 'requester', workspace });
+            observed.push(operation?.snapshot.operationId ?? null);
+            return null;
+        }
+        tree = (await renderScreen(<ScriptObserver />)).tree;
+        expect(observed.at(-1)).toBeNull();
+        const snapshot: ActionOperationSnapshotV1 = { version: 1, operationId: 'named', revision: 1,
+            actionId: 'projects.script.run', state: 'succeeded', scope: { accountId: 'requester', machineId: 'source-machine' },
+            title: 'Script', createdAt: 1, settledAt: 2, cancellation: 'supported',
+            domainRef: { kind: 'projectCommand', purpose: 'script', serverId: 'worker-home', machineId: 'worker-machine',
+                workspaceRefId: 'worker-workspace', cwd: '/worker', sourceWorkspace: workspace,
+                script: { name: 'build', source: { kind: 'command', command: 'build' } } } };
+        act(() => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [snapshot] }));
+        expect(observed.at(-1)).toBe('named');
+        const before = observed.length;
+        act(() => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [
+            { ...snapshot, operationId: 'other-account', settledAt: 99, scope: { ...snapshot.scope, accountId: 'other' } },
+            { ...snapshot, operationId: 'other-checkout', settledAt: 99, domainRef: { ...snapshot.domainRef!, kind: 'projectCommand',
+                purpose: 'script', serverId: 'worker-home', machineId: 'worker-machine', workspaceRefId: 'worker-workspace', cwd: '/worker',
+                sourceWorkspace: { ...workspace, rootPath: '/other' } } },
+        ] }));
+        expect(observed.length).toBe(before);
+        act(() => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [{ ...snapshot,
+            operationId: 'native', createdAt: 3, settledAt: 4, domainRef: { kind: 'projectCommand', purpose: 'script',
+                serverId: 'worker-home', machineId: 'worker-machine', workspaceRefId: 'worker-workspace', cwd: '/worker', sourceWorkspace: workspace,
+                script: { source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'test' } } } }] }));
+        expect(observed.at(-1)).toBe('native');
     });
 
     it('binds terminal outcome to its target Home, Account and actual worker without rerendering on unrelated operations', async () => {

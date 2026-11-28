@@ -390,6 +390,7 @@ async function render(
   ready: string,
   host: Readonly<{
     outputScopeId?: string;
+    runLastScript?: boolean;
     terminalHost?: boolean;
     bottomPresentation?: 'docked' | 'overlay';
     /** The Project's phone bar: receives the way back a pushed page registers. */
@@ -605,6 +606,7 @@ async function render(
       presentation={presentation}
       testID="scripts"
       outputScopeId={host.outputScopeId}
+      runLastScript={host.runLastScript}
       onOpenScripts={host.onOpenScripts}
       onOpenServices={host.onOpenServices}
     />
@@ -670,6 +672,26 @@ function textOf(
 }
 
 describe('ProjectScriptsBody setup affordance', () => {
+  it('keeps the full picker available when this checkout has no previous Script run', async () => {
+    isolateManifestDrafts();
+    shared.inspection = { definition: presentDefinition(declared), detection, importCandidates: [] };
+    const screen = await render('page', 'scripts.script:test', { runLastScript: true });
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.noLastScript')).toBeTruthy());
+    expect(screen.findByTestId('scripts.script:test')).toBeTruthy();
+    expect(shared.calls.filter(call => call.actionId === 'projects.script.run')).toHaveLength(0);
+  });
+  it('runs the checkout’s last Script once through the ordinary Action path and retains its live row', async () => {
+    isolateManifestDrafts();
+    shared.inspection = { definition: presentDefinition(declared), detection, importCandidates: [] };
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId,
+      snapshots: [operation('succeeded', 1)] }));
+    const screen = await render('rail', 'scripts.script:test', { runLastScript: true });
+    await vi.waitFor(() => expect(shared.calls.filter(call => call.actionId === 'projects.script.run')).toHaveLength(1));
+    expect(screen.findByTestId('scripts.script:test')).toBeTruthy();
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId,
+      snapshots: [operation('accepted', 2)] }));
+    expect(shared.calls.filter(call => call.actionId === 'projects.script.run')).toHaveLength(1);
+  });
   it('reserves the Scripts page header during the first inspection', async () => {
     isolateManifestDrafts();
     shared.inspection = { definition: presentDefinition(declared), detection, importCandidates: [] };

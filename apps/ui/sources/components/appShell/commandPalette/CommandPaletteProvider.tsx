@@ -77,6 +77,32 @@ import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspa
 import { readSessionComposerActionChipOffer, readSessionComposerModelFavorites, requestRegisteredSessionComposerActionChip } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { SESSION_MODEL_PICKER_CHIP_KEY } from '@/components/sessions/presentation/useSessionModelPickerEntry';
 import { readFocusedSessionActionTargetSource } from '@/components/sessions/actions/focusedSessionActionTargets';
+import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+
+function readScriptCheckout(sessionId: string | null, requestedScope?: UniversalSearchScopeSeed): WorkspaceAddressV1 | null {
+    const projectScope = !requestedScope ? readShellColumnActionOwner('main')?.searchScope : null;
+    const machine = sessionId ? readMachineControlTargetForSession(sessionId) : null;
+    const session = sessionId ? storage.getState().sessions[sessionId] : null;
+    const scope = requestedScope ?? projectScope ?? (machine && session?.serverId ? {
+        serverId: session.serverId, machineId: machine.machineId, rootPath: machine.basePath,
+    } : null);
+    if (!scope?.serverId || !scope.machineId || !scope.rootPath || ('workspace' in scope && scope.workspace)) return null;
+    if ('accountId' in scope && scope.accountId && scope.accountId !== storage.getState().profileScope?.accountId) return null;
+    const ref = findWorkspaceRefByScope(readProjectWorkspaceRefs(storage.getState()), {
+        serverId: scope.serverId, machineId: scope.machineId, rootPath: scope.rootPath,
+    });
+    if (!ref) return null;
+    const address = workspaceAddressFromRefV2(ref);
+    return address.kind === 'managed' ? null : address;
+}
+
+async function openScripts(workspace: WorkspaceAddressV1, runLastScript = false) {
+    const { openProjectScriptPicker } = await import('@/components/projects/projectSetup/ProjectScriptPicker');
+    openProjectScriptPicker(workspace, runLastScript);
+}
 
 export function readActiveSessionIdFromRoute(
     segments: readonly string[],
@@ -330,6 +356,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
         const focusedSessionTargets = exactSessionContext ? readFocusedSessionActionTargetSource() : null;
         const sessionActionTargets = focusedSessionTargets ?? [];
         const listTarget = sessionActionTargets[0];
+        const scriptCheckout = readScriptCheckout(requestedActiveSessionId, requestedScope);
         return buildCommandPaletteCommands({
             sessionsById: storage.getState().sessions,
             isDev: __DEV__ === true,
@@ -338,6 +365,9 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             activeSessionServerId: focusedSessionTargets !== null ? listTarget?.serverId ?? null : requestedScope?.serverId
                 ?? (requestedActiveSessionId === commandContextSessionId ? commandContextServerId : null),
             features: { executionRunsEnabled, voiceEnabled, petsCompanionEnabled, workflowsEnabled },
+            ...(scriptCheckout ? { projectScripts: {
+                open: () => openScripts(scriptCheckout), runLast: () => openScripts(scriptCheckout, true),
+            } } : {}),
             shortcutLabels,
             ...(keyboardCommandsRef.current ? { keyboardCommands: keyboardCommandsRef.current } : {}),
             sessionCommands: exactSessionContext ? buildSessionCommands({ reader: currentUiContextReader, shortcutLabels,
@@ -614,6 +644,18 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
         () => ({
             ...Object.fromEntries(derivedKeyboardCommands.map(command => [command.id, () => executeCommandPaletteKeyboardCommand(command.id)])),
             'commandPalette.open': showCommandPalette,
+            'project.script.pick': () => {
+                const checkout = readScriptCheckout(commandContextSessionId);
+                if (!checkout) return 'pass';
+                fireAndForget(openScripts(checkout), { tag: 'project.script.pick' });
+                return 'handled';
+            },
+            'project.script.runLast': () => {
+                const checkout = readScriptCheckout(commandContextSessionId);
+                if (!checkout) return 'pass';
+                fireAndForget(openScripts(checkout, true), { tag: 'project.script.runLast' });
+                return 'handled';
+            },
             'appearance.theme.toggle': toggleTheme,
             'panes.arrangement.toggle': () => {
                 if (!readShellColumnActionOwner('main')?.arrangementAvailable) return 'pass';
@@ -635,7 +677,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
                 router.push('/settings' as any);
             },
         }),
-        [workflowsEnabled, derivedKeyboardCommands, fileViewControls, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, router, showCommandPalette, toggleTheme, togglePaneArrangement],
+        [commandContextSessionId, workflowsEnabled, derivedKeyboardCommands, fileViewControls, openNewSession, openNewWorkflow, openWorkflowAgentAuthoring, router, showCommandPalette, toggleTheme, togglePaneArrangement],
     );
     return (
         <UniversalSearchRuntimeProvider value={universalSearchRuntime}>

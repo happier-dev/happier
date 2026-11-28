@@ -193,6 +193,11 @@ export function useProjectScriptActionOperation(query: ActionOperationProjectScr
     return useActionOperationSelector(() => actionOperationSelectors.selectForProjectScript(actionOperationStore.getSnapshot(), query));
 }
 
+export function useLatestProjectScriptActionOperation(query: ActionOperationProjectWorkspaceQuery | null) {
+    const read = () => query ? actionOperationSelectors.selectLatestProjectScript(actionOperationStore.getSnapshot(), query) : null;
+    return React.useSyncExternalStore(query ? actionOperationStore.subscribe : subscribeToNothing, read, read);
+}
+
 export function useProjectOpenActionOperation(query: ActionOperationProjectSourceQuery) {
     return useActionOperationSelector(() => actionOperationSelectors.selectForProjectOpen(actionOperationStore.getSnapshot(), query));
 }

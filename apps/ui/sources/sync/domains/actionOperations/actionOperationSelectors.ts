@@ -118,6 +118,7 @@ export type ActionOperationSelectors = Readonly<{
     selectDeploymentTargetLinks(state: ActionOperationStoreSnapshot, query: DeploymentTargetLinkOperationQuery): readonly ActionOperationProjection[];
     selectForSession(state: ActionOperationStoreSnapshot, address: ActionOperationSessionAddress): readonly ActionOperationProjection[];
     selectForProjectScript(state: ActionOperationStoreSnapshot, query: ActionOperationProjectScriptQuery): ActionOperationProjection | null;
+    selectLatestProjectScript(state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery): ActionOperationProjection | null;
     selectForProjectSetup(state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery): ActionOperationProjection | null;
     selectForProjectOpen(state: ActionOperationStoreSnapshot, query: ActionOperationProjectSourceQuery): ActionOperationProjection | null;
     selectHeldProjectSetupReview(state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery): ActionOperationProjection | null;
@@ -446,6 +447,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         state: ActionOperationStoreSnapshot,
         query: ActionOperationProjectWorkspaceQuery,
         matches: (snapshot: ActionOperationSnapshotV1) => boolean,
+        compare = compareOperations,
     ): ActionOperationProjection | null => {
         const serverId = normalizeActionOperationServerId(query.workspace.serverId);
         if (!serverId || !query.accountId) return null;
@@ -459,7 +461,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             if (!source || projectOperationWorkspaceKey(source) !== workspaceKey) continue;
             // Activity dismissal affects Activity, not the checkout's last/current run.
             const projection = readProjection(state, key, operation);
-            const order = selected ? compareOperations(projection, selected) : -1;
+            const order = selected ? compare(projection, selected) : -1;
             if (!selected || order < 0 || (order === 0 && key < actionOperationAddressKey({ serverId: selected.serverId, operationId: selected.snapshot.operationId }))) selected = projection;
         }
         return selected;
@@ -492,6 +494,10 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             : attachment.script.name === undefined && attachment.script.source.kind !== 'command'
                 && isSameInputOptionValue(attachment.script.source, query.selection.source);
     });
+
+    const selectLatestProjectScript = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => selectProjectOperation(state, query, snapshot => (
+        snapshot.actionId === 'projects.script.run' && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.script !== undefined
+    ), (a, b) => b.snapshot.createdAt - a.snapshot.createdAt);
 
     const selectForProjectSetup = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => selectProjectOperation(state, query, snapshot => (
         snapshot.actionId === 'projects.prepare' && snapshot.domainRef?.kind === 'projectCommand'
@@ -728,6 +734,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         selectDeploymentTargetLinks,
         selectForSession,
         selectForProjectScript,
+        selectLatestProjectScript,
         selectForProjectSetup,
         selectForProjectOpen,
         selectHeldProjectSetupReview,

@@ -5,6 +5,8 @@ import type { SESSION_ACTION_METADATA } from '@happier-dev/protocol/sessions/act
 export type KeyboardPlatform = 'macos' | 'ios' | 'windows' | 'linux' | 'android' | 'web';
 
 export type KeyboardCommandId =
+    | 'project.script.pick'
+    | 'project.script.runLast'
     | DerivedKeyboardCommandId
     | 'code.goToDefinition'
     | 'code.findReferences'
@@ -153,6 +155,8 @@ type SessionKeyboardCommandTitleKey = Extract<
 
 export type KeyboardCommandSettingsTitleKey = SessionKeyboardCommandTitleKey | 'settingsKeyboard.groupApp' | Extract<
     TranslationKeyNoParams,
+    | 'settingsKeyboard.runScript'
+    | 'settingsKeyboard.runLastScript'
     | 'actionPresentation.titles.code_definition_get'
     | 'actionPresentation.titles.code_references_list'
     | 'actionPresentation.titles.code_hover_get'

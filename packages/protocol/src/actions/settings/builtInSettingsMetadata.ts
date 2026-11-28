@@ -20,6 +20,15 @@ function featureToggleSection(featureId: FeatureId) {
 }
 
 export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
+  ...([
+    ['project.script.pick', 'settingsKeyboard.runScript', 'Run script…'],
+    ['project.script.runLast', 'settingsKeyboard.runLastScript', 'Run last script again'],
+  ] as const).map(([id, titleKey, title]) => ({
+    anchor: `keyboard.${id}`, pageId: 'keyboard', sectionId: 'keyboard.commands.general', titleKey, title,
+    sectionTitleKey: 'settingsKeyboard.groupApp',
+    storage: { scope: 'account' as const, kind: 'owner', access: 'read_write' as const, owner: 'commandStorage', options: [id] },
+    targetKinds: [], sensitive: false,
+  })),
   ...DERIVED_KEYBOARD_COMMAND_METADATA.map(command => ({
     anchor: `keyboard.${command.id}`, pageId: 'keyboard', sectionId: `keyboard.commands.${command.group}`,
     titleKey: command.titleKey, title: 'title' in command ? command.title : command.titleKey,

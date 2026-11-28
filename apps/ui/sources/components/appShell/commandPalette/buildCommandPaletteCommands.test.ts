@@ -439,6 +439,23 @@ describe('buildCommandPaletteCommands', () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  it('offers the checkout Script picker and rerun through their shared entry', async () => {
+    mockedState = { settings: {} };
+    const invoked: string[] = [];
+    const commands = buildCommandPaletteCommands({
+      sessionsById: {}, isDev: false, activeSessionId: null,
+      features: { executionRunsEnabled: false, voiceEnabled: false },
+      projectScripts: { open: () => { invoked.push('project.script.pick'); },
+        runLast: () => { invoked.push('project.script.runLast'); } },
+      nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+      actions: { execute: async () => ({ ok: true, result: {} }) }, alert: async () => {},
+    });
+    expect(commands.find(command => command.id === 'project.script.pick')).toBeDefined();
+    await commands.find(command => command.id === 'project.script.pick')?.action();
+    await commands.find(command => command.id === 'project.script.runLast')?.action();
+    expect(invoked).toEqual(['project.script.pick', 'project.script.runLast']);
+  });
+
   it('marks a small intentional launch set for empty Search', () => {
     mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: {} };
     const commands = buildCommandPaletteCommands({

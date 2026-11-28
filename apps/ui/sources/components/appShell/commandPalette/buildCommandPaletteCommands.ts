@@ -143,6 +143,7 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
   focusedMessageActions?: readonly Readonly<{ commandId: KeyboardCommandId; run: () => void }>[];
   sessionCommands?: readonly Command[];
   keyboardCommands?: KeyboardCommandControls;
+  projectScripts?: Readonly<{ open: () => void | Promise<void>; runLast: () => void | Promise<void> }>;
   petControls?: PetCommandControls;
   paneControls?: PaneCommandControls;
   fileViewControls?: FileViewCommandControls;
@@ -242,6 +243,12 @@ export function buildCommandPaletteCommands(
   const session = params.sessionActionTargets?.[0]?.session ?? (activeSessionId ? sessionsById[activeSessionId] : null);
   const contextCategory = session ? getSessionName(session) : undefined;
   const cmds: Command[] = [
+    ...(params.projectScripts ? [
+      { id: 'project.script.pick', title: t('settingsKeyboard.runScript'), contextCategory,
+        shortcut: params.shortcutLabels?.['project.script.pick'], action: params.projectScripts.open },
+      { id: 'project.script.runLast', title: t('settingsKeyboard.runLastScript'), contextCategory,
+        shortcut: params.shortcutLabels?.['project.script.runLast'], action: params.projectScripts.runLast },
+    ] : []),
     ...(params.focusedMessageActions ?? []).flatMap((action): Command[] => {
       const command = defaultKeyboardCommands.find(candidate => candidate.id === action.commandId);
       return command ? [{ id: action.commandId, emptyQuerySuggested: true, title: t(command.settingsTitleKey),
