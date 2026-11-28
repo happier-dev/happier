@@ -999,7 +999,7 @@ describe('SessionWorkStatePopover', () => {
         });
 
         const budgetMeta = collectText(tree?.root.findByProps({ testID: 'session-goal-usage-meta' }).props.children);
-        expect(budgetMeta).toContain('250 / 1k');
+        expect(budgetMeta).toMatch(/250 \/ 1k/i);
         expect(budgetMeta).toContain('25%');
         expect(tree?.root.findByProps({ testID: 'session-goal-budget-meter' })).toBeTruthy();
 

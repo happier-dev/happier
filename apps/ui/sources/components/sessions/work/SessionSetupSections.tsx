@@ -205,8 +205,11 @@ const NO_RETRY = () => {};
 function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ homeId: string }>) {
   const { sessionId } = props;
   const shell = useSessionViewShellSession(sessionId, props.serverId);
-  const templateWorkflowNeeds = shell && isSessionContentReadable(readSessionContentAvailability(shell))
-    ? readSessionStateFieldFromMetadata(readSessionOwnerMetadataView(shell), 'intent.templateInstance')?.sourceWorkflowNeeds
+  const ownerMetadata = shell && isSessionContentReadable(readSessionContentAvailability(shell))
+    ? readSessionOwnerMetadataView(shell)
+    : null;
+  const templateWorkflowNeeds = ownerMetadata
+    ? readSessionStateFieldFromMetadata(ownerMetadata, 'intent.templateInstance')?.sourceWorkflowNeeds
     : undefined;
   const [title] = useSessionDisplayTitles([{ sessionId, serverId: props.serverId }]);
   const subject = React.useMemo(() => ({ kind: 'session' as const, serverId: props.homeId, sessionId }), [props.homeId, sessionId]);

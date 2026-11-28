@@ -362,6 +362,15 @@ it('updates the Automations pause switch when another client pauses the Bot', as
 });
 
 describe('the Session Info page Automations section', () => {
+  it('keeps Session Automations accessible while the owner metadata is still loading', async () => {
+    const store = getStorage();
+    const session = store.getState().sessions['session-1']!;
+    act(() => store.getState().applySessions([{ ...session, ownerMetadataView: null }]));
+
+    const screen = await renderScreen(<SessionInfoSetup sessionId={session.id} />);
+    await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
+  });
+
   it('shares the admitted failures with Work even when inherited triggers group into one editor row', async () => {
     const attachment = {
       automationId: 'set-1', workflowDefinitionId: null, relation: 'context', enabled: true, revision: 1,

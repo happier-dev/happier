@@ -82,7 +82,7 @@ function SessionWorkComingUpContent(
               name={row.glyph}
               color={
                 failedRunId
-                  ? theme.colors.status.danger
+                  ? theme.colors.status.error
                   : theme.colors.text.secondary
               }
             />

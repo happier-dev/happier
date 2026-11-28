@@ -153,7 +153,7 @@ function SessionWorkStateNextRun({ homeId, sessionId }: Readonly<{ homeId: strin
     const readNextRefresh = React.useCallback((nowMs: number) => readNextScheduledRunRefreshAtMs(nextRun?.atMs ?? null, nowMs), [nextRun]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, nextRun !== null);
     return nextRun ? <ItemGroup>
-        <Item testID="session-work-state-next-run" mode="info" title={t('workflows.detail.overview.nextRunTitle')}
+        <Item testID="session-work-state-next-run" mode="info" title={t('sessionWork.comingUp.title')}
             subtitle={nextRun.title} detail={formatNextScheduledRunTime(nextRun.atMs, true, nowMs)} />
     </ItemGroup> : null;
 }
