@@ -120,10 +120,23 @@ export async function selectCommitTreeEntryGraphs({ repo, base, tree, phase = 'r
   const inputs = phase === 'commit' ? changed.filter(path => !TEST_OR_DOC.test(path) || HARNESS.test(path)) : changed;
   if (!inputs.length) return { graphs: entries.map(graph => graph.id), selected: [], changed };
   const rootInput = phase === 'commit' ? COMMIT_ROOT_RUNTIME_INPUT : ROOT_RUNTIME_INPUT;
-  const candidateReaches = reaches(inputs, treeWorkspacePackages(git, tree), rootInput);
-  const baseReaches = phase === 'commit' ? reaches(inputs, treeWorkspacePackages(git, base), rootInput) : () => false;
+  const candidatePackages = treeWorkspacePackages(git, tree);
+  const basePackages = phase === 'commit' ? treeWorkspacePackages(git, base) : null;
+  const candidateReaches = reaches(inputs, candidatePackages, rootInput);
+  const baseReaches = basePackages ? reaches(inputs, basePackages, rootInput) : () => false;
+  const reachesWorkspaceInputs = (packages, workspaceRoots) => {
+    const roots = [...packages].filter(([, { root }]) => workspaceRoots.test(root)).map(([name]) => name);
+    return [...workspaceSourcePackageClosure(packages, roots)]
+      .some(name => inputs.some(path => path.startsWith(`${packages.get(name).root}/`)));
+  };
   const checkRoutes = routes && inputs.some(path => SERVER_ROUTES_INPUT.test(path));
-  const selected = entries.filter(({ id, entry, args, testFiles, preparationComponent, postCommitPaths }) => {
+  const selected = entries.filter(({ id, entry, args, testFiles, preparationComponent, postCommitPaths, commitInputs }) => {
+    if (commitInputs && phase === 'deferred') return false;
+    if (commitInputs && phase === 'commit') {
+      return inputs.some(path => commitInputs.paths.some(pattern => pattern.test(path)))
+        || reachesWorkspaceInputs(candidatePackages, commitInputs.workspaceRoots)
+        || reachesWorkspaceInputs(basePackages, commitInputs.workspaceRoots);
+    }
     if (postCommitPaths) return phase === 'deferred' && inputs.some(path => !TEST_OR_DOC.test(path) && postCommitPaths.test(path));
     const broad = args || testFiles || preparationComponent || id === 'sdk-browser' || id === 'daemon-entry-preparation';
     if (phase === 'commit' && broad || phase === 'deferred' && !broad) return false;

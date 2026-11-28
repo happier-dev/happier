@@ -280,6 +280,38 @@ test('the synchronous scope ignores a UI-only packet for CLI and daemon and keep
   assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base: ui, tree: cli, phase: 'commit' })).selected, ['cli', 'daemon']);
 });
 
+test('routes bundled manifest projection inputs through the synchronous gate only', async t => {
+  const graphId = 'bundled-plugin-manifests';
+  const protocolInput = 'packages/protocol/src/usage/usageAnalyticsContracts.ts';
+  const pluginInput = 'packages/plugins/telemetry/src/manifest.ts';
+  const output = 'apps/cli/src/plugins/projection/registry/sources/generatedBundledActionCliHelp.ts';
+  const registry = 'apps/stack/scripts/perf/entry-graphs.mjs';
+  const { repo, tree: base, write } = miniatureRevision(t, {
+    [registry]: fs.readFileSync(path.join(real, registry)),
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/cli/src/index.ts': 'export {};\n',
+    'apps/cli/src/daemon/startDaemon.ts': 'export {};\n',
+    'packages/protocol/package.json': '{"name":"@fixture/protocol","dependencies":{"@fixture/schema":"workspace:*"}}',
+    'packages/schema/package.json': '{"name":"@fixture/schema"}',
+  });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const selected = async file => {
+    const tree = git('rev-parse', 'HEAD');
+    write(file, '// fixture input\n');
+    git('add', '--', file);
+    git('commit', '-qm', file);
+    return (await selectCommitTreeEntryGraphs({ repo, base: tree, tree: 'HEAD', phase: 'commit' })).selected;
+  };
+
+  for (const file of [protocolInput, pluginInput, output, 'packages/schema/src/result.ts']) {
+    assert.ok((await selected(file)).includes(graphId), file);
+  }
+  assert.ok(!(await selected('apps/cli/src/daemon/other.ts')).includes(graphId));
+  assert.ok(!(await selected('apps/ui/sources/other.ts')).includes(graphId));
+  assert.ok(!(await selected('packages/plugins/telemetry/src/manifest.test.ts')).includes(graphId));
+  assert.ok(!(await selectCommitTreeEntryGraphs({ repo, base, tree: 'HEAD', phase: 'deferred' })).selected.includes(graphId));
+});
+
 test('exact-tree entry loads and their descendants run in a capped Linux scope',
   { skip: process.platform !== 'linux' || process.env.HAPPIER_TEST_USER_SYSTEMD !== '1' }, async t => {
     const entry = 'packages/sample/src/index.mjs';

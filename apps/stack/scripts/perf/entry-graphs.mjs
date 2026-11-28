@@ -5,6 +5,20 @@ export const BUNDLED_MANIFEST_GRAPH = Object.freeze({
   preparationComponent: 'apps/cli',
   conditions: ['happier-source'],
   args: ['--root', '.', '--mode', 'check', '--daemon-projections'],
+  // The generator reads bundled Plugin sources, the Action catalog and the
+  // daemon declaration and help projections it compares against them.
+  commitInputs: {
+    paths: [
+      /^packages\/plugins\//u,
+      /^apps\/cli\/(?:package\.json$|assets\/bundled-plugin-manifests\/)/u,
+      /^apps\/cli\/scripts\/(?:build-owned\/|pluginHostSharedRuntimePackages\.mjs$)/u,
+      /^apps\/cli\/src\/(?:plugins\/|cli\/(?:actions\/|commandDescriptors\.ts$|pluginCommandDeclarations\.ts$))/u,
+      /^scripts\/(?:plugins\/publishable\.mjs$|workspaces\/bundledPluginPublicationFailure\.mjs$)/u,
+      /^apps\/stack\/scripts\/perf\/(?:entry-graphs|entry-load)\.mjs$/u,
+      /^(?:package\.json$|pnpm-(?:lock|workspace)\.yaml$|\.npmrc$|\.github\/feature-policy\/|patches\/)/u,
+    ],
+    workspaceRoots: /^packages\/(?:plugins\/[^/]+|agents|cli-common|plugin-sdk|protocol)$/u,
+  },
 });
 
 // Source imports use the same entry owners as the existing per-package probes.
