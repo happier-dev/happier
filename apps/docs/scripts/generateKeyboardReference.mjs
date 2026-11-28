@@ -32,6 +32,10 @@ const GROUPS = [
       'workspace.recent.open': 'Switch to recent…',
       'workspace.recent.next': 'Next recent place (hold, then release to open)',
       'workspace.recent.previous': 'Previous recent place',
+      'workspace.history.back': 'Go back in the app',
+      'workspace.history.forward': 'Go forward in the app',
+      'workspace.tab.next': 'Next workspace tab (visual order)',
+      'workspace.tab.previous': 'Previous workspace tab (visual order)',
     },
   },
   {

@@ -36,7 +36,6 @@ import { admitWorkspaceSingletonState, workspaceSingletonDestinationIds } from '
 import { selectWorkspaceClosableTabIds, selectWorkspaceTabsForGoneDestinations, selectWorkspaceVisibleGroup, type WorkspaceAction, type WorkspaceState } from './workspaceState';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { resolvePhoneWorkspaceTabHref } from './workspacePhoneProjection';
-import { useWorkspaceKeyboardShortcuts } from './useWorkspaceKeyboardShortcuts';
 import { WorkspaceRouteHostingContext } from './WorkspaceRouteHostingContext';
 import { useOptionalAppPaneFindSeedContext, useOptionalPaneDriverReader } from '../panes/AppPaneProvider';
 import { AppPaneContext } from '../panes/AppPaneContext';
@@ -865,10 +864,6 @@ export function WorkspaceProvider(props: Readonly<{
         closeTab, closeTabs: closeTabsTogether, dispatch, back, forward,
     }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, newSessionOverlay, ownsRoute, phoneControls, owner.isRestored, owner.state, owner.tabSyncStatus, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, props.catalog, runtime, scope]);
     hostsActiveRoute.current = navigation.active;
-    useWorkspaceKeyboardShortcuts(navigation.active && !navigation.overlayActive, () => latest.current.owner.getState(), href => {
-        const state = latest.current.owner.getState();
-        navigationForTab(state.groups[state.focusedGroupId].activeTabId).pushRetainingCurrent?.(href);
-    });
     return <WorkspaceRouteHostingContext.Provider value={ownsHref}>
         <CurrentRouteLocationProvider value={currentRouteLocation}>
             <WorkspaceNavigationProvider value={navigation} routePathname={pathname} destinationTitles={destinationTitles}><WorkspaceWindowTitle />{typeof props.children === 'function' ? props.children(navigation) : props.children}</WorkspaceNavigationProvider>

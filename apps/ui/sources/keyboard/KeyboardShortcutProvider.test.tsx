@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import * as zustandTraditional from 'zustand/traditional';
 import { JSDOM } from 'jsdom';
 import { act } from 'react-test-renderer';
@@ -241,7 +242,7 @@ describe('KeyboardShortcutProvider', () => {
             });
             return null;
         }
-        const element = (canGoBack: boolean) => <KeyboardShortcutProvider handlers={{}}><Browser canGoBack={canGoBack} /></KeyboardShortcutProvider>;
+        const element = (canGoBack: boolean) => <KeyboardShortcutProvider handlers={{}}><PluginSurfaceFocusEligibilityProvider active><Browser canGoBack={canGoBack} /></PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>;
         const screen = await renderScreen(element(true));
         try {
             expect(hints['browser.back']).toBe('Alt+[');

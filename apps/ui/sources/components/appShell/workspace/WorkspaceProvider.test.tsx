@@ -24,6 +24,7 @@ import { t } from '@/text';
 import { DestinationInstanceHost, useDestinationInstanceKey, useDestinationPageTitle, useDestinationParams, useDestinationRouter } from './DestinationInstanceHost';
 import { useOptionalWorkspaceNavigation, useWorkspaceNavigationActive, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { WorkspaceProvider } from './WorkspaceProvider';
+import { WorkspaceKeyboardShortcuts } from './useWorkspaceKeyboardShortcuts';
 import { buildBotTemplateRecipientRoute, readBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
 import { buildBotTemplateEditorRoute } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
 import { useCurrentRouteParams, useCurrentRoutePathname, useCurrentRouteSegments } from './currentRouteLocation';
@@ -3382,9 +3383,9 @@ describe('consumed workspace navigation owner', () => {
         let invoke: (command: KeyboardCommandId) => boolean = () => false;
         function Commands() { invoke = useKeyboardCommand(); return null; }
         let enabled = true;
-        const element = () => <KeyboardShortcutProvider handlers={{}}><Commands /><WorkspaceProvider enabled={enabled} catalog={catalog}>
-            {(navigation) => React.createElement('WorkspaceOwner', { navigation })}
-        </WorkspaceProvider></KeyboardShortcutProvider>;
+        const element = () => <WorkspaceProvider enabled={enabled} catalog={catalog}>
+            {navigation => <KeyboardShortcutProvider handlers={{}}><WorkspaceKeyboardShortcuts /><Commands />{React.createElement('WorkspaceOwner', { navigation })}</KeyboardShortcutProvider>}
+        </WorkspaceProvider>;
         const screen = await renderScreen(element());
         const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
         const state = () => navigation().state;
@@ -3405,6 +3406,18 @@ describe('consumed workspace navigation owner', () => {
         expect(state().groups['other-group'].activeTabId).toBe(emptyTabId);
         await act(async () => { expect(invoke('workspace.tab.select9')).toBe(true); });
         expect(state().groups['other-group'].activeTabId).toBe(lastTabId);
+        await act(async () => { expect(invoke('workspace.tab.next')).toBe(true); });
+        expect(state().groups['other-group'].activeTabId).toBe(emptyTabId);
+        await act(async () => { expect(invoke('workspace.tab.previous')).toBe(true); });
+        expect(state().groups['other-group'].activeTabId).toBe(lastTabId);
+        await act(async () => { invoke('workspace.tab.new'); });
+        const thirdTabId = state().groups['other-group'].activeTabId;
+        await act(async () => { invoke('workspace.tab.select1'); });
+        await act(async () => { invoke('workspace.tab.next'); });
+        expect(state().groups['other-group'].activeTabId).toBe(lastTabId);
+        await act(async () => { invoke('workspace.tab.next'); });
+        expect(state().groups['other-group'].activeTabId).toBe(thirdTabId);
+        await act(async () => { invoke('workspace.tab.close'); });
         const beforeOutOfRange = state();
         await act(async () => { invoke('workspace.tab.select8'); });
         expect(state()).toBe(beforeOutOfRange);
@@ -3421,6 +3434,9 @@ describe('consumed workspace navigation owner', () => {
         expect(state().groups[originalGroupId].tabIds).toHaveLength(1);
         expect(state().tabs[state().groups[originalGroupId].activeTabId].target.kind).toBe('newTab');
         const closedState = state();
+        await act(async () => { invoke('workspace.tab.next'); invoke('workspace.tab.previous'); });
+        expect(state()).toBe(closedState);
+
         setActiveUnsavedChangesGuard({ isDirtyRef: { current: true }, requestDecision: async () => 'keepEditing', tag: 'workspace-reopen-test' });
         await act(async () => { expect(invoke('workspace.tab.reopen')).toBe(true); });
         expect(state()).toBe(closedState);
@@ -3430,6 +3446,8 @@ describe('consumed workspace navigation owner', () => {
         expect(state().recentlyClosed).toEqual([]);
         enabled = false;
         await act(async () => { screen.update(element()); });
+        expect(invoke('workspace.tab.next')).toBe(false);
+        expect(invoke('workspace.history.back')).toBe(false);
         expect(invoke('workspace.tab.new')).toBe(false);
         expect(invoke('workspace.tab.close')).toBe(false);
         expect(invoke('workspace.tab.reopen')).toBe(false);
@@ -3555,18 +3573,30 @@ describe('consumed workspace navigation owner', () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
             externalSessions: false, inbox: false, workflows: false, friends: false,
         } });
+        let invoke: (command: KeyboardCommandId) => boolean = () => false;
+        function Commands() { invoke = useKeyboardCommand(); return null; }
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
-            {(navigation) => <NavigationProbe navigation={navigation} />}
+            {navigation => <KeyboardShortcutProvider handlers={{}}><WorkspaceKeyboardShortcuts /><Commands /><NavigationProbe navigation={navigation} /></KeyboardShortcutProvider>}
         </WorkspaceProvider>);
         const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
         expect(navigation().active).toBe(true);
+        expect(invoke('workspace.history.back')).toBe(false);
         expect(screen.root.findByType('HostedIdentity').props.params).toEqual({ id: 'A1', serverId: 'home-a' });
         await act(async () => { screen.root.findByType('HostedIdentity').props.next(); });
         await act(async () => { navigation().openHref('/session/B1?serverId=home-b', { mode: 'newTab' }); });
         for (const [direction, id, serverId] of [['back', 'A2', 'home-a'], ['back', 'A1', 'home-a'], ['forward', 'A2', 'home-a'], ['forward', 'B1', 'home-b']] as const) {
-            await act(async () => { navigation()[direction](); });
+            await act(async () => { expect(invoke(`workspace.history.${direction}`)).toBe(true); });
             expect(screen.root.findByType('HostedIdentity').props.params).toEqual({ id, serverId });
             expect(boundary.mirrors.at(-1)).toBe(`/session/${id}?serverId=${serverId}`);
         }
+        const before = navigation().state;
+        setActiveUnsavedChangesGuard({ isDirtyRef: { current: true }, requestDecision: async () => 'keepEditing', tag: 'keyboard-history' });
+        await act(async () => { invoke('workspace.history.back'); });
+        expect(navigation().state).toBe(before);
+        clearActiveUnsavedChangesGuard();
+        await act(async () => { invoke('workspace.history.back'); });
+        await act(async () => { navigation().openHref('/session/D1?serverId=home-a', { mode: 'newTab' }); });
+        expect(invoke('workspace.history.forward')).toBe(false);
+        expect(screen.root.findByType('HostedIdentity').props.params.id).toBe('D1');
     });
 });

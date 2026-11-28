@@ -563,6 +563,38 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         defaultBinding: { binding: 'Alt+Backspace' },
         when: (context) => !context.isEditableTarget,
     },
+    {
+        id: 'workspace.history.back',
+        settingsTitleKey: 'settingsKeyboard.commands.workspaceHistoryBack',
+        defaultBindings: [
+            { binding: 'Ctrl+-', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Alt+Shift+[', platforms: ['web'], webHost: 'browser', allowInEditable: true, nativeConsumable: true },
+        ],
+    },
+    {
+        id: 'workspace.history.forward',
+        settingsTitleKey: 'settingsKeyboard.commands.workspaceHistoryForward',
+        defaultBindings: [
+            { binding: 'Ctrl+Shift+-', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Alt+Shift+]', platforms: ['web'], webHost: 'browser', allowInEditable: true, nativeConsumable: true },
+        ],
+    },
+    {
+        id: 'workspace.tab.next',
+        settingsTitleKey: 'settingsKeyboard.commands.workspaceTabNext',
+        defaultBindings: [
+            { binding: 'Ctrl+PageDown', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+PageDown', platforms: ['web'], webHost: 'browser', allowInEditable: true, nativeConsumable: true },
+        ],
+    },
+    {
+        id: 'workspace.tab.previous',
+        settingsTitleKey: 'settingsKeyboard.commands.workspaceTabPrevious',
+        defaultBindings: [
+            { binding: 'Ctrl+PageUp', platforms: ['web'], webHost: 'desktop', allowInEditable: true, nativeConsumable: true },
+            { binding: 'Mod+Alt+PageUp', platforms: ['web'], webHost: 'browser', allowInEditable: true, nativeConsumable: true },
+        ],
+    },
     // These tab commands also work while editing. Browser-reserved chords remain visible in the
     // shared conflict diagnostics; dispatch can only act on events the host delivers to the app.
     {

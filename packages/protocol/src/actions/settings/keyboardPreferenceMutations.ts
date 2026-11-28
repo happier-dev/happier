@@ -34,6 +34,7 @@ const codeByDisplayKey: Readonly<Record<string, string>> = {
     Backspace: 'Backspace',
     Delete: 'Delete',
     '.': 'Period',
+    '-': 'Minus',
     '[': 'BracketLeft',
     ']': 'BracketRight',
     Slash: 'Slash',

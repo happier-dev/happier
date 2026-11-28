@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { usePluginSurfaceFocusEligibilitySignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import {
     ESCAPE_LAYER_PRIORITIES,
@@ -50,21 +51,21 @@ export function useBrowserKeyboardShortcuts(input: Readonly<{
     const handlers = React.useMemo<KeyboardShortcutHandlers>(() => {
         const next: KeyboardShortcutHandlers = {};
         if (model.canNavigate) next['browser.address.focus'] = onFocusAddress;
-        if (model.canGoBack) next['browser.back'] = onBack;
-        if (model.canGoForward) next['browser.forward'] = onForward;
         if (model.canReload) next['browser.reload'] = onReload;
         return next;
     }, [
-        model.canGoBack,
-        model.canGoForward,
         model.canNavigate,
         model.canReload,
-        onBack,
         onFocusAddress,
-        onForward,
         onReload,
     ]);
     useKeyboardShortcutHandlers(handlers);
+    const focus = usePluginSurfaceFocusEligibilitySignal();
+    const historyHandlers = React.useMemo<KeyboardShortcutHandlers>(() => ({
+        ...(model.canGoBack ? { 'browser.back': onBack } : {}),
+        ...(model.canGoForward ? { 'browser.forward': onForward } : {}),
+    }), [model.canGoBack, model.canGoForward, onBack, onForward]);
+    useKeyboardShortcutHandlers(historyHandlers, focus);
 
     // Escape stops an in-flight load while the Browser has focus (owner 2026-11-20). Routed through the
     // canonical escape stack rather than a keybinding so it never double-fires with a dismissal: dialogs and
