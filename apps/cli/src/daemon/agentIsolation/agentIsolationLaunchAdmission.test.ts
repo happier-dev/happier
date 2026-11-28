@@ -273,8 +273,9 @@ it.skipIf(process.platform !== 'linux')('skips resolve_cwd RunAs spawn for a dae
         await filesystem.symlink(outside, escapeLink);
         const memberIdentity = {
             ...deriveAgentIsolationMemberIdentity({ ...requester, homeServerIdentityId: 'home' }),
-            agentUid: 2401,
-            agentGid: 2401,
+            // Match current uid/gid so 0700 TMPDIR ancestors (e.g. remote runners) remain member-traversable.
+            agentUid: process.getuid?.() ?? 2401,
+            agentGid: process.getgid?.() ?? 2401,
         };
         const execSpy = vi.mocked(nativeProcess.execFileWithDeadline);
         execSpy.mockClear();
@@ -328,8 +329,8 @@ it.skipIf(process.platform !== 'linux')('falls back to resolve_cwd when any ance
         const canonicalLeaf = await filesystem.realpath(leaf);
         const memberIdentity = {
             ...deriveAgentIsolationMemberIdentity({ ...requester, homeServerIdentityId: 'home' }),
-            agentUid: 2401,
-            agentGid: 2401,
+            agentUid: (process.getuid?.() ?? 2401) + 1,
+            agentGid: (process.getgid?.() ?? 2401) + 1,
         };
         const execSpy = vi.mocked(nativeProcess.execFileWithDeadline).mockImplementation(async () => ({
             stdout: JSON.stringify({ status: 'resolved', cwd: canonicalLeaf, workspaceRoots: [] }),
