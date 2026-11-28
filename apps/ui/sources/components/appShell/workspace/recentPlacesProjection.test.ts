@@ -1,0 +1,131 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storage';
+import { sessionMruState, rememberSessionVisit } from '@/sync/domains/session/navigation/recentSessions';
+import { buildServerScopedSessionKey } from '@/sync/domains/session/navigation/sessionNavigationOrder';
+import { resolveCompactAppDestinations } from '../destinations/compactAppDestinationCatalog';
+import { createWorkspaceState, reduceWorkspaceState, type WorkspaceTab } from './workspaceState';
+import { readRecentPlaces } from './recentPlacesProjection';
+import { createRecentPlacesSwitcher } from './recentPlaces';
+import { openDesktopAppWindow, registerDesktopAppWindowWorkspace, focusDesktopAppWindow } from '@/desktop/window/appWindowRuntime';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
+import { createWorkspaceActionAdapter, type WorkspaceActionOutcome } from './workspaceActions';
+import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
+
+const host = vi.hoisted(() => ({ invoke: vi.fn(), events: new Map<string, (payload: unknown) => void>() }));
+// Native window IPC is the boundary; projection, workspace layouts and lifecycle stay real.
+vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
+    ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
+    getDesktopHostWindowLabel: () => 'test',
+    getDesktopHostAvailability: async () => ({ windows: { kind: 'available' } }),
+    invokeDesktopHost: host.invoke,
+    listenDesktopHostEvent: async (event: string, listener: (payload: unknown) => void) => {
+        host.events.set(event, listener); return () => host.events.delete(event);
+    },
+}));
+
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+const tab = (id: string): WorkspaceTab => ({ id, target: { kind: 'session', params: { id, serverId: 'home-a' } }, pinned: true, preview: false });
+let scope: Awaited<ReturnType<typeof activateStorageAccountScope>>;
+let baseline: ReturnType<typeof storage.getState>;
+beforeEach(async () => {
+    baseline = storage.getState();
+    scope = await activateStorageAccountScope({ serverId: 'home-a', accountId: 'alice' });
+    sessionMruState.set('order', []);
+});
+afterEach(() => { setScreenSharingPrivacyActive(false); sessionMruState.set('order', []); scope.dispose(); storage.setState(baseline, true); });
+
+describe('workspace recent places projection', () => {
+    it('orders focused-group MRU, other groups, then unopened recent Sessions without a second visit writer', () => {
+        let state = createWorkspaceState(tab('a'));
+        state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:1', tab: tab('b') });
+        state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:1', tab: tab('c') });
+        state = reduceWorkspaceState(state, { type: 'splitTab', tabId: 'c', sourceGroupId: 'group:1', targetGroupId: 'group:1', newGroupId: 'group:2', axis: 'row', placement: 'after', availableSizePx: 1200, minimumFirstSizePx: 320, minimumSecondSizePx: 320 });
+        storage.setState({ ordinarySessionListMembershipByServerId: { 'home-a': ['a', 'b', 'c', 'd'] },
+            sessionListRowsByServerId: { 'home-a': Object.fromEntries(['a', 'b', 'c', 'd'].map(id => [id, createSessionListRenderableSessionFixture({ id })])) } });
+        for (const id of ['d', 'a', 'c']) rememberSessionVisit(buildServerScopedSessionKey(id, 'home-a'));
+        const order = [...sessionMruState.read('order') as readonly string[]];
+        expect(readRecentPlaces(state, catalog).map(place => place.id)).toEqual(['tab:c', 'tab:b', 'tab:a', `session:${buildServerScopedSessionKey('d', 'home-a')}`]);
+        expect(sessionMruState.read('order')).toEqual(order);
+    });
+
+    it('names the Session Home and Machine using their display owners', () => {
+        const machine = createMachineFixture({ id: 'machine-a', metadata: { host: 'devbox', displayName: 'Development' } });
+        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { 'home-a': [machine] },
+            sessionListRowsByServerId: { 'home-a': { a: createSessionListRenderableSessionFixture({ id: 'a', metadata: { path: '/repo', machineId: machine.id } }) } } });
+        expect(readRecentPlaces(createWorkspaceState(tab('a')), catalog)[0].subtitle).toContain('This Home');
+        expect(readRecentPlaces(createWorkspaceState(tab('a')), catalog)[0].subtitle).toContain('Development');
+    });
+
+    it('keeps recent Sessions from connected Homes distinct when their Session ids match', () => {
+        storage.setState({ ordinarySessionListMembershipByServerId: { 'home-a': ['same'], 'home-b': ['same'] },
+            sessionListRowsByServerId: {
+                'home-a': { same: createSessionListRenderableSessionFixture({ id: 'same' }) },
+                'home-b': { same: createSessionListRenderableSessionFixture({ id: 'same' }) },
+            } });
+        rememberSessionVisit(buildServerScopedSessionKey('same', 'home-b'));
+        const places = readRecentPlaces(createWorkspaceState(tab('same')), catalog);
+        expect(places.map(place => place.id)).toEqual(['tab:same', `session:${buildServerScopedSessionKey('same', 'home-b')}`]);
+        expect(places[1].request.input).toEqual({ sessionId: 'same', serverId: 'home-b' });
+    });
+
+    it('omits private Session tabs and recent Sessions while sharing rather than exposing their Machine context', () => {
+        storage.setState({ settingsScope: storage.getState().profileScope,
+            settings: { ...storage.getState().settings, sessionListHiddenTagIdsWhileRecording: { 'home-a': ['private'] } } });
+        storage.getState().setSessionTagAssignmentsOptimistic('home-a', 'secret', ['private']);
+        setScreenSharingPrivacyActive(true);
+        expect(readRecentPlaces(createWorkspaceState(tab('secret')), catalog)).toEqual([]);
+    });
+
+    it('returns the lifecycle owner\'s unavailable result when a captured tab closes', async () => {
+        let state = createWorkspaceState({ ...tab('a'), pinned: false });
+        state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:1', tab: tab('b') });
+        const commits: string[] = [];
+        const navigation = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => catalog,
+            dispatch: action => { state = reduceWorkspaceState(state, action); }, createId: () => 'new', onChange: () => {},
+            transport: { commit: href => { commits.push(href); } } });
+        const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null, createId: () => 'new' });
+        let outcome: WorkspaceActionOutcome | Promise<WorkspaceActionOutcome> | undefined;
+        const switcher = createRecentPlacesSwitcher({ read: () => readRecentPlaces(state, catalog), restoreFocus: () => {},
+            activate: place => { outcome = execute('workspace.tabs.activate', place.request.input); } });
+        switcher.cycle(1); // b is current, a is the highlighted previous tab
+        state = reduceWorkspaceState(state, { type: 'closeTabs', groupId: 'group:1', tabIds: ['a'], newTab: tab('unused') });
+        switcher.commit();
+        expect(await outcome).toMatchObject({ ok: false, errorCode: 'workspace_tab_not_found' });
+        expect(commits).toEqual([]);
+    });
+
+    it('captures another window once and focuses it only on commitment', async () => {
+        host.invoke.mockImplementation(async (command: string, args?: { record?: { windowId: string } }) => {
+            if (command === 'desktop_app_window_restore') return [];
+            if (command === 'desktop_app_window_placement') return { frame: null, previousFrame: null, workArea: null };
+            if (command === 'desktop_app_window_open') return { windowId: args!.record!.windowId, ready: true, reused: false };
+        });
+        let state = createWorkspaceState(tab('a'));
+        const dispose = registerDesktopAppWindowWorkspace({ windowId: 'main', layoutId: 'main', scope: { serverId: 'home-a', accountId: 'alice' },
+            getState: () => state, dispatch: action => { state = reduceWorkspaceState(state, action); }, catalog,
+            activateTab: () => {}, placementMetrics: { cascadeOffset: 24, screenInset: 24 } });
+        try {
+            const opened = await openDesktopAppWindow({ chrome: 'full', target: { kind: 'session', serverId: 'home-a', accountId: 'alice', sessionId: 'remote' } });
+            expect(opened.status).toBe('opened');
+            const places = readRecentPlaces(state, catalog);
+            if (!('windowId' in opened)) throw new Error('Expected an opened window');
+            expect(places[1].id).toBe(`window:${opened.windowId}`);
+            expect(places[1].request.input).toEqual({ windowId: opened.windowId });
+            host.invoke.mockClear();
+            let activation: Promise<unknown> | undefined;
+            const switcher = createRecentPlacesSwitcher({ read: () => places, restoreFocus: () => {}, activate: place => {
+                const input = place.request.input as { windowId: string };
+                activation = focusDesktopAppWindow(input.windowId, { serverId: 'home-a', accountId: 'alice' });
+            } });
+            switcher.cycle(1);
+            expect(host.invoke).not.toHaveBeenCalled();
+            switcher.commit();
+            expect(await activation).toBe(true);
+            expect(host.invoke.mock.calls).toEqual([['desktop_app_window_open', { record: expect.objectContaining({ windowId: opened.windowId }) }]]);
+        } finally { host.events.get('desktopAppWindow://records')?.([]); dispose(); host.invoke.mockReset(); }
+    });
+});

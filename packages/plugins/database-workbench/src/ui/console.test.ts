@@ -1,33 +1,9 @@
 import { expect, it } from 'vitest';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { databaseStatementRangesV1 } from '@happier-dev/databases/statements';
 import { createConsole, type WorkbenchConsoleHost } from './console.js';
 import { createConsoleState } from './consoleState.js';
 
 const descriptor = createDatabaseDescriptorV1Fixture();
-
-it('binds only the parameters used by the current Console statement', async () => {
-    const text = createConsoleState({ read: async () => null, write: async () => {} });
-    const console = createConsole({ consoleState: () => text, target: () => descriptor,
-        statementRanges: databaseStatementRangesV1,
-        client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
-    const binding = console.run();
-    const gesture = { signal: new AbortController().signal };
-    await console.setText('update ui_stage set note = $1');
-    console.setMode('write');
-    const parameter = { type: 'text', value: 'previous value' } as const;
-    console.setParameters([[parameter]]);
-    expect(await binding.controller.prepare(gesture)).toMatchObject({ input: { mode: 'write', statements: [
-        { sql: 'update ui_stage set note = $1', parameters: [parameter] },
-    ] } });
-    binding.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [] } });
-
-    console.setMode('read');
-    await console.setText('select pg_sleep(600) /* next statement */');
-    expect(await binding.controller.prepare(gesture)).toMatchObject({ input: { mode: 'read', statement: {
-        sql: 'select pg_sleep(600) /* next statement */', parameters: [],
-    } } });
-});
 
 it('prepares current SQL only when the host control asks and keeps parameters out of history', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });

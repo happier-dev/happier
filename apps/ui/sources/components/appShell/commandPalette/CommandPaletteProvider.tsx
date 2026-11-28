@@ -1,3 +1,4 @@
+import { WorkspaceRecentPlacesBridge } from '@/components/appShell/workspace/WorkspaceRecentPlaces';
 import { CommandPalettePluginActionProjectionDemand, useCommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
 import { KeyboardCommandPaletteBridge } from './KeyboardCommandPaletteBridge';
 import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
@@ -689,7 +690,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             <KeyboardShortcutProvider
                 handlers={keyboardHandlers}
             >
-                <KeyboardCommandPaletteBridge target={keyboardCommandsRef} />
+                <WorkspaceRecentPlacesBridge /><KeyboardCommandPaletteBridge target={keyboardCommandsRef} />
                 <NextPendingNavigationHost />
                 {!commandContextSessionId && (paletteOpen || universalSearchRouteActive)
                     ? <CommandPalettePluginActionProjectionDemand /> : null}

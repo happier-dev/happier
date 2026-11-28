@@ -467,11 +467,22 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
             { binding: 'Mod+Shift+N', blockedSurfaces: ['web'], allowInEditable: true, nativeConsumable: true },
         ],
     },
+    { id: 'workspace.recent.open', settingsTitleKey: 'settingsKeyboard.commands.recentPlacesOpen', allowInEditable: true },
+    { id: 'workspace.recent.next', settingsTitleKey: 'settingsKeyboard.commands.recentPlacesNext',
+        defaultBindings: [
+            { binding: 'Alt+PageDown', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+            { binding: 'Ctrl+Tab', platforms: ['web'], webHost: 'desktop', allowInEditable: true },
+        ] },
+    { id: 'workspace.recent.previous', settingsTitleKey: 'settingsKeyboard.commands.recentPlacesPrevious',
+        defaultBindings: [
+            { binding: 'Alt+PageUp', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+            { binding: 'Alt+Shift+PageDown', platforms: ['web'], webHost: 'browser', allowInEditable: true },
+            { binding: 'Ctrl+Shift+Tab', platforms: ['web'], webHost: 'desktop', allowInEditable: true },
+        ] },
     {
         id: 'session.mru.next',
         settingsTitleKey: 'settingsKeyboard.commands.sessionMruNext',
         defaultBindings: [
-            { binding: 'Alt+PageDown', platforms: ['web'] },
             { binding: 'Ctrl+Tab', blockedSurfaces: ['web'] },
         ],
         when: (context) => !context.isEditableTarget,
@@ -488,7 +499,6 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'session.mru.previous',
         settingsTitleKey: 'settingsKeyboard.commands.sessionMruPrevious',
         defaultBindings: [
-            { binding: 'Alt+PageUp', platforms: ['web'] },
             { binding: 'Ctrl+Shift+Tab', blockedSurfaces: ['web'] },
         ],
         when: (context) => !context.isEditableTarget,

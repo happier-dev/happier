@@ -49,6 +49,7 @@ type NativeKeyboardBridgeModule = typeof nativeKeyboardBridge & Readonly<{
 }>;
 
 type KeyboardShortcutRegistrationContextValue = Readonly<{
+    registerGesture: (gesture: KeyboardGesture) => () => void;
     labels: Pick<StoreApi<KeyboardShortcutLabels>, 'subscribe' | 'getState'>;
     /** True while the primary modifier is held alone: every visible control with a command shows its key. */
     hintsShown: Pick<StoreApi<boolean>, 'subscribe' | 'getState'>;
@@ -61,6 +62,24 @@ type KeyboardShortcutRegistrationContextValue = Readonly<{
     find: FindSurfaceRegistry;
     refreshFindAvailability: () => void;
 }>;
+
+/** Transient held-key lifetimes share this provider's delivery and teardown. */
+export type KeyboardGesture = Readonly<{
+    keyDown: (event: KeyboardEvent) => boolean;
+    keyUp: (event: KeyboardEvent) => boolean;
+    cancel: () => void;
+}>;
+
+export function useKeyboardGesture(gesture: KeyboardGesture): void {
+    const registerGesture = React.useContext(KeyboardShortcutRegistrationContext)?.registerGesture;
+    const latest = React.useRef(gesture);
+    latest.current = gesture;
+    React.useEffect(() => registerGesture?.({
+        keyDown: event => latest.current.keyDown(event),
+        keyUp: event => latest.current.keyUp(event),
+        cancel: () => latest.current.cancel(),
+    }), [registerGesture]);
+}
 
 /** Native keyboard events identify an editable view; its mounted composer supplies focus ownership. */
 type KeyboardShortcutHandlerContext = Readonly<{
@@ -324,6 +343,11 @@ function getWebKeyboardDispatchOptions(
 export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly<{
     handlers: KeyboardShortcutHandlers;
 }>>) {
+    const gestures = React.useRef(new Set<KeyboardGesture>());
+    const registerGesture = React.useCallback((gesture: KeyboardGesture) => {
+        gestures.current.add(gesture);
+        return () => { gestures.current.delete(gesture); gesture.cancel(); };
+    }, []);
     // A modal opens before its handlers register. Publish the owner's live labels,
     // not an opening-time copy, across its out-of-tree context bridge.
     const [labels] = React.useState(() => createStore<KeyboardShortcutLabels>(() => NO_KEYBOARD_SHORTCUT_LABELS));
@@ -583,8 +607,8 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         return { find: channel('find'), editor: channel('editor'), browser: channel('browser') };
     }, [dispatcherOptions, find, findAvailability.open, findAvailability.inputFocused]);
     const registrationContextValue = React.useMemo<KeyboardShortcutRegistrationContextValue>(
-        () => ({ labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, inspectNextKey, beginKeyRecording, find, refreshFindAvailability }),
-        [labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, inspectNextKey, beginKeyRecording, find, refreshFindAvailability],
+        () => ({ registerGesture, labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, inspectNextKey, beginKeyRecording, find, refreshFindAvailability }),
+        [registerGesture, labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, inspectNextKey, beginKeyRecording, find, refreshFindAvailability],
     );
     const nativeHardwareKeyboardRegistration = React.useMemo(() => {
         const hasAvailableHandler = hasAnyAvailableKeyboardHandler(dispatcherOptions) || nativeInputs.length > 0;
@@ -657,15 +681,29 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             executeCommand('composer.focus');
         };
         // Streamed pages and editors consume their own keydown events before the bubble listener.
-        const captureEmbedded = (event: KeyboardEvent) => dispatchEvent(event, true);
+        const captureEmbedded = (event: KeyboardEvent) => {
+            if ([...gestures.current].reverse().some(gesture => gesture.keyDown(event))) {
+                event.preventDefault(); event.stopImmediatePropagation(); return;
+            }
+            dispatchEvent(event, true);
+        };
+        const handleKeyUp = (event: KeyboardEvent) => {
+            if ([...gestures.current].reverse().some(gesture => gesture.keyUp(event))) {
+                event.preventDefault(); event.stopImmediatePropagation();
+            }
+        };
         const handleKeyDown = (event: KeyboardEvent) => dispatchEvent(event, false);
         const recordInteraction = (event: Event) => {
             find.recordInteraction(event.target);
             refreshFindAvailability();
         };
-        const cancelInspection = () => { inspectNextKeyRef.current = false; };
+        const cancelInspection = () => {
+            inspectNextKeyRef.current = false;
+            for (const gesture of gestures.current) gesture.cancel();
+        };
         window.addEventListener('blur', cancelInspection);
         window.addEventListener('keydown', captureEmbedded, true);
+        window.addEventListener('keyup', handleKeyUp, true);
         window.addEventListener('keydown', handleKeyDown);
         window.addEventListener('pointerdown', recordInteraction, true);
         // Native click focus may move to a pane ancestor outside the registered
@@ -676,6 +714,8 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         return () => {
             window.removeEventListener('blur', cancelInspection);
             window.removeEventListener('keydown', captureEmbedded, true);
+            window.removeEventListener('keyup', handleKeyUp, true);
+            for (const gesture of gestures.current) gesture.cancel();
             window.removeEventListener('keydown', handleKeyDown);
             window.removeEventListener('pointerdown', recordInteraction, true);
             window.removeEventListener('click', recordInteraction, true);

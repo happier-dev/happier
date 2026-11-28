@@ -326,7 +326,7 @@ export function buildCommandPaletteCommands(
   for (const id of [
     ...sessionPanelKeyboardCommands.map(command => command.id),
     ...triageKeyboardCommands.map(command => command.id),
-    'sessionList.source.toggle', 'permission.open', 'composer.attachFile', 'mode.cycle', 'permission.cycle', 'shortcutsHelp.open',
+    'workspace.recent.open', 'sessionList.source.toggle', 'permission.open', 'composer.attachFile', 'mode.cycle', 'permission.cycle', 'shortcutsHelp.open',
   ] as const) {
     const admittedHandler = focusedSessionSource?.keyboardCommands?.[id];
     if (!admittedHandler && !params.keyboardCommands?.isAvailable(id)) continue;

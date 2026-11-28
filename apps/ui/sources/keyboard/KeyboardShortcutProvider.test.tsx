@@ -8,7 +8,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { Modal } from '@/modal';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { KeyboardShortcutProvider, KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot, useKeyboardShortcutHandlers, useFindSurfaceRegistration, useFindSurfaceRegistrationHost, useEmbeddedFindKeyboard, useEmbeddedEditorKeyboard, useNativeKeyboardInput, useKeyboardCommand, useKeyboardKeyInspection, useKeyboardShortcutRecording } from './KeyboardShortcutProvider';
+import { useKeyboardGesture, KeyboardShortcutProvider, KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot, useKeyboardShortcutHandlers, useFindSurfaceRegistration, useFindSurfaceRegistrationHost, useEmbeddedFindKeyboard, useEmbeddedEditorKeyboard, useNativeKeyboardInput, useKeyboardCommand, useKeyboardKeyInspection, useKeyboardShortcutRecording } from './KeyboardShortcutProvider';
 import { useKeyboardShortcutLabel } from './shortcutLabels';
 import { useInboxItemNavigation } from '@/hooks/inbox/useInboxItemNavigation';
 import type { InboxItem } from '@/components/inbox/inboxItems';
@@ -104,6 +104,44 @@ describe('KeyboardShortcutProvider', () => {
         await act(async () => { window.dispatchEvent(createKeyboardEvent(event)); });
         expect(open).toHaveBeenCalledTimes(1);
         await screen.unmount();
+    });
+    it('owns held release and blur, preserves drafts, and isolates highlight renders from the page', async () => {
+        const dom = new JSDOM('<textarea data-testid="session-composer-input">draft</textarea>');
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        const { createRecentPlacesSwitcher } = await import('@/components/appShell/workspace/recentPlaces');
+        const activate = vi.fn();
+        const composer = dom.window.document.querySelector('textarea')!;
+        const switcher = createRecentPlacesSwitcher({ read: () => ['a', 'b', 'c'].map(id => ({ id, title: id, subtitle: '',
+            request: { actionId: 'workspace.tabs.activate', input: { tabId: id } } })), activate,
+            restoreFocus: () => composer.focus() });
+        let pageRenders = 0;
+        let overlayRenders = 0;
+        function Overlay() {
+            useKeyboardGesture(switcher);
+            const state = React.useSyncExternalStore(switcher.store.subscribe, switcher.store.getState);
+            overlayRenders++;
+            return <>{state?.index}</>;
+        }
+        function Page() { pageRenders++; return <Overlay />; }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Page /></KeyboardShortcutProvider>);
+        const before = pageRenders;
+        for (let i = 0; i < 20; i++) await act(async () => { switcher.cycle(1); });
+        expect(pageRenders).toBe(before);
+        expect(overlayRenders).toBeGreaterThan(20);
+        expect(activate).not.toHaveBeenCalled();
+        await act(async () => { window.dispatchEvent(new dom.window.Event('blur')); });
+        await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'Alt' })); });
+        expect(activate).not.toHaveBeenCalled();
+        expect(dom.window.document.activeElement).toBe(composer);
+        expect(composer.value).toBe('draft');
+        await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true })); switcher.cycle(1); });
+        await act(async () => { window.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'Control' })); });
+        expect(activate).toHaveBeenCalledOnce();
+        await screen.unmount();
+        await act(async () => { switcher.cycle(1); });
+        window.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key: 'Control' }));
+        expect(activate).toHaveBeenCalledOnce();
     });
     it('inspects one delivered composer shortcut without invoking it, then resumes dispatch', async () => {
         vi.stubGlobal('navigator', { platform: 'Win32' });

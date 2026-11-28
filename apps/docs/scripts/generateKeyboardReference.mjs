@@ -27,6 +27,14 @@ export const OUTPUT_PATH = join(HERE, '..', 'content', 'docs', 'apps', 'keyboard
  */
 const GROUPS = [
   {
+    title: 'Workspace navigation',
+    commands: {
+      'workspace.recent.open': 'Switch to recent…',
+      'workspace.recent.next': 'Next recent place (hold, then release to open)',
+      'workspace.recent.previous': 'Previous recent place',
+    },
+  },
+  {
     title: 'Moving between sessions',
     commands: {
       'session.new': 'Start a new session',
