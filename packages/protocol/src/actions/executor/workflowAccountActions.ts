@@ -228,6 +228,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
   resolveTargetValidation?: (args: WorkflowActionExecuteArgs<'workflow.validate'>) => Promise<WorkflowTargetValidation>;
 }>): WorkflowActionExecute & Readonly<{
   prepareTriggerMutation: NonNullable<WorkflowActionExecute['prepareTriggerMutation']>;
+  checkRetryApproval: NonNullable<WorkflowActionExecute['checkRetryApproval']>;
   waitAutomaticCheck?: ActionAutomationWaitV1;
   cancelAutomaticCheck?: ActionAutomationCancelV1;
   waitCombined: (args: WorkflowActionExecuteArgs<'workflow.run.wait'>) => Promise<ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse> | WorkflowActionFailureV1>;
