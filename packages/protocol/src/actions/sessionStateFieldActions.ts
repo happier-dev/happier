@@ -11,11 +11,18 @@ import { SessionContextIntentV1Schema, type SessionContextIntentV1 } from '../se
 import { PromptDocArtifactRefV1Schema, type PromptDocArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
 import { SessionVoicePreferenceV1Schema, type SessionVoicePreferenceV1 } from '../sessions/instructions/sessionVoicePreferenceV1.js';
 import { ApprovalProfileIdV1Schema } from './approvalProfiles.js';
+import { readRecord } from '../inputs/inputRecords.js';
 
 export const SessionTitleSetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string().check(z.minLength(1))),
   title: z.string().check(z.trim(), z.minLength(1)),
 }));
+
+/** Demoting a Bot clears its pause, so it changes the intake state even without a timestamp. */
+export function writesSessionBotPauseV1(input: unknown): boolean {
+  const { bot, pausedAt } = readRecord(input);
+  return bot === null || pausedAt !== undefined;
+}
 
 /** Source identity is host context, never a caller-selected publication target. */
 export const SessionStatusReasonSetInputSchema = lazyZodSchema(() => z.strictObject({
@@ -151,7 +158,7 @@ export function resolveSessionStateFieldActionWrite(
     const request = input as AdmittedActionInputById['session.bot.set'];
     return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: request.bot,
       ...(request.expectedBot !== undefined ? { expectedValue: request.expectedBot } : {}),
-      ...(request.bot === null || request.pausedAt !== undefined ? { botPausedAt: request.pausedAt ?? null } : {}) };
+      ...(writesSessionBotPauseV1(request) ? { botPausedAt: request.pausedAt ?? null } : {}) };
   }
   if (actionId === 'session.bot.face.set') {
     return { fieldId: 'display.botFace', value: (input as AdmittedActionInputById['session.bot.face.set']).face };

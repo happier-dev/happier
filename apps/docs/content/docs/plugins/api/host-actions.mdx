@@ -7982,7 +7982,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `discussion.post`
 
-**Post a discussion message** — Post one authored message to a human discussion. Every currently admitted Discussion reader sees it. An Agent posts under its own authenticated execution Account with visible “via agent” attribution; it never posts as the person who asked. Pair attachment leaves in content with attachmentSources: [&#123;blobId,path&#125;], using absolute file paths on the invoking Machine. The host verifies size and SHA-256 and uploads through the same admitted writer.
+**Post a discussion message** — Post one authored message to a human discussion. To ask @Bot in a room, include a mention part in content with the participant’s exact Session id. The room’s answer policy controls delivery. Every currently admitted Discussion reader sees the message. An Agent posts under its own authenticated execution Account with visible “via agent” attribution; it never posts as the person who asked. Pair attachment leaves in content with attachmentSources: [&#123;blobId,path&#125;], using absolute file paths on the invoking Machine. The host verifies size and SHA-256 and uploads through the same admitted writer.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `optional` result; `deferred` flow.
@@ -21215,10 +21215,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.bot.set`
 
-**Make a session a bot or a regular session** — Set the reversible Bot marker and optionally pause or resume new work through Session metadata.
+**Make a session a bot or a regular session** — Set the reversible Bot marker, or pause or resume new work for an existing Bot. To change only the pause, send both bot and expectedBot as &#123;kind:"bot"&#125;. Use the current Unix timestamp in milliseconds to pause and null to resume. Making a Bot a regular Session also clears its pause. Agent and MCP requests that change the pause ask for approval by default.
 
 - Safety: `safe`; side effect: `write`.
-- Approval: `none` result; `deferred` flow.
+- Approval: `optional` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
 - Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
@@ -21227,8 +21227,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sessionId` (select, required): Session id
 - `bot` (json, required): Bot marker, or null for a regular session
-- `expectedBot` (json): Expected bot
-- `pausedAt` (json): Paused at
+- `expectedBot` (json): Expected Bot marker — Use &#123;kind:"bot"&#125; for Pause or Resume so a demoted Session stays a regular Session.
+- `pausedAt` (json): Pause time — Unix timestamp in milliseconds to pause new work, null to resume, or omit when only editing the Bot marker.
 
 ## `session.capabilities.get`
 
@@ -22441,7 +22441,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.pending.withdraw`
 
-**Withdraw queued message** — Remove an exact pending message before delivery; delivered or uncertain input cannot be moved back.
+**Withdraw queued message** — Withdraw a pending message or cancel a queued Ask using its target Session and original input id. Pending delivery decides whether the input was removed, already delivered, or uncertain.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
@@ -29522,7 +29522,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.trigger.add`
 
-**Add workflow trigger** — Add workflow trigger through the canonical workflow Action owner.
+**Add workflow trigger** — Save a trigger for a Workflow. For a Bot’s Look around weekly upkeep, list its trigger sets with workflow.trigger.list using lifetimeSession.sessionId. Find the set with the inline memory-upkeep-in-session definition from workflow.starters.list. To turn an existing schedule on or off, use workflow.trigger.update with its automationId, triggerId, current expectedRevision, and patch.enabled. To turn it on when absent, save the starter’s inline definition and schedule with lifetimeSession.sessionId set to the Bot. When the person asks you to draft an Automation in chat, set trigger.enabled to false. Use the returned trigger set for review. The person can turn on the reviewed trigger with workflow.trigger.update using its current revision.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `optional` result; `deferred` flow.

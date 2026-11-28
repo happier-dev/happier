@@ -204,14 +204,14 @@ function createDiscussionActionSpecsV1() {
   {
     id: 'discussion.post', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
     title: 'Post a discussion message',
-    description: 'Post one authored message to a human discussion. Every currently admitted Discussion reader sees it. An Agent posts under its own authenticated execution Account with visible “via agent” attribution; it never posts as the person who asked. Pair attachment leaves in content with attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine. The host verifies size and SHA-256 and uploads through the same admitted writer.',
+    description: 'Post one authored message to a human discussion. To ask @Bot in a room, include a mention part in content with the participant’s exact Session id. The room’s answer policy controls delivery. Every currently admitted Discussion reader sees the message. An Agent posts under its own authenticated execution Account with visible “via agent” attribution; it never posts as the person who asked. Pair attachment leaves in content with attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine. The host verifies size and SHA-256 and uploads through the same admitted writer.',
     safety: 'danger',
     sideEffectClass: 'danger',
     placements: [],
     bindings: { mcpToolName: 'discussion_post', voiceClientToolName: 'discussion_post' },
     serverTransport: { method: 'POST', path: DISCUSSION_HTTP_PATHS_V1.messages },
     examples: {
-      mcp: { argsExample: '{"discussionId":"{{discussionId}}","content":{"v":1,"parts":[{"t":"text","text":"Migration is green on all three providers."}]}}' },
+      mcp: { argsExample: '{"discussionId":"{{discussionId}}","content":{"v":1,"parts":[{"t":"mention","participant":{"kind":"session","sessionId":"{{sessionId}}"}},{"t":"text","text":" What should we review before merging?"}]}}' },
     },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: {

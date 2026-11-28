@@ -517,7 +517,7 @@ function createSessionPendingActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.pending.withdraw', approval: {result: 'required'}, title: 'Withdraw queued message',
-    description: 'Remove an exact pending message before delivery; delivered or uncertain input cannot be moved back.',
+    description: 'Withdraw a pending message or cancel a queued Ask using its target Session and original input id. Pending delivery decides whether the input was removed, already delivered, or uncertain.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account',
     placements: ['pending_messages'],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },

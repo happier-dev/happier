@@ -534,6 +534,45 @@ describe('ActionExecutor prepared invocation', () => {
     expect(writes).toHaveLength(4);
   });
 
+  it.each([
+    { surface: 'agent', operation: 'pause' },
+    { surface: 'agent', operation: 'resume' },
+    { surface: 'mcp', operation: 'pause' },
+    { surface: 'mcp', operation: 'resume' },
+    { surface: 'mcp', operation: 'demote' },
+  ] as const)('asks before a $surface Bot pause change ($operation) and applies the approved input', async ({ surface, operation }) => {
+    const { caller, sessionRead } = sessionReadHarness();
+    let stored: ApprovalRequest | null = null;
+    const writes: Array<Parameters<NonNullable<ActionExecutorDeps['sessionStateFieldSet']>>[0]> = [];
+    // Exercise the real approval router across Home reads, Artifact storage and Session delivery.
+    const executor = createExecutor({ sessionRead,
+      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'bot-pause-review' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
+      sessionStateFieldSet: async request => { writes.push(request); return { ok: true }; },
+      sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
+    });
+    const pausedAt = operation === 'pause' ? 120 : null;
+    const input = { sessionId: 'parent', expectedBot: { kind: 'bot' }, ...(operation === 'demote'
+      ? { bot: null }
+      : { bot: { kind: 'bot' }, pausedAt }) };
+    const requestingContext = surface === 'agent' ? caller('parent')
+      : { surface, authority: 'account_automation' as const, serverId: 'home', actionCaller: { kind: 'host' as const } };
+    const context = { ...requestingContext,
+      serverIdentityId: 'home-identity', runtimeAccountId: 'owner', actionRequestId: 'bot-pause' };
+    await expect(executor.execute('session.bot.set', input, context))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'bot-pause-review' } });
+    expect(writes).toEqual([]);
+    expect(stored).toMatchObject({ status: 'open', requestedSurface: surface, actionArgs: input, approval: { flow: 'deferred' } });
+    const approved = await executor.execute('approval.request.decide', { artifactId: 'bot-pause-review', decision: 'approve' }, {
+      surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home-identity',
+      runtimeAccountId: 'owner', actionCaller: { kind: 'host' },
+    });
+    expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(writes).toMatchObject([{ sessionId: 'parent', fieldId: 'display.bot',
+      value: input.bot, expectedValue: input.expectedBot, botPausedAt: pausedAt }]);
+  });
+
   it.each(['current_session', 'unavailable'] as const)('keeps registered Session setters within the host %s corpus', async (sessionListAccess) => {
     const { caller, sessionRead } = sessionReadHarness();
     const writes: unknown[] = [];
@@ -557,13 +596,14 @@ describe('ActionExecutor prepared invocation', () => {
       sessionRead: async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds, attached ? ['child'] : []),
       sessionStateFieldSet: async (request) => { writes.push(request); return { ok: true }; },
     });
-    const prepared = await executor.prepare('session.bot.set', { sessionId: 'child', bot: null }, context);
+    const promotion = { sessionId: 'child', bot: { kind: 'bot' } };
+    const prepared = await executor.prepare('session.bot.set', promotion, context);
     expect(prepared.kind).toBe('ready');
     if (prepared.kind !== 'ready') throw new Error('Expected admitted registered setter');
     attached = false;
     await expect(prepared.invocation.run()).resolves.toMatchObject({ ok: true });
     expect(writes).toHaveLength(1);
-    await expect(executor.execute('session.bot.set', { sessionId: 'child', bot: null }, context))
+    await expect(executor.execute('session.bot.set', promotion, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
     expect(writes).toHaveLength(1);
 
@@ -575,7 +615,7 @@ describe('ActionExecutor prepared invocation', () => {
       },
       sessionStateFieldSet: async (request) => { writes.push(request); return { ok: true }; },
     });
-    await expect(cancelled.execute('session.bot.set', { sessionId: 'child', bot: null }, { ...context, signal: abort.signal }))
+    await expect(cancelled.execute('session.bot.set', promotion, { ...context, signal: abort.signal }))
       .resolves.toMatchObject({ ok: false });
     expect(writes).toHaveLength(1);
   });

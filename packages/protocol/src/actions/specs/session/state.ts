@@ -32,7 +32,7 @@ import { TeamCredentialProviderModelSelectionV1Schema } from '../../../teams/cre
 import { SESSION_ARCHIVE_CLI_PROJECTION, SESSION_MODEL_SET_CLI_PROJECTION, SESSION_PERMISSION_MODE_SET_CLI_PROJECTION, SessionPermissionModeSetApplyTimingSchema, SESSION_STATUS_GET_CLI_PROJECTION, SESSION_TITLE_SET_CLI_PROJECTION, SESSION_UNARCHIVE_CLI_PROJECTION } from '../sessionCommandCli.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
-import { SessionApprovalProfileSetInputV1Schema } from '../../sessionStateFieldActions.js';
+import { SessionApprovalProfileSetInputV1Schema, writesSessionBotPauseV1 } from '../../sessionStateFieldActions.js';
 import { BOT_FACE_SHAPE_GEOMETRY_GUIDANCE } from '../../../sessions/identity/botFaceShapeValidation.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 
@@ -263,15 +263,24 @@ function createSessionStateActionSpecs() {
     cli: SESSION_TITLE_SET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.bot.set', approval: {result: 'none'},
+    id: 'session.bot.set', approval: { result: 'optional', flow: 'deferred' },
+    approvalPolicy: { agentDefaultForInput: writesSessionBotPauseV1 },
+    approvalPresentation: { summary: input => {
+      const { bot, pausedAt } = readRecord(input);
+      if (bot === null) return 'Make this Bot a regular Session and clear its pause';
+      if (pausedAt === undefined) return null;
+      return pausedAt === null ? 'Resume new work for this Bot' : 'Pause new work for this Bot';
+    } },
     title: 'Make a session a bot or a regular session',
-    description: 'Set the reversible Bot marker and optionally pause or resume new work through Session metadata.',
+    description: 'Set the reversible Bot marker, or pause or resume new work for an existing Bot. To change only the pause, send both bot and expectedBot as {kind:"bot"}. Use the current Unix timestamp in milliseconds to pause and null to resume. Making a Bot a regular Session also clears its pause. Agent and MCP requests that change the pause ask for approval by default.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_bot_set', voiceClientToolName: 'setSessionBot' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { description: 'Turn a session into a bot, or back into a regular session.', title: 'Set Bot marker', fields: [
+    inputHints: { description: 'Change a Session’s Bot marker or pause or resume an existing Bot.', title: 'Set Bot marker', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
       { path: 'bot', title: 'Bot marker, or null for a regular session', widget: 'json', required: true },
+      { path: 'expectedBot', title: 'Expected Bot marker', widget: 'json', description: 'Use {kind:"bot"} for Pause or Resume so a demoted Session stays a regular Session.' },
+      { path: 'pausedAt', title: 'Pause time', widget: 'json', description: 'Unix timestamp in milliseconds to pause new work, null to resume, or omit when only editing the Bot marker.' },
     ] },
     inputSchema: BotSetInputSchema, outputSchema: StrictJsonValueSchema,
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'bot', 'set'], positionals: ['sessionId'], visibility: 'canonical' }] },
