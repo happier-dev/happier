@@ -666,7 +666,8 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     ['enabled', 'use'], ['disabled', 'use'], ['enabled', 'manage'], ['disabled', 'manage'],
   ] as const)('keeps repository reads and comparison capture in Session scope with isolation %s and Session Agent role %s', (isolation, agentRole) =>
     withConfiguredDaemonTestHome({ prefix: 'happier-reviewed-scm-', machineId: 'separate-users-machine' }, async () => {
-    const f = await fixture({ admissionCurrent: false,
+    let nativeIngress = false;
+    const f = await fixture({ admissionCurrent: actor => nativeIngress && actor === 'member-account',
       ...(isolation === 'disabled' ? { sourceRuntimeIsolation: 'disabled', memberIdentityUnavailable: true } : {}) });
     const ownRepository = isolation === 'enabled' ? f.memberRepository : await repository(f.directory, 'guest-project');
     const sharedRepository = await repository(f.directory, 'team-project');
@@ -736,6 +737,7 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     let sharedAccess: 'edit' | 'view' | 'none' = 'edit';
     const signingKeys = nacl.sign.keyPair();
     const nativeRoots = new Map<string, typeof root>();
+    const nativeSessionReads = new Map<string, number>();
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const path = new URL(String(url)).pathname;
       const headers = config?.headers;
@@ -758,6 +760,11 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
         // Both guests have Machine Use. Only the Session owner can read it.
         if (path === `/v2/sessions/${ownSession}` && admitted.binding.accountId !== accountId) {
           return { status: 404, data: { error: 'Session not found' } };
+        }
+        if (path === `/v2/sessions/${ownSession}`) {
+          const reads = (nativeSessionReads.get(signedRoot) ?? 0) + 1;
+          nativeSessionReads.set(signedRoot, reads);
+          if (reads > 2) throw new Error('A single capture re-entered Machine SCM');
         }
       }
       if (path === '/v1/account/encryption/currentness') {
@@ -915,6 +922,7 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     }
 
     if (agentRole === 'use') {
+      nativeIngress = true;
       const nativeContext = (actionId: 'scm.diffSummary.capture' | 'review.start', actor: string): ActionExecutorContext => {
         const requestId = `${actionId}-${actor}`;
         const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({
@@ -923,6 +931,11 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
         nativeRoots.set(admitted.token, admitted);
         return {
           surface: 'cli', authority: 'present_user', runtimeAccountId: actor, serverId, actionRequestId: requestId,
+          machineAdmission: {
+            actorAccountId: actor, custodianAccountId: 'owner-account', machineId: f.machineId,
+            installationId: f.installationId, role: 'use', encryptionMode: 'plain',
+          },
+          verifyMachineAdmissionCurrent: async () => true,
           expectedSessionAddress: { serverId: f.home, sessionId: ownSession },
           externalActionExecutionAuthorization: retain(admitted),
         };
@@ -937,10 +950,12 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
           context: { ...nativeContext(rootAction, actor), defaultSessionId: ownSession },
           executeCanonicalAction: async () => { throw new Error('Unexpected Action'); },
         });
-        const own = await run(accountId);
+        const admissionCount = f.authorizeRequest.mock.calls.length;
+        const own = await run(accountId).catch((error: unknown) => ({ error }));
         expect(own).toMatchObject({ success: true, comparison: {
           repository: { rootPath: ownRepository }, inventory: { files: [{ path: 'guest-change.txt' }] },
         } });
+        expect(f.authorizeRequest.mock.calls.length - admissionCount).toBe(1);
         const gitCount = gitLaunches().length;
         expect(await run('other-guest')).toMatchObject({ ok: false, errorCode: 'session_not_found' });
         expect(gitLaunches()).toHaveLength(gitCount);

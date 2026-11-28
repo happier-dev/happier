@@ -1797,11 +1797,17 @@ export async function authorizeMachineRpcRequest(
   const retainedRequester = readRetainedVerifiedExternalActionRequester(
     request.localActionContext?.externalActionExecutionAuthorization);
   const localRootCustody = request.localActionContext?.authenticatedLocalRootCustody;
-  if (!request.machineAdmission && (retainedRequester || localRootCustody)) {
-    if (!machine) return forbidden('machine_target');
-    const method = request.method.startsWith(`${machine.machineId}:`)
-      ? request.method.slice(machine.machineId.length + 1) : undefined;
-    if (!method) return forbidden('machine_target');
+  const method = machine && request.method.startsWith(`${machine.machineId}:`)
+    ? request.method.slice(machine.machineId.length + 1) : undefined;
+  const session = request.localActionContext?.scmSessionWorkspace;
+  const role = retainedRequester?.authorization.binding.admittedMachineRole;
+  const ownedCapture = (role === 'use' || role === 'manage')
+    && method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && session?.access === 'owner'
+    ? session : undefined;
+  // A relayed Action can carry its parent Machine stamp too. The retained
+  // Action and its Home-resolved Session own this capture's placement.
+  if ((!request.machineAdmission || ownedCapture) && (retainedRequester || localRootCustody)) {
+    if (!machine || !method) return forbidden('machine_target');
     const localRepositoryRead = isScmLocalRepositoryReadRpcMethod(method);
     if ((retainedRequester || localRootCustody && canUseAuthenticatedLocalRequesterForScmRpc(method))
       && resolveMachineRpcRoutePolicy(method).requesterExecutionIsolationRequired === true) {
@@ -1823,11 +1829,6 @@ export async function authorizeMachineRpcRequest(
           hostCustodianAccountId: custodianAccountId,
           hostExecutionTarget: installationId ? { machineId: machine.machineId, installationId } : undefined });
         if (identity.kind === 'unknown') return forbidden('machine_admission');
-        const session = request.localActionContext?.scmSessionWorkspace;
-        const role = retainedRequester?.authorization.binding.admittedMachineRole;
-        const ownedCapture = (role === 'use' || role === 'manage')
-          && method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && session?.access === 'owner'
-          ? session : undefined;
         const placement = selectRequesterWorkspacePlacement(identity, method, ownedCapture ? 'owned_session'
           : role === 'use' && localRepositoryRead ? session ? 'editable_session' : 'member_folder'
           : 'owner_only', machine.readAgentIsolation);
@@ -1841,7 +1842,7 @@ export async function authorizeMachineRpcRequest(
       } catch { return forbidden('authorization_unavailable'); }
     }
   }
-  if (request.machineAdmission !== undefined) {
+  if (request.machineAdmission !== undefined && !authorized.localSessionAuthorization) {
     const admission = SocketRpcMachineAdmissionContextV1Schema.safeParse(
       request.machineAdmission,
     );
