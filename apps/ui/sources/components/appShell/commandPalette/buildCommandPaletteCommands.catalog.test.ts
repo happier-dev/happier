@@ -259,3 +259,16 @@ it('binds selected Machines only to Actions accepting Machine contextual default
     ['memory.search', expect.objectContaining({ machineId: 'm2' }), { defaultSessionId: null, surface: 'ui', serverId: 'home-b' }],
   ]);
 });
+
+
+it('lists each saved Workflow command once and omits it when Workflows are disabled', () => {
+  mockedState = { settings: {} };
+  const saved = { id: 'workflow:saved-review', title: 'Saved review', action: vi.fn() };
+  const params = { sessionsById: {}, isDev: false, activeSessionId: null,
+    savedWorkflowCommands: [saved],
+    features: { executionRunsEnabled: false, voiceEnabled: false, workflowsEnabled: true },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, alert: () => {} };
+  expect(buildCommandPaletteCommands(params).filter(command => command.id === saved.id)).toEqual([saved]);
+  expect(buildCommandPaletteCommands({ ...params, features: { ...params.features, workflowsEnabled: false } })
+    .some(command => command.id === saved.id)).toBe(false);
+});

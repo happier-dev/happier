@@ -250,13 +250,13 @@ export function buildCommandPaletteCommands(
   const session = params.sessionActionTargets?.[0]?.session ?? (activeSessionId ? sessionsById[activeSessionId] : null);
   const contextCategory = session ? getSessionName(session) : undefined;
   const cmds: Command[] = [
-    ...(features.workflowsEnabled ? params.savedWorkflowCommands ?? [] : []),
     ...(params.projectScripts ? [
       { id: 'project.script.pick', title: t('settingsKeyboard.runScript'), contextCategory,
         shortcut: params.shortcutLabels?.['project.script.pick'], action: params.projectScripts.open },
       { id: 'project.script.runLast', title: t('settingsKeyboard.runLastScript'), contextCategory,
         shortcut: params.shortcutLabels?.['project.script.runLast'], action: params.projectScripts.runLast },
     ] : []),
+    ...(features.workflowsEnabled ? params.savedWorkflowCommands ?? [] : []),
     ...(params.focusedMessageActions ?? []).flatMap((action): Command[] => {
       const command = defaultKeyboardCommands.find(candidate => candidate.id === action.commandId);
       return command ? [{ id: action.commandId, emptyQuerySuggested: true, title: t(command.settingsTitleKey),
