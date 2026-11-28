@@ -15963,6 +15963,13 @@ const ja: typeof en = {
         openAll: 'すべてのオートメーション',
         more: ({ count }) => `オートメーションにあと ${count} 件`,
     },
+    questionOpenElsewhere: "別の画面で回答中",
+    connections: {
+        title: "接続",
+        conversations: "会話",
+        conversationAttention: ({ count }) => `対応が必要な会話：${count} 件`,
+        accounts: "セッションのアカウント",
+    },
     map: {
         folded: ({ names }) => `完了した作業はリストに残ります: ${names}`,
         backgroundRuns: ({ count }) => (count === 1 ? "バックグラウンド実行 1 件" : `${count} 件のバックグラウンド実行`),

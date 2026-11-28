@@ -1,3 +1,4 @@
+import '@/agents/registry/registryUiBehavior';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -1856,33 +1857,57 @@ describe('AskUserQuestionView', () => {
             answers: { 'Which file should I inspect?': ['held in composer'] } });
     });
 
-    it('folds the transcript question to one line while the composer tray hosts it, and restores the form when the tray settles', async () => {
+    it('hands a pending transcript draft to the tray, Work, and the committed transcript without a second form', async () => {
         const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+        const { SessionPendingPromptCards } = await import('@/components/tools/shell/permissions/SessionPendingPromptCards');
+        const { UserActionPromptCard } = await import('@/components/tools/shell/userActions/UserActionPromptCard');
+        const { projectPendingTranscriptItems } = await import('@/components/sessions/transcript/items/projectPendingTranscriptItems');
         const request = { id: 'toolu_1', tool: 'AskUserQuestion', kind: 'user_action' as const,
             turnId: 'tray-turn', createdAt: 1, arguments: makeFreeformTool().input };
         askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: request } } };
+        const pending = projectPendingTranscriptItems({
+            items: [], messageIdsOldestFirst: [], messagesById: {}, pendingMessages: [], pendingUserActionRequests: [request],
+        })[0];
+        if (pending?.kind !== 'pending-user-action') throw new Error('Expected an uncommitted question in the transcript');
         const transcript = makeToolViewProps(makeFreeformTool({ permission: { id: 'toolu_1', status: 'pending', turnId: 'tray-turn' } }), { sessionId: 's1' });
-        let settleTray: React.Dispatch<React.SetStateAction<boolean>> = () => {};
+        let advance: React.Dispatch<React.SetStateAction<number>> = () => {};
         function SessionScreen() {
-            const [trayOpen, setTrayOpen] = React.useState(true);
-            settleTray = (value) => setTrayOpen(value);
+            const [phase, setPhase] = React.useState(0);
+            advance = setPhase;
             return React.createElement(React.Fragment, null,
-                React.createElement(AskUserQuestionView, transcript),
-                trayOpen ? React.createElement(AgentInputPermissionRequests, {
-                    sessionId: 's1', serverId: account.serverId, permissionRequests: [], questionRequests: [request],
+                phase === 1 || phase === 2 ? React.createElement(AgentInputPermissionRequests, {
+                    key: 'tray', sessionId: 's1', serverId: account.serverId, permissionRequests: [], questionRequests: [request],
                     permissionLocationsById: new Map(), metadata: null, canApprovePermissions: true, maxHeightPx: 500,
                     onContentSizeChange: () => {}, onLayout: () => {}, onScroll: () => {},
-                }) : null);
+                }) : null,
+                phase === 2 ? React.createElement(QuestionSendGroup, { key: 'work' }, React.createElement(SessionPendingPromptCards, {
+                    testID: 'work-needs-you-prompts', sessionId: 's1', serverId: account.serverId, session: readSessionFixture(),
+                    permissions: [], userActions: [request],
+                })) : null,
+                phase === 3 ? React.createElement(AskUserQuestionView, { ...transcript, key: 'committed' }) :
+                    React.createElement(UserActionPromptCard, { key: phase === 0 ? 'pending-first' : 'pending-remount',
+                        questionPresentation: 'transcript', sessionId: 's1', serverId: account.serverId, request: pending.request,
+                        location: null, metadata: null, canApprovePermissions: true }),
+            );
         }
         const screen = await renderScreen(React.createElement(SessionScreen));
         const fields = () => screen.findAll(node => node.props.testID === 'ask-user-question.freeform:0' && typeof node.type === 'string');
-        expect(screen.findAllByTestId('ask-user-question.answering-in-tray').length).toBeGreaterThan(0);
         expect(fields()).toHaveLength(1);
-        expect(fields()[0]?.props.editable).toBe(true);
-        await act(async () => settleTray(false));
-        expect(screen.findAllByTestId('ask-user-question.answering-in-tray')).toHaveLength(0);
+        await act(async () => changeTextTestInstance(fields()[0], 'kept across surfaces', 'pending transcript answer'));
+
+        await act(async () => advance(1));
+        expect(screen.findByTestId('ask-user-question.answering-in-tray')).toBeTruthy();
         expect(fields()).toHaveLength(1);
-        expect(fields()[0]?.props.editable).toBe(true);
+        expect(fields()[0]?.props).toMatchObject({ editable: true, value: 'kept across surfaces' });
+
+        await act(async () => advance(2));
+        expect(screen.findByTestId('question-group-send')).toBeTruthy();
+        expect(fields()).toHaveLength(1);
+        expect(fields()[0]?.props).toMatchObject({ editable: true, value: 'kept across surfaces' });
+
+        await act(async () => advance(3));
+        expect(fields()).toHaveLength(1);
+        expect(fields()[0]?.props).toMatchObject({ editable: true, value: 'kept across surfaces' });
     });
 
     it('keeps a stale answer as recoverable text without filling the replacement question', async () => {

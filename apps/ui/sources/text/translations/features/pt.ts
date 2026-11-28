@@ -16013,6 +16013,13 @@ const pt: typeof en = {
         openAll: 'Todas as automações',
         more: ({ count }) => count === 1 ? 'Mais 1 em Automações' : `Mais ${count} em Automações`,
     },
+    questionOpenElsewhere: "A resposta está aberta em outra tela",
+    connections: {
+        title: "Conexões",
+        conversations: "Conversas",
+        conversationAttention: ({ count }) => `${count} precisam de atenção`,
+        accounts: "Contas da sessão",
+    },
     map: {
         folded: ({ names }) => `O trabalho concluído fica em Lista: ${names}`,
         backgroundRuns: ({ count }) => (count === 1 ? "1 execução em segundo plano" : `${count} execuções em segundo plano`),

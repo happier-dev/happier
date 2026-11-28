@@ -16050,6 +16050,13 @@ const pl: typeof en = {
         openAll: 'Wszystkie automatyzacje',
         more: ({ count }) => `Jeszcze ${count} w Automatyzacjach`,
     },
+    questionOpenElsewhere: "Odpowiedź jest otwarta w innym widoku",
+    connections: {
+        title: "Połączenia",
+        conversations: "Rozmowy",
+        conversationAttention: ({ count }) => `${count} wymaga uwagi`,
+        accounts: "Konta sesji",
+    },
     map: {
         folded: ({ names }) => `Ukończona praca zostaje na liście: ${names}`,
         backgroundRuns: ({ count }) => (count === 1 ? "1 uruchomienie w tle" : `${count} uruchomienia w tle`),

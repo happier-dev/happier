@@ -448,6 +448,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 <TranscriptEnterWrapper id={item.id} createdAt={item.createdAt}>
                     <UserActionPromptCard
                         chrome="card"
+                        questionPresentation="transcript"
                         request={item.request}
                         location={null}
                         sessionId={sessionId}

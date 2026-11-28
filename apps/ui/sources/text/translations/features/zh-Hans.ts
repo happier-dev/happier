@@ -15903,6 +15903,13 @@ const zhHans: typeof en = {
         openAll: '全部自动化',
         more: ({ count }) => `自动化中还有 ${count} 项`,
     },
+    questionOpenElsewhere: "正在其他视图中回答",
+    connections: {
+        title: "连接",
+        conversations: "对话",
+        conversationAttention: ({ count }) => `${count} 个对话需要处理`,
+        accounts: "会话帐号",
+    },
     map: {
         folded: ({ names }) => `已完成的工作保留在列表中：${names}`,
         backgroundRuns: ({ count }) => (count === 1 ? "1 个后台运行" : `${count} 个后台运行`),

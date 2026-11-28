@@ -15918,6 +15918,13 @@ const es: typeof en = {
         openAll: 'Todas las automatizaciones',
         more: ({ count }) => count === 1 ? '1 más en Automatizaciones' : `${count} más en Automatizaciones`,
     },
+    questionOpenElsewhere: "Se está respondiendo en otra vista",
+    connections: {
+        title: "Conexiones",
+        conversations: "Conversaciones",
+        conversationAttention: ({ count }) => `${count} necesitan atención`,
+        accounts: "Cuentas de la sesión",
+    },
     map: {
         folded: ({ names }) => `El trabajo terminado queda en Lista: ${names}`,
         backgroundRuns: ({ count }) => (count === 1 ? "1 ejecución en segundo plano" : `${count} ejecuciones en segundo plano`),

@@ -16053,6 +16053,13 @@ const ru: typeof en = {
         openAll: 'Все автоматизации',
         more: ({ count }) => `Ещё ${count} в разделе «Автоматизации»`,
     },
+    questionOpenElsewhere: "Ответ открыт в другом представлении",
+    connections: {
+        title: "Подключения",
+        conversations: "Переписки",
+        conversationAttention: ({ count }) => `Требуют внимания: ${count}`,
+        accounts: "Аккаунты сеанса",
+    },
     map: {
         folded: ({ names }) => `Завершённая работа остаётся в списке: ${names}`,
         backgroundRuns: ({ count }) => (count === 1 ? "1 фоновый запуск" : `${count} фоновых запусков`),

@@ -82,6 +82,7 @@ export const en = {
         enabledCount: ({ count }: { count: number }) => `${count} on`,
         more: ({ count }: { count: number }) => count === 1 ? '1 more in Automations' : `${count} more in Automations`,
     },
+    questionOpenElsewhere: 'Answer open in another view',
     connections: {
         title: 'Connections',
         conversations: 'Conversations',

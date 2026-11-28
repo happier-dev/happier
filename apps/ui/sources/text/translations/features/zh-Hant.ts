@@ -15903,6 +15903,13 @@ const zhHant: typeof en = {
         openAll: '全部自動化',
         more: ({ count }) => `自動化中還有 ${count} 項`,
     },
+    questionOpenElsewhere: "正在其他檢視中回答",
+    connections: {
+        title: "連線",
+        conversations: "對話",
+        conversationAttention: ({ count }) => `${count} 個對話需要處理`,
+        accounts: "工作階段帳號",
+    },
     map: {
         folded: ({ names }) => `已完成的工作保留在清單中：${names}`,
         backgroundRuns: ({ count }) => (count === 1 ? "1 個背景執行" : `${count} 個背景執行`),

@@ -16,12 +16,25 @@ const emptyForm: QuestionFormState = {
     selections: new Map(), freeformAnswers: new Map(), notes: new Map(), busy: false, outcome: null,
 };
 
+export type QuestionPresentation = 'transcript' | 'tray' | 'surface';
+
+// A focused request surface can take over from the composer. Inline transcript
+// copies remain fallbacks, including a pending row that mounts after the tray.
+const presentationPriority: Record<QuestionPresentation, number> = { transcript: 0, tray: 1, surface: 2 };
+type PresentedCopy = Readonly<{ identity: object; presentation: QuestionPresentation }>;
+
 function createQuestionForm() {
     let state = emptyForm;
-    let editor: object | undefined;
-    const copies = new Set<object>();
+    let editor: PresentedCopy | undefined;
+    const copies = new Set<PresentedCopy>();
     const listeners = new Set<() => void>();
     const notify = () => { for (const listener of listeners) listener(); };
+    const selectEditor = () => {
+        editor = undefined;
+        for (const copy of copies) {
+            if (!editor || presentationPriority[copy.presentation] >= presentationPriority[editor.presentation]) editor = copy;
+        }
+    };
     return {
         getState: () => state,
         getEditor: () => editor,
@@ -30,15 +43,18 @@ function createQuestionForm() {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
-        present(copy: object, onEmpty: () => void) {
+        present(copy: PresentedCopy, onEmpty: () => void) {
             copies.add(copy);
-            editor = copy;
-            notify();
+            const previousEditor = editor;
+            selectEditor();
+            if (editor !== previousEditor) notify();
             return () => {
                 copies.delete(copy);
-                if (editor === copy) editor = [...copies].at(-1);
+                if (editor === copy) {
+                    selectEditor();
+                    notify();
+                }
                 if (copies.size === 0) onEmpty();
-                notify();
             };
         },
         update(produce: (current: QuestionFormState) => QuestionFormState) {
@@ -77,57 +93,23 @@ subscribeHomeCredentialMutations(event => {
 
 type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: number | null }>;
 
-export const PresentedQuestionRequest = React.createContext<QuestionFormRequest | null>(null);
-
-/**
- * The composer's attention tray hosts a Session's blocking questions. While it does, the transcript keeps one
- * quiet line where the question was asked instead of a second full form (lab session-orchestration A1).
- */
-export const ComposerTrayQuestionPresentation = React.createContext(false);
-
-const trayQuestionCounts = new Map<string, number>();
-const trayQuestionListeners = new Set<() => void>();
-const subscribeTrayQuestions = (listener: () => void) => {
-    trayQuestionListeners.add(listener);
-    return () => { trayQuestionListeners.delete(listener); };
-};
-const notifyTrayQuestions = () => { for (const listener of trayQuestionListeners) listener(); };
-
-function trayQuestionKey(serverId: string | null | undefined, sessionId: string, requestId: string): string {
-    return JSON.stringify([serverId ?? null, sessionId, requestId]);
-}
-
-/** The tray says which questions it hosts for as long as they are in it. */
-export function usePresentComposerTrayQuestions(serverId: string | null | undefined, sessionId: string, requestIds: readonly string[]) {
-    const keys = requestIds.map(id => trayQuestionKey(serverId, sessionId, id)).join('\n');
-    React.useLayoutEffect(() => {
-        if (!keys) return;
-        const presented = keys.split('\n');
-        for (const key of presented) trayQuestionCounts.set(key, (trayQuestionCounts.get(key) ?? 0) + 1);
-        notifyTrayQuestions();
-        return () => {
-            for (const key of presented) {
-                const count = (trayQuestionCounts.get(key) ?? 1) - 1;
-                if (count > 0) trayQuestionCounts.set(key, count); else trayQuestionCounts.delete(key);
-            }
-            notifyTrayQuestions();
-        };
-    }, [keys]);
-}
-
-/** Whether the composer tray hosts this exact Session question right now. */
-export function useQuestionInComposerTray(serverId: string | null | undefined, sessionId: string | undefined, requestId: string | null): boolean {
-    const key = sessionId && requestId ? trayQuestionKey(serverId, sessionId, requestId) : null;
-    const read = React.useCallback(() => key !== null && trayQuestionCounts.has(key), [key]);
-    return React.useSyncExternalStore(subscribeTrayQuestions, read, read);
-}
+export const PresentedQuestionRequest = React.createContext<Readonly<{
+    request: QuestionFormRequest;
+    presentation: QuestionPresentation;
+}> | null>(null);
 
 export function matchesQuestionFormRequest(current: QuestionFormRequest, expected: QuestionFormRequest): boolean {
     return current.id === expected.id && current.turnId === expected.turnId && current.createdAt === expected.createdAt;
 }
 
 /** Device-local held text for the exact account, Session and outstanding question occurrence. */
-export function useQuestionForm(scope: ServerAccountScope | null, sessionId: string | undefined, request: QuestionFormRequest | undefined, eligible: boolean) {
+export function useQuestionForm(
+    scope: ServerAccountScope | null,
+    sessionId: string | undefined,
+    request: QuestionFormRequest | undefined,
+    eligible: boolean,
+    presentation: QuestionPresentation,
+) {
     const family = scope && sessionId && request ? serverAccountScopedResourceKey(scope, sessionId, request.id) : null;
     const key = request ? JSON.stringify([request.turnId, request.createdAt]) : null;
     const [localForm] = React.useState(createQuestionForm);
@@ -147,11 +129,11 @@ export function useQuestionForm(scope: ServerAccountScope | null, sessionId: str
         }
         questionScope.forms.set(key, form);
         setSharedForm({ family, key, form, previous });
-        return form.present(copy, () => {
+        return form.present({ identity: copy, presentation }, () => {
             if (!form.isHeld()) questionScope.forms.delete(key);
             if (questionScope.forms.size === 0 && questionScopes.get(family) === questionScope) questionScopes.delete(family);
         });
-    }, [copy, eligible, family, key, presented, serverId]);
+    }, [copy, eligible, family, key, presentation, presented, serverId]);
 
     const currentShared = sharedForm?.family === family && sharedForm?.key === key ? sharedForm : undefined;
     const form = currentShared?.form ?? localForm;
@@ -163,10 +145,11 @@ export function useQuestionForm(scope: ServerAccountScope | null, sessionId: str
         state,
         previousDraft,
         update: form.update,
-        canEdit: presented && (!family || editor === copy),
+        canEdit: presented && (!family || editor?.identity === copy),
+        otherPresentation: editor?.identity === copy ? undefined : editor?.presentation,
         isEditor: () => {
             const current = form.getState();
-            return presented && !current.busy && !current.outcome && (!family || form.getEditor() === copy);
+            return presented && !current.busy && !current.outcome && (!family || form.getEditor()?.identity === copy);
         },
     };
 }

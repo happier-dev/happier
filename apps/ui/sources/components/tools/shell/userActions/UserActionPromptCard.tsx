@@ -15,7 +15,7 @@ import { Text } from '@/components/ui/text/Text';
 import { ToolInlineBody } from '@/components/tools/shell/views/ToolInlineBody';
 import { buildPermissionPromptModel } from '@/components/tools/shell/permissions/presentation/buildPermissionPromptModel';
 import { t } from '@/text';
-import { PresentedQuestionRequest } from '@/components/tools/renderers/workflow/useQuestionForm';
+import { PresentedQuestionRequest, type QuestionPresentation } from '@/components/tools/renderers/workflow/useQuestionForm';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { PromptResponseOrigin } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import {
@@ -33,6 +33,7 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     canApprovePermissions: boolean;
     disabledReason?: TranscriptPermissionDisabledReason;
     chrome?: 'card' | 'inline';
+    questionPresentation?: QuestionPresentation;
 }>;
 
 const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptCard(props: UserActionPromptCardProps) {
@@ -46,6 +47,10 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
     }, [props.metadata, props.request]);
     const headerText = model.headerText;
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
+    const presentedQuestion = React.useMemo(() => ({
+        request: props.request,
+        presentation: props.questionPresentation ?? 'surface',
+    } as const), [props.request, props.questionPresentation]);
 
     const onViewTool = React.useCallback(() => {
         if (props.sessionId === undefined) return;
@@ -89,7 +94,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
             </View>
 
             <View style={styles.preview}>
-                <PresentedQuestionRequest.Provider value={props.request}>
+                <PresentedQuestionRequest.Provider value={presentedQuestion}>
                     <ToolInlineBody
                         mode="timeline"
                         tool={model.tool}

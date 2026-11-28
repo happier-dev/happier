@@ -16019,6 +16019,13 @@ const ca: typeof en = {
         openAll: 'Totes les automatitzacions',
         more: ({ count }) => count === 1 ? '1 més a Automatitzacions' : `${count} més a Automatitzacions`,
     },
+    questionOpenElsewhere: "S’està responent en una altra vista",
+    connections: {
+        title: "Connexions",
+        conversations: "Converses",
+        conversationAttention: ({ count }) => `${count} necessiten atenció`,
+        accounts: "Comptes de la sessió",
+    },
     map: {
         folded: ({ names }) => `La feina acabada queda a Llista: ${names}`,
         backgroundRuns: ({ count }) => (count === 1 ? "1 execució en segon pla" : `${count} execucions en segon pla`),

@@ -13,7 +13,6 @@ import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } f
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
-import { ComposerTrayQuestionPresentation, usePresentComposerTrayQuestions } from '@/components/tools/renderers/workflow/useQuestionForm';
 import { ApprovalPromptRoomContext, resolveApprovalPromptTrayMaxHeight, shareApprovalPromptRoom, type ApprovalPromptCardHeights, type ApprovalPromptRoom } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { Typography } from '@/constants/Typography';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
@@ -252,10 +251,6 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
         trayScrollRef.current?.scrollToEnd({ animated: false });
     };
 
-    // The transcript folds each question the tray hosts to one line pointing here.
-    usePresentComposerTrayQuestions(props.serverId, props.sessionId,
-        pendingRequests.flatMap((item) => item.kind === 'question' ? [item.request.id] : []));
-
     if (attentionRequests.length === 0) {
         return null;
     }
@@ -271,6 +266,7 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
             {item.kind === 'question' ? (
                 <UserActionPromptCard
                     chrome="inline"
+                    questionPresentation="tray"
                     request={item.request}
                     location={props.permissionLocationsById.get(item.request.id) ?? null}
                     sessionId={props.sessionId}
@@ -306,7 +302,6 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
     const earlierFailuresToggle = failuresShown ? t('common.hide') : t('approvals.earlierFailuresShow');
 
     return (
-        <ComposerTrayQuestionPresentation.Provider value={true}>
             <View testID="agentInput.permissionRequests.chrome" style={styles.chrome}>
                 <View pointerEvents="none" style={styles.warmth} />
                 <View style={foldedFailures.length > 0 ? styles.pendingFirst : null}>
@@ -399,6 +394,5 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
                     </View>
                 ) : null}
             </View>
-        </ComposerTrayQuestionPresentation.Provider>
     );
 });
