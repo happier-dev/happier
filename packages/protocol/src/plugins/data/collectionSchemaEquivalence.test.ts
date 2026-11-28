@@ -2,6 +2,7 @@ import { PluginManifestV2LoadSchema } from '../manifest/load.js';
 import { readIndexedBundledDeclarationManifest } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { shareRepeatedCollectionSchemas } from '../../../../plugins/channels/src/collectionSchemaDefinitions.js';
 import {
   isPluginCollectionSchemaWideningV1,
   normalizePluginAccountCollectionContractV1,
@@ -28,18 +29,20 @@ describe('Collection declaration reference layout', () => {
     const target = normalizePluginAccountCollectionContractV1({ pluginId: manifest.id,
       contribution: PluginAccountCollectionContributionV1Schema.parse(manifest.contributes.accountCollections.find((entry: { id: string }) => entry.id === 'channel-state')) });
     expect(source.contractDigest).toBe('qN26BJMgqxy2rXmpSZpMBlUEp54Fk0iE8MORtT1jBLg');
-    expect(isPluginCollectionSchemaWideningV1({ source, target })).toBe(true);
     expect(resolvePluginCollectionContractAccessV1({ currentWriter: source, requested: target })).toBe('readOnly');
     expect(resolvePluginCollectionContractAccessV1({ currentWriter: target, requested: target })).toBe('writable');
   });
 
   it('admits the real Channels inline schema through its equivalent compact declaration', () => {
     const historical = JSON.parse(readFileSync(new URL('../../../../plugins/channels/src/testkit/fixtures/channelStateV20.json', import.meta.url), 'utf8'));
-    const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(new URL('../../../../../apps/cli/assets/bundled-plugin-manifests/channels.json', import.meta.url)));
-    const declaration = PluginAccountCollectionContributionV1Schema.parse(manifest.contributes.accountCollections.find((entry: { id: string }) => entry.id === 'channel-state'));
-    const normalize = (schema: PluginJsonSchemaV2) => normalizePluginAccountCollectionContractV1({ pluginId: manifest.id,
-      contribution: { ...declaration, schema } });
-    expect(isPluginCollectionSchemaWideningV1({ source: normalize(historical.collection.schema), target: normalize(declaration.schema) })).toBe(true);
+    const declaration = PluginAccountCollectionContributionV1Schema.parse(historical.collection);
+    const normalize = (schema: PluginJsonSchemaV2) => normalizePluginAccountCollectionContractV1({
+      pluginId: 'happier.channels', contribution: { ...declaration, schema },
+    });
+    const inline = normalize(declaration.schema);
+    const compact = normalize(shareRepeatedCollectionSchemas(declaration.schema));
+    expect(compact.contractDigest).not.toBe(inline.contractDigest);
+    expect(isPluginCollectionSchemaWideningV1({ source: inline, target: compact })).toBe(true);
   });
 
   it('re-admits a byte-equivalent definition layout without giving the retained digest write authority', () => {

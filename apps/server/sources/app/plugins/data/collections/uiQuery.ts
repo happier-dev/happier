@@ -1,5 +1,5 @@
 import { PluginAccountPluginIntentV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
-import { PluginCollectionContractReadResultV1Schema, PluginCollectionGetResultV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionRowV1Schema, PluginCollectionUiQueryTransportResultV1Schema, PLUGIN_COLLECTION_INDEX_SORT_KEY_MAX_BYTES_V1, assertPluginCollectionContentEnvelopeForModeV1, comparePluginCollectionIndexSortKeysV1, encodePluginCollectionIndexTuplePrefixV1, getPluginCollectionScalarKindV1, nextPluginCollectionIndexPrefixV1, resolvePluginCollectionContractAccessV1, validatePluginCollectionUiQueryResultV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionContractAccessReadResultV1, type PluginCollectionContractReadRequestV1, type PluginCollectionContractReadResultV1, type PluginCollectionIndexScalarV1, type PluginCollectionGetRequestV1, type PluginCollectionGetResultV1, type PluginCollectionIndexScalarValueV1, type PluginCollectionQueryRequestV1, type PluginCollectionQueryResultV1, type PluginCollectionReadErrorCodeV1, type PluginCollectionRowV1, type PluginCollectionUiQueryTransportResultV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PluginCollectionContractReadResultV1Schema, PluginCollectionGetResultV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionRowV1Schema, PluginCollectionUiQueryTransportResultV1Schema, PLUGIN_COLLECTION_INDEX_SORT_KEY_MAX_BYTES_V1, assertPluginCollectionContentEnvelopeForModeV1, comparePluginCollectionIndexSortKeysV1, encodePluginCollectionIndexTuplePrefixV1, getPluginCollectionScalarKindV1, nextPluginCollectionIndexPrefixV1, resolvePluginCollectionContractReadPlanV1, validatePluginCollectionUiQueryResultV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionContractAccessReadResultV1, type PluginCollectionContractReadRequestV1, type PluginCollectionContractReadResultV1, type PluginCollectionIndexScalarV1, type PluginCollectionGetRequestV1, type PluginCollectionGetResultV1, type PluginCollectionIndexScalarValueV1, type PluginCollectionQueryRequestV1, type PluginCollectionQueryResultV1, type PluginCollectionReadErrorCodeV1, type PluginCollectionRowV1, type PluginCollectionUiQueryTransportResultV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginCollectionContractRefV1Schema, pluginCollectionContractKeyV1, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { PluginCollectionPresenceResultV1Schema, type PluginCollectionPresenceRequestV1, type PluginCollectionPresenceResultV1 } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
 import { PluginCollectionUiQueryResultV1Schema, isCanonicalPluginCollectionIndexedInstantV1, validatePluginCollectionUiQueryParametersV1, type NormalizedPluginCollectionUiQueryDescriptorV1, type PluginCollectionUiQueryRequestV1 } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
@@ -41,7 +41,7 @@ type CurrentCollectionQuery = Readonly<{
     storageContractId: string;
     storageContract: NormalizedPluginAccountCollectionContractV1;
     contract: NormalizedPluginAccountCollectionContractV1;
-    access: "readOnly" | "writable";
+    readPlan: NonNullable<ReturnType<typeof resolvePluginCollectionContractReadPlanV1>>;
 }>;
 
 type CollectionPageRow = Readonly<{
@@ -612,15 +612,15 @@ export async function resolveCurrentContract(input: Readonly<{
         const requested = requestedRow === persisted
             ? currentWriter
             : readMaterializedPluginCollectionContract(requestedRow);
-        const access = resolvePluginCollectionContractAccessV1({ currentWriter, requested });
-        if (!access) throw diagnosePluginCollectionReadRefusal(
+        const readPlan = resolvePluginCollectionContractReadPlanV1({ currentWriter, requested });
+        if (!readPlan) throw diagnosePluginCollectionReadRefusal(
             new PluginCollectionReadOperationError("collection_update_required"), "reader_writer_incompatible", input.request, writer);
         return {
             account: currentAccount,
             storageContractId: persisted.id,
             storageContract: currentWriter,
             contract: requested,
-            access,
+            readPlan,
         };
     } catch (error) {
         if (error instanceof PluginCollectionReadOperationError) throw error;
@@ -655,9 +655,9 @@ export async function readCurrentPluginCollectionContract(input: Readonly<{
         request: { pluginId: ref.pluginId, collectionId: ref.collectionId, readerContext: ref },
     }, tx), { readOnly: true });
     // The caller holds this digest's immutable contract: admit, but do not re-deliver it.
-    if (input.request.omitContract === true) return { access: snapshot.access };
+    if (input.request.omitContract === true) return { access: snapshot.readPlan.access };
     return PluginCollectionContractReadResultV1Schema.parse({
-        access: snapshot.access,
+        access: snapshot.readPlan.access,
         contract: snapshot.contract,
     });
 }
@@ -919,6 +919,21 @@ function readContentEnvelopeForCurrentMode(value: unknown, encryptionMode: "plai
     }
 }
 
+function readCollectionProjectionField(
+    current: CurrentCollectionQuery,
+    projections: ReadonlyMap<string, CollectionPageRow["projections"][number]>,
+    revision: number,
+    field: string,
+    kind: PluginCollectionScalarKindV1,
+): null | boolean | string | number {
+    if (current.readPlan.absentProjectionFields?.has(field)) return null;
+    const stored = projections.get(field);
+    if (!stored || stored.rowRevision !== revision) {
+        throw new PluginCollectionUiQueryOperationError("collection_index_not_ready");
+    }
+    return projectionValue({ encoded: stored.typedEncodedValue, kind });
+}
+
 export function materializeDirectCollectionRow(input: Readonly<{
     current: Readonly<{
         account: AccountQueryCurrentness;
@@ -940,23 +955,15 @@ export function materializeDirectCollectionRow(input: Readonly<{
         input.current.account.encryptionMode,
     );
     const expectedFields = input.current.contract.serverReadable;
-    if (input.row.projections.length !== expectedFields.length) {
-        throw new PluginCollectionReadOperationError("collection_contract_inconsistent");
-    }
+    const storedFieldCount = expectedFields.length - (input.current.readPlan.absentProjectionFields?.size ?? 0);
     const projections = new Map(input.row.projections.map((projection) => [projection.fieldId, projection]));
-    if (projections.size !== expectedFields.length) {
+    if (input.row.projections.length !== storedFieldCount || projections.size !== storedFieldCount) {
         throw new PluginCollectionReadOperationError("collection_contract_inconsistent");
     }
     const projection: Record<string, null | boolean | string | number> = {};
     for (const field of expectedFields) {
-        const stored = projections.get(field);
-        if (!stored || stored.rowRevision !== input.row.revision) {
-            throw new PluginCollectionReadOperationError("collection_index_not_ready");
-        }
-        projection[field] = projectionValue({
-            encoded: stored.typedEncodedValue,
-            kind: scalarKindForContractField(input.current.contract, field),
-        });
+        projection[field] = readCollectionProjectionField(input.current, projections, input.row.revision,
+            field, scalarKindForContractField(input.current.contract, field));
     }
     try {
         return PluginCollectionRowV1Schema.parse({
@@ -1133,14 +1140,7 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
             for (const field of descriptor.projectedFields.filter((candidate) => (
                 current.contract.serverReadable.includes(candidate.field)
             ))) {
-                const projection = projections.get(field.field);
-                if (!projection || projection.rowRevision !== row.revision) {
-                    throw new PluginCollectionUiQueryOperationError("collection_index_not_ready");
-                }
-                projectedFields[field.field] = projectionValue({
-                    encoded: projection.typedEncodedValue,
-                    kind: field.kind,
-                });
+                projectedFields[field.field] = readCollectionProjectionField(current, projections, row.revision, field.field, field.kind);
             }
             return {
                 context: {
@@ -1158,17 +1158,8 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
                             content: row.contentEnvelope,
                             ...(keys.has(row.rowId) ? { encryptedDataKey: keys.get(row.rowId)! } : {}),
                             projection: Object.fromEntries(current.contract.serverReadable.map((field) => {
-                                const projection = projections.get(field);
-                                if (!projection || projection.rowRevision !== row.revision) {
-                                    throw new PluginCollectionUiQueryOperationError("collection_index_not_ready");
-                                }
-                                return [field, projectionValue({
-                                    encoded: projection.typedEncodedValue,
-                                    kind: getPluginCollectionScalarKindV1({
-                                        schema: current.contract.schema,
-                                        field,
-                                    }),
-                                })];
+                                return [field, readCollectionProjectionField(current, projections, row.revision,
+                                    field, scalarKindForContractField(current.contract, field))];
                             })),
                         },
                     }

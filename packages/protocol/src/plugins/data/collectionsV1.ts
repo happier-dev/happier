@@ -1014,57 +1014,71 @@ export const PluginCollectionContractReadAnswerV1Schema = lazyZodSchema(() => z.
 
 export type PluginCollectionContractAccessV1 = PluginCollectionContractReadResultV1['access'];
 
+type PluginCollectionContractReadPlanV1 = Readonly<{
+  access: PluginCollectionContractAccessV1;
+  absentProjectionFields?: ReadonlySet<string>;
+}>;
+
 /**
  * Data's sole compatibility decision for a retained exact Collection ref.
  * Schema compatibility grants reads only; write authority requires the exact
  * current writer ref, including its immutable contract digest.
  */
-export function resolvePluginCollectionContractAccessV1(input: Readonly<{
+export function resolvePluginCollectionContractReadPlanV1(input: Readonly<{
   currentWriter: NormalizedPluginAccountCollectionContractV1;
   requested: NormalizedPluginAccountCollectionContractV1;
-}>): PluginCollectionContractAccessV1 | null {
-  const sameCollection = input.currentWriter.pluginId === input.requested.pluginId
-    && input.currentWriter.collectionId === input.requested.collectionId;
-  if (!sameCollection) return null;
-  if (
-    input.currentWriter.schemaVersion === input.requested.schemaVersion
-    && input.currentWriter.contractDigest === input.requested.contractDigest
-  ) return 'writable';
-  if (input.currentWriter.schemaVersion === input.requested.schemaVersion) {
-    return isPluginCollectionSchemaWideningV1({ source: input.requested, target: input.currentWriter })
-      || isPluginCollectionSchemaWideningV1({ source: input.currentWriter, target: input.requested })
-      ? 'readOnly' : null;
+}>): PluginCollectionContractReadPlanV1 | null {
+  const { currentWriter, requested } = input;
+  if (currentWriter.pluginId !== requested.pluginId || currentWriter.collectionId !== requested.collectionId) return null;
+  if (currentWriter.schemaVersion === requested.schemaVersion) {
+    if (currentWriter.contractDigest === requested.contractDigest) return { access: 'writable' };
+    return isPluginCollectionSchemaWideningV1({ source: requested, target: currentWriter })
+      || isPluginCollectionSchemaWideningV1({ source: currentWriter, target: requested })
+      ? { access: 'readOnly' } : null;
   }
-  if (!input.requested.readableSchemaVersions.includes(input.currentWriter.schemaVersion)) return null;
+  if (!requested.readableSchemaVersions.includes(currentWriter.schemaVersion)) return null;
+  if (requested.rowIdField !== currentWriter.rowIdField) return null;
 
-  // A forward-readable logical schema declaration is necessary but cannot by
-  // itself prove that an older artifact's physical query vocabulary still
-  // names the current writer's indexes and server projection with the same
-  // meanings. Prove only the semantics represented by the normalized model;
-  // anything else fails closed instead of inventing a mapper.
-  if (input.requested.rowIdField !== input.currentWriter.rowIdField) return null;
-  for (const field of input.requested.serverReadable) {
-    if (!input.currentWriter.serverReadable.includes(field)) return null;
+  const newerReader = requested.schemaVersion > currentWriter.schemaVersion;
+  let absentProjectionFields: Set<string> | undefined;
+  for (const field of requested.serverReadable) {
+    if (!currentWriter.serverReadable.includes(field)) {
+      // An old closed row cannot contain a field absent from its properties.
+      // A field already declared by the writer might live in private custody.
+      if (!newerReader || currentWriter.schema.$ref !== undefined || currentWriter.schema.additionalProperties !== false
+        || Object.hasOwn(currentWriter.schema.properties ?? {}, field)
+        || requested.schema.required?.includes(field)) return null;
+      (absentProjectionFields ??= new Set()).add(field);
+      continue;
+    }
     if (
-      getPluginCollectionScalarKindV1({ schema: input.requested.schema, field })
-      !== getPluginCollectionScalarKindV1({ schema: input.currentWriter.schema, field })
+      getPluginCollectionScalarKindV1({ schema: requested.schema, field })
+      !== getPluginCollectionScalarKindV1({ schema: currentWriter.schema, field })
     ) return null;
   }
-  for (const requestedIndex of input.requested.indexes) {
-    const currentIndex = input.currentWriter.indexes.find((candidate) => candidate.id === requestedIndex.id);
+  for (const requestedIndex of requested.indexes) {
+    const currentIndex = currentWriter.indexes.find((candidate) => candidate.id === requestedIndex.id);
+    // The physical index reader already requires readiness for the current writer.
+    if (!currentIndex && newerReader) continue;
     if (!currentIndex || canonicalJson(currentIndex) !== canonicalJson(requestedIndex)) return null;
     for (const indexField of requestedIndex.fields) {
       if (
-        getPluginCollectionScalarKindV1({ schema: input.requested.schema, field: indexField.field })
-        !== getPluginCollectionScalarKindV1({ schema: input.currentWriter.schema, field: indexField.field })
+        getPluginCollectionScalarKindV1({ schema: requested.schema, field: indexField.field })
+        !== getPluginCollectionScalarKindV1({ schema: currentWriter.schema, field: indexField.field })
       ) return null;
     }
   }
-  for (const requestedQuery of input.requested.uiQueries) {
-    const currentQuery = input.currentWriter.uiQueries.find((candidate) => candidate.id === requestedQuery.id);
+  for (const requestedQuery of requested.uiQueries) {
+    const currentQuery = currentWriter.uiQueries.find((candidate) => candidate.id === requestedQuery.id);
     if (!currentQuery || canonicalJson(currentQuery) !== canonicalJson(requestedQuery)) return null;
   }
-  return 'readOnly';
+  return { access: 'readOnly', ...(absentProjectionFields && { absentProjectionFields }) };
+}
+
+export function resolvePluginCollectionContractAccessV1(
+  input: Parameters<typeof resolvePluginCollectionContractReadPlanV1>[0],
+): PluginCollectionContractAccessV1 | null {
+  return resolvePluginCollectionContractReadPlanV1(input)?.access ?? null;
 }
 
 type ScalarKind = PluginCollectionScalarKindV1;

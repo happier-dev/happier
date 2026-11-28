@@ -765,6 +765,30 @@ describe('Plugin Account Collection contracts', () => {
       requested: sourceWithDifferentQuerySemantics,
     })).toBeNull();
   });
+
+  it('admits an additive index over an absent optional projection, and refuses to publish a retained private field', () => {
+    const normalize = (contribution: unknown) => normalizePluginAccountCollectionContractV1({
+      pluginId: 'example.compat',
+      contribution: PluginAccountCollectionContributionV1Schema.parse(contribution),
+    });
+    const schema = {
+      ...baseCollection.schema,
+      properties: { ...baseCollection.schema.properties, receipt: { type: 'string' } },
+    };
+    const source = normalize(baseCollection);
+    const privateSource = normalize({ ...baseCollection, schema });
+    const target = normalize({
+      ...baseCollection, schema, schemaVersion: 2, readableSchemaVersions: [1],
+      migrations: [{ id: 'add-receipt', fromSchemaVersion: 1, toSchemaVersion: 2 }],
+      migrationArtifact: { artifactId: 'migrations', exportName: 'collectionMigrations' },
+      serverReadable: [...baseCollection.serverReadable, 'receipt'],
+      indexes: [...baseCollection.indexes, { id: 'by-receipt', fields: [
+        { field: 'receipt', direction: 'asc' }, { field: 'id', direction: 'asc' },
+      ] }],
+    });
+    expect(resolvePluginCollectionContractAccessV1({ currentWriter: source, requested: target })).toBe('readOnly');
+    expect(resolvePluginCollectionContractAccessV1({ currentWriter: privateSource, requested: target })).toBeNull();
+  });
   it('admits private scalar fields in static UI projections without making them server-readable', () => {
     const normalized = normalizePluginAccountCollectionContractV1({
       pluginId: 'example.private-query',

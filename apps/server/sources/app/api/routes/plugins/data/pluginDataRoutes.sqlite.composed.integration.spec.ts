@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { encodePluginCollectionLogicalValueV1, type PluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { PLUGIN_MANIFEST as CHANNELS_MANIFEST, collectionMigrations as channelsCollectionMigrations } from '../../../../../../../../packages/plugins/channels/src/manifest';
+import { CHANNEL_STATE_FIELD, CHANNEL_STATE_INDEX_ID } from '../../../../../../../../packages/plugins/channels/src/collections';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PluginCollectionRowV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -4114,12 +4115,13 @@ describe("plugin collection UI query route", () => {
         const captured = JSON.parse(readFileSync(new URL(
             '../../../../../../../../packages/protocol/src/plugins/data/__fixtures__/channelStateV19Qa86.json', import.meta.url,
         ), 'utf8'));
+        const retainedContract = (version: string) => normalizePluginAccountCollectionContractV1({ pluginId: CHANNELS_MANIFEST.id,
+                contribution: PluginAccountCollectionContributionV1Schema.parse(JSON.parse(readFileSync(new URL(
+                    `../../../../../../../../packages/plugins/channels/src/testkit/fixtures/channelStateV${version}.json`, import.meta.url,
+                ), 'utf8')).collection) });
         const sourceContract = fixture === '19'
             ? PluginCollectionContractReadResultV1Schema.parse({ access: 'writable', contract: captured.writer }).contract
-            : normalizePluginAccountCollectionContractV1({ pluginId: CHANNELS_MANIFEST.id,
-                contribution: PluginAccountCollectionContributionV1Schema.parse(JSON.parse(readFileSync(new URL(
-                    `../../../../../../../../packages/plugins/channels/src/testkit/fixtures/channelStateV${fixture}.json`, import.meta.url,
-                ), 'utf8')).collection) });
+            : retainedContract(fixture);
         const { pluginId, collectionId, contractDigest: _digest, ...sourceDeclaration } = sourceContract;
         const targetDeclaration = CHANNELS_MANIFEST.contributes?.accountCollections?.find(item => item.id === collectionId);
         if (!targetDeclaration) throw new Error('Missing current Channels state declaration');
@@ -4157,6 +4159,9 @@ describe("plugin collection UI query route", () => {
             operations: [{ kind: 'put', rowId: historical.id, expectedRevision: 'absent', expectedAbsenceEpoch: 0,
                 content: sourceValue.content, projection: sourceValue.projection }] } });
         const headers = { 'content-type': 'application/json', 'x-test-user-id': accountId, ...V3_HEADERS };
+        const queryByHeldBot = (app: Parameters<Parameters<typeof withPluginDataApp>[0]>[0], prefix: string[]) =>
+            app.inject({ method: 'POST', url: '/v1/plugins/data/query', headers,
+                payload: { pluginId, collectionId, readerContext: target, indexId: CHANNEL_STATE_INDEX_ID.byHeldBot, prefix, order: 'asc', limit: 10 } });
         if (digest) {
             expect(source.contractDigest).toBe(digest);
             expect(target.schemaVersion).toBeGreaterThan(source.schemaVersion);
@@ -4166,7 +4171,16 @@ describe("plugin collection UI query route", () => {
                 expect(get.statusCode, get.body).toBe(200);
                 expect(PluginCollectionGetResultV1Schema.parse(get.json()).row).toMatchObject({
                     rowId: historical.id, revision: 1, content: sourceValue.content,
+                    projection: { ...sourceValue.projection, [CHANNEL_STATE_FIELD.heldBotId]: null },
                 });
+                const existingIndex = await app.inject({ method: 'POST', url: '/v1/plugins/data/query', headers,
+                    payload: { pluginId, collectionId, readerContext: target, indexId: CHANNEL_STATE_INDEX_ID.byKind,
+                        prefix: ['ingress-obligation'], order: 'asc', limit: 10 } });
+                expect(existingIndex.statusCode, existingIndex.body).toBe(200);
+                expect(PluginCollectionQueryResultV1Schema.parse(existingIndex.json()).rows).toHaveLength(1);
+                const pendingIndex = await queryByHeldBot(app, ['bot-1']);
+                expect(pendingIndex.statusCode).toBe(409);
+                expect(pendingIndex.json()).toEqual({ error: 'collection_index_not_ready' });
             });
         }
         let migrated = historical;
@@ -4175,6 +4189,10 @@ describe("plugin collection UI query route", () => {
             if (!edge) throw new Error(`Missing Channels migration from v${version}`);
             migrated = await edge.migrate(migrated, { currentRevision: 1 }) as typeof historical;
             version = edge.toSchemaVersion;
+            if (fixture === '25' && version === 30) {
+                expect(encode(retainedContract('30-writer'), migrated)).toEqual(sourceValue);
+                expect(encode(retainedContract('30-cut58'), migrated)).toEqual(sourceValue);
+            }
         }
         expect(migrated).toEqual(historical);
         const staged = encode(targetContract, migrated);
@@ -4203,6 +4221,11 @@ describe("plugin collection UI query route", () => {
                 payload: { pluginId, collectionId, readerContext: target, rowId: historical.id } });
             expect(historicalGet.statusCode).toBe(200);
             expect(PluginCollectionGetResultV1Schema.parse(historicalGet.json()).row?.content).toEqual(staged.content);
+            const readyIndex = await queryByHeldBot(app, []);
+            expect(readyIndex.statusCode, readyIndex.body).toBe(200);
+            expect(PluginCollectionQueryResultV1Schema.parse(readyIndex.json()).rows).toMatchObject([
+                { rowId: historical.id, projection: { [CHANNEL_STATE_FIELD.heldBotId]: null } },
+            ]);
             const mutation = await app.inject({ method: 'POST', url: '/v1/plugins/data/mutate', headers,
                 payload: { pluginId, collectionId, writerContext: { schemaVersion: target.schemaVersion, contractDigest: target.contractDigest }, operations: [{ kind: 'put', rowId: current.id,
                     expectedRevision: 'absent', expectedAbsenceEpoch: 0, content: encoded.content, projection: encoded.projection }] } });

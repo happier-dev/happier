@@ -7498,6 +7498,14 @@ embedded Action selector. Configured-Fix custody carries the resolved Session
 ID. V31 validates that stored ID directly, and the existing candidate
 preparation path preserves retained rows from either v30 writer.
 
+In unreleased 0.3, a newer Collection reader that declares an older writer
+readable can serve rows and use unchanged indexes while an added index is
+being prepared. An optional projected field absent from the older closed
+schema is returned as absent. Queries on the added index return
+`collection_index_not_ready` until the existing candidate promotion backfills
+it. Channels `channel-state` v32 uses this path for held Bot ingress, including
+Accounts with either v30 writer or a retained v25 writer.
+
 In 0.3 development source, both daemon and direct Account Collection clients
 preserve the Home's confirmed transaction rollback as
 `database_transaction_conflict_exhausted`. They consume the shared strict

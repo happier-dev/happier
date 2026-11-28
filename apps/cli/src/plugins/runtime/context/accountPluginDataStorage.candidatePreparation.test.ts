@@ -400,9 +400,9 @@ it.each(['channel-state', 'channel-deliveries'])('adopts the observed retained %
     const target = normalizePluginAccountCollectionContractV1({ pluginId: source.pluginId, contribution: targetDeclaration });
     const identity = JSON.stringify({ retained: source.contractDigest, source: target.contractDigest });
     if (id === 'channel-deliveries') {
-        // V6 adds an age index. The existing candidate owner must promote its
-        // declaration before that reader can issue an indexed query.
-        expect(resolvePluginCollectionContractAccessV1({ currentWriter: source, requested: target }), identity).toBeNull();
+        // V6 adds an age index. Row reads can proceed while the existing
+        // candidate owner prepares that index for queries.
+        expect(resolvePluginCollectionContractAccessV1({ currentWriter: source, requested: target }), identity).toBe('readOnly');
         expect(target.migrations).toContainEqual({ id: 'channel-deliveries-v5-to-v6', fromSchemaVersion: 5, toSchemaVersion: 6 });
         return;
     }
