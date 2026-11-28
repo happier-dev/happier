@@ -1,4 +1,6 @@
 import * as React from 'react';
+import 'fake-indexeddb/auto';
+import { Dimensions } from 'react-native';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
@@ -6,13 +8,22 @@ import {
   DEFAULT_CURATED_MARKETPLACE_SOURCE_URL,
   deriveMarketplaceSourceId,
 } from '@happier-dev/protocol/marketplace';
-import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
+import { createRegistryNpmPackageFixture, createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
 vi.mock('@/components/ui/popover/measure', () => ({
   measureInWindow: async () => ({ x: 0, y: 0, width: 800, height: 600 }),
 }));
-installPromptRegistriesCommonModuleMocks({ storage: (original) => original() });
+// The Node renderer lacks a physical viewport. Keep the chooser and List adapter real.
+vi.mock('@legendapp/list/react-native', async () =>
+  (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock(),
+);
+installPromptRegistriesCommonModuleMocks({
+  router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    pathname: '/session/nested-session',
+  }).module,
+  storage: (original) => original(),
+});
 vi.mock('@react-navigation/native', async () =>
   (
     await import('@/dev/testkit/mocks/reactNavigation')
@@ -24,10 +35,30 @@ const { waitForHomeGovernance } =
   await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { NewBotChooser } = await import('./NewBotChooser');
 const { listBundledBotTemplates } = await import('@happier-dev/plugins-bot-templates/catalog');
-const { BotTemplateRecipientScreen } =
+const { BotTemplateRecipientContent } =
   await import('@/components/sessions/bots/templates/BotTemplateRecipientScreen');
 
-it('lists the ways in and every Store template, and a picked template opens its own page at the read version (lab N1)', async () => {
+async function measureChooser(screen: Awaited<ReturnType<typeof renderScreen>>, width: number) {
+  await act(async () => {
+    for (const node of screen.root.findAll(
+      (candidate) => typeof candidate.type === 'string' && typeof candidate.props.onLayout === 'function',
+    )) {
+      node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 720 } } });
+    }
+  });
+}
+
+function viewport(width: number) {
+  const spy = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 720, scale: 1, fontScale: 1 });
+  onTestFinished(() => { spy.mockRestore(); });
+}
+
+function shownTemplate(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  return screen.root.findAllByType(BotTemplateRecipientContent)[0]?.props.source;
+}
+
+it('opens exact templates and returns to the chooser list when the collection stacks at 640 px', async () => {
+  viewport(640);
   const serverUrl = 'https://new-bot-chooser.test';
   const sourceUrl = `${serverUrl}/catalog.json`;
   const sourceId = deriveMarketplaceSourceId(sourceUrl);
@@ -75,25 +106,7 @@ it('lists the ways in and every Store template, and a picked template opens its 
   });
   const onClose = vi.fn();
   const screen = await renderScreen(<NewBotChooser onClose={onClose} />);
-  // The split measures its width before it lays out both panes.
-  const layout = async () => {
-    await act(async () => {
-      for (const node of screen.root.findAll(
-        (candidate) =>
-          typeof candidate.type === 'string' &&
-          typeof candidate.props.onLayout === 'function',
-      )) {
-        node.props.onLayout({
-          nativeEvent: { layout: { x: 0, y: 0, width: 840, height: 640 } },
-        });
-      }
-    });
-  };
-  await layout();
-  const recipient = () =>
-    screen.root.findAll(
-      (node) => node.type === BotTemplateRecipientScreen,
-    )[0] ?? null;
+  await measureChooser(screen, 640);
   expect(screen.findByTestId('new-bot.blank')).not.toBeNull();
   expect(screen.findByTestId('new-bot.ask')).not.toBeNull();
   const rowId = `new-bot.template.plugin|${sourceId}|garden.bot`;
@@ -104,15 +117,21 @@ it('lists the ways in and every Store template, and a picked template opens its 
   expect(
     screen.findByTestId(`new-bot.template.plugin|${sourceId}|ordinary.plugin`),
   ).toBeNull();
-  expect(recipient()).toBeNull();
+  expect(shownTemplate(screen)).toBeUndefined();
   await screen.pressByTestIdAsync(rowId);
-  await layout();
-  await waitForHomeGovernance(() => expect(recipient()).not.toBeNull());
-  expect(recipient()!.props.source).toEqual({
+  await waitForHomeGovernance(() => expect(shownTemplate(screen)).toEqual({
     kind: 'plugin',
     registryItem: { sourceId, itemId: 'garden.bot', version: '1.2.3' },
     contributionId: 'gardener',
-  });
+  }));
+  await measureChooser(screen, 840);
+  expect(screen.findByTestId('new-bot.back')).toBeNull();
+  await measureChooser(screen, 640);
+  expect(screen.findByTestId('new-bot.list-pane')?.props['aria-hidden']).toBe(true);
+  expect(screen.findByTestId('new-bot.back')).not.toBeNull();
+  await screen.pressByTestIdAsync('new-bot.back');
+  expect(shownTemplate(screen)).toBeUndefined();
+  expect(screen.findByTestId('new-bot.list-pane')?.props['aria-hidden']).toBeUndefined();
   // Nothing installs from the chooser itself.
   expect(
     fixture.requests.some(
@@ -121,12 +140,114 @@ it('lists the ways in and every Store template, and a picked template opens its 
   ).toBe(false);
   // The templates that ship with Happier lead the list; one opens its exact shipped release.
   const shipped = listBundledBotTemplates();
-  const shippedRows = screen.root.findAll((node) => typeof node.props.testID === 'string'
-    && node.props.testID.startsWith('new-bot.template.bundled.') && typeof node.props.onPress === 'function');
-  expect(new Set(shippedRows.map((node) => node.props.testID)).size).toBe(shipped.length);
+  expect(shipped).toHaveLength(10);
+  for (const { source } of shipped) {
+    expect(screen.findByTestId(`new-bot.template.bundled.${source.contributionId}`)).not.toBeNull();
+  }
   await screen.pressByTestIdAsync(`new-bot.template.bundled.${shipped[0]!.source.contributionId}`);
-  await layout();
-  await waitForHomeGovernance(() => expect(recipient()!.props.source).toEqual(shipped[0]!.source));
+  await waitForHomeGovernance(() => expect(shownTemplate(screen)).toEqual(shipped[0]!.source));
   await screen.pressByTestIdAsync('new-bot.close');
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it('continues an empty filtered Store page and lets the user choose either exact contribution from the next plugin', async () => {
+  viewport(640);
+  const packages = [
+    createRegistryNpmPackageFixture({ packageName: '@garden/ordinary', pluginId: 'garden.ordinary', title: 'Ordinary', version: '1.0.0' }),
+    createRegistryNpmPackageFixture({ packageName: '@garden/templates', pluginId: 'garden.templates', title: 'Garden', version: '2.3.4',
+      contributes: { botTemplates: [{ id: 'gardener', path: './templates/garden.json' }, { id: 'harvester', path: './templates/harvest.json' }] } }),
+  ];
+  const sourceId = COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1;
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://new-bot-paged.test', {
+    key: 'registry-sources',
+    value: { v: 2, sources: [], disabledSourceIds: [deriveMarketplaceSourceId(DEFAULT_CURATED_MARKETPLACE_SOURCE_URL)] },
+  }, 'updated', {
+    handleExternalRequest: async (href) => {
+      const url = new URL(href);
+      if (url.pathname === '/-/v1/search') {
+        const item = packages[Number(url.searchParams.get('from') ?? '0')]!;
+        return Response.json({ total: packages.length, objects: [{ package: { name: item.name, version: item.version, publisher: { username: 'garden' } } }] });
+      }
+      const item = packages.find((candidate) => decodeURIComponent(url.pathname.slice(1)) === candidate.name);
+      return item ? Response.json({ name: item.name, versions: { [item.version]: { ...item, _npmUser: { name: 'garden' } } }, 'dist-tags': { latest: item.version } }) : null;
+    },
+  });
+  onTestFinished(async () => {
+    await standardCleanup();
+    await fixture.dispose();
+  });
+  const screen = await renderScreen(<NewBotChooser onClose={vi.fn()} />);
+  await measureChooser(screen, 640);
+  const rowId = `new-bot.template.plugin|${sourceId}|@garden/templates`;
+  expect(screen.findByTestId(rowId)).toBeNull();
+  await waitForHomeGovernance(() => expect(screen.findByTestId('new-bot.store.more')).not.toBeNull());
+  await screen.pressByTestIdAsync('new-bot.store.more');
+  await waitForHomeGovernance(() => expect(screen.findByTestId(rowId)).not.toBeNull());
+  expect(screen.findByTestId('new-bot.store.more')).toBeNull();
+  await screen.pressByTestIdAsync(rowId);
+  await waitForHomeGovernance(() => expect(screen.findByTestId('new-bot.contribution.harvester')).not.toBeNull());
+  expect(shownTemplate(screen)).toBeUndefined();
+  for (const contributionId of ['harvester', 'gardener']) {
+    await screen.pressByTestIdAsync(`new-bot.contribution.${contributionId}`);
+    expect(shownTemplate(screen)).toEqual({
+      kind: 'plugin', registryItem: { sourceId, itemId: '@garden/templates', version: '2.3.4' }, contributionId,
+    });
+    await screen.pressByTestIdAsync('new-bot.back');
+    expect(shownTemplate(screen)).toBeUndefined();
+  }
+  await screen.pressByTestIdAsync('new-bot.back');
+  expect(screen.findByTestId('new-bot.contribution.harvester')).toBeNull();
+  expect(screen.findByTestId(rowId)).not.toBeNull();
+});
+
+it('owns Back from a nested phone route and returns to the preview on Cancel in the copy form', async () => {
+  viewport(390);
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://new-bot-phone.test', {
+    key: 'registry-sources',
+    value: {
+      v: 2,
+      disabledSourceIds: [COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, deriveMarketplaceSourceId(DEFAULT_CURATED_MARKETPLACE_SOURCE_URL)],
+      sources: [],
+    },
+  }, 'updated', {
+    handleRequest: async (path) => {
+      if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
+      if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+      return null;
+    },
+  });
+  onTestFinished(async () => {
+    await standardCleanup();
+    await fixture.dispose();
+  });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+  const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+  const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+  const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+  const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+  await prepareSessionDraftPersistenceStorage();
+  storage.setState({ isSessionDraftsReady: true });
+  const credentials = await TokenStorage.getCredentialsForServerUrl(fixture.home.serverUrl);
+  const screen = await renderScreen(
+    <InjectedAuthProvider credentials={credentials}>
+      <MainAppTabStateProvider><AppPaneProvider><NewBotChooser onClose={vi.fn()} /></AppPaneProvider></MainAppTabStateProvider>
+    </InjectedAuthProvider>,
+  );
+  await measureChooser(screen, 390);
+  const template = listBundledBotTemplates()[0]!;
+  await screen.pressByTestIdAsync(`new-bot.template.bundled.${template.source.contributionId}`);
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
+  expect(screen.findByTestId('bot-template:back')?.props.testID).toBeUndefined();
+  expect(screen.findByTestId('new-bot.back')).not.toBeNull();
+  await act(async () => {
+    await import('../templates/BotTemplateCopyForm');
+    await screen.pressByTestIdAsync('bot-template-make-own');
+  });
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-copy-name')?.props.value).toBe(template.identity.name));
+  await screen.pressByTestIdAsync('bot-template-cancel');
+  expect(screen.findByTestId('bot-template-make-own')).not.toBeNull();
+  expect(shownTemplate(screen)).toEqual(template.source);
+  await screen.pressByTestIdAsync('new-bot.back');
+  expect(shownTemplate(screen)).toBeUndefined();
 });

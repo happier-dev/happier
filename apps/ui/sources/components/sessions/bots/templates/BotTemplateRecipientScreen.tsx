@@ -28,17 +28,29 @@ import { useDeviceType } from '@/utils/platform/responsive';
 const CopyForm = React.lazy(() => import('./BotTemplateCopyForm'));
 const UpdateReview = React.lazy(() => import('./BotTemplateUpdateReview').then(module => ({ default: module.BotTemplateUpdateReview })));
 
-export function BotTemplateRecipientScreen(props: Readonly<{ source: BotTemplateReleaseSourceV1; serverId: string; sessionRef?: BotTemplateSourceSessionRefV1 }>) {
+type BotTemplateRecipientProps = Readonly<{
+    source: BotTemplateReleaseSourceV1;
+    serverId: string;
+    sessionRef?: BotTemplateSourceSessionRefV1;
+}>;
+
+export function BotTemplateRecipientScreen(props: BotTemplateRecipientProps) {
     // A phone has no tab bar route back from a template page (preview, setup, What's new): its header carries Back,
     // and a direct load with no history goes Home.
     const inheritedBack = useNavigationBackControl();
     const phoneBack = usePhoneDestinationBack('bot-template:back');
-    const home = props.source.kind === 'artifact' ? props.source.serverId : props.serverId;
     return <NavigationBackChromeProvider control={phoneBack ?? inheritedBack}>
-        {props.sessionRef ? <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
-            <UpdateReview key={JSON.stringify(props.sessionRef)} sessionRef={props.sessionRef} />
-        </React.Suspense> : <Recipient key={JSON.stringify([home, props.source])} {...props} serverId={home} />}
+        <BotTemplateRecipientContent {...props} />
     </NavigationBackChromeProvider>;
+}
+
+/** Recipient content for a host that owns its own navigation. */
+export function BotTemplateRecipientContent(props: BotTemplateRecipientProps) {
+    if (props.sessionRef) return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
+        <UpdateReview key={JSON.stringify(props.sessionRef)} sessionRef={props.sessionRef} />
+    </React.Suspense>;
+    const home = props.source.kind === 'artifact' ? props.source.serverId : props.serverId;
+    return <Recipient key={JSON.stringify([home, props.source])} source={props.source} serverId={home} />;
 }
 
 function Recipient({ source, serverId }: Readonly<{ source: BotTemplateReleaseSourceV1; serverId: string }>) {

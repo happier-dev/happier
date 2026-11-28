@@ -1,7 +1,7 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierListDetailLayout } from '@happier-dev/plugin-ui/presentation';
+import { HappierListDetailLayout, useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 import type { BotTemplateReleaseSourceV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -9,7 +9,7 @@ import { BOTS_GLYPH } from '@/components/sessions/bots/botsGlyph';
 import { openNewBotDraft } from '@/components/sessions/bots/newBotDraft';
 import { useAskHappierOpener } from '@/components/sessions/bots/useAskHappierOffer';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
-import { BotTemplateRecipientScreen } from '@/components/sessions/bots/templates/BotTemplateRecipientScreen';
+import { BotTemplateRecipientContent } from '@/components/sessions/bots/templates/BotTemplateRecipientScreen';
 import { useBundledBotTemplates } from '@/components/store/BundledBotTemplateSection';
 import { useReceivedBotTemplates } from '@/components/store/catalog/useReceivedBotTemplates';
 import {
@@ -17,14 +17,17 @@ import {
   type StoreBotTemplateItemRef,
 } from '@/components/store/catalog/useStoreBotTemplateItem';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Icon } from '@/components/ui/icons/Icon';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
+import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
+import type { VirtualizedListRenderItem } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { useDeviceType } from '@/utils/platform/responsive';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useRegistryItems } from '@/registries/useRegistryItems';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -47,6 +50,12 @@ type Choice =
       source: BotTemplateReleaseSourceV1;
     }>;
 
+type CatalogRow =
+  | Readonly<{ key: string; content: React.ReactElement }>
+  | Readonly<{ key: string; choice: Choice; title: string; description?: string; mark: React.ReactElement }>;
+
+const rowKey = (row: CatalogRow) => 'content' in row ? row.key : `template.${row.key}`;
+
 export type NewBotChooserProps = CustomModalInjectedProps;
 
 /**
@@ -56,17 +65,17 @@ export type NewBotChooserProps = CustomModalInjectedProps;
  */
 export function NewBotChooser(props: NewBotChooserProps) {
   const { theme } = useUnistyles();
-  const phone = useDeviceType() === 'phone';
   const scope = useAccountSettingsScope();
   const [query, setQuery] = React.useState('');
-  const [choice, setChoice] = React.useState<Choice | null>(null);
   const store = useRegistryItems(
     { kind: 'plugin', contributionFamily: 'botTemplates', query },
     true,
   );
   const received = useReceivedBotTemplates(query, true);
   const bundled = useBundledBotTemplates(query);
+  const [choice, setChoice] = React.useState<Choice | null>(null);
   const { onClose } = props;
+  const backToList = React.useCallback(() => setChoice(null), []);
   // The same owners the roster's New bot and Ask Happier use, mounted here so they outlive the roster that opened
   // this card: Blank bot opens the ordinary Bot draft (the composer's Send creates it), Ask Happier its guide.
   const { execute: executeAuthoring } = useMountedActionExecution(scope);
@@ -102,13 +111,8 @@ export function NewBotChooser(props: NewBotChooserProps) {
     </View>
   );
 
-  const list = (
-    <ScrollView
-      testID="new-bot.list"
-      style={styles.fill}
-      contentContainerStyle={styles.listContent}
-      keyboardShouldPersistTaps="handled"
-    >
+  const listHeader = (
+    <View style={styles.listHeader}>
       <CompactSearchField
         testID="new-bot.search"
         value={query}
@@ -134,181 +138,107 @@ export function NewBotChooser(props: NewBotChooserProps) {
           onPress={ask}
         />
       </ItemGroup>
-      {bundled.length > 0 ? (
-        <ItemGroup
-          testID="new-bot.bundled"
-          title={t('botTemplates.fromHappier')}
-          titleLeading={<Icon name="seal-check" />}
-          surface="none"
-        >
-          {bundled.map(({ source, identity }) => {
-            const key = `bundled.${source.contributionId}`;
-            return (
-              <Item
-                key={key}
-                testID={`new-bot.template.${key}`}
-                title={identity.name}
-                subtitle={identity.description}
-                subtitleLines={1}
-                showChevron={false}
-                selected={choice?.key === key}
-                icon={
-                  <SessionBotFace
-                    facts={{ seed: source.contributionId, face: identity.face ?? null }}
-                    size={ROW_MARK_PX}
-                    motion={false}
-                  />
-                }
-                onPress={() => setChoice({ kind: 'source', key, source })}
-              />
-            );
-          })}
-        </ItemGroup>
-      ) : null}
-      {received.items.length > 0 ? (
-        <ItemGroup title={t('botTemplates.sharedWithYou')} surface="none">
-          {received.items.map((item) => {
-            const key = item.source.artifactId;
-            return (
-              <Item
-                key={key}
-                testID={`new-bot.template.${key}`}
-                title={item.identity.name}
-                subtitle={item.identity.description}
-                subtitleLines={1}
-                showChevron={false}
-                selected={choice?.key === key}
-                icon={
-                  <SessionBotFace
-                    facts={{ seed: key, face: item.identity.face ?? null }}
-                    size={ROW_MARK_PX}
-                    motion={false}
-                  />
-                }
-                onPress={() =>
-                  setChoice({ kind: 'source', key, source: item.source })
-                }
-              />
-            );
-          })}
-        </ItemGroup>
-      ) : null}
-      <ItemGroup title={t('botTemplates.fromStore')} surface="none">
-        {store.items.length === 0 && store.loading ? (
-          <SurfaceStateCard
-            kind="loading"
-            size="line"
-            title={t('common.loading')}
-          />
-        ) : store.items.length === 0 && store.error ? (
-          <SurfaceStateCard
-            kind="error"
-            size="line"
-            title={t('botTemplates.unavailable')}
-            action={
-              store.refresh
-                ? {
-                    label: t('common.retry'),
-                    onPress: () => {
-                      void store.refresh?.();
-                    },
-                  }
-                : undefined
-            }
-          />
-        ) : (
-          store.items.map((item) => {
-            const key = `plugin|${item.sourceId}|${item.itemId}`;
-            return (
-              <Item
-                key={key}
-                testID={`new-bot.template.${key}`}
-                title={item.title}
-                subtitle={item.description ?? undefined}
-                subtitleLines={1}
-                showChevron={false}
-                selected={choice?.key === key}
-                icon={
-                  item.brandMark ? (
-                    <HappierBrandMark
-                      brand={item.brandMark}
-                      pixelSize={ROW_MARK_PX}
-                    />
-                  ) : (
-                    <SessionBotFace
-                      facts={{ seed: item.itemId, face: null }}
-                      size={ROW_MARK_PX}
-                      motion={false}
-                    />
-                  )
-                }
-                onPress={() =>
-                  setChoice({
-                    kind: 'store',
-                    key,
-                    item: {
-                      sourceId: item.sourceId,
-                      itemId: item.itemId,
-                      ...(item.version ? { version: item.version } : {}),
-                    },
-                  })
-                }
-              />
-            );
-          })
-        )}
-      </ItemGroup>
-    </ScrollView>
+    </View>
   );
+  const bundledRows = React.useMemo<readonly CatalogRow[]>(() => bundled.map(({ source, identity }) => {
+    const key = `bundled.${source.contributionId}`;
+    return {
+      key,
+      choice: { kind: 'source', key, source },
+      title: identity.name,
+      description: identity.description,
+      mark: <SessionBotFace facts={{ seed: source.contributionId, face: identity.face ?? null }} size={ROW_MARK_PX} motion={false} />,
+    };
+  }), [bundled]);
+  const receivedRows = React.useMemo<readonly CatalogRow[]>(() => received.items.map(({ source, identity }) => {
+    const key = source.artifactId;
+    return {
+      key,
+      choice: { kind: 'source', key, source },
+      title: identity.name,
+      description: identity.description,
+      mark: <SessionBotFace facts={{ seed: key, face: identity.face ?? null }} size={ROW_MARK_PX} motion={false} />,
+    };
+  }), [received.items]);
+  const storeRows = React.useMemo<readonly CatalogRow[]>(() => store.items.map((item) => {
+    const key = `plugin|${item.sourceId}|${item.itemId}`;
+    return {
+      key,
+      choice: {
+        kind: 'store',
+        key,
+        item: { sourceId: item.sourceId, itemId: item.itemId, ...(item.version ? { version: item.version } : {}) },
+      },
+      title: item.title,
+      description: item.description ?? undefined,
+      mark: item.brandMark ? <HappierBrandMark brand={item.brandMark} pixelSize={ROW_MARK_PX} />
+        : <SessionBotFace facts={{ seed: item.itemId, face: null }} size={ROW_MARK_PX} motion={false} />,
+    };
+  }), [store.items]);
 
-  const detail =
-    choice && scope ? (
-      <View style={styles.fill}>
-        {phone ? (
-          <View style={styles.phoneBack}>
-            <IconButton
-              testID="new-bot.back"
-              iconName="caret-left"
-              variant="plain"
-              accessibilityLabel={t('common.back')}
-              onPress={() => setChoice(null)}
-            />
-          </View>
-        ) : null}
-        {choice.kind === 'source' ? (
-          <BotTemplateRecipientScreen
-            key={choice.key}
-            source={choice.source}
-            serverId={scope.serverId}
-          />
-        ) : (
-          <StoreTemplateDetail
-            key={choice.key}
-            item={choice.item}
-            serverId={scope.serverId}
-          />
-        )}
-      </View>
-    ) : null;
+  const rows = React.useMemo<readonly CatalogRow[]>(() => {
+    const next: CatalogRow[] = [];
+    if (bundledRows.length > 0) {
+      next.push({ key: 'bundled', content: <ItemGroup testID="new-bot.bundled" title={t('botTemplates.fromHappier')}
+        titleLeading={<Icon name="seal-check" />}
+        surface="none">{null}</ItemGroup> }, ...bundledRows);
+    }
+    if (receivedRows.length > 0 || received.hasNextPage) {
+      next.push({ key: 'received', content: <ItemGroup title={t('botTemplates.sharedWithYou')} surface="none">{null}</ItemGroup> },
+        ...receivedRows);
+      if (received.hasNextPage) {
+        next.push({ key: 'received-more', content: <RoundButton testID="new-bot.received.more" size="small" display="secondary"
+          title={t('capabilities.store.loadMore')} action={received.nextPage} loading={received.loading} /> });
+      }
+    }
+    next.push({ key: 'store', content: <ItemGroup title={t('botTemplates.fromStore')} surface="none">{null}</ItemGroup> }, ...storeRows);
+    if (storeRows.length === 0 && store.loading) {
+      next.push({ key: 'store-loading', content: <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> });
+    } else if (storeRows.length === 0 && store.error) {
+      next.push({ key: 'store-error', content: <SurfaceStateCard kind="error" size="line" title={t('botTemplates.unavailable')}
+        action={{ label: t('common.retry'), onPress: store.refresh }} /> });
+    }
+    if (store.hasNextPage) {
+      next.push({ key: 'store-more', content: <RoundButton testID="new-bot.store.more" size="small" display="secondary"
+        title={t('capabilities.store.loadMore')} action={store.nextPage} /> });
+    }
+    return next;
+  }, [bundledRows, receivedRows, received.hasNextPage, received.nextPage, received.loading,
+    storeRows, store.loading, store.error, store.refresh, store.hasNextPage, store.nextPage]);
+  const list = <TemplateCatalog
+    header={listHeader}
+    rows={rows}
+    selectedKey={choice?.key}
+    onChoose={setChoice}
+  />;
+
+  const detail = choice && scope ? (choice.kind === 'source' ? (
+    <ChooserDetail onBack={backToList}>
+      <BotTemplateRecipientContent key={choice.key} source={choice.source} serverId={scope.serverId} />
+    </ChooserDetail>
+  ) : (
+    <StoreTemplateDetail key={choice.key} item={choice.item} serverId={scope.serverId} onBack={backToList} />
+  )) : null;
+
+  const idleDetail = (
+    <View testID="new-bot.idle" style={styles.idle}>
+      <Icon name={BOTS_GLYPH} color={theme.colors.text.secondary} />
+      <Text variant="body" style={styles.idleText}>{t('botTemplates.newBotIdle')}</Text>
+    </View>
+  );
 
   return (
     <View testID="new-bot" style={styles.root}>
       <HappierListDetailLayout
         testID="new-bot.split"
+        listTestID="new-bot.list-pane"
         minListWidth={LIST_MIN_WIDTH_PX}
         minDetailWidth={DETAIL_MIN_WIDTH_PX}
         preferredListRatio={LIST_RATIO}
-        stackedPane={choice ? 'detail' : 'list'}
+        stackedPane={detail ? 'detail' : 'list'}
         list={list}
         detail={detail}
-        idleDetail={
-          <View testID="new-bot.idle" style={styles.idle}>
-            <Icon name={BOTS_GLYPH} color={theme.colors.text.secondary} />
-            <Text variant="body" style={styles.idleText}>
-              {t('botTemplates.newBotIdle')}
-            </Text>
-          </View>
-        }
+        idleDetail={idleDetail}
         style={styles.fill}
         listStyle={styles.listPane}
         detailStyle={styles.detailPane}
@@ -318,39 +248,84 @@ export function NewBotChooser(props: NewBotChooserProps) {
   );
 }
 
-/** A Store row's template: the Store's own reading of the plugin, then that template's page. */
-function StoreTemplateDetail(
-  props: Readonly<{ item: StoreBotTemplateItemRef; serverId: string }>,
-) {
-  const { read, templates, sourceOf, onlySource } = useStoreBotTemplateItem(
-    props.item,
-    true,
-  );
-  // A plugin that carries several templates opens on its first; its page names the others' plugin.
-  const source =
-    onlySource ?? (templates[0] ? sourceOf(templates[0].id) : null);
-  if (source)
-    return (
-      <BotTemplateRecipientScreen
-        key={JSON.stringify(source)}
-        source={source}
-        serverId={props.serverId}
-      />
-    );
-  if (read.error || (!read.loading && !read.stale)) {
-    return (
-      <SurfaceStateCard
-        kind="error"
-        size="line"
-        title={t('botTemplates.unavailable')}
-        action={{ label: t('common.retry'), onPress: read.refresh }}
-      />
-    );
-  }
+function TemplateCatalog(props: Readonly<{
+  header: React.ReactElement;
+  rows: readonly CatalogRow[];
+  selectedKey?: string;
+  onChoose: (choice: Choice) => void;
+}>) {
+  const { onChoose, selectedKey } = props;
+  const renderRow = React.useCallback<VirtualizedListRenderItem<CatalogRow>>(({ item }) => {
+    if ('content' in item) return item.content;
+    return <TemplateRow rowKey={item.key} title={item.title} description={item.description} mark={item.mark}
+      selected={selectedKey === item.key} onPress={() => onChoose(item.choice)} />;
+  }, [onChoose, selectedKey]);
   return (
-    <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />
+    <VirtualizedList testID="new-bot.list" style={styles.fill} contentContainerStyle={styles.listContent}
+      keyboardShouldPersistTaps="handled" ListHeaderComponent={props.header} data={props.rows} keyExtractor={rowKey}
+      renderItem={renderRow} extraData={selectedKey} />
   );
 }
+
+/** One template in the list, whichever source it comes from: its face, name and job on one line (lab N1). */
+function TemplateRow(props: Readonly<{
+  rowKey: string; title: string; description?: string; mark: React.ReactNode; selected: boolean; onPress: () => void;
+}>) {
+  return (
+    <Item testID={`new-bot.template.${props.rowKey}`} title={props.title} subtitle={props.description} subtitleLines={1}
+      showChevron={false} selected={props.selected} icon={props.mark} onPress={props.onPress} />
+  );
+}
+
+function ChooserDetail(props: Readonly<{
+  children: React.ReactNode;
+  onBack: () => void;
+  onBackWithinDetail?: () => void;
+}>) {
+  const layout = useHappierCollectionLayout();
+  const back = props.onBackWithinDetail ?? (layout?.mode === 'stacked' ? props.onBack : null);
+  return <View style={styles.fill}>
+    {back ? <View style={styles.back}>
+      <IconButton testID="new-bot.back" iconName="caret-left" variant="plain"
+        accessibilityLabel={t('common.back')} onPress={back} />
+    </View> : null}
+    <NavigationBackChromeProvider control={null}>{props.children}</NavigationBackChromeProvider>
+  </View>;
+}
+
+/** Pick a contribution using the same exact Store read that the Bots directory uses. */
+function StoreTemplateDetail(props: Readonly<{
+  item: StoreBotTemplateItemRef;
+  serverId: string;
+  onBack: () => void;
+}>) {
+  const { read, templates, sourceOf, onlySource } = useStoreBotTemplateItem(props.item, true);
+  const [contributionId, setContributionId] = React.useState<string | null>(null);
+  const backToContributions = React.useCallback(() => setContributionId(null), []);
+  const renderContribution = React.useCallback<VirtualizedListRenderItem<(typeof templates)[number]>>(({ item }) => (
+    <Item testID={`new-bot.contribution.${item.id}`} title={item.id} onPress={() => setContributionId(item.id)} />
+  ), []);
+  const source = onlySource ?? (contributionId === null ? null : sourceOf(contributionId));
+  if (source) {
+    return <ChooserDetail onBack={props.onBack} onBackWithinDetail={onlySource ? undefined : backToContributions}>
+      <BotTemplateRecipientContent source={source} serverId={props.serverId} />
+    </ChooserDetail>;
+  }
+  return <ChooserDetail onBack={props.onBack}>
+    {templates.length > 1 ? (
+      <VirtualizedList style={styles.fill} contentContainerStyle={styles.listContent} data={templates}
+        ListHeaderComponent={<ItemGroup title={read.item?.summary.title} surface="none">{null}</ItemGroup>}
+        keyExtractor={contributionKey} renderItem={renderContribution} />
+    ) : read.error || (!read.loading && !read.stale) ? (
+      <SurfaceStateCard kind="error" size="line" title={t('botTemplates.unavailable')}
+        action={{ label: t('common.retry'), onPress: read.refresh }} />
+    ) : (
+      <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />
+    )}
+  </ChooserDetail>;
+}
+
+const contributionKey = (value: Readonly<{ id: string }>) => value.id;
 
 const styles = StyleSheet.create((theme) => ({
   root: {
@@ -369,15 +344,17 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface.elevated,
   },
   listContent: {
-    gap: theme.space.s8,
     padding: theme.space.s12,
+  },
+  listHeader: {
+    gap: theme.space.s8,
   },
   close: {
     position: 'absolute',
     top: theme.space.s8,
     right: theme.space.s8,
   },
-  phoneBack: {
+  back: {
     paddingHorizontal: theme.space.s8,
     paddingTop: theme.space.s8,
   },
