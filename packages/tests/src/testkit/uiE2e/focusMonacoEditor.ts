@@ -1,8 +1,7 @@
-import type { Locator } from '@playwright/test';
-import { playwrightRunnerTestApi } from '../../../scripts/playwrightRunnerTestApi.mjs';
+import type { expect as PlaywrightExpect, Locator } from '@playwright/test';
 
-export async function focusMonacoEditor(editorSurface: Locator): Promise<void> {
-  const { expect } = playwrightRunnerTestApi();
+export async function focusMonacoEditor(editorSurface: Locator, runnerExpect?: typeof PlaywrightExpect): Promise<void> {
+  const expect = runnerExpect ?? (await import('@playwright/test')).expect;
   const monacoRoot = editorSurface.locator('.monaco-editor');
   await expect(monacoRoot).toHaveCount(1, { timeout: 60_000 });
   await expect(monacoRoot).toBeVisible();

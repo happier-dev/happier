@@ -37,7 +37,7 @@ test('F2 mounted Console stops native SQL, reviews writes and restores history',
     const visibleSql = editorSurface.locator('.monaco-editor .view-lines');
     const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
     const replaceSql = async (sql: string) => {
-      await focusMonacoEditor(editorSurface);
+      await focusMonacoEditor(editorSurface, expect);
       await page.keyboard.press(`${modifier}+A`);
       await page.keyboard.insertText(sql);
     };
