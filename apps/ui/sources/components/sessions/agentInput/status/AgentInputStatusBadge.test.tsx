@@ -104,4 +104,19 @@ describe('AgentInputStatusBadge', () => {
         // its neutral inner coat (the light amber turned grey on the glass New Session composer).
         expect(fills).toEqual([theme.colors.state.warning.background, theme.colors.state.warning.background]);
     });
+    it('draws the fact that needs the person in the attention ink and the rest in the badge ink', async () => {
+        const { AgentInputStatusBadge } = await import('./AgentInputStatusBadge');
+        const { useUnistyles } = await import('react-native-unistyles');
+        const { theme } = useUnistyles();
+        const screen = await renderScreen(
+            <AgentInputStatusBadge key="work" label="2 need you · 2 still working" emphasis="quiet"
+                labelSegments={[{ text: '2 need you', attention: true }, '2 still working']} />,
+        );
+        // The host text node that draws the fact (the plain facts follow their separator in the label's own text).
+        const inkOf = (text: string) => flattenStyle(screen.find(node => typeof node.type === 'string'
+            && React.Children.toArray(node.props.children).some(child => typeof child === 'string' && child.endsWith(text)))
+            ?.props.style).color;
+        expect(inkOf('2 need you')).toBe(theme.colors.state.attention.textForeground);
+        expect(inkOf('2 still working')).not.toBe(theme.colors.state.attention.textForeground);
+    });
 });

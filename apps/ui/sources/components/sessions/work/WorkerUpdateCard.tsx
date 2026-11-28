@@ -197,26 +197,40 @@ function WorkerDeliverable(props: Readonly<{
  * current eligible card, so historical reports do not subscribe to or display later requests;
  * once it is answered anywhere, it leaves the current card.
  */
-export const WorkerUpdateAnswers = React.memo(function WorkerUpdateAnswers(props: Readonly<{ address: SessionAddress }>) {
+const WorkerUpdateAnswers = React.memo(function WorkerUpdateAnswers(props: Readonly<{ address: SessionAddress }>) {
     const { session, prompts } = useSessionPendingPrompts(props.address);
     if (!session || !prompts) return null;
     return (
         <View testID="worker-update-answers" style={styles.answers}>
-            {/* The card sits in the lead's transcript; the request, its navigation and its custody are the worker's. */}
-            <AppSessionTranscriptSourceProvider sessionId={props.address.sessionId} serverId={props.address.serverId}>
-                <SessionPendingPromptCards
-                    testID="worker-update-prompts"
-                    sessionId={props.address.sessionId}
-                    serverId={props.address.serverId}
-                    session={session}
-                    permissions={prompts.permissions}
-                    userActions={prompts.userActions}
-                    chrome="inline"
-                />
-            </AppSessionTranscriptSourceProvider>
+            <WorkerPendingPrompts testID="worker-update-prompts" address={props.address} session={session} prompts={prompts} />
         </View>
     );
 });
+
+/**
+ * A worker's waiting requests drawn where its lead shows it (a transcript card, Work › Needs you): the request,
+ * its navigation and its custody are the worker's, whatever surface the card sits on.
+ */
+export function WorkerPendingPrompts(props: Readonly<{
+    testID: string;
+    address: SessionAddress;
+    session: NonNullable<ReturnType<typeof useSessionPendingPrompts>['session']>;
+    prompts: NonNullable<ReturnType<typeof useSessionPendingPrompts>['prompts']>;
+}>) {
+    return (
+        <AppSessionTranscriptSourceProvider sessionId={props.address.sessionId} serverId={props.address.serverId}>
+            <SessionPendingPromptCards
+                testID={props.testID}
+                sessionId={props.address.sessionId}
+                serverId={props.address.serverId}
+                session={props.session}
+                permissions={props.prompts.permissions}
+                userActions={props.prompts.userActions}
+                chrome="inline"
+            />
+        </AppSessionTranscriptSourceProvider>
+    );
+}
 
 /** Peek, mounted only where a pane host exists: it opens the worker in the lead's Details pane. */
 function WorkerUpdatePeekAction(props: Readonly<{ sessionId: string; title: string }>) {

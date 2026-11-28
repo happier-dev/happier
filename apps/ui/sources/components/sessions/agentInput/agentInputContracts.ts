@@ -178,9 +178,14 @@ export type AgentInputAttachmentRowSurface = AgentInputAttachmentRowItemBase & R
 export type AgentInputStatusBadgeTone = 'neutral' | 'active' | 'paused' | 'warning' | 'complete';
 export type AgentInputStatusBadgeEmphasis = 'quiet' | 'prominent';
 
+/** One fact of a badge's line; the one that needs the person is drawn in the attention ink (lab S2 "2 need you"). */
+export type AgentInputStatusBadgeLabelSegment = string | Readonly<{ text: string; attention: true }>;
+
 export type AgentInputStatusBadge = Readonly<{
     key: string;
     label: string;
+    /** The label as its facts, joined with " · ", when one of them needs the person; `label` stays its spoken name. */
+    labelSegments?: readonly AgentInputStatusBadgeLabelSegment[];
     /** Required disclosure text remains fully visible instead of truncating on phones. */
     labelNumberOfLines?: number;
     testID?: string;

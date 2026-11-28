@@ -16126,6 +16126,12 @@ const pl: typeof en = {
         needsApproval: ({ tool }) => `prosi o zgodę: ${tool}`,
         asksPermission: 'prosi o zgodę',
     },
+    needsYou: {
+        questions: ({ count }) => { const m10 = count % 10; const m100 = count % 100; const word = count === 1 ? 'pytanie' : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'pytania' : 'pytań'; return `${count} ${word}`; },
+        permissions: ({ count }) => { const m10 = count % 10; const m100 = count % 100; const word = count === 1 ? 'uprawnienie' : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'uprawnienia' : 'uprawnień'; return `${count} ${word}`; },
+        showInChat: 'Pokaż w czacie',
+        answered: ({ answered, total }) => `Odpowiedziano na ${answered} z ${total}`,
+    },
     progress: ({ completed, total }) => `${completed} z ${total}`,
     strip: {
         openInSidebar: 'Otwórz na pasku bocznym',
@@ -16155,6 +16161,7 @@ const pl: typeof en = {
         showReports: ({ name, count }) => (count > 0 ? `Pokaż sesje pod ${name} (${count})` : `Pokaż sesje pod ${name}`),
         hideReports: ({ name }) => `Ukryj sesje pod ${name}`,
         reportsWorking: ({ count }) => `${count} pracuje`,
+        botPaused: 'Wstrzymany · nic nowego się nie zaczyna',
         reportsNeedYou: ({ count }) => `Podsesje czekające na Ciebie: ${count}`,
         reportsDoneA11y: ({ finished, total }) => `Gotowe: ${finished} z ${total} podsesji`,
         progressA11y: ({ label, done, total }) => (label ? `${label}, ${done} z ${total} gotowe` : `${done} z ${total} gotowe`),

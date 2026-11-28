@@ -37,7 +37,7 @@ import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionInstrumentStripQuota } from "@/components/sessions/agentInput/instrumentStrip";
-import type { AgentInputExtraActionChip, AgentInputStatusBadge } from "@/components/sessions/agentInput/agentInputContracts";
+import type { AgentInputExtraActionChip, AgentInputStatusBadge, AgentInputStatusBadgeLabelSegment } from "@/components/sessions/agentInput/agentInputContracts";
 import { projectAgentInputAttachmentRowItems } from "@/components/sessions/agentInput/agentInputContracts";
 import { AttachmentFilePicker } from "@/components/sessions/attachments/AttachmentFilePicker";
 import { readSessionImageInputAvailability } from '@/sync/domains/session/media/sessionImageInputAvailability';
@@ -1888,8 +1888,13 @@ export function useSessionComposerController({
             },
         });
         if (!presentation && !hasWorkOverview) return [];
-        const workLabel = workSummary && workSummary.outstanding > 0
-            ? joinHappierFacts(...describeWorkPaneLine(workSummary).map((segment) => typeof segment === 'string' ? segment : segment.text))
+        // Work's own line (lab S2 "2 need you · 2 still working"): the fact that needs the person keeps its attention ink.
+        const workSegments = workSummary && workSummary.outstanding > 0
+            ? describeWorkPaneLine(workSummary).map((segment): AgentInputStatusBadgeLabelSegment => typeof segment === 'string'
+                ? segment : 'attention' in segment ? { text: segment.text, attention: true } : segment.text)
+            : undefined;
+        const workLabel = workSegments
+            ? joinHappierFacts(...workSegments.map((segment) => typeof segment === 'string' ? segment : segment.text))
             : undefined;
         const iconName: IconName = presentation?.iconKind === 'goal'
             ? 'crosshair'
@@ -1903,10 +1908,12 @@ export function useSessionComposerController({
             // A work item stands beside the status on the left, as in 0.2 (owner 2026-11-11).
             placement: 'withStatus',
             label: joinHappierFacts(presentation?.label, workLabel) || t('sessionWork.title'),
+            ...(workSegments ? { labelSegments: [...(presentation?.label ? [presentation.label] : []), ...workSegments] } : {}),
             testID: 'session-work-state-status-badge',
             accessibilityLabel: t('session.workState.accessibilityLabel'),
             tone: presentation?.tone,
-            emphasis: presentation?.emphasis,
+            // Work's line alone reads as quiet text whose one attention fact speaks (lab S2); a goal or workflow keeps its own emphasis.
+            emphasis: presentation?.emphasis ?? (workSegments ? 'quiet' : undefined),
             // A Bot's work line leads with its face (lab session-orchestration S2); other Sessions keep the glyph.
             icon: botWorkHeader
                 ? () => <SessionBotFace facts={botWorkHeader.face} size={16} motion={false} />

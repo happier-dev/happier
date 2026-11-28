@@ -5,11 +5,11 @@ import {
     type SessionAddress,
 } from '@/sync/domains/session/sessionAddress';
 import * as React from 'react';
+import { SessionListOlderSessionsRow } from './SessionListOlderSessionsRow';
 import { useSessionListSurfaceDataActiveSignal } from './surface/sessionListSurfaceDataActive';
 import { readSessionLastFocusedAt, useSessionMruOrder } from '@/sync/domains/session/navigation/recentSessions';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { readSessionTurnCompletedAt } from '@/sync/domains/session/sessionLifecycleProjection';
-import { Item } from '@/components/ui/lists/Item';
 import { normalizeSessionListActiveColorMode } from './row/sessionRowTitleColorRole';
 import { buildSessionListCollapseContextKey, buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
 import { collapsedGroupsState, useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
@@ -2562,10 +2562,8 @@ export function useSessionListViewStateFromPaneState(
     const renderVirtualizedItem = React.useCallback((params: { item: SessionListVirtualizedNode; index: number }) => {
         if (params.item.kind === 'supporting_sections') return null;
         const older = params.item.olderSessions;
-        if (older) return <Item testID="session-list-older-sessions"
-            title={older.expanded ? t('sessionWork.hideOlderSessions') : t('sessionWork.showOlderSessions', { count: older.count })}
-            accessibilityState={{ expanded: older.expanded }}
-            onPress={() => toggleOlderGroup(older.groupKey)} />;
+        if (older) return <SessionListOlderSessionsRow groupKey={older.groupKey} count={older.count}
+            expanded={older.expanded} onToggle={toggleOlderGroup} />;
         const item = nodeByIdRef.current.get(params.item.id) ?? null;
         if (!item) return null;
         if (item.type === 'header') return renderHeaderItemRef.current(item, item === listItemsRef.current[0], firstInSectionHeadersRef.current.has(item));

@@ -63,8 +63,8 @@ import { useSessionLineage } from './sessionLineage';
 import { createSessionWorkMapDetailsTab, isSessionWorkMapDetailsResource } from './SessionWorkMapDetailsView';
 import { WorkItemRow, WorkViewportContext, useWorkScrollViewport } from './WorkItemRow';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { QuestionGroupAsker, QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
-import { WorkerUpdateAnswers } from './WorkerUpdateCard';
+import { QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { WorkNeedsYouCard } from './WorkNeedsYouCard';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useSessionArchivedReports } from './useSessionArchivedReports';
@@ -731,7 +731,7 @@ type WorkStateSectionSpec = Readonly<{
 }>;
 
 const RECENT_COLLAPSED_ROWS = 4;
-const WORK_STATE_SECTIONS: readonly WorkStateSectionSpec[] = [
+export const WORK_STATE_SECTIONS: readonly WorkStateSectionSpec[] = [
     { key: 'needsYou', title: () => describeWorkStatusBucket('needs_you'), countMode: 'attention', collapsedRows: null },
     { key: 'working', title: () => describeWorkStatusBucket('working'), countMode: 'quiet', collapsedRows: null },
     { key: 'recent', title: () => t('sessionWork.states.recent'), countMode: 'none', collapsedRows: RECENT_COLLAPSED_ROWS },
@@ -740,7 +740,7 @@ const WORK_STATE_SECTIONS: readonly WorkStateSectionSpec[] = [
 ];
 
 /** What a state section needs to draw each item through its own row. */
-type WorkRoster = Readonly<{
+export type WorkRoster = Readonly<{
     sessionId: string;
     serverId: string | null;
     session: Session | null;
@@ -787,7 +787,8 @@ function segmentWorkItems(
     return segments;
 }
 
-const WorkStateSection = React.memo(function WorkStateSection(props: Readonly<{
+/** Exported for the dev specimen, which mounts a state section with fixture rows. */
+export const WorkStateSection = React.memo(function WorkStateSection(props: Readonly<{
     section: WorkStateSectionSpec;
     items: readonly WorkItem[];
     loading: boolean;
@@ -818,8 +819,18 @@ const WorkStateSection = React.memo(function WorkStateSection(props: Readonly<{
         >
             {segments.map((segment) => (
                 segment.kind === 'item' ? (
-                    <React.Fragment key={segment.item.key}>
+                    // A worker Session that needs the person is one card: what it asks, answered in place (lab W1).
+                    groupedQuestions && roster.serverId && segment.item.open.kind === 'session' ? (
+                        <WorkNeedsYouCard
+                            key={segment.item.key}
+                            item={segment.item}
+                            sessionId={segment.item.open.sessionId}
+                            serverId={roster.serverId}
+                            onOpen={roster.onOpenItem}
+                        />
+                    ) : (
                         <WorkItemRow
+                            key={segment.item.key}
                             item={segment.item}
                             titleTailStart={props.titleTailStartByKey.get(segment.item.key)}
                             trailingAccessory={section.key === 'archived' && segment.item.open.kind === 'session' ? (
@@ -828,12 +839,7 @@ const WorkStateSection = React.memo(function WorkStateSection(props: Readonly<{
                             onOpen={roster.onOpenItem}
                             onShowInTranscript={roster.onShowItemInTranscript}
                         />
-                        {groupedQuestions && roster.serverId && segment.item.open.kind === 'session' ? (
-                            <QuestionGroupAsker.Provider value={segment.item.title}>
-                                <WorkerUpdateAnswers address={{ serverId: roster.serverId, sessionId: segment.item.open.sessionId }} />
-                            </QuestionGroupAsker.Provider>
-                        ) : null}
-                    </React.Fragment>
+                    )
                 ) : groupSessionSubagents(segment.rows).map((group) => (
                     <SessionSubagentGroup
                         key={`${segment.key}:${group.key}`}

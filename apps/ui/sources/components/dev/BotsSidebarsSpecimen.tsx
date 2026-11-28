@@ -79,8 +79,8 @@ function ConnectionsSpecimen() {
         <SessionConnectionsPaneContent linkAction={<SectionActionButton icon="plus" title="Link" onPress={noop} />}
             conversations={<>
                 <View style={styles.attention}>
-                    <Text variant="meta">#releases · @mara · 10:31</Text>
-                    <Text variant="body">“Is rc.2 going out today, or should I hold the announcement?”</Text>
+                    <Text variant="meta" style={styles.meta}>#releases · @mara · 10:31</Text>
+                    <Text variant="body" style={styles.body}>“Is rc.2 going out today, or should I hold the announcement?”</Text>
                     <Text variant="meta" style={styles.failure}>Claude usage limit reached. Nothing was posted to Slack.</Text>
                     <View style={styles.actions}>
                         <TextLinkButton label="Resume" onPress={noop} />
@@ -140,6 +140,9 @@ const styles = StyleSheet.create(theme => ({
     stage: { flex: 1, alignItems: 'flex-end', backgroundColor: theme.colors.surface.base },
     pane: { flex: 1, width: '100%', maxWidth: 440, backgroundColor: theme.colors.surface.base },
     attention: { padding: theme.space.s12, gap: theme.space.s6 },
+    // Their own inks, so the card reads in the scoped dark theme too (`Text`'s default ink follows the app theme).
+    meta: { color: theme.colors.text.secondary },
+    body: { color: theme.colors.text.primary },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     failure: { color: theme.colors.state.danger.textForeground },
 }));

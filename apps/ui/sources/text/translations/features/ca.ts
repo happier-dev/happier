@@ -16095,6 +16095,12 @@ const ca: typeof en = {
         needsApproval: ({ tool }) => `demana aprovació: ${tool}`,
         asksPermission: 'demana permís',
     },
+    needsYou: {
+        questions: ({ count }) => count === 1 ? `1 pregunta` : `${count} preguntes`,
+        permissions: ({ count }) => count === 1 ? `1 permís` : `${count} permisos`,
+        showInChat: 'Mostra al xat',
+        answered: ({ answered, total }) => `${answered} de ${total} respostes`,
+    },
     progress: ({ completed, total }) => `${completed} de ${total}`,
     strip: {
         openInSidebar: 'Obre a la barra lateral',
@@ -16124,6 +16130,7 @@ const ca: typeof en = {
         showReports: ({ name, count }) => (count > 0 ? `Mostra ${count} sessions sota ${name}` : `Mostra les sessions sota ${name}`),
         hideReports: ({ name }) => `Amaga les sessions sota ${name}`,
         reportsWorking: ({ count }) => `${count} treballant`,
+        botPaused: 'En pausa · no comença res de nou',
         reportsNeedYou: ({ count }) => (count === 1 ? '1 subsessió et necessita' : `${count} subsessions et necessiten`),
         reportsDoneA11y: ({ finished, total }) => `${finished} de ${total} subsessions fetes`,
         progressA11y: ({ label, done, total }) => (label ? `${label}, ${done} de ${total} fets` : `${done} de ${total} fets`),

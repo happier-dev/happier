@@ -15,22 +15,27 @@ type ReadyQuestion = Readonly<{
     send: () => Promise<GroupedQuestionResult>;
 }>;
 
+type QuestionGroupState = Readonly<{ ready: readonly ReadyQuestion[]; total: number }>;
+
+/** Every question in the group, answered or not, so its one Send can say how many are ready (lab W1 "3 of 3 answered"). */
 function createReadyQuestionGroup() {
-    const questions = new Map<object, ReadyQuestion>();
+    const questions = new Map<object, Readonly<{ question: ReadyQuestion; ready: boolean }>>();
     const listeners = new Set<() => void>();
-    let ready: readonly ReadyQuestion[] = [];
+    let state: QuestionGroupState = { ready: [], total: 0 };
     function publish() {
-        ready = [...questions.values()];
+        const entries = [...questions.values()];
+        state = { ready: entries.filter(entry => entry.ready).map(entry => entry.question), total: entries.length };
         listeners.forEach(listener => listener());
     }
     return {
-        read: () => ready,
+        read: () => state.ready,
+        readState: () => state,
         subscribe(listener: () => void) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
-        register(key: object, question: ReadyQuestion) {
-            questions.set(key, question);
+        register(key: object, question: ReadyQuestion, ready: boolean) {
+            questions.set(key, { question, ready });
             publish();
             return () => {
                 questions.delete(key);
@@ -54,9 +59,9 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     ref.current = question;
     const { id, label } = question;
     React.useLayoutEffect(() => {
-        if (!group || !ready) return;
+        if (!group) return;
         return group.register(ref, { id, label: asker ? `${asker} · ${label}` : label,
-            send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced') });
+            send: () => ref.current.id === id ? ref.current.send() : Promise.resolve('replaced') }, ready);
     }, [asker, group, id, label, ready]);
     return null;
 }
@@ -67,7 +72,8 @@ export function QuestionSendGroup({ children }: React.PropsWithChildren) {
 }
 
 function QuestionSendGroupControls({ group }: Readonly<{ group: ReturnType<typeof createReadyQuestionGroup> }>) {
-    const ready = React.useSyncExternalStore(group.subscribe, group.read, group.read);
+    const { ready, total } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
+    const { theme } = useUnistyles();
     const sending = React.useRef(false);
     const [sendingCount, setSendingCount] = React.useState(0);
     const [results, setResults] = React.useState<readonly Readonly<{
@@ -87,9 +93,13 @@ function QuestionSendGroupControls({ group }: Readonly<{ group: ReturnType<typeo
     };
     const count = sendingCount || ready.length;
     return <>
-        {/* One Send for every ready answer, at the foot of the asks it sends (lab session-orchestration W3). */}
+        {/* One Send for every ready answer, at the foot of the asks it sends (lab session-orchestration W1/W3): how many
+            of the group's questions are answered, then the one primary. */}
         {count > 0 ? (
-            <View style={styles.sendBar}>
+            <View style={[styles.sendBar, { borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.elevated }]}>
+                <Text testID="question-group-progress" variant="meta" numberOfLines={1} style={[styles.progress, { color: theme.colors.text.secondary }]}>
+                    {t('sessionWork.needsYou.answered', { answered: count, total: Math.max(total, count) })}
+                </Text>
                 <RoundButton testID="question-group-send" size="small" display="default"
                     title={t('sessionWork.questions.send', { count })} disabled={sendingCount > 0} onPress={() => { void send(); }} />
             </View>
@@ -123,8 +133,18 @@ function QuestionSendResult(props: Readonly<{ id: string; label: string; result:
 const styles = StyleSheet.create((theme) => ({
     sendBar: {
         flexDirection: 'row',
-        justifyContent: 'flex-end',
-        paddingTop: theme.space.s12,
+        alignItems: 'center',
+        gap: theme.space.s12,
+        marginTop: theme.space.s12,
+        paddingVertical: theme.space.s8,
+        paddingLeft: theme.space.s16,
+        paddingRight: theme.space.s8,
+        borderRadius: theme.borderRadius.lg,
+        borderWidth: StyleSheet.hairlineWidth,
+    },
+    progress: {
+        flex: 1,
+        minWidth: 0,
     },
     results: {
         gap: theme.space.s8,

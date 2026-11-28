@@ -243,6 +243,22 @@ describe('SessionItem activity time', () => {
         expect(screen.getTextContent()).toContain(t('session.accessWithdrawn'));
     });
 
+    it('says a paused Bot starts nothing new, and only on a Bot', async () => {
+        const pausedBot = createSessionFixture({ id: 'paused-bot-row', active: false, botPausedAt: 1,
+            metadata: { path: '/repo', host: 'host', bot: { kind: 'bot' } } as Session['metadata'] });
+        const bot = await renderScreen(<ArchiveProgressSessionItem session={pausedBot}
+            rowViewModel={createSessionItemRowViewModel({ session: pausedBot, serverId: 'server_a' })}
+            serverId="server_a" pinned={false} selected={false} compact={false} />);
+        expect(bot.getTextContent()).toContain(t('sessionWork.list.botPaused'));
+
+        const plain = createSessionFixture({ id: 'paused-plain-row', active: false, botPausedAt: 1,
+            metadata: { path: '/repo', host: 'host' } });
+        const session = await renderScreen(<ArchiveProgressSessionItem session={plain}
+            rowViewModel={createSessionItemRowViewModel({ session: plain, serverId: 'server_a' })}
+            serverId="server_a" pinned={false} selected={false} compact={false} />);
+        expect(session.getTextContent()).not.toContain(t('sessionWork.list.botPaused'));
+    });
+
     it('does not present inventory absence as withdrawn access on a live Session row', async () => {
         // Machine inventory membership cannot replace the access owner's typed Session stop reason.
         mockSessionStatus = createStatusFixture({ ...defaultSessionStatus, state: 'waiting', statusText: 'online', shouldShowStatus: false });

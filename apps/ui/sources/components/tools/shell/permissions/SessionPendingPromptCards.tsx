@@ -18,9 +18,15 @@ import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permiss
 
 const EMPTY_LOCATIONS: ReadonlyMap<string, PermissionToolCallMessageLocation | null> = new Map();
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
     prompts: {
         gap: 4,
+    },
+    // Inline prompts share their host's card, so one hairline tells one request from the next (lab session-orchestration W1).
+    inlineSeparator: {
+        height: StyleSheet.hairlineWidth,
+        marginVertical: theme.space.s8,
+        backgroundColor: theme.colors.border.subtle,
     },
 }));
 
@@ -67,9 +73,10 @@ export const SessionPendingPromptCards = React.memo(function SessionPendingPromp
     return (
         <View testID={props.testID} style={styles.prompts}>
             <PendingNavigationSettledNotice address={address} />
-            {props.permissions.map((request) => (
+            {props.permissions.map((request, index) => (
+                <React.Fragment key={request.id}>
+                {chrome === 'inline' && index > 0 ? <View style={styles.inlineSeparator} /> : null}
                 <PermissionPromptCard
-                    key={request.id}
                     chrome={chrome}
                     request={request}
                     location={locations.get(request.id) ?? null}
@@ -79,10 +86,12 @@ export const SessionPendingPromptCards = React.memo(function SessionPendingPromp
                     canApprovePermissions={interaction.canApprovePermissions}
                     disabledReason={interaction.permissionDisabledReason}
                 />
+                </React.Fragment>
             ))}
-            {props.userActions.map((request) => (
+            {props.userActions.map((request, index) => (
+                <React.Fragment key={request.id}>
+                {chrome === 'inline' && index + props.permissions.length > 0 ? <View style={styles.inlineSeparator} /> : null}
                 <UserActionPromptCard
-                    key={request.id}
                     chrome={chrome}
                     session={session}
                     request={request}
@@ -93,6 +102,7 @@ export const SessionPendingPromptCards = React.memo(function SessionPendingPromp
                     canApprovePermissions={interaction.canApprovePermissions}
                     disabledReason={interaction.permissionDisabledReason}
                 />
+                </React.Fragment>
             ))}
         </View>
     );

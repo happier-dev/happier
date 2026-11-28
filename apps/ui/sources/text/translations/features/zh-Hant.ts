@@ -15979,6 +15979,12 @@ const zhHant: typeof en = {
         needsApproval: ({ tool }) => `等待核准：${tool}`,
         asksPermission: '請求權限',
     },
+    needsYou: {
+        questions: ({ count }) => `${count} 個問題`,
+        permissions: ({ count }) => `${count} 項權限`,
+        showInChat: '在聊天中顯示',
+        answered: ({ answered, total }) => `已回答 ${answered}/${total}`,
+    },
     progress: ({ completed, total }) => `${completed} / ${total}`,
     strip: {
         openInSidebar: '在側邊欄中開啟',
@@ -16008,6 +16014,7 @@ const zhHant: typeof en = {
         showReports: ({ name, count }) => (count > 0 ? `顯示 ${name} 下的 ${count} 個工作階段` : `顯示 ${name} 下的工作階段`),
         hideReports: ({ name }) => `隱藏 ${name} 下的工作階段`,
         reportsWorking: ({ count }) => `${count} 個進行中`,
+        botPaused: '已暫停 · 不會開始新的工作',
         reportsNeedYou: ({ count }) => `${count} 個子工作階段需要你`,
         reportsDoneA11y: ({ finished, total }) => `${total} 個子工作階段中已完成 ${finished} 個`,
         progressA11y: ({ label, done, total }) => (label ? `${label}，${total} 項中已完成 ${done} 項` : `${total} 項中已完成 ${done} 項`),

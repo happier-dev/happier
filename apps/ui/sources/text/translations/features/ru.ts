@@ -16129,6 +16129,12 @@ const ru: typeof en = {
         needsApproval: ({ tool }) => `ждёт одобрения: ${tool}`,
         asksPermission: 'запрашивает разрешение',
     },
+    needsYou: {
+        questions: ({ count }) => { const m10 = count % 10; const m100 = count % 100; const word = count === 1 ? 'вопрос' : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'вопроса' : 'вопросов'; return `${count} ${word}`; },
+        permissions: ({ count }) => { const m10 = count % 10; const m100 = count % 100; const word = count === 1 ? 'разрешение' : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'разрешения' : 'разрешений'; return `${count} ${word}`; },
+        showInChat: 'Показать в чате',
+        answered: ({ answered, total }) => `Отвечено ${answered} из ${total}`,
+    },
     progress: ({ completed, total }) => `${completed} из ${total}`,
     strip: {
         openInSidebar: 'Открыть на боковой панели',
@@ -16158,6 +16164,7 @@ const ru: typeof en = {
         showReports: ({ name, count }) => (count > 0 ? `Показать сессии под ${name} (${count})` : `Показать сессии под ${name}`),
         hideReports: ({ name }) => `Скрыть сессии под ${name}`,
         reportsWorking: ({ count }) => `В работе: ${count}`,
+        botPaused: 'На паузе · ничего нового не запускается',
         reportsNeedYou: ({ count }) => `Подсессий ждут вас: ${count}`,
         reportsDoneA11y: ({ finished, total }) => `Готово ${finished} из ${total} подсессий`,
         progressA11y: ({ label, done, total }) => (label ? `${label}, готово ${done} из ${total}` : `готово ${done} из ${total}`),

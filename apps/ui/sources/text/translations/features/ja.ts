@@ -16039,6 +16039,12 @@ const ja: typeof en = {
         needsApproval: ({ tool }) => `承認待ち: ${tool}`,
         asksPermission: '許可を求めています',
     },
+    needsYou: {
+        questions: ({ count }) => `${count}件の質問`,
+        permissions: ({ count }) => `${count}件の権限`,
+        showInChat: 'チャットで表示',
+        answered: ({ answered, total }) => `${total}件中${answered}件に回答済み`,
+    },
     progress: ({ completed, total }) => `${completed} / ${total}`,
     strip: {
         openInSidebar: 'サイドバーで開く',
@@ -16068,6 +16074,7 @@ const ja: typeof en = {
         showReports: ({ name, count }) => (count > 0 ? `${name} の下の ${count} 件のセッションを表示` : `${name} の下のセッションを表示`),
         hideReports: ({ name }) => `${name} の下のセッションを隠す`,
         reportsWorking: ({ count }) => `${count} 件作業中`,
+        botPaused: '一時停止中 · 新しい作業は始まりません',
         reportsNeedYou: ({ count }) => `${count} 件のサブセッションが対応待ち`,
         reportsDoneA11y: ({ finished, total }) => `${total} 件中 ${finished} 件のサブセッションが完了`,
         progressA11y: ({ label, done, total }) => (label ? `${label}、${total} 件中 ${done} 件完了` : `${total} 件中 ${done} 件完了`),

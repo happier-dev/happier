@@ -367,6 +367,9 @@ function resolveSessionItemEffectiveSession(input: Readonly<{
     return mergePendingBlockedCount(input.rowSession, pendingBlockedCount);
 }
 
+/** Further than any row's vertical inset reaches; the row's container clips the rail to the row's own box. */
+const REPORTS_RAIL_OVERREACH_PX = 64;
+
 const stylesheet = StyleSheet.create((theme) => ({
     // An inner pill at the row's leading edge, outside navigation; it never fights the selected chip or
     // hover fill. Insets scale with the row height; the ink hairline keeps pale customs visible.
@@ -442,14 +445,17 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // The `manager` tree: a report sits one step in, on its lead's quiet rail, one hairline down the reports with no
     // elbow (lab session-orchestration `list-L1`: `--faint`, which the lab lifts to `--line2` on dark).
+    // The rail runs the report row's whole height, past the row's own top and bottom insets, so the reports read as one
+    // continuous line rather than a dash per row; the row's container (`sessionItemContainer`) clips it to the row.
     reportsGutter: {
         alignSelf: 'stretch',
-        alignItems: 'flex-end',
     },
     reportsConnector: {
+        position: 'absolute',
+        top: -REPORTS_RAIL_OVERREACH_PX,
+        bottom: -REPORTS_RAIL_OVERREACH_PX,
+        right: theme.space.s6,
         width: 10,
-        flex: 1,
-        marginRight: theme.space.s6,
         borderLeftWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.border.subtle,
     },
@@ -1274,6 +1280,9 @@ const SessionItemContent = React.memo(
         const nowLine = workflowOccurrence || rowContext?.currentWork === false
             ? undefined : presentSessionAwarenessNowLineV1(sessionStatus.awareness);
         const nowLineIsNote = sessionStatus.awareness.nowLineKind === 'note';
+        // A paused Bot starts nothing new until resumed (lab session-orchestration list-L1); its line says so before any other.
+        const botPausedLine = resolvedSession.botPausedAt != null && Boolean(resolvedSessionMetadata?.bot)
+            ? t('sessionWork.list.botPaused') : null;
         const noteSetAt = nowLine && nowLineIsNote ? sessionStatus.awareness.statusReasonSetAt ?? null : null;
         const rowProgress = workflowOccurrence || rowContext?.progress === false ? null : sessionStatus.awareness.progress ?? null;
         const runningWorkCount = workflowOccurrence ? undefined : sessionStatus.awareness.runningWorkCount;
@@ -1333,6 +1342,7 @@ const SessionItemContent = React.memo(
             ? t('sessionWork.list.noteAge', { age: formatShortRelativeTimeAt(noteSetAt, Date.now()) }) : null;
         const rowAccessibilityLabel = [sessionNameResolved, rowContext?.accessibleLabel, reportsAccessibilityLabel, rowAttentionAccessibilityLabel,
             draft?.hasPreview ? t('sessionDrafts.badge') : null,
+            botPausedLine,
             nowLine ? [nowLine, noteAgeLabel].filter(Boolean).join(', ') : null,
             rowLines > 1 ? latestMessage : null,
             !progressChip && runningWorkCount ? t('sessionWork.strip.stillWorking', { count: runningWorkCount }) : null,
@@ -1602,6 +1612,8 @@ const SessionItemContent = React.memo(
         const endReason = rowPresentation.endReason;
         const workText = endReason ? (
             <SessionRowLineText tone="secondary">{endReason}</SessionRowLineText>
+        ) : botPausedLine ? (
+            <SessionRowLineText testID={`session-list-bot-paused-${occurrenceTestId}`} tone="secondary">{botPausedLine}</SessionRowLineText>
         ) : draft && draftPreview && draft.hasPreview ? (
             <SessionRowDraftPreviewLine source={draftPreview} rowTestID={`session-list-draft-preview:${occurrenceTestId}`}
                 density={collectionRowDensity} textScale={lineTextScale} style={styles.detailLineText} />

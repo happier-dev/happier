@@ -16089,6 +16089,12 @@ const pt: typeof en = {
         needsApproval: ({ tool }) => `pede aprovação: ${tool}`,
         asksPermission: 'pede permissão',
     },
+    needsYou: {
+        questions: ({ count }) => count === 1 ? `1 pergunta` : `${count} perguntas`,
+        permissions: ({ count }) => count === 1 ? `1 permissão` : `${count} permissões`,
+        showInChat: 'Mostrar no chat',
+        answered: ({ answered, total }) => `${answered} de ${total} respondidas`,
+    },
     progress: ({ completed, total }) => `${completed} de ${total}`,
     strip: {
         openInSidebar: 'Abrir na barra lateral',
@@ -16118,6 +16124,7 @@ const pt: typeof en = {
         showReports: ({ name, count }) => (count > 0 ? `Mostrar ${count} sessões sob ${name}` : `Mostrar as sessões sob ${name}`),
         hideReports: ({ name }) => `Ocultar as sessões sob ${name}`,
         reportsWorking: ({ count }) => `${count} trabalhando`,
+        botPaused: 'Em pausa · nada novo começa',
         reportsNeedYou: ({ count }) => (count === 1 ? '1 subsessão precisa de você' : `${count} subsessões precisam de você`),
         reportsDoneA11y: ({ finished, total }) => `${finished} de ${total} subsessões concluídas`,
         progressA11y: ({ label, done, total }) => (label ? `${label}, ${done} de ${total} concluídos` : `${done} de ${total} concluídos`),

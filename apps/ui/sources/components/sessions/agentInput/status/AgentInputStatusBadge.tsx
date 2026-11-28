@@ -3,6 +3,7 @@ import {
     HAPPIER_COMPOSER_STATUS_BADGE_METRICS,
     HAPPIER_COMPOSER_STATUS_BADGE_TYPE,
     HappierComposerStatusBadge,
+    joinHappierFacts,
     resolveHappierComposerStatusState,
 } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -43,7 +44,15 @@ export function AgentInputStatusBadge(props: AgentInputStatusBadgeProps) {
                     ellipsizeMode="tail"
                     style={[emphasis === 'quiet' ? styles.quietLabel : styles.prominentLabel, { color: ink }]}
                 >
-                    {props.label}
+                    {props.labelSegments ? props.labelSegments.map((segment, index) => {
+                        const separator = index > 0 ? FACT_SEPARATOR : '';
+                        return typeof segment === 'string' ? `${separator}${segment}` : (
+                            <React.Fragment key={`attention-${index}`}>
+                                {separator}
+                                <Text style={{ color: theme.colors.state.attention.textForeground }}>{segment.text}</Text>
+                            </React.Fragment>
+                        );
+                    }) : props.label}
                 </Text>
             )}
             leading={props.icon ? props.icon(state.foreground) : undefined}
@@ -68,6 +77,9 @@ export function AgentInputStatusBadge(props: AgentInputStatusBadgeProps) {
         />
     );
 }
+
+/** The shared facts separator, read from its owner so a segmented label joins exactly as `label` does. */
+const FACT_SEPARATOR = joinHappierFacts('a', 'b').slice(1, -1);
 
 const PROMINENT_TYPE = HAPPIER_COMPOSER_STATUS_BADGE_TYPE.prominent;
 const QUIET_TYPE = HAPPIER_COMPOSER_STATUS_BADGE_TYPE.quiet;

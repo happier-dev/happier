@@ -15979,6 +15979,12 @@ const zhHans: typeof en = {
         needsApproval: ({ tool }) => `等待批准：${tool}`,
         asksPermission: '请求权限',
     },
+    needsYou: {
+        questions: ({ count }) => `${count} 个问题`,
+        permissions: ({ count }) => `${count} 项权限`,
+        showInChat: '在聊天中显示',
+        answered: ({ answered, total }) => `已回答 ${answered}/${total}`,
+    },
     progress: ({ completed, total }) => `${completed} / ${total}`,
     strip: {
         openInSidebar: '在侧边栏中打开',
@@ -16008,6 +16014,7 @@ const zhHans: typeof en = {
         showReports: ({ name, count }) => (count > 0 ? `显示 ${name} 下的 ${count} 个会话` : `显示 ${name} 下的会话`),
         hideReports: ({ name }) => `隐藏 ${name} 下的会话`,
         reportsWorking: ({ count }) => `${count} 个进行中`,
+        botPaused: '已暂停 · 不会开始新的工作',
         reportsNeedYou: ({ count }) => `${count} 个子会话需要你`,
         reportsDoneA11y: ({ finished, total }) => `${total} 个子会话中已完成 ${finished} 个`,
         progressA11y: ({ label, done, total }) => (label ? `${label}，${total} 项中已完成 ${done} 项` : `${total} 项中已完成 ${done} 项`),

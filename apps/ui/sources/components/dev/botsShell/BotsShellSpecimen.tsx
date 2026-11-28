@@ -8,6 +8,7 @@ import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import type { OrderedBot } from '@/components/sessions/bots/botActivity';
 import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
+import { SessionListOlderSessionsRow } from '@/components/sessions/shell/SessionListOlderSessionsRow';
 import { createSessionItemRowViewModel } from '@/components/sessions/shell/sessionItemRowViewModelTestFixture';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { SessionWorkStatePopover } from '@/components/sessions/workState/SessionWorkStatePopover';
@@ -18,13 +19,17 @@ import { Text } from '@/components/ui/text/Text';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { WORK_STATE_SECTIONS, WorkStateSection, type WorkRoster } from '@/components/sessions/work/SessionWorkView';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 /**
  * Dev-only specimen of the Bots shell surfaces against lab session-orchestration-1126: the Bots rail (`list-L1`),
  * the lead tree (`list-L1`, `list-FOLD`), the Work state popover (`strip-S2-run`) and the composer's status strip.
- * Real owner components with fixture facts; no RPC or store writes. `?scene=rail|tree|popover|composer` picks one
- * scene, `?phone=1` draws the phone rail.
+ * Real owner components with fixture facts; no RPC. `?scene=rail|tree|popover|composer|work` picks one scene,
+ * `?phone=1` draws the phone width. The `work` scene seeds its two worker Sessions client-locally (removed on unmount)
+ * so Work › Needs you reads their requests through the real prompt owners.
  */
 
 const NOW = Date.now();
@@ -297,6 +302,8 @@ function TreeScene(props: Readonly<{ phone: boolean }>) {
           selected={lead}
         />
       ))}
+      {/* The group's older-work disclosure (lab `list-FOLD`), as the list draws it. */}
+      <SessionListOlderSessionsRow groupKey="happier" count={6} expanded={false} onToggle={noop} />
     </View>
   );
 }
@@ -380,6 +387,130 @@ function PopoverScene() {
   );
 }
 
+// Release captain's two workers that need you (lab `work-W1`): a permission and a question, then two questions.
+const WORKER_REQUESTS: Readonly<Record<'smoke' | 'notes', Record<string, unknown>>> = {
+  smoke: {
+    'perm-adb': {
+      tool: 'Bash',
+      arguments: { command: 'adb shell pm clear dev.happier.app', description: 'Clears the app’s data before checks 7–9.' },
+      createdAt: NOW - 9 * MINUTE,
+    },
+    'ask-install': {
+      tool: 'AskUserQuestion',
+      arguments: { questions: [{
+        header: 'Fresh install',
+        question: 'Check 7 needs a fresh install. Use the internal track, or sideload the APK?',
+        multiSelect: false,
+        options: [
+          { label: 'Internal track', description: 'Covers Play’s real install path. The test account’s drafts are wiped; I re-seed them.' },
+          { label: 'Sideload the APK', description: 'Keeps the drafts. Check 7 won’t cover Play’s install path.' },
+        ],
+      }] },
+      createdAt: NOW - 9 * MINUTE,
+    },
+  },
+  notes: {
+    'ask-notes': {
+      tool: 'AskUserQuestion',
+      arguments: { questions: [{
+        header: 'What’s new',
+        question: 'Channels ships behind a flag in rc.2. Mention it in “What’s new”?',
+        multiSelect: false,
+        options: [
+          { label: 'Mention it', description: 'One line, with how to turn it on.' },
+          { label: 'Leave it out', description: 'It stays a quiet beta until rc.3.' },
+        ],
+      }, {
+        header: 'Known issues',
+        question: 'List the Pixel 8 install bug under known issues?',
+        multiSelect: false,
+        options: [
+          { label: 'List it', description: 'Testers know before they hit it.' },
+          { label: 'Not yet', description: 'Wait until the smoke test confirms it.' },
+        ],
+      }] },
+      createdAt: NOW - 4 * MINUTE,
+    },
+  },
+};
+
+/** The workers' Sessions, client-local and removed on unmount, so the real prompt owners read their requests. */
+function useSeededWorkerSessions(serverId: string): boolean {
+  const [seeded, setSeeded] = React.useState(false);
+  React.useEffect(() => {
+    const seededSessions = (['smoke', 'notes'] as const).map((id) => createSessionFixture({
+      id,
+      serverId,
+      active: true,
+      presence: 'online',
+      metadata: {
+        path: '/src/happier',
+        host: 'pixel-lab',
+        homeDir: '/Users/lee',
+        machineId: 'machine-1',
+        name: id === 'smoke' ? 'Smoke test on Pixel 8' : 'Release notes for 0.3',
+        flavor: id === 'smoke' ? 'codex' : 'claude',
+      },
+      agentState: { requests: WORKER_REQUESTS[id] },
+    } as Partial<Session>));
+    const state = storage.getState();
+    // Never replace an existing local entry, even in a dev specimen.
+    if (seededSessions.some((session) => state.sessions[session.id])) return;
+    storage.setState({ sessions: { ...state.sessions, ...Object.fromEntries(seededSessions.map((session) => [session.id, session])) } });
+    setSeeded(true);
+    return () => {
+      storage.setState((current) => {
+        const sessions = { ...current.sessions };
+        for (const session of seededSessions) {
+          if (sessions[session.id] === session) delete sessions[session.id];
+        }
+        return { sessions };
+      });
+    };
+  }, [serverId]);
+  return seeded;
+}
+
+const NO_TITLE_TAILS: ReadonlyMap<string, number> = new Map();
+const NO_ROWS: ReadonlyMap<never, never> = new Map();
+
+/** Work › Needs you and Working (lab `work-W1`) through Work's own state sections, in a Work-pane-wide column. */
+function WorkScene(props: Readonly<{ phone: boolean }>) {
+  const accountScope = useActiveServerAccountScope();
+  const serverId = accountScope?.serverId ?? getActiveServerSnapshot().serverId;
+  const seeded = useSeededWorkerSessions(serverId);
+  const roster = React.useMemo<WorkRoster>(() => ({
+    sessionId: 'bot-rc',
+    serverId,
+    session: null,
+    sessionAgentId: 'claude',
+    rowByEntryId: NO_ROWS,
+    activityPreviewById: NO_ROWS,
+    originLabelById: NO_ROWS,
+    onOpenItem: noop,
+    onShowItemInTranscript: noop,
+    onOpenPreview: noop,
+    onOpenFull: noop,
+    onOpenAdvanced: noop,
+    onLaunchTeammate: null,
+  }), [serverId]);
+  if (!seeded) return null;
+  return (
+    <View style={props.phone ? styles.phoneColumn : styles.workPane} testID="bots-shell.work">
+      {WORK_STATE_SECTIONS.filter((section) => section.key === 'needsYou' || section.key === 'working').map((section) => (
+        <WorkStateSection
+          key={section.key}
+          section={section}
+          items={section.key === 'needsYou' ? WORK_GROUPS.needsYou : WORK_GROUPS.working}
+          loading={false}
+          titleTailStartByKey={NO_TITLE_TAILS}
+          roster={roster}
+        />
+      ))}
+    </View>
+  );
+}
+
 const NO_SUGGESTIONS = async () => [];
 
 // The Bot's work line as the composer controller builds it (lab S2): its face, then Work's line.
@@ -387,6 +518,8 @@ const COMPOSER_BADGES: React.ComponentProps<typeof AgentInput>['statusBadges'] =
   key: 'session-work-state',
   placement: 'withStatus',
   label: '2 need you · 2 still working',
+  labelSegments: [{ text: '2 need you', attention: true }, '2 still working'],
+  emphasis: 'quiet',
   testID: 'session-work-state-status-badge',
   icon: () => <SessionBotFace facts={BOTS[0]!.face} size={16} motion={false} />,
 }];
@@ -454,6 +587,7 @@ export default function BotsShellSpecimen() {
       {scene === 'tree' ? <TreeScene phone={phone} /> : null}
       {scene === 'popover' ? <PopoverScene /> : null}
       {scene === 'composer' ? <ComposerScene /> : null}
+      {scene === 'work' ? <WorkScene phone={phone} /> : null}
     </ScrollView>
   );
 }
@@ -463,6 +597,8 @@ const styles = StyleSheet.create((theme) => ({
   pageContent: { padding: theme.space.s24, minHeight: '100%' },
   column: { width: 300, paddingTop: theme.space.s8 },
   phoneColumn: { width: '100%', maxWidth: 390, paddingTop: theme.space.s8 },
+  // The Work pane's width beside a Session at 1440 (lab `work-W1`).
+  workPane: { width: 424, paddingTop: theme.space.s8 },
   popoverStage: {
     minHeight: 620,
     justifyContent: 'flex-end',

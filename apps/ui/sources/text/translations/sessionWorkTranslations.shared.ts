@@ -164,6 +164,13 @@ export const en = {
         needsApproval: ({ tool }: { tool: string }) => `wants approval: ${tool}`,
         asksPermission: 'asks for permission',
     },
+    /** A worker's card under Work › Needs you (lab session-orchestration W1): what it asks, and the way to its chat. */
+    needsYou: {
+        questions: ({ count }: { count: number }) => count === 1 ? '1 question' : `${count} questions`,
+        permissions: ({ count }: { count: number }) => count === 1 ? '1 permission' : `${count} permissions`,
+        showInChat: 'Show in chat',
+        answered: ({ answered, total }: { answered: number; total: number }) => `${answered} of ${total} answered`,
+    },
     progress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total}`,
     strip: {
         openInSidebar: 'Open in sidebar',
@@ -193,6 +200,7 @@ export const en = {
         showReports: ({ name, count }: { name: string; count: number }) => (count > 0 ? `Show ${count} sessions under ${name}` : `Show sessions under ${name}`),
         hideReports: ({ name }: { name: string }) => `Hide sessions under ${name}`,
         reportsWorking: ({ count }: { count: number }) => `${count} working`,
+        botPaused: 'Paused · nothing new starts',
         reportsNeedYou: ({ count }: { count: number }) => (count === 1 ? '1 sub-session needs you' : `${count} sub-sessions need you`),
         reportsDoneA11y: ({ finished, total }: { finished: number; total: number }) => `${finished} of ${total} sub-sessions done`,
         progressA11y: ({ label, done, total }: { label: string; done: number; total: number }) => (label ? `${label}, ${done} of ${total} done` : `${done} of ${total} done`),
