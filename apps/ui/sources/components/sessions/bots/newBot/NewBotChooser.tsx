@@ -19,6 +19,8 @@ import {
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
+import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
+import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { Icon } from '@/components/ui/icons/Icon';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { Item } from '@/components/ui/lists/Item';
@@ -74,6 +76,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
   const received = useReceivedBotTemplates(query, true);
   const bundled = useBundledBotTemplates(query);
   const [choice, setChoice] = React.useState<Choice | null>(null);
+  const [firstBundled] = React.useState(() => bundled[0]);
   const { onClose } = props;
   const backToList = React.useCallback(() => setChoice(null), []);
   // The same owners the roster's New bot and Ask Happier use, mounted here so they outlive the roster that opened
@@ -181,6 +184,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
     if (bundledRows.length > 0) {
       next.push({ key: 'bundled', content: <ItemGroup testID="new-bot.bundled" title={t('botTemplates.fromHappier')}
         titleLeading={<Icon name="seal-check" />}
+        action={<Text variant="meta" emphasis="medium" style={styles.count}>{bundledRows.length}</Text>}
         surface="none">{null}</ItemGroup> }, ...bundledRows);
     }
     if (receivedRows.length > 0 || received.hasNextPage) {
@@ -205,10 +209,12 @@ export function NewBotChooser(props: NewBotChooserProps) {
     return next;
   }, [bundledRows, receivedRows, received.hasNextPage, received.nextPage, received.loading,
     storeRows, store.loading, store.error, store.refresh, store.hasNextPage, store.nextPage]);
+  const firstBundledKey = firstBundled ? `bundled.${firstBundled.source.contributionId}` : undefined;
   const list = <TemplateCatalog
     header={listHeader}
     rows={rows}
     selectedKey={choice?.key}
+    firstBundledKey={firstBundledKey}
     onChoose={setChoice}
   />;
 
@@ -220,7 +226,12 @@ export function NewBotChooser(props: NewBotChooserProps) {
     <StoreTemplateDetail key={choice.key} item={choice.item} serverId={scope.serverId} onBack={backToList} />
   )) : null;
 
-  const idleDetail = (
+  // The split owner mounts this preview only when both panes fit. A stacked chooser opens on its list.
+  const idleDetail = firstBundled && scope ? (
+    <ChooserDetail onBack={backToList}>
+      <BotTemplateRecipientContent key={firstBundledKey} source={firstBundled.source} serverId={scope.serverId} />
+    </ChooserDetail>
+  ) : (
     <View testID="new-bot.idle" style={styles.idle}>
       <Icon name={BOTS_GLYPH} color={theme.colors.text.secondary} />
       <Text variant="body" style={styles.idleText}>{t('botTemplates.newBotIdle')}</Text>
@@ -252,19 +263,27 @@ function TemplateCatalog(props: Readonly<{
   header: React.ReactElement;
   rows: readonly CatalogRow[];
   selectedKey?: string;
+  firstBundledKey?: string;
   onChoose: (choice: Choice) => void;
 }>) {
-  const { onChoose, selectedKey } = props;
+  const { theme } = useUnistyles();
+  const layout = useHappierCollectionLayout();
+  const fades = useScrollEdgeFades({ enabledEdges: { bottom: true }, overflowThreshold: 2, edgeThreshold: 2 });
+  const { onChoose } = props;
+  const selectedKey = props.selectedKey ?? (layout?.mode === 'split' ? props.firstBundledKey : undefined);
   const renderRow = React.useCallback<VirtualizedListRenderItem<CatalogRow>>(({ item }) => {
     if ('content' in item) return item.content;
     return <TemplateRow rowKey={item.key} title={item.title} description={item.description} mark={item.mark}
       selected={selectedKey === item.key} onPress={() => onChoose(item.choice)} />;
   }, [onChoose, selectedKey]);
-  return (
+  return <View style={styles.fill}>
     <VirtualizedList testID="new-bot.list" style={styles.fill} contentContainerStyle={styles.listContent}
       keyboardShouldPersistTaps="handled" ListHeaderComponent={props.header} data={props.rows} keyExtractor={rowKey}
-      renderItem={renderRow} extraData={selectedKey} />
-  );
+      renderItem={renderRow} extraData={selectedKey}
+      scrollEventThrottle={16} onLayout={fades.onViewportLayout}
+      onContentSizeChange={fades.onContentSizeChange} onScroll={fades.onScroll} />
+    <ScrollEdgeFades color={theme.colors.surface.inset} size={32} edges={{ bottom: fades.visibility.bottom }} />
+  </View>;
 }
 
 /** One template in the list, whichever source it comes from: its face, name and job on one line (lab N1). */
@@ -349,10 +368,17 @@ const styles = StyleSheet.create((theme) => ({
   listHeader: {
     gap: theme.space.s8,
   },
+  // The × floats over whatever scrolls beneath it, so it carries the floating fill (lab N1 `.x7`).
   close: {
     position: 'absolute',
-    top: theme.space.s8,
-    right: theme.space.s8,
+    top: theme.space.s10,
+    right: theme.space.s10,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.edge.floatingFill,
+  },
+  count: {
+    color: theme.colors.text.tertiary,
+    fontVariant: ['tabular-nums'],
   },
   back: {
     paddingHorizontal: theme.space.s8,
