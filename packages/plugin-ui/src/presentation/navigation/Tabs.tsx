@@ -3,6 +3,7 @@ import {
   Component,
   createContext,
   isValidElement,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -13,17 +14,20 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { I18nManager, Platform, View, type ViewStyle } from 'react-native';
+import { I18nManager, Platform, View, type ScrollView, type ViewStyle } from 'react-native';
 
 import {
   HappierUiAnimationActivityProviderInternal,
+  useOptionalHappierUiAccessibility,
   useOptionalHappierUiLocalization,
   useOptionalHappierUiPalette,
   useOptionalHappierUiTypography,
 } from '../../environment/context.js';
 import { HAPPIER_SEGMENTED_METRICS } from '../form/SegmentedChoice.js';
 import { resolveHappierRovingTabStop } from '../collection/semantics.js';
+import { resolveHappierCollectionSpaceStripRevealX } from '../collection/CollectionSpacesStrip.js';
 import type { HappierUiTheme } from '../../environment/types.js';
+import type { HappierScrollEvent } from '../portableTypes.js';
 import { HappierScrollArea } from '../layout/Layout.js';
 import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
 import {
@@ -414,6 +418,7 @@ export function HappierTabs(props: Readonly<{
     stripWidths.current[part] = width;
     const { content, viewport } = stripWidths.current;
     if (content !== null && viewport !== null) props.onStripLayout?.({ contentWidth: content, viewportWidth: viewport });
+    revealShownTab();
   };
   const localization = useOptionalHappierUiLocalization();
   const typography = useOptionalHappierUiTypography();
@@ -452,6 +457,39 @@ export function HappierTabs(props: Readonly<{
     : props.stripValues.flatMap(value => { const tab = tabs.find(candidate => candidate.value === value); return tab ? [tab] : []; });
   const glyphOnly = resolveHappierTabGlyphOnly({ labels: props.labels, tabs: stripTabs });
   const tabRefs = useRef(new Map<string, View>());
+  // The chosen tab is always whole: a strip narrower than its tabs scrolls just enough to show it, however it was
+  // chosen (a press, a key, the owner), with the reveal the spaces strip uses. The first reveal lands without motion.
+  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion === true;
+  const stripScroller = useRef<ScrollView | null>(null);
+  const stripList = useRef<View | null>(null);
+  const stripScrollX = useRef(0);
+  const stripRevealed = useRef(false);
+  const shownTabValue = useRef<string | undefined>(undefined);
+  shownTabValue.current = shown?.value;
+  const revealShownTab = (): void => {
+    const value = shownTabValue.current;
+    const tab = value === undefined ? undefined : tabRefs.current.get(value);
+    const list = stripList.current;
+    if (!tab?.measureLayout || !list) return;
+    tab.measureLayout(list, (x, _y, width) => {
+      const { content, viewport } = stripWidths.current;
+      if (content === null || viewport === null || shownTabValue.current !== value) return;
+      const target = resolveHappierCollectionSpaceStripRevealX({ x, width }, { x: stripScrollX.current, width: viewport },
+        { edgeInsetPx: stripGap, contentWidth: content });
+      if (target !== null) {
+        stripScroller.current?.scrollTo({ x: target, animated: stripRevealed.current && !reducedMotion });
+        stripScrollX.current = target;
+      }
+      stripRevealed.current = true;
+    }, () => {});
+  };
+  const revealShownTabRef = useRef(revealShownTab);
+  revealShownTabRef.current = revealShownTab;
+  useEffect(() => { revealShownTabRef.current(); }, [shown?.value]);
+  const recordStripScroll = useCallback((event: HappierScrollEvent) => {
+    const x = (event.nativeEvent as { contentOffset?: { x?: unknown } } | null)?.contentOffset?.x;
+    if (typeof x === 'number') stripScrollX.current = x;
+  }, []);
   // Which TAB currently holds focus — its trigger or anything inside its panel —
   // published by the part that holds it while that part still exists. A removed
   // node cannot be identified afterwards, which is why this is recorded as the
@@ -561,9 +599,11 @@ export function HappierTabs(props: Readonly<{
           keep their existing order because the destination lives elsewhere. */}
       {trailingBeforeTabs ? props.trailing : null}
       <View style={props.trailing === undefined ? undefined : { flex: 1, minWidth: 0 }}>
-      <HappierScrollArea horizontal testID={`${props.testID ?? 'tabs'}:viewport`}
+      <HappierScrollArea horizontal testID={`${props.testID ?? 'tabs'}:viewport`} scrollerRef={stripScroller}
+        onScroll={recordStripScroll} scrollEventThrottle={32}
         onLayout={(event) => { reportStrip('viewport', event.nativeEvent.layout.width); }}>
         <View
+          ref={stripList}
           testID={`${props.testID ?? 'tabs'}:strip`}
           onLayout={(event) => { reportStrip('content', event.nativeEvent.layout.width); }}
           role="tablist"

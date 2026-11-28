@@ -1,4 +1,4 @@
-import { Children, cloneElement, createContext, Fragment, isValidElement, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Children, cloneElement, createContext, Fragment, isValidElement, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import {
   Platform,
   ScrollView,
@@ -87,6 +87,8 @@ export type HappierScrollAreaProps = Readonly<{
   style?: HappierStyleProp;
   contentContainerStyle?: HappierStyleProp;
   safeAreaInsets?: Readonly<{ top: number; right: number; bottom: number; left: number }>;
+  /** The platform scroller, for an owner that scrolls its own content into view (a tab strip's chosen tab). */
+  scrollerRef?: { current: ScrollView | null };
 }>;
 
 const screenBaseStyle: ViewStyle = { flex: 1, minWidth: 0 };
@@ -216,9 +218,14 @@ export function HappierScrollArea({
   contentContainerStyle,
   safeAreaInsets,
   keyboardShouldPersistTaps = 'handled',
+  scrollerRef,
   ...scrollProps
 }: HappierScrollAreaProps) {
   const scrollSourceRef = useRef<ScrollView | null>(null);
+  const attachScroller = useCallback((node: ScrollView | null) => {
+    scrollSourceRef.current = node;
+    if (scrollerRef) scrollerRef.current = node;
+  }, [scrollerRef]);
   const dismissMode = scrollKeyboardDismissMode();
   const host = useOptionalPluginUiPresentationHost();
   const pageChrome = useHappierPageChrome();
@@ -336,7 +343,7 @@ export function HappierScrollArea({
         value={scrollProps.horizontal === true || scrollProps.scrollEnabled === false ? null : retainedScroll}
       >
       <ScrollView
-        ref={scrollSourceRef}
+        ref={attachScroller}
         {...scrollProps}
         onScroll={event => {
           const offset = event.nativeEvent.contentOffset.y;
