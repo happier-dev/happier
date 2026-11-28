@@ -71,7 +71,11 @@ function refuse(reason: string | ActionExecuteFailure): never {
 }
 const failure = projectDeploymentFailure;
 
-function projectRestorePreparationForHost<T extends Awaited<ReturnType<typeof prepareOwnServerNativeRestore>>>(prepared: T) {
+type NativeRestorePreparation = Awaited<ReturnType<typeof prepareOwnServerNativeRestore>>;
+type ProjectedRestorePreparation = Omit<NativeRestorePreparation, 'destination' | 'steps' | 'safetyBackup'>
+    & Pick<Extract<OwnServerRestoreResultForHost, { kind: 'prepared' }>['prepared'], 'destination' | 'steps' | 'safetyBackup'>;
+
+function projectRestorePreparationForHost(prepared: NativeRestorePreparation): ProjectedRestorePreparation {
     const { destination, steps, safetyBackup, ...evidence } = prepared;
     const projectSafetyBackup = () => {
         if (!safetyBackup) return {};
@@ -88,7 +92,6 @@ function projectRestorePreparationForHost<T extends Awaited<ReturnType<typeof pr
         ...projectSafetyBackup() };
 }
 
-type ProjectedRestorePreparation = ReturnType<typeof projectRestorePreparationForHost>;
 type NonMysqlRestorePreparation = Omit<ProjectedRestorePreparation, 'destination'> & {
     destination: Exclude<ProjectedRestorePreparation['destination'], { adapter: 'mysql-v1' }>;
 };

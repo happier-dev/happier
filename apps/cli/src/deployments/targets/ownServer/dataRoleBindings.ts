@@ -71,7 +71,8 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
     const prepare: PrepareDataRoleBindingsForHost = async request => {
         const { input, environment, content, previousContent, context, runtimeInstallations } = request;
         const roles = content.bindings.filter(isServiceRole);
-        const selected = 'set' in input ? input.set.filter(isSettledEnvironmentSecretBindingV1).filter(isServiceRole)
+        const selected = 'set' in input ? input.set.filter((binding): binding is ServiceRole =>
+            binding.purpose === 'dataRole' && isSettledEnvironmentSecretBindingV1(binding) && isServiceRole(binding))
             : roles.filter(use => !previousContent.bindings.some(previous => isDeepStrictEqual(previous, use)));
         const link = environment.targetLinks.find(row => row.id === environment.environment.runtimeTargetLinkId);
         if (selected.length && (!link || link.targetKind !== 'ownServer' || !link.activeDeploymentId || !runtimeInstallations.length)) return refuse('service_unavailable');
