@@ -1095,19 +1095,19 @@ describe('authenticated finite Project Action owner', () => {
             expect(result).not.toMatchObject({ ok: false });
             expect(ProjectCommandActionOutputV1Schema.parse(result)).toMatchObject({ operation: { actionId: 'projects.script.run' } });
             await h.firstSpawn;
-            // Unqueued primary admission validates once and reuses the admitted
-            // placement, project rows, and setup review across no-op setup and launch.
-            expect.soft(requests.filter(path => path.endsWith('/read'))).toHaveLength(1);
+            // Early primary admission shares placement and setup reads. The
+            // post-native launch decision reads the Workspace, policy and definition again.
+            expect.soft(requests.filter(path => path.endsWith('/read'))).toHaveLength(2);
             const projectReads = h.post.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/project-rows/read'));
-            expect.soft(projectReads).toHaveLength(2);
-            expect.soft(h.post.mock.calls).toHaveLength(2);
+            expect.soft(projectReads).toHaveLength(4);
+            expect.soft(h.post.mock.calls).toHaveLength(4);
             // Project row snapshot reads borrow the held Account observation (085cab5b331).
             expect.soft(h.get.mock.calls.slice(getCallsAtStart)).toEqual([]);
             expect.soft(phaseReads['project.placement.review']).toEqual([{ config: 1, project: 1 }]);
             expect.soft(phaseReads['project.primary.review']).toEqual([{ config: 0, project: 0 }]);
-            expect.soft(phaseReads['project.command.review']).toEqual([{ config: 0, project: 0 }]);
+            expect.soft(phaseReads['project.command.review']).toEqual([{ config: 0, project: 0 }, { config: 1, project: 1 }]);
             expect.soft(phaseReads['project.sync.prepare']).toEqual([{ config: 0, project: 0 }]);
-            expect(requests.filter(path => path === '/v1/account/encryption')).toHaveLength(1);
+            expect(requests.filter(path => path === '/v1/account/encryption')).toHaveLength(2);
             const stages = diagnostics.mock.calls.filter(([event]) => event === '[external-action-stage]')
                 .map(([, fields]) => fields);
             expect(stages).toEqual(expect.arrayContaining([
@@ -3841,7 +3841,42 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.spawned).toHaveLength(spawnedBeforeHijack);
     });
 
-    it('collapses unqueued worker projects.compute.exec admission reads to at most once while still revalidating queued executions', async () => {
+    it.each(['projects.compute.exec', 'projects.script.run'] as const)('refuses drift during native authorization for unqueued %s', async actionId => {
+        const manifest = (command: string) => ({ version: 1, scripts: { check: { source: { kind: 'command', command } } } });
+        const h = await harness(manifest('echo before'));
+        h.allowAdHoc();
+        let enteredAuthorization = false;
+        Object.assign(h.runtime, {
+            agentIsolation: {
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+                qualifyNativeReadiness: async () => {
+                    if (enteredAuthorization) return;
+                    enteredAuthorization = true;
+                    if (actionId === 'projects.compute.exec') h.workspaceRefs.length = 0;
+                    else await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo after')));
+                },
+            } satisfies HostAgentIsolationLaunchContext,
+        });
+        const input = actionId === 'projects.compute.exec'
+            ? { workspace: h.address, executable: '/installed/echo', argv: ['ok'], cwd: h.root }
+            : { workspace: h.address, selection: { kind: 'named', name: 'check' } };
+        expect(await h.rpcInvoke(actionId, input)).toMatchObject({ operation: { operationId: 'operation', state: 'accepted' } });
+
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        try {
+            await Promise.race([h.firstSpawn, h.operationRuntime.runner.waitForTerminal(scope, 'operation')]);
+            expect(enteredAuthorization).toBe(true);
+            expect(h.spawned).toHaveLength(0);
+            expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({
+                state: 'failed',
+                error: { errorCode: actionId === 'projects.compute.exec' ? 'project_workspace_unavailable' : 'project_script_effect_changed' },
+            });
+        } finally {
+            h.spawned[0]?.pty.exit(0);
+        }
+    });
+
+    it('deduplicates early worker exec admission reads and revalidates at dequeue and native launch', async () => {
         const h = await harness({ version: 1 }, 1, 'source-machine');
         const target = await h.addWorkerTarget();
         h.allowAdHoc();
@@ -3879,13 +3914,11 @@ describe('authenticated finite Project Action owner', () => {
         h.continueCopy();
         await expect.poll(() => h.spawned.length).toBe(1);
         expect(isAbsolute(h.spawned[0]!.params.file)).toBe(true);
-        // Warm unqueued worker cost contract:
-        // - inspectSourceProjectManifest: 1 (admission only, not re-run post-enqueue)
-        // - readExecutionPolicy: 1 (admission only, not 4x)
-        // - project-rows/read: at most 2 (1 source workspace-ref + 1 target project-organization, NOT 7-8x!)
+        // Reuse the early admission reads, then read current placement policy and
+        // both Workspace identities and the target Project definition after native authorization.
         expect(sourceInspectCount).toBe(1);
-        expect(policyReadCount).toBe(1);
-        expect(projectRowReadCount() - startRowReads).toBeLessThanOrEqual(2);
+        expect(policyReadCount).toBe(2);
+        expect(projectRowReadCount() - startRowReads).toBeLessThanOrEqual(5);
 
         // Now enqueue a second job while the first holds the single slot (runAtMost=1).
         // Change SOURCE manifest while queued so post-dequeue revalidation must run and fail closed.

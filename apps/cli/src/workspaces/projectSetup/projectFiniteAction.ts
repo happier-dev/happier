@@ -1099,7 +1099,6 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 run: async reservation => {
                     wasQueued = reservation.waitedInQueue === true;
                     let kind: ProjectSetupExecutionOutcome['kind'] = 'no_launch';
-                    let resumedFromConsent = false;
                     const preparationPhase = (phase: 'copying' | 'setup') => {
                         reservation.phase(phase);
                         if (phase === 'copying' && !workerBasis) return;
@@ -1153,7 +1152,6 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         if (acceptedPrimaryBasis !== undefined && await readPrimaryAdmissionBasis(source.localAcceptedSetup) !== acceptedPrimaryBasis) throw coded('project_script_effect_changed');
                         preparationPhase('copying');
                         await prepareDequeue(true);
-                        resumedFromConsent = true;
                         return true;
                     };
                     const reviewBeforeEffects = async (
@@ -1278,19 +1276,13 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         } else return finish(failure('project_script_unavailable'));
                         try {
                             await assertNotCancelled();
-                            const needsFinalRecheck = setup.kind !== 'no_launch'
-                                || resumedFromConsent
-                                || invocation.plan.toolchain.kind !== 'host'
-                                || command?.kind === 'pluginNative';
-                            if (needsFinalRecheck) {
-                                association = await resolveAccepted();
-                                const final = await review();
-                                if (final.kind === 'failed') return finish(final.result);
-                                if (!unchanged(final.invocation)) return finish(failure('project_script_effect_changed', {
-                                    kind: 'pendingApproval', code: 'project_script_effect_changed', reviewedEffectDigest: final.invocation.reviewedEffectDigest, reviewedEffect: final.invocation.reviewedEffect,
-                                }));
-                                await assertNotCancelled();
-                            }
+                            association = await resolveAccepted();
+                            const final = await review();
+                            if (final.kind === 'failed') return finish(final.result);
+                            if (!unchanged(final.invocation)) return finish(failure('project_script_effect_changed', {
+                                kind: 'pendingApproval', code: 'project_script_effect_changed', reviewedEffectDigest: final.invocation.reviewedEffectDigest, reviewedEffect: final.invocation.reviewedEffect,
+                            }));
+                            await assertNotCancelled();
                             if (invocation.plan.toolchainAdapterLease && !invocation.plan.toolchainAdapterLease.isCurrent()
                                 || invocation.command?.kind === 'pluginNative' && !invocation.command.lease.isCurrent()) throw coded('native_adapter_retired');
                             reservation.phase('running');
