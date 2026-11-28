@@ -1,8 +1,28 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { parseSessionSlashCommand } from './parseSessionSlashCommand';
 
+// Pass-through observer (not a stub): the real catalog answers every call. It counts how often
+// the whole Action catalog is enumerated, which is the work this parser must not do for plain prompts.
+const catalogReads = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@happier-dev/protocol/actions/actionSpecs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@happier-dev/protocol/actions/actionSpecs')>();
+    return { ...actual, listActionSpecs: () => { catalogReads.count += 1; return actual.listActionSpecs(); } };
+});
+
 describe('parseSessionSlashCommand', () => {
+    it('reads no Action catalog for a prompt without a slash command', async () => {
+        vi.resetModules();
+        catalogReads.count = 0;
+        const fresh = await import('./parseSessionSlashCommand');
+        expect(fresh.parseSessionSlashCommand('Reply only READY.')).toBeNull();
+        expect(fresh.parseSessionSlashCommand('   hello /h.runs')).toBeNull();
+        expect(catalogReads.count).toBe(0);
+        expect(fresh.parseSessionSlashCommand('/h.runs')).toEqual({ kind: 'action', actionId: 'execution.run.list', rest: '' });
+        expect(fresh.parseSessionSlashCommand('/h.plan next')).toEqual({ kind: 'action', actionId: 'subagents.plan.start', rest: 'next' });
+        expect(catalogReads.count).toBe(1);
+    });
+
     it('returns null for non-slash input', () => {
         expect(parseSessionSlashCommand('hello')).toBeNull();
         expect(parseSessionSlashCommand('   hello')).toBeNull();
