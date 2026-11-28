@@ -234,12 +234,17 @@ export type BundledPluginTranslationKey =
     | 'machineServices.events.backupSucceeded.description'
     | 'machineServices.events.backupSucceeded.title'
     | 'machineServices.events.deploymentCancelled.description'
+    | 'machineServices.events.deploymentCancelled.setupTitle'
     | 'machineServices.events.deploymentCancelled.title'
     | 'machineServices.events.deploymentFailed.description'
+    | 'machineServices.events.deploymentFailed.setupTitle'
     | 'machineServices.events.deploymentFailed.title'
     | 'machineServices.events.deploymentOutcomeUnknown.description'
+    | 'machineServices.events.deploymentOutcomeUnknown.setupTitle'
     | 'machineServices.events.deploymentOutcomeUnknown.title'
+    | 'machineServices.events.deploymentReceiptChanged.setupTitle'
     | 'machineServices.events.deploymentSucceeded.description'
+    | 'machineServices.events.deploymentSucceeded.setupTitle'
     | 'machineServices.events.deploymentSucceeded.title'
     | 'machineServices.events.healthCheckFailed.description'
     | 'machineServices.events.healthCheckFailed.title'
@@ -258,8 +263,10 @@ export type BundledPluginTranslationKey =
     | 'machineServices.events.mcpUpdateAvailable.description'
     | 'machineServices.events.mcpUpdateAvailable.title'
     | 'machineServices.events.promotionCompleted.description'
+    | 'machineServices.events.promotionCompleted.setupTitle'
     | 'machineServices.events.promotionCompleted.title'
     | 'machineServices.events.rollbackCompleted.description'
+    | 'machineServices.events.rollbackCompleted.setupTitle'
     | 'machineServices.events.rollbackCompleted.title'
     | 'machineServices.healthSetup.alerts'
     | 'machineServices.healthSetup.alerts.addDestination'
@@ -303,10 +310,12 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.monitor.about'
     | 'machineServices.healthSetup.monitor.gatusTemplate'
     | 'machineServices.healthSetup.monitorId'
+    | 'machineServices.healthSetup.requiredFields'
     | 'machineServices.healthSetup.saveChanges'
     | 'machineServices.healthSetup.saved.heartbeat.current'
     | 'machineServices.healthSetup.saved.heartbeat.late'
     | 'machineServices.healthSetup.saved.heartbeat.waiting'
+    | 'machineServices.healthSetup.saving'
     | 'machineVercel.account'
     | 'machineVercel.checkStatus'
     | 'machineVercel.checkUnavailable'
@@ -1369,6 +1378,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.endpointRetargetOwedTitle'
     | 'plugins.channels.surface.errorDescription'
     | 'plugins.channels.surface.errorTitle'
+    | 'plugins.channels.surface.githubWorkflowPermissionRefusal'
     | 'plugins.channels.surface.historyGap'
     | 'plugins.channels.surface.historyGapApplicationAdmissionLostDescription'
     | 'plugins.channels.surface.historyGapBaselineAccept'
@@ -1643,11 +1653,18 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.clear'
     | 'plugins.database.capture.cleared'
     | 'plugins.database.capture.incomplete'
+    | 'plugins.database.capture.inspectRequest'
+    | 'plugins.database.capture.likelyNPlusOne'
     | 'plugins.database.capture.lost'
+    | 'plugins.database.capture.noLikelyNPlusOne'
+    | 'plugins.database.capture.noStatementDetail'
     | 'plugins.database.capture.off'
     | 'plugins.database.capture.on'
     | 'plugins.database.capture.pending'
     | 'plugins.database.capture.preparing'
+    | 'plugins.database.capture.queries'
+    | 'plugins.database.capture.readFailed'
+    | 'plugins.database.capture.reading'
     | 'plugins.database.capture.restartRequired'
     | 'plugins.database.capture.retry'
     | 'plugins.database.capture.status'
@@ -1655,10 +1672,23 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.turnOff'
     | 'plugins.database.capture.turnOn'
     | 'plugins.database.capture.unavailable'
+    | 'plugins.database.connect.checkoutUnavailable'
+    | 'plugins.database.connect.chooseFile'
     | 'plugins.database.connect.defaultName'
+    | 'plugins.database.connect.description'
+    | 'plugins.database.connect.fileOutsideCheckout'
+    | 'plugins.database.connect.filePath'
+    | 'plugins.database.connect.filePathPlaceholder'
+    | 'plugins.database.connect.footnote'
     | 'plugins.database.connect.forget'
     | 'plugins.database.connect.name'
+    | 'plugins.database.connect.openFile'
     | 'plugins.database.connect.pending'
+    | 'plugins.database.connect.source'
+    | 'plugins.database.connect.sourceFile'
+    | 'plugins.database.connect.sourceFileDetail'
+    | 'plugins.database.connect.sourceServer'
+    | 'plugins.database.connect.sourceServerDetail'
     | 'plugins.database.connect.test'
     | 'plugins.database.connection.unverifiedServer'
     | 'plugins.database.failure.database_cancelled'
@@ -1675,6 +1705,21 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.failure.read_role_invalid'
     | 'plugins.database.failure.target_mismatch'
     | 'plugins.database.insights.activity'
+    | 'plugins.database.insights.adviceAfter'
+    | 'plugins.database.insights.adviceBefore'
+    | 'plugins.database.insights.adviceCaveat'
+    | 'plugins.database.insights.adviceCheck'
+    | 'plugins.database.insights.adviceChecking'
+    | 'plugins.database.insights.adviceColumn'
+    | 'plugins.database.insights.adviceExpired'
+    | 'plugins.database.insights.adviceHidden'
+    | 'plugins.database.insights.adviceMissing'
+    | 'plugins.database.insights.adviceNone'
+    | 'plugins.database.insights.adviceRetry'
+    | 'plugins.database.insights.adviceSetup'
+    | 'plugins.database.insights.adviceShape'
+    | 'plugins.database.insights.adviceTransport'
+    | 'plugins.database.insights.adviceUnavailable'
     | 'plugins.database.insights.askInvestigation'
     | 'plugins.database.insights.briefUnavailable'
     | 'plugins.database.insights.composerUnavailable'
@@ -2443,8 +2488,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.loadMoreComments'
     | 'plugins.github.ui.loadMoreEvents'
     | 'plugins.github.ui.loadMoreReviewRequests'
-    | 'plugins.github.ui.markUnviewed'
-    | 'plugins.github.ui.markViewed'
     | 'plugins.github.ui.mergeReadiness.blocked'
     | 'plugins.github.ui.mergeReadiness.ready'
     | 'plugins.github.ui.mergeReadiness.unknown'
@@ -2546,6 +2589,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.notifications.pinDescription'
     | 'plugins.github.ui.notifications.pinned'
     | 'plugins.github.ui.notifications.readFailed'
+    | 'plugins.github.ui.notifications.subject'
     | 'plugins.github.ui.notifications.subscribed'
     | 'plugins.github.ui.notifications.title'
     | 'plugins.github.ui.openCheckOnGithub'
@@ -2946,7 +2990,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.ui.publication.comments'
     | 'plugins.gitlab.ui.publication.complete'
     | 'plugins.gitlab.ui.publication.continueWithoutDrafts'
-    | 'plugins.gitlab.ui.publication.createComment'
     | 'plugins.gitlab.ui.publication.description'
     | 'plugins.gitlab.ui.publication.empty'
     | 'plugins.gitlab.ui.publication.existingDraftsRemain'
@@ -3775,6 +3818,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceFailure.reason'
     | 'plugins.triage.sourceFailure.requestId'
     | 'plugins.triage.sourceFailure.scope-outside-binding'
+    | 'plugins.triage.sourceFailure.team_authentication_required'
     | 'plugins.triage.sourcePanel.insertConfirmation'
     | 'plugins.triage.sourcePanel.insertTitle'
     | 'plugins.triage.sourcePanel.revealConfirmation'
@@ -3848,6 +3892,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceSettings.unreadable.title'
     | 'plugins.triage.sourceWrite.applied'
     | 'plugins.triage.sourceWrite.approval'
+    | 'plugins.triage.sourceWrite.comment.internal'
     | 'plugins.triage.sourceWrite.comment.label'
     | 'plugins.triage.sourceWrite.comment.placeholder'
     | 'plugins.triage.sourceWrite.comment.publish'
@@ -4004,6 +4049,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.facts.checks'
     | 'plugins.triage.surface.detail.facts.reviewers'
     | 'plugins.triage.surface.detail.facts.status'
+    | 'plugins.triage.surface.detail.facts.unavailable'
     | 'plugins.triage.surface.detail.finding.severity.blocker'
     | 'plugins.triage.surface.detail.finding.severity.high'
     | 'plugins.triage.surface.detail.finding.severity.low'
@@ -4143,6 +4189,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.filters.condition.saveAsView'
     | 'plugins.triage.surface.filters.condition.title'
     | 'plugins.triage.surface.filters.condition.unavailable'
+    | 'plugins.triage.surface.filters.label'
+    | 'plugins.triage.surface.filters.ready'
+    | 'plugins.triage.surface.filters.ready.claimable'
     | 'plugins.triage.surface.filters.remove'
     | 'plugins.triage.surface.filters.scope'
     | 'plugins.triage.surface.filters.scopesPartial'
@@ -4495,6 +4544,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.window.loaded'
     | 'plugins.triage.surface.window.more'
     | 'plugins.triage.surface.window.reading'
+    | 'plugins.triage.tasks.activity'
     | 'plugins.triage.tasks.agents'
     | 'plugins.triage.tasks.assignees.afterCreate'
     | 'plugins.triage.tasks.assignees.noPeople'
@@ -4567,6 +4617,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.labelColour.purple'
     | 'plugins.triage.tasks.labelColour.red'
     | 'plugins.triage.tasks.make'
+    | 'plugins.triage.tasks.markCompleted'
     | 'plugins.triage.tasks.mine'
     | 'plugins.triage.tasks.myTasks'
     | 'plugins.triage.tasks.new'
@@ -4584,11 +4635,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.origin.retry'
     | 'plugins.triage.tasks.progress.blocked'
     | 'plugins.triage.tasks.progress.blockedBy'
-    | 'plugins.triage.tasks.progress.blockedByMore'
+    | 'plugins.triage.tasks.progress.blockerUnavailable'
     | 'plugins.triage.tasks.progress.done'
     | 'plugins.triage.tasks.progress.subtask'
     | 'plugins.triage.tasks.progress.subtasks'
     | 'plugins.triage.tasks.properties'
+    | 'plugins.triage.tasks.ready.hidden'
+    | 'plugins.triage.tasks.ready.hiddenUnreadable'
+    | 'plugins.triage.tasks.ready.hiddenWaiting'
+    | 'plugins.triage.tasks.ready.showHidden'
     | 'plugins.triage.tasks.relations.addBlocker'
     | 'plugins.triage.tasks.relations.done'
     | 'plugins.triage.tasks.relations.more'
@@ -4596,7 +4651,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.relations.open'
     | 'plugins.triage.tasks.relations.subTasks'
     | 'plugins.triage.tasks.relations.unlisted'
+    | 'plugins.triage.tasks.released.hostLost'
+    | 'plugins.triage.tasks.released.runEnded'
+    | 'plugins.triage.tasks.released.title'
     | 'plugins.triage.tasks.reorder'
+    | 'plugins.triage.tasks.review.findings.one'
+    | 'plugins.triage.tasks.review.findings.other'
+    | 'plugins.triage.tasks.review.origin'
     | 'plugins.triage.tasks.review.partial'
     | 'plugins.triage.tasks.review.repair'
     | 'plugins.triage.tasks.save'
@@ -5007,12 +5068,17 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.events.backupSucceeded.description",
   "machineServices.events.backupSucceeded.title",
   "machineServices.events.deploymentCancelled.description",
+  "machineServices.events.deploymentCancelled.setupTitle",
   "machineServices.events.deploymentCancelled.title",
   "machineServices.events.deploymentFailed.description",
+  "machineServices.events.deploymentFailed.setupTitle",
   "machineServices.events.deploymentFailed.title",
   "machineServices.events.deploymentOutcomeUnknown.description",
+  "machineServices.events.deploymentOutcomeUnknown.setupTitle",
   "machineServices.events.deploymentOutcomeUnknown.title",
+  "machineServices.events.deploymentReceiptChanged.setupTitle",
   "machineServices.events.deploymentSucceeded.description",
+  "machineServices.events.deploymentSucceeded.setupTitle",
   "machineServices.events.deploymentSucceeded.title",
   "machineServices.events.healthCheckFailed.description",
   "machineServices.events.healthCheckFailed.title",
@@ -5031,8 +5097,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.events.mcpUpdateAvailable.description",
   "machineServices.events.mcpUpdateAvailable.title",
   "machineServices.events.promotionCompleted.description",
+  "machineServices.events.promotionCompleted.setupTitle",
   "machineServices.events.promotionCompleted.title",
   "machineServices.events.rollbackCompleted.description",
+  "machineServices.events.rollbackCompleted.setupTitle",
   "machineServices.events.rollbackCompleted.title",
   "machineServices.healthSetup.alerts",
   "machineServices.healthSetup.alerts.addDestination",
@@ -5076,10 +5144,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.monitor.about",
   "machineServices.healthSetup.monitor.gatusTemplate",
   "machineServices.healthSetup.monitorId",
+  "machineServices.healthSetup.requiredFields",
   "machineServices.healthSetup.saveChanges",
   "machineServices.healthSetup.saved.heartbeat.current",
   "machineServices.healthSetup.saved.heartbeat.late",
   "machineServices.healthSetup.saved.heartbeat.waiting",
+  "machineServices.healthSetup.saving",
   "machineVercel.account",
   "machineVercel.checkStatus",
   "machineVercel.checkUnavailable",
@@ -6142,6 +6212,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.endpointRetargetOwedTitle",
   "plugins.channels.surface.errorDescription",
   "plugins.channels.surface.errorTitle",
+  "plugins.channels.surface.githubWorkflowPermissionRefusal",
   "plugins.channels.surface.historyGap",
   "plugins.channels.surface.historyGapApplicationAdmissionLostDescription",
   "plugins.channels.surface.historyGapBaselineAccept",
@@ -6416,11 +6487,18 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.clear",
   "plugins.database.capture.cleared",
   "plugins.database.capture.incomplete",
+  "plugins.database.capture.inspectRequest",
+  "plugins.database.capture.likelyNPlusOne",
   "plugins.database.capture.lost",
+  "plugins.database.capture.noLikelyNPlusOne",
+  "plugins.database.capture.noStatementDetail",
   "plugins.database.capture.off",
   "plugins.database.capture.on",
   "plugins.database.capture.pending",
   "plugins.database.capture.preparing",
+  "plugins.database.capture.queries",
+  "plugins.database.capture.readFailed",
+  "plugins.database.capture.reading",
   "plugins.database.capture.restartRequired",
   "plugins.database.capture.retry",
   "plugins.database.capture.status",
@@ -6428,10 +6506,23 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.turnOff",
   "plugins.database.capture.turnOn",
   "plugins.database.capture.unavailable",
+  "plugins.database.connect.checkoutUnavailable",
+  "plugins.database.connect.chooseFile",
   "plugins.database.connect.defaultName",
+  "plugins.database.connect.description",
+  "plugins.database.connect.fileOutsideCheckout",
+  "plugins.database.connect.filePath",
+  "plugins.database.connect.filePathPlaceholder",
+  "plugins.database.connect.footnote",
   "plugins.database.connect.forget",
   "plugins.database.connect.name",
+  "plugins.database.connect.openFile",
   "plugins.database.connect.pending",
+  "plugins.database.connect.source",
+  "plugins.database.connect.sourceFile",
+  "plugins.database.connect.sourceFileDetail",
+  "plugins.database.connect.sourceServer",
+  "plugins.database.connect.sourceServerDetail",
   "plugins.database.connect.test",
   "plugins.database.connection.unverifiedServer",
   "plugins.database.failure.database_cancelled",
@@ -7231,8 +7322,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.loadMoreComments",
   "plugins.github.ui.loadMoreEvents",
   "plugins.github.ui.loadMoreReviewRequests",
-  "plugins.github.ui.markUnviewed",
-  "plugins.github.ui.markViewed",
   "plugins.github.ui.mergeReadiness.blocked",
   "plugins.github.ui.mergeReadiness.ready",
   "plugins.github.ui.mergeReadiness.unknown",
@@ -7334,6 +7423,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.notifications.pinDescription",
   "plugins.github.ui.notifications.pinned",
   "plugins.github.ui.notifications.readFailed",
+  "plugins.github.ui.notifications.subject",
   "plugins.github.ui.notifications.subscribed",
   "plugins.github.ui.notifications.title",
   "plugins.github.ui.openCheckOnGithub",
@@ -7734,7 +7824,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.ui.publication.comments",
   "plugins.gitlab.ui.publication.complete",
   "plugins.gitlab.ui.publication.continueWithoutDrafts",
-  "plugins.gitlab.ui.publication.createComment",
   "plugins.gitlab.ui.publication.description",
   "plugins.gitlab.ui.publication.empty",
   "plugins.gitlab.ui.publication.existingDraftsRemain",
@@ -8563,6 +8652,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceFailure.reason",
   "plugins.triage.sourceFailure.requestId",
   "plugins.triage.sourceFailure.scope-outside-binding",
+  "plugins.triage.sourceFailure.team_authentication_required",
   "plugins.triage.sourcePanel.insertConfirmation",
   "plugins.triage.sourcePanel.insertTitle",
   "plugins.triage.sourcePanel.revealConfirmation",
@@ -8636,6 +8726,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceSettings.unreadable.title",
   "plugins.triage.sourceWrite.applied",
   "plugins.triage.sourceWrite.approval",
+  "plugins.triage.sourceWrite.comment.internal",
   "plugins.triage.sourceWrite.comment.label",
   "plugins.triage.sourceWrite.comment.placeholder",
   "plugins.triage.sourceWrite.comment.publish",
@@ -8792,6 +8883,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.facts.checks",
   "plugins.triage.surface.detail.facts.reviewers",
   "plugins.triage.surface.detail.facts.status",
+  "plugins.triage.surface.detail.facts.unavailable",
   "plugins.triage.surface.detail.finding.severity.blocker",
   "plugins.triage.surface.detail.finding.severity.high",
   "plugins.triage.surface.detail.finding.severity.low",
@@ -8931,6 +9023,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.filters.condition.saveAsView",
   "plugins.triage.surface.filters.condition.title",
   "plugins.triage.surface.filters.condition.unavailable",
+  "plugins.triage.surface.filters.label",
+  "plugins.triage.surface.filters.ready",
+  "plugins.triage.surface.filters.ready.claimable",
   "plugins.triage.surface.filters.remove",
   "plugins.triage.surface.filters.scope",
   "plugins.triage.surface.filters.scopesPartial",
@@ -9283,6 +9378,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.window.loaded",
   "plugins.triage.surface.window.more",
   "plugins.triage.surface.window.reading",
+  "plugins.triage.tasks.activity",
   "plugins.triage.tasks.agents",
   "plugins.triage.tasks.assignees.afterCreate",
   "plugins.triage.tasks.assignees.noPeople",
@@ -9355,6 +9451,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.labelColour.purple",
   "plugins.triage.tasks.labelColour.red",
   "plugins.triage.tasks.make",
+  "plugins.triage.tasks.markCompleted",
   "plugins.triage.tasks.mine",
   "plugins.triage.tasks.myTasks",
   "plugins.triage.tasks.new",
@@ -9372,11 +9469,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.origin.retry",
   "plugins.triage.tasks.progress.blocked",
   "plugins.triage.tasks.progress.blockedBy",
-  "plugins.triage.tasks.progress.blockedByMore",
+  "plugins.triage.tasks.progress.blockerUnavailable",
   "plugins.triage.tasks.progress.done",
   "plugins.triage.tasks.progress.subtask",
   "plugins.triage.tasks.progress.subtasks",
   "plugins.triage.tasks.properties",
+  "plugins.triage.tasks.ready.hidden",
+  "plugins.triage.tasks.ready.hiddenUnreadable",
+  "plugins.triage.tasks.ready.hiddenWaiting",
+  "plugins.triage.tasks.ready.showHidden",
   "plugins.triage.tasks.relations.addBlocker",
   "plugins.triage.tasks.relations.done",
   "plugins.triage.tasks.relations.more",
@@ -9384,7 +9485,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.relations.open",
   "plugins.triage.tasks.relations.subTasks",
   "plugins.triage.tasks.relations.unlisted",
+  "plugins.triage.tasks.released.hostLost",
+  "plugins.triage.tasks.released.runEnded",
+  "plugins.triage.tasks.released.title",
   "plugins.triage.tasks.reorder",
+  "plugins.triage.tasks.review.findings.one",
+  "plugins.triage.tasks.review.findings.other",
+  "plugins.triage.tasks.review.origin",
   "plugins.triage.tasks.review.partial",
   "plugins.triage.tasks.review.repair",
   "plugins.triage.tasks.save",

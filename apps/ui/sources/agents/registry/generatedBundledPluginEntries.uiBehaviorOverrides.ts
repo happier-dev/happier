@@ -28,11 +28,6 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
         descriptor: Object.freeze({
   "components": {
     "slots": []
-  },
-  "newSession": {
-    "relevantInstallableDepKeys": [
-      "dep.antigravity.agy-acp-server"
-    ]
   }
 } as const),
     }),
@@ -874,6 +869,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
 const CLAUDE_PREDECESSOR_MESSAGE_META_DEFAULTS = {
   "claudeCodeExperimentalAgentTeamsEnabled": false,
   "claudeCodeIncludeInNativeHistory": false,
+  "claudeCodeModeEnabled": false,
   "claudeDynamicModelProbeEnabled": true,
   "claudeLocalPermissionBridgeEnabled": true,
   "claudeLocalPermissionBridgeTimeoutSeconds": 600,

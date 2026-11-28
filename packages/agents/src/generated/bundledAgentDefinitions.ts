@@ -53,9 +53,12 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "auth": {
       "loginLaunches": [
         {
-          "args": [],
+          "args": [
+            "acp",
+            "--login"
+          ],
           "kind": "primary",
-          "target": "agent_acp"
+          "target": "provider_cli"
         }
       ],
       "machineLoginKey": "antigravity-cli",
@@ -3573,6 +3576,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
   "muse": Object.freeze(({
   "cli": {
     "auth": {
+      "credentialPaths": [
+        "~/.config/muse/auth.json"
+      ],
       "environmentVariables": [
         "META_API_KEY"
       ],
@@ -4445,6 +4451,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         }
       ],
       "missingCredentialState": "unknown",
+      "nonInteractiveStatusProbe": true,
       "support": "login_terminal"
     },
     "displayName": "CodeRabbit",
