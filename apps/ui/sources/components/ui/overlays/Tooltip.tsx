@@ -6,6 +6,7 @@ import { useActionTooltip } from '@/components/ui/buttons/ActionTooltip';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { withShortcut } from '@/keyboard/withShortcut';
+import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 
 /**
  * Focusable help text, with no action unless the text itself is the control. A pointer shows it on hover and a
@@ -60,6 +61,9 @@ export function Tooltip(props: Readonly<{
             style={props.style}
         >
             {props.children}
+            {Platform.OS === 'web' && props.shortcutCommandId ? (
+                <HeldKeyboardCommandHint commandId={props.shortcutCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} />
+            ) : null}
             {Platform.OS === 'web' && props.label !== '' && isVisible({ hovered, focused }) ? (
                 <DeferredAnchoredTooltip activationKey={`${hovered}:${focused}`} anchorRef={anchorRef} label={label} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
             ) : null}

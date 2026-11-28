@@ -11,7 +11,7 @@ import { useLocalSetting, useSettingsValues } from '@/sync/store/settingsReadHoo
 import { t } from '@/text';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { FocusReturnProvider } from './focusReturn';
-import { KeyboardShortcutLabelsContext, NO_KEYBOARD_SHORTCUT_LABELS, type KeyboardShortcutLabels } from './shortcutLabels';
+import { KeyboardShortcutHintsShownContext, KeyboardShortcutLabelsContext, NO_KEYBOARD_SHORTCUT_LABELS, type KeyboardShortcutLabels } from './shortcutLabels';
 import {
     buildKeyboardShortcutLabels,
     buildNativeConsumableSignature,
@@ -36,6 +36,7 @@ import { ESCAPE_LAYER_PRIORITIES, getMaxEscapeKeyBlockerPriority, useEscapeLayer
 import { isComposerTypeToFocusKey } from './composer';
 import { focusPaneRegion } from '@/components/appShell/panes/paneRegionFocus';
 import { selectEmbeddedKeyboardHandlers } from './embeddedKeyboard';
+import { attachModifierHoldHints } from './modifierHoldHints';
 
 type NativeKeyboardBridgeModule = typeof nativeKeyboardBridge & Readonly<{
     subscribeToNativeHardwareKeyboardEvents?: (
@@ -45,6 +46,8 @@ type NativeKeyboardBridgeModule = typeof nativeKeyboardBridge & Readonly<{
 
 type KeyboardShortcutRegistrationContextValue = Readonly<{
     labels: Pick<StoreApi<KeyboardShortcutLabels>, 'subscribe' | 'getState'>;
+    /** True while the primary modifier is held alone: every visible control with a command shows its key. */
+    hintsShown: Pick<StoreApi<boolean>, 'subscribe' | 'getState'>;
     registerHandlers: (handlers: KeyboardShortcutHandlers, nativeInput?: NativeKeyboardInputRegistration, context?: KeyboardShortcutHandlerContext) => () => void;
     executeCommand: (commandId: KeyboardCommandId) => boolean;
     isCommandAvailable: (commandId: KeyboardCommandId) => boolean;
@@ -101,7 +104,9 @@ export function KeyboardShortcutContextBridge(props: React.PropsWithChildren<Rea
         source?.getState ?? readNoLabels, source?.getState ?? readNoLabels);
     return <KeyboardShortcutRegistrationContext.Provider value={props.snapshot.registration}>
         <KeyboardShortcutLabelsContext.Provider value={labels}>
-            {props.children}
+            <KeyboardShortcutHintsShownContext.Provider value={props.snapshot.registration?.hintsShown ?? null}>
+                {props.children}
+            </KeyboardShortcutHintsShownContext.Provider>
         </KeyboardShortcutLabelsContext.Provider>
     </KeyboardShortcutRegistrationContext.Provider>;
 }
@@ -274,6 +279,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     // A modal opens before its handlers register. Publish the owner's live labels,
     // not an opening-time copy, across its out-of-tree context bridge.
     const [labels] = React.useState(() => createStore<KeyboardShortcutLabels>(() => NO_KEYBOARD_SHORTCUT_LABELS));
+    const [hintsShown] = React.useState(() => createStore<boolean>(() => false));
     const [find] = React.useState(createFindSurfaceRegistry);
     const [findAvailability, setFindAvailability] = React.useState({ available: false, open: false, inputFocused: false });
     const refreshFindAvailability = React.useCallback(() => {
@@ -491,8 +497,8 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         return { find: channel('find'), editor: channel('editor'), browser: channel('browser') };
     }, [dispatcherOptions, find, findAvailability.open, findAvailability.inputFocused]);
     const registrationContextValue = React.useMemo<KeyboardShortcutRegistrationContextValue>(
-        () => ({ labels, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, find, refreshFindAvailability }),
-        [labels, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, find, refreshFindAvailability],
+        () => ({ labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, find, refreshFindAvailability }),
+        [labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, find, refreshFindAvailability],
     );
     const nativeHardwareKeyboardRegistration = React.useMemo(() => {
         const hasAvailableHandler = hasAnyAvailableKeyboardHandler(dispatcherOptions) || nativeInputs.length > 0;
@@ -606,6 +612,18 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         };
     }, [executeCommand, find]);
 
+    // Hardware-keyboard web and desktop only: a phone has no modifier to hold.
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+        return attachModifierHoldHints({
+            platform,
+            target: window,
+            document: typeof document === 'undefined' ? null : document,
+            // The store publishes only real changes, so a repeated hide on every keystroke renders nothing.
+            setShown: (shown) => hintsShown.setState(shown, true),
+        });
+    }, [hintsShown, platform]);
+
     React.useEffect(() => {
         if (Platform.OS === 'web') return;
         const bridge = nativeKeyboardBridge as NativeKeyboardBridgeModule;
@@ -646,7 +664,9 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         <KeyboardShortcutRegistrationContext.Provider value={registrationContextValue}>
             <EmbeddedKeyboardContext.Provider value={embeddedKeyboard}>
             <KeyboardShortcutLabelsContext.Provider value={retainedLabels}>
+            <KeyboardShortcutHintsShownContext.Provider value={hintsShown}>
                 <FocusReturnProvider>{props.children}</FocusReturnProvider>
+            </KeyboardShortcutHintsShownContext.Provider>
             </KeyboardShortcutLabelsContext.Provider>
             </EmbeddedKeyboardContext.Provider>
         </KeyboardShortcutRegistrationContext.Provider>

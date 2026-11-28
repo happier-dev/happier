@@ -26,6 +26,7 @@ import type { KeyboardCommandId } from '@/keyboard/types';
 import { withShortcut } from '@/keyboard/withShortcut';
 
 import { useActionTooltip, WebActionTooltip } from './ActionTooltip';
+import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 
 const DEFAULT_SIZE = HAPPIER_ICON_BUTTON_SIZE;
@@ -284,6 +285,8 @@ export function IconButton(props: Readonly<{
         : props.tooltip ? withShortcut(props.tooltip, shortcut) : props.tooltip;
     const richTooltipContent = props.disabled === true && props.disabledReason ? undefined : props.tooltipContent;
     const hasTooltip = richTooltipContent != null || (tooltipContent != null && tooltipContent.length > 0);
+    // Held-modifier key hints are a hardware-keyboard affordance; touch platforms never show them.
+    const heldHintCommandId = Platform.OS === 'web' ? props.shortcutCommandId : undefined;
     const { isVisible: isTooltipVisible, onPressIn: suppressTooltip, onHoverOut: resetTooltip } = useActionTooltip(props.expanded, props.tooltipHidden);
     const onPressIn = props.onPressIn;
     const handlePressIn = React.useCallback((event: Parameters<NonNullable<typeof onPressIn>>[0]) => {
@@ -350,8 +353,9 @@ export function IconButton(props: Readonly<{
                 pressFrame,
                 chrome(state).frame,
             ]}
-            overlay={hasTooltip ? (state) => (
-                showReason || isTooltipVisible(state) ? (Platform.OS === 'web' ? (
+            overlay={hasTooltip || heldHintCommandId ? (state) => (<>
+                {heldHintCommandId ? <HeldKeyboardCommandHint commandId={heldHintCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} /> : null}
+                {hasTooltip && (showReason || isTooltipVisible(state)) ? (Platform.OS === 'web' ? (
                     <WebActionTooltip size={size} activationKey={`${state.hovered}:${state.focused}:${showReason}`} placement={props.tooltipPlacement} label={tooltipContent ?? props.accessibilityLabel} content={richTooltipContent} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
                 ) : (
                     <View style={styles.tooltipWrap}>
@@ -361,8 +365,8 @@ export function IconButton(props: Readonly<{
                             </Text>}
                         </View>
                     </View>
-                )) : null
-            ) : undefined}
+                )) : null}
+            </>) : undefined}
         >
             {(state) => {
                 const surfaceState = resolveThemeSurfaceState('button', state);

@@ -1,12 +1,17 @@
 import * as React from 'react';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { parseThemeColor } from '@/theme/parseThemeColor';
-import { formatKeycapLabel, splitKeybindingLabel, useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { formatKeybindingInline, formatKeycapLabel, splitKeybindingLabel, useKeyboardShortcutHintsShown, useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { shadowLevelStyle } from '@/shadowElevation';
+import { resolveThemeSurfaceChromeStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
+import { resolveThemeRaisedEdge } from '@/components/ui/surfaces/themeRaisedEdge';
+import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
+import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import type { KeyboardCommandId } from '@/keyboard/types';
 
 export type KeyHintProps = Readonly<{
@@ -22,6 +27,10 @@ export type KeyHintProps = Readonly<{
     style?: StyleProp<ViewStyle>;
 }>;
 
+const KEYCAP_RADIUS_PX = 4;
+/** The gap between a badge and the neighbour it moves beside. */
+const HELD_HINT_STACK_GAP_PX = 2;
+
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
         minWidth: 22,
@@ -29,7 +38,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         paddingHorizontal: theme.space.s6,
         paddingVertical: theme.space.s2,
-        borderRadius: 4,
+        borderRadius: KEYCAP_RADIUS_PX,
         borderWidth: 1,
         borderColor: theme.colors.border.strong,
         backgroundColor: theme.colors.surface.pressedOverlay,
@@ -139,4 +148,86 @@ export function KeyCombinationHint(props: Readonly<{ label: string; tone?: KeyHi
             {splitKeybindingLabel(props.label).map((label, index) => <KeyHint key={index} label={label} tone={props.tone} />)}
         </View>
     );
+}
+
+const heldStyles = StyleSheet.create((theme) => ({
+    // A zero-height line on the control's lower edge: the badge centres on it, outside layout.
+    edge: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        height: 0,
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 1,
+        pointerEvents: 'none',
+    },
+    badge: {
+        paddingHorizontal: theme.space.s4,
+        paddingVertical: theme.space.s2,
+        borderRadius: KEYCAP_RADIUS_PX,
+        backgroundColor: theme.colors.surface.elevated,
+        // The floating material, as the tooltip bubble wears it.
+        ...resolveThemeSurfaceChromeStyle({
+            borderColor: theme.colors.border.modal,
+            edge: resolveThemeRaisedEdge(theme, 'modal'),
+            rim: surfaceUsesRim('floating', theme.dark),
+            shadowStyle: shadowLevelStyle(theme.colors.shadowLevels[2]),
+        }),
+    },
+    label: {
+        ...Typography.variant('micro', 'regular'),
+        ...Typography.mono(),
+        color: theme.colors.text.primary,
+    },
+}));
+
+/**
+ * The keys that run this control's command, shown on the control while the primary modifier is held
+ * alone (the keyboard runtime owns when). It straddles the control's lower edge outside layout, so
+ * nothing moves; an unbound command shows nothing. Rendered by the control owners that already know
+ * their command (Tooltip, IconButton), never by a list of its own.
+ */
+export function HeldKeyboardCommandHint(props: Readonly<{ commandId: KeyboardCommandId; testID?: string }>): React.ReactElement | null {
+    const shown = useKeyboardShortcutHintsShown();
+    const shortcut = useKeyboardShortcutLabel(props.commandId);
+    return shown && shortcut ? <HeldHintBadge label={shortcut} testID={props.testID} /> : null;
+}
+
+/** Mounted only while shown, so a resting control holds no theme subscription for it. */
+function HeldHintBadge(props: Readonly<{ label: string; testID?: string }>): React.ReactElement {
+    const badgeRef = React.useRef<View | null>(null);
+    React.useLayoutEffect(() => {
+        if (Platform.OS === 'web') clearEarlierHeldHints(badgeRef.current as unknown as HTMLElement | null);
+    }, []);
+    return (
+        <View style={heldStyles.edge} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <View ref={badgeRef} testID={props.testID} style={heldStyles.badge} {...{ dataSet: { heldKeyHint: 'true' } }}>
+                <Text style={heldStyles.label} numberOfLines={1}>{formatKeybindingInline(props.label)}</Text>
+                <SurfaceRim role="floating" radius={KEYCAP_RADIUS_PX} border={null} />
+            </View>
+        </View>
+    );
+}
+
+/**
+ * Close neighbours (a title strip's icon pair) would draw their badges over each other: a badge that
+ * lands on one already shown moves along beside it, keeping the controls' order (a strip clips anything
+ * below its edge). Runs once per badge as the hints appear, in document
+ * order, against the badges placed before it; nothing is measured while hints are hidden.
+ */
+function clearEarlierHeldHints(node: HTMLElement | null): void {
+    if (!node || typeof document === 'undefined') return;
+    const placed = Array.from(document.querySelectorAll<HTMLElement>('[data-held-key-hint="placed"]'));
+    let shift = 0;
+    for (let rect = node.getBoundingClientRect(); ;) {
+        const hit = placed.map(other => other.getBoundingClientRect()).find(other => other.left < rect.right
+            && rect.left < other.right && other.top < rect.bottom && rect.top < other.bottom);
+        if (!hit) break;
+        shift += hit.right - rect.left + HELD_HINT_STACK_GAP_PX;
+        node.style.transform = `translateX(${shift}px)`;
+        rect = node.getBoundingClientRect();
+    }
+    node.dataset.heldKeyHint = 'placed';
 }

@@ -8,6 +8,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
@@ -153,6 +154,7 @@ export const TabBarNewSessionButton = React.memo(function TabBarNewSessionButton
             onPointerLeave={() => setHovered(false)}
         >
             {button}
+            {Platform.OS === 'web' ? <HeldKeyboardCommandHint commandId="session.new" testID="sidebar-start-new-session-key-hint" /> : null}
             {Platform.OS === 'web' && (hovered || focused) ? (
                 <DeferredAnchoredTooltip
                     activationKey={`${hovered}:${focused}`}
