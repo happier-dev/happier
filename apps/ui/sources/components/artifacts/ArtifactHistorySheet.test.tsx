@@ -84,6 +84,47 @@ async function setup(route: Parameters<typeof serveActionHomes>[0]['route'], set
 }
 
 describe('Artifact History continuity', () => {
+    it('opens the affected Memory facts after Undo encounters a newer revision', async () => {
+        const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
+        const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+        const { createToolCallMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
+        const body = (id: string, text: string) => encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1,
+            index: [{ id, text, createdAtMs: 1, sourceSessionRef: null }], topics: [] }) });
+        const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://memory-history.test', accountId: 'owner', currentAccount: true }],
+            route: request => request.path.endsWith('/revisions') ? Response.json({ retentionCount: 10, revisions: [
+                { bodyVersion: 3, body: body('newer', 'A later fact'), createdAt: 3, sizeBytes: 100 },
+                { bodyVersion: 2, body: body('after', 'Only retest changed packages'), createdAt: 2, sizeBytes: 100 },
+                { bodyVersion: 1, body: body('before', 'Retest everything'), createdAt: 1, sizeBytes: 100 },
+            ] }) : request.path === '/v1/artifacts/document' ? Response.json(storedHead) : undefined });
+        disposeHome = served.dispose;
+        await served.restoreActiveConnection();
+        const serverId = served.homes.owner!.id;
+        const tool = { ...createToolCallMessageFixture().tool, name: 'mcp__happier__action_execute', state: 'completed' as const,
+            input: { actionId: 'memory.remember', input: {} }, result: { ok: true, result: {
+                ok: true, artifactId: artifact.id, factId: 'after', revision: { headerVersion: 2, bodyVersion: 2 }, receipt: {
+                    changes: [{ kind: 'changed', factId: 'after', previousFactId: 'before' }],
+                    undo: { artifactId: artifact.id, bodyVersion: 1, expectedRevision: { headerVersion: 2, bodyVersion: 2 } },
+                },
+            } } };
+        const screen = await renderScreen(<ModalProvider>{wrapWithSessionTranscriptSource(
+            <TranscriptToolResultCard tool={tool} serverId={serverId} mediaPreviewEnabled={false} />,
+            { ...createTestSessionTranscriptSource({ serverId }), kind: 'app' },
+        )}</ModalProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('transcript-memory-receipt-undo')).not.toBeNull());
+            await screen.pressByTestIdAsync('transcript-memory-receipt-undo');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('artifacts.browser.proposal.undoConflict'));
+            await screen.pressByTestIdAsync('transcript-memory-receipt-history');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Only retest changed packages'));
+            expect(screen.getTextContent()).toContain('Retest everything');
+            expect(screen.getTextContent()).not.toContain('A later fact');
+            expect(served.requests.filter(request => request.path.endsWith('/revisions')).map(request => [request.home, request.accountId]))
+                .toEqual([['owner', 'owner']]);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['owner', 'admin', 'edit', 'view', undefined] as const)('uses the scoped retained artifact capability when the caller leaves restore undecided (%s)', async access => {
         const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://history-fallback.test', accountId: 'owner', currentAccount: true }],
             route: request => request.path.endsWith('/revisions') ? Response.json(revisions)

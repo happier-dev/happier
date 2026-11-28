@@ -4,6 +4,8 @@ import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/a
 import { HappierWorkUpdateCard } from '@happier-dev/plugin-ui/presentation';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { showArtifactHistorySheet } from '@/components/artifacts/ArtifactHistorySheet';
+import { createArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
 import { memoryDocumentHref } from '@/components/memory/memoryDocumentRoutes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -31,9 +33,16 @@ function SavedMemoryReceipt({ receipt, serverId }: Readonly<{ receipt: Receipt; 
     const home = receipt.ref?.serverId ?? serverId ?? source?.serverId ?? null;
     const canInteract = source?.kind === 'app' && home !== null;
     const undo = receipt.receipt.undo;
-    const { execute } = useMountedActionExecution(canInteract && undo ? home : null);
+    const { binding, execute } = useMountedActionExecution(canInteract ? home : null);
     const [state, setState] = React.useState<UndoState>('ready');
 
+    const openHistory = () => {
+        if (!binding?.isCurrent()) return;
+        showArtifactHistorySheet({ artifactId: receipt.artifactId, name: t('memoryContext.memory.title'),
+            client: createArtifactActionsClient(binding.scope), memoryReceipt: {
+                bodyVersion: receipt.revision.bodyVersion, previousBodyVersion: undo?.bodyVersion, changes: receipt.receipt.changes,
+            } });
+    };
     const undoReceipt = async () => {
         if (!undo) return;
         setState('pending');
@@ -67,14 +76,24 @@ function SavedMemoryReceipt({ receipt, serverId }: Readonly<{ receipt: Receipt; 
         state={t('memoryContext.memory.factCount', { count: receipt.receipt.changes.length })}
         leadingAction={navigate && <RoundButton size="small" display="inverted" title={t('common.open')}
             onPress={() => navigate(memoryDocumentHref({ artifactId: receipt.artifactId }, { serverId: home }))} />}
-        actions={canInteract && undo && (state === 'ready' || state === 'pending' || state === 'failed') && <RoundButton
-            testID="transcript-memory-receipt-undo"
-            size="small"
-            display="secondary"
-            title={t('common.undo')}
-            loading={state === 'pending'}
-            disabled={state === 'pending'}
-            action={undoReceipt}
-        />}
-    >{message ? <Text variant="meta" accessibilityLiveRegion="polite">{message}</Text> : null}</HappierWorkUpdateCard>;
+        actions={canInteract && <>
+            {binding && <RoundButton testID="transcript-memory-receipt-history" size="small" display="inverted"
+                title={t('artifacts.browser.proposal.openHistory')} onPress={openHistory} />}
+            {undo && (state === 'ready' || state === 'pending' || state === 'failed') && <RoundButton
+                testID="transcript-memory-receipt-undo"
+                size="small"
+                display="secondary"
+                title={t('common.undo')}
+                loading={state === 'pending'}
+                disabled={state === 'pending'}
+                action={undoReceipt}
+            />}
+        </>}
+    >
+        {receipt.receipt.changes.map(change => <Text key={`${change.kind}:${change.factId}`} variant="meta">
+            {t(`scripts.sharedUpdate.op.${change.kind}`)} · {change.kind === 'changed'
+                ? `${change.previousFactId} → ${change.factId}` : change.factId}
+        </Text>)}
+        {message ? <Text variant="meta" accessibilityLiveRegion="polite">{message}</Text> : null}
+    </HappierWorkUpdateCard>;
 }

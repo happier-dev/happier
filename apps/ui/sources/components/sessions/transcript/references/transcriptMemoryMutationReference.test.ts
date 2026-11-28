@@ -40,6 +40,8 @@ describe('transcript Memory receipts', () => {
             tool: completed, serverId: 'source-home', mediaPreviewEnabled: false,
         }), createTestSessionTranscriptSource({ serverId: 'source-home' }));
         expect(screen.findByTestId('transcript-memory-receipt')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('current-fact');
+        expect(screen.getTextContent()).toContain('previous-fact');
         expect(screen.findByTestId('transcript-memory-receipt-undo')).toBeNull();
     });
 });

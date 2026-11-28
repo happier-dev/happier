@@ -31,6 +31,8 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
 import { createArtifactActionsClient, type ArtifactActionFailure, type ArtifactActionsClient } from './artifactActionsClient';
 import type { ArtifactBodyV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import type { MemoryChangeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
+import { MemoryDocBodyV1StoredSchema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { ArtifactBinaryBody } from './ArtifactBinaryBody';
@@ -38,6 +40,35 @@ import { presentArtifactActionFailure } from './artifactActionFailure';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
 type Revision = Readonly<{ bodyVersion: number; body: ArtifactBodyV1 | null; createdAt: number; sizeBytes: number; provenance?: ArtifactRevisionProvenanceV1 }>;
+type MemoryReceipt = Readonly<{ bodyVersion: number; previousBodyVersion?: number; changes: readonly MemoryChangeV1[] }>;
+
+function retainedMemoryFacts(body: ArtifactBodyV1 | null | undefined): ReadonlyMap<string, string> {
+    if (typeof body !== 'string') return new Map();
+    try {
+        const parsed = MemoryDocBodyV1StoredSchema.safeParse(JSON.parse(body));
+        if (parsed.success) return new Map([...parsed.data.index, ...parsed.data.topics.flatMap(topic => topic.facts)]
+            .map(fact => [fact.id, fact.text]));
+    } catch { /* An unavailable retained body cannot supply fact text. */ }
+    return new Map();
+}
+
+function RetainedMemoryChanges({ receipt, revisions }: Readonly<{ receipt: MemoryReceipt; revisions: readonly Revision[] }>) {
+    const after = retainedMemoryFacts(revisions.find(revision => revision.bodyVersion === receipt.bodyVersion)?.body);
+    const before = retainedMemoryFacts(revisions.find(revision => revision.bodyVersion === receipt.previousBodyVersion)?.body);
+    return <ScrollView style={stylesheet.memoryChanges} contentContainerStyle={stylesheet.memoryChangesContent}>
+        {receipt.changes.map(change => {
+            const oldId = change.kind === 'changed' ? change.previousFactId : change.factId;
+            const beforeText = change.kind !== 'added' ? before.get(oldId) ?? after.get(oldId) : undefined;
+            const afterText = change.kind !== 'removed' ? after.get(change.factId) : undefined;
+            const missing = (change.kind !== 'added' && beforeText === undefined) || (change.kind !== 'removed' && afterText === undefined);
+            return <View key={`${change.kind}:${change.factId}`}>
+                {beforeText !== undefined ? <Text variant="body">{`${t('artifacts.browser.proposal.before')} · ${beforeText}`}</Text> : null}
+                {afterText !== undefined ? <Text variant="body">{`${t('artifacts.browser.proposal.after')} · ${afterText}`}</Text> : null}
+                {missing ? <Text variant="meta">{t('artifacts.browser.history.compareUnavailable')}</Text> : null}
+            </View>;
+        })}
+    </ScrollView>;
+}
 
 function revisionSubtitle(createdAt: number, provenance: ArtifactRevisionProvenanceV1 | undefined, ownAccountId: string | null,
     acceptedSuggestion: boolean): string {
@@ -72,6 +103,7 @@ type HistorySubject = Readonly<{
     currentArtifact: HistoryArtifact | undefined;
     canRestore: boolean;
     compareFromBodyVersion?: number;
+    memoryReceipt?: MemoryReceipt;
     /** Versions made by accepting a suggestion (the Doc's stored dispositions). */
     acceptedVersions?: ReadonlySet<number>;
 }>;
@@ -333,6 +365,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
                     accessibilitySemantics="status"
                 />
             ) : null}
+            {props.memoryReceipt ? <RetainedMemoryChanges receipt={props.memoryReceipt} revisions={history.data.revisions} /> : null}
             <View style={sideBySide ? styles.columns : styles.stack}>
                 {sideBySide || chosen === null ? list : null}
                 {preview}
@@ -372,7 +405,8 @@ type HistoryModalProps = CustomModalInjectedProps & HistorySubject;
 
 function ArtifactHistoryModal(props: HistoryModalProps): React.ReactElement {
     return <ArtifactHistoryContent artifactId={props.artifactId} client={props.client} currentArtifact={props.currentArtifact} canRestore={props.canRestore}
-        compareFromBodyVersion={props.compareFromBodyVersion} acceptedVersions={props.acceptedVersions} onClose={props.onClose} />;
+        compareFromBodyVersion={props.compareFromBodyVersion} memoryReceipt={props.memoryReceipt}
+        acceptedVersions={props.acceptedVersions} onClose={props.onClose} />;
 }
 
 /** `compareFromBodyVersion` opens History on that version, showing its changes up to the current text. */
@@ -383,6 +417,7 @@ export function showArtifactHistorySheet(params: Readonly<{
     /** Callers without an admitted Doc delegate to the retained artifact's access capability. */
     canRestore?: boolean;
     compareFromBodyVersion?: number;
+    memoryReceipt?: MemoryReceipt;
     acceptedVersions?: ReadonlySet<number>;
     client?: ArtifactActionsClient;
     /** Already admitted through this client's canonical Doc reader, including direct Discussion entry. */
@@ -404,6 +439,7 @@ export function showArtifactHistorySheet(params: Readonly<{
         props: { artifactId: params.artifactId, client, currentArtifact,
             canRestore: params.canRestore ?? readArtifactAccessCapabilities(currentArtifact?.access).canEdit,
             ...(params.compareFromBodyVersion === undefined ? {} : { compareFromBodyVersion: params.compareFromBodyVersion }),
+            ...(params.memoryReceipt === undefined ? {} : { memoryReceipt: params.memoryReceipt }),
             ...(params.acceptedVersions ? { acceptedVersions: params.acceptedVersions } : {}) },
         chrome: {
             kind: 'card',
@@ -453,6 +489,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     previewScroll: {
         flex: 1,
+    },
+    memoryChanges: {
+        flexGrow: 0,
+        maxHeight: '40%',
+    },
+    memoryChangesContent: {
+        paddingHorizontal: theme.space.s16,
+        paddingVertical: theme.space.s10,
+        gap: theme.space.s10,
     },
     caption: {
         fontSize: 12.5,

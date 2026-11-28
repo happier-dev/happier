@@ -171,9 +171,11 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         openers.current.set(key, open);
         return () => { if (openers.current.get(key) === open) openers.current.delete(key); };
     }, []);
-    const params = useGlobalSearchParams<{ trigger?: string }>();
+    const params = useGlobalSearchParams<{ trigger?: string; serverId?: string | string[] }>();
+    const addressedHome = readSessionRouteServerId(params);
     const accountRows = React.useMemo((): AccountWorkflowRows => ({ editor: accountEditor, register,
-        deepLinkAutomationId: typeof params.trigger === 'string' ? params.trigger : null }), [accountEditor, register, params.trigger]);
+        deepLinkAutomationId: !addressedHome && typeof params.trigger === 'string' ? params.trigger : null }),
+        [accountEditor, register, params.trigger, addressedHome]);
     const window = React.useMemo((): HappierCollectionWindow => (library.hasMore ? {
         kind: 'partial',
         continuations: [{
@@ -275,7 +277,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         return keys.length === 0 ? undefined : keys;
     }, [carriedRowKey, deepLinkedRowKey]);
 
-    const firstVisit = libraryIsEmpty && history.status === 'loaded' && history.rows.length === 0
+    const firstVisit = !(addressedHome && typeof params.trigger === 'string') && libraryIsEmpty && history.status === 'loaded' && history.rows.length === 0
         && needle.length === 0 && !workflowListFilterFieldsV1.some(field => field.isActive(libraryView.filters));
     if (firstVisit && !deleted) return <WorkflowsFirstVisit onNewWorkflow={newWorkflow} onImport={importWorkflow} onCreateWithAgent={createWithAgent} />;
 

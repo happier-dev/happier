@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_LIST_METRICS, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { AutomationTriggerReferenceV1Schema, type AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -89,13 +90,39 @@ export const AccountTriggersSection = React.memo(function AccountTriggersSection
 });
 
 function AccountTriggersContent(props: Readonly<{ first?: boolean; answersLink?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>) {
+    const params = useGlobalSearchParams<{ trigger?: string; triggerId?: string }>();
+    if (props.answersLink !== false && params.triggerId !== undefined) {
+        const reference = AutomationTriggerReferenceV1Schema.safeParse({ automationId: params.trigger, triggerId: params.triggerId });
+        if (reference.success) return <AccountTriggerReviewLink key={JSON.stringify(reference.data)} {...reference.data}
+            accountLifetime={props.accountLifetime} />;
+        return <SurfaceStateCard size="line" kind="unavailable" title={t('workflows.triggers.legacy.notAvailable')} />;
+    }
+    return <AccountTriggerRows {...props} />;
+}
+
+function AccountTriggerRows(props: Readonly<{ first?: boolean; answersLink?: boolean; accountLifetime?: ServerAccountScopeLifetime | null }>) {
     const read = useWorkflowTriggerSets(ACCOUNT_TRIGGER_QUERY, props.accountLifetime);
     return <AccountTriggersReadContent {...props} read={read} />;
 }
 
+const NO_TRIGGER_LIST = { sets: [], retry: () => {}, attachedPage: undefined } as const;
+
+/** A transcript link opens the one saved trigger through the editor's exact read. */
+function AccountTriggerReviewLink({ automationId, triggerId, accountLifetime }: AutomationTriggerReferenceV1 & Readonly<{
+    accountLifetime?: ServerAccountScopeLifetime | null;
+}>) {
+    const anchor = React.useRef<View>(null);
+    const { open, popover } = useAccountWorkflowEditor({ accountLifetime, read: NO_TRIGGER_LIST });
+    React.useEffect(() => {
+        if (accountLifetime === null) return;
+        void open({ automationId, triggerId }, anchor, 'review');
+    }, [accountLifetime, automationId, open, triggerId]);
+    return <View ref={anchor} collapsable={false}>{popover}</View>;
+}
+
 /** Hydrate an interacted row through its admitted scope; opening the list never inventories private bodies. */
 export function useAccountWorkflowEditor(props: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null;
-    read: ReturnType<typeof useWorkflowTriggerSets>;
+    read: Pick<ReturnType<typeof useWorkflowTriggerSets>, 'sets' | 'retry' | 'attachedPage'>;
     /** A selected Session attachment can arrive before its admitted lifetime page. */
     lifetimeSessionId?: string }>) {
     const { sets, retry: refresh } = props.read;
@@ -127,7 +154,8 @@ export function useAccountWorkflowEditor(props: Readonly<{ accountLifetime?: Ser
         return set;
     };
     const [pending, setPending] = React.useState<ReadonlySet<string>>(() => new Set());
-    const openRow = useEventCallback(async (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'> & Partial<Pick<AccountTriggerRow, 'legacy'>>, anchor: React.RefObject<View | null>) => {
+    const openRow = useEventCallback(async (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'> & Partial<Pick<AccountTriggerRow, 'legacy'>>,
+        anchor: React.RefObject<View | null>, intent?: 'review') => {
         const lifetime = captureLifetime();
         let set: WorkflowTriggerSetV1;
         try {
@@ -138,7 +166,8 @@ export function useAccountWorkflowEditor(props: Readonly<{ accountLifetime?: Ser
         }
         if (!lifetime?.isCurrent()) return;
         if (isWorkflowTriggerSourceGone(set)) {
-            void remove(row);
+            if (intent === 'review') setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.legacy.notAvailable') });
+            else void remove(row);
             return;
         }
         if (set.legacy?.lockedReason === 'review_required') {

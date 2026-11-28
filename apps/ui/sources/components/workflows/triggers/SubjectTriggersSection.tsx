@@ -108,6 +108,7 @@ export type SubjectTriggersSectionProps = Readonly<{
       exactTurnPrefill?: ExactTurnAutomationPrefill;
       /** A deep link to one of this resource's automations opens its editor once. */
       revealAutomationId?: string;
+      revealTriggerId?: string;
       /** A host-owned habit the sheet leads with, before its triggers (a Session's "Review my changes"). */
       leading?: React.ReactNode;
       /** Rows the host composes into the same sheet after the triggers (a Session's "writes here"). */
@@ -281,6 +282,8 @@ export const SubjectTriggersSectionContent = React.memo(
     const nothingHere = !held && !unsettled && !starters.some(starterAvailable) && also.length === 0 && skippedNotSharedCount === 0;
     const widget = props.presentation === 'widget';
     const description = describeAutomationsSection(props.subject.kind, empty && !unsettled);
+    const revealedRow = rows.find(row => !row.readOnly && row.automationId === props.revealAutomationId
+      && (props.revealTriggerId === undefined || row.triggerId === props.revealTriggerId));
     const sectionRows = unsettled ? undefined : empty
       ? starters.filter(starterAvailable).map((starter) => (
           <StarterRow key={starter} starter={starter} onOpen={(anchor) => openStarter(starter, anchor)} />
@@ -292,9 +295,9 @@ export const SubjectTriggersSectionContent = React.memo(
             key={`${row.automationId}:${row.triggerId ?? 'manual'}`}
             row={row}
             pending={editor.pending.has(row.automationId)}
-            reveal={row.automationId === props.revealAutomationId}
-            onOpen={(anchor) => {
-              void editor.open(row, anchor);
+            reveal={row === revealedRow}
+            onOpen={(anchor, intent) => {
+              void editor.open(row, anchor, intent);
             }}
             onToggle={(next) => {
               void editor.toggle(row, next);
@@ -436,7 +439,7 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
     pending: boolean;
     /** Deep-linked: the row opens its editor once it is shown. */
     reveal?: boolean;
-    onOpen: (anchor: React.RefObject<View | null>) => void;
+    onOpen: (anchor: React.RefObject<View | null>, intent?: 'review') => void;
     onToggle: (next: boolean) => void;
     /** The editor's stable remover; the Action owns its confirmation. */
     onRemove: (row: AccountTriggerRow) => unknown;
@@ -449,7 +452,7 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
   const { onRemove, onOpenWorkflow } = props;
   const openRef = React.useRef(props.onOpen);
   openRef.current = props.onOpen;
-  React.useEffect(() => { if (props.reveal) openRef.current(anchorRef); }, [props.reveal]);
+  React.useEffect(() => { if (props.reveal) openRef.current(anchorRef, 'review'); }, [props.reveal]);
   // 05 S5: Open workflow, Edit trigger, then the destructive one. A saved workflow's trigger here is a link (Unlink keeps
   // the workflow); an inline one is the trigger itself.
   const workflowId = row.attachment?.workflowDefinitionId ?? null;

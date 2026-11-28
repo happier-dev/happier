@@ -284,7 +284,7 @@ describe('Account Workflow Library and settings', () => {
         const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
         const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
         const { createToolCallMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
-        const set = { ...fixture(), revision: 7, triggers: [{ ...trigger('t1'), enabled: false }] };
+        const set = { ...fixture(false, [trigger('sibling', 7), { ...trigger('t1'), enabled: false }]), revision: 7 };
         serve(superseded ? { ...set, revision: 8 } : set);
         const tool = {
             ...createToolCallMessageFixture().tool,
@@ -293,13 +293,29 @@ describe('Account Workflow Library and settings', () => {
             state: 'completed' as const,
             result: { ok: true, result: { set, triggerId: 't1' } },
         };
+        const navigate = vi.fn();
         const screen = await renderAccountScreen(wrapWithSessionTranscriptSource(
             <TranscriptToolResultCard tool={tool} serverId={serverId} mediaPreviewEnabled={false} />,
-            { ...createTestSessionTranscriptSource({ serverId }), kind: 'app' },
+            { ...createTestSessionTranscriptSource({ serverId, navigate }), kind: 'app' },
         ));
         const enable = 'transcript-automation-draft-enable';
         await waitForHomeGovernance(() => expect(screen.findByTestId(enable)).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Morning digest');
+        await screen.pressByTestIdAsync('transcript-automation-draft-review');
+        expect(navigate).toHaveBeenCalledOnce();
+        const destination = new URL(navigate.mock.calls[0]![0], 'https://happier.test');
+        expect(destination.pathname).toBe('/workflows');
+        expect(destination.searchParams.get('serverId')).toBe(serverId);
+        expect(destination.searchParams.get('trigger')).toBe(set.automationId);
+        expect(destination.searchParams.get('triggerId')).toBe('t1');
         expect(writes()).toHaveLength(0);
+        routeState.params = Object.fromEntries(destination.searchParams);
+        const editor = await renderAccountScreen(<AccountTriggersSection />);
+        await waitForHomeGovernance(() => expect(editor.findByTestId('workflows-column-trigger-popover-prompt')?.props.value).toBe('Morning digest'));
+        expect(editor.findAllByType(TriggerPopover)[0]?.props.initial?.when)
+            .toMatchObject({ kind: 'schedule', expression: '0 9 * * *' });
+        expect(home.requestsFor(`/v3/automations/${set.automationId}`)).toHaveLength(1);
+        await editor.unmount();
         await screen.pressByTestIdAsync(enable);
         await waitForHomeGovernance(() => expect(screen.findByTestId(enable)).toBeNull());
         if (superseded) {
@@ -309,7 +325,7 @@ describe('Account Workflow Library and settings', () => {
         } else {
             expect(writes()).toMatchObject([{ expectedTemplateVersion: 7 }]);
         }
-        expect(rows[0]?.triggers[0]?.enabled).toBe(!superseded);
+        expect(rows[0]?.triggers.find(value => value.id === 't1')?.enabled).toBe(!superseded);
         await screen.unmount();
     });
 

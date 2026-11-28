@@ -254,6 +254,7 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
             {...(typeof params.addTrigger === 'string' ? { openNewToken: params.addTrigger } : {})}
             offlineStatedAbove={props.offlineStatedAbove}
             {...(typeof params.trigger === 'string' ? { revealAutomationId: params.trigger } : {})}
+            {...(typeof params.triggerId === 'string' ? { revealTriggerId: params.triggerId } : {})}
             leading={<>{habit}
               {templateWorkflowNeeds?.length ? (
                 <BotTemplateSourceWorkflowNeeds subject={subject} workflows={templateWorkflowNeeds}
