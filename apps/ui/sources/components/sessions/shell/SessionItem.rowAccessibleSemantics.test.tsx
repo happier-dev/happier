@@ -38,7 +38,6 @@ const ROW_STATUS_COPY: Readonly<Record<string, string>> = {
     'status.queuedInput': 'Queued input',
     'status.online': 'online',
     'status.awaitingUpdates': 'Awaiting updates',
-    'status.keptInAttention': 'kept in attention',
     'status.backgroundActive': 'working in background',
     'status.unknown': 'unknown',
     'workStatus.buckets.needs_you': 'Needs you',
@@ -81,8 +80,9 @@ installSessionShellCommonModuleMocks({
     },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        const { en } = await import('@/text/translations/en');
         return createTextModuleMock({
-            translate: (key: string) => ROW_STATUS_COPY[key] ?? key,
+            translate: (key: string) => key === 'status.keptInAttention' ? en.status.keptInAttention : ROW_STATUS_COPY[key] ?? key,
         });
     },
     storage: async () => {
@@ -135,10 +135,10 @@ const ROW_STATE_CASES: readonly RowStateCase[] = [
     { label: 'queued input', session: { pendingCount: 2 }, spoken: 'Queued input' },
     { label: 'unread', session: {}, hasUnreadMessages: true, spoken: 'Unread' },
     {
-        label: 'explicit standing',
+        label: 'explicit standing before the first turn',
         session: { viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['manual'], primary: 'manual', presentation: 'full' } }) },
         attentionStanding: true,
-        spoken: 'online, kept in attention',
+        spoken: 'kept in attention',
     },
     { label: 'quiet', session: {}, spoken: 'online' },
 ];

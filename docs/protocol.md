@@ -152,11 +152,10 @@ process-terminal fact remains separate. Current requests, explicit resume and
 runtime serviceability failures retain precedence; List, Map and report counts
 consume the same decision.
 
-When a fresh Session has unresolved presence, no turn or operational demand,
-and manual standing as the viewer's only attention reason, presentation gives
-it quiet waiting with the **kept in attention** label. The list keeps it in its
-normal position. Runtime presence stays unknown and the viewer's standing
-is preserved.
+When a fresh Session has no turn or operational demand and manual standing is
+the viewer's only attention reason, the shared presentation gives it quiet
+waiting with the **kept in attention** label while its runtime is unknown or
+idle. The list keeps it in its normal position through both observations.
 
 Two runtime facts stay distinct. *Running* (`isSessionRuntimeRunningV1`) means durable
 `active` with no observed detach. An unobserved presence, as on a freshly opened client

@@ -11,7 +11,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 
 import type { SessionListVirtualizedNode } from './sessionListVirtualizedContent';
@@ -410,6 +410,81 @@ describe('session list web window while row and header heights change', () => {
       expect(query('session-list-status-word')).not.toBeNull();
       expect(query('session-list-item')).toBe(row);
       expect(document.activeElement).toBe(row);
+    } finally {
+      await act(async () => root.render(null));
+      const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+      await disconnectActiveServerConnection();
+      await account.dispose();
+      storage.setState(previous, true);
+      await home.reset();
+    }
+  });
+
+  it.each(['narrow', 'detailed'] as const)('mounts pre-turn manual standing only in the base list at phone width (%s)', async (density) => {
+    vi.useRealTimers();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { SessionListVirtualizedContent } = await import('./sessionListVirtualizedContent');
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
+    const previous = storage.getState();
+    await home.reset();
+    await loadSyncSingletonForTests();
+    const serverUrl = 'https://web-manual-standing.test';
+    const serverId = await home.addHome({ name: 'Manual standing', serverUrl, accountId: 'u1' });
+    const now = Date.now();
+    const session = createSessionFixture({
+      id: 'fresh-standing', serverId, owner: 'u1', active: true, activeAt: now, presence: 'online',
+      runtimeActivityState: 'unknown', latestTurnStatus: null,
+      metadata: { name: 'Fresh standing', path: '/repo/standing' },
+      viewer: createSessionViewerFixture({
+        relevance: { relevant: true, reasons: ['owned_by_me'] },
+        attention: { needsAttention: true, reasons: ['manual'], primary: 'manual', presentation: 'full' },
+      }),
+    });
+    const settings = { sessionListLayoutV1: 'recent_activity', sessionListAttentionPlacementV1: 'both',
+      sessionListDensity: density, hideInactiveSessions: false } as const;
+    const http = createHomeHubArtifactHttpBoundary('u1');
+    const account = await restoreServerAccountForTest({ serverUrl, accountId: 'u1', request: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: settings }, version: 1 });
+      if (path === '/v2/sessions') return Response.json({ sessions: [{ ...createPlainSessionByIdResponseFixture(session).session,
+        viewer: session.viewer }], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
+      if (['/v2/sessions/active', '/v2/sessions/attention'].includes(path)) return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+      return createEmptyAccountBootstrapHttpResponse(path, init) ?? http.request(input, init);
+    } });
+    const baseId = buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: session.id });
+    const needsYouId = buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: session.id, occurrenceRole: 'needsYou' });
+    const mountedOccurrences: string[][] = [];
+    function CurrentList() {
+      const state = useSessionListViewState('all', { pathname: '/' });
+      React.useLayoutEffect(() => {
+        const ids = state.nodes.map(node => node.id).filter(id => id === baseId || id === needsYouId);
+        if (ids.length > 0) mountedOccurrences.push(ids);
+      }, [state.nodes]);
+      return <div id="host" style={{ width: 390 }}><SessionListRowFactsProvider value={state.rowFacts}><SessionListVirtualizedContent nodes={state.nodes} rowHeight={48} safeAreaBottom={0}
+        renderItem={state.renderVirtualizedItem} rowExtraData={state.virtualizedRowExtraData}
+        onStopScrollEventPropagationOnWeb={() => {}} showDrafts={false} showReminders={false} /></SessionListRowFactsProvider></div>;
+    }
+    try {
+      vi.stubGlobal('innerWidth', 390);
+      await storage.getState().activateSettingsScope({ serverId, accountId: 'u1' });
+      storage.getState().applySettingsLocal(settings);
+      storage.getState().applySessions([session]);
+      storage.getState().applyServerScopedSessionListRows(serverId,
+        [storage.getState().sessionListRowsByServerId[serverId]![session.id]!], { source: 'ordinary', mode: 'replace' });
+      storage.getState().applySessionOrganizationSnapshot(serverId, {
+        schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [],
+        orderEntries: [], labels: [], attentionStandings: [{ sessionId: session.id, standing: true, updatedAt: now }],
+      });
+      vi.useFakeTimers();
+      await act(async () => root.render(<InjectedAuthProvider credentials={account.credentials}>
+        <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider><CurrentList /></CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
+      </InjectedAuthProvider>));
+      await settle();
+      expect(mountedOccurrences[0]).toEqual([baseId]);
+      expect(mountedOccurrences.flat()).not.toContain(needsYouId);
+      expect(Array.from(container.querySelectorAll<HTMLElement>('[data-testid]'))
+        .some(element => element.dataset.testid === `session-list-item-${baseId}`)).toBe(true);
     } finally {
       await act(async () => root.render(null));
       const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');

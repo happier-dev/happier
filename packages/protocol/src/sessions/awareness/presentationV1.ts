@@ -82,11 +82,12 @@ function classifySessionAwarenessPresentationV1(
   if (personal?.includes('ready_after_read')) return 'finished_unseen';
   if (personal?.includes('mentioned')) return 'mentioned';
   if (personal?.some(reason => reason === 'unread' || reason === 'unread_discussion' || reason === 'reminder_due')) return 'unread';
-  if (awareness.runtime === 'unknown' && primary === 'none') {
-    // A fresh Session can carry manual standing before this client observes its runtime.
-    if (awareness.lifecycle === 'unknown' && personal?.length === 1 && personal[0] === 'manual') return 'quiet_manual_standing';
-    return 'unknown';
+  if (primary === 'none' && (awareness.runtime === 'unknown' || awareness.runtime === 'idle')
+    && awareness.lifecycle === 'unknown' && personal?.length === 1 && personal[0] === 'manual') {
+    // An idle attachment observation does not change a pre-turn Session's manual standing.
+    return 'quiet_manual_standing';
   }
+  if (awareness.runtime === 'unknown' && primary === 'none') return 'unknown';
   if (primary === 'failed') return personal === undefined ? 'unknown' : 'waiting';
   return primary === 'none' ? 'waiting' : primary;
 }

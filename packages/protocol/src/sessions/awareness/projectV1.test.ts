@@ -47,7 +47,7 @@ describe('projectSessionAwarenessV1 — operational semantics', () => {
       expect(projectSessionAwarenessV1(next).operational.reasons).toContain('ready');
     }
   });
-  it('presents a fresh manual-only Session quietly while presence is unresolved', () => {
+  it('presents a fresh manual-only Session quietly with unresolved or idle presence', () => {
     const fresh = input({ runtime: { presence: 'unknown', active: true, activityState: 'unknown' } });
     const viewer = { attention: { reasons: ['manual'] as const } };
     const awareness = projectSessionAwarenessV1(fresh);
@@ -55,6 +55,10 @@ describe('projectSessionAwarenessV1 — operational semantics', () => {
     expect(awareness).toMatchObject({ runtime: 'unknown', operational: { primary: 'none', reasons: [] } });
     expect(readSessionAwarenessPresentationV1(awareness)).toBe('unknown');
     expect(readSessionAwarenessWorkStatusV1({ awareness: { ...awareness, viewer } }))
+      .toMatchObject({ state: 'waiting', bucket: 'idle', tone: 'neutral', quietManualStanding: true });
+    const attached = projectSessionAwarenessV1({ ...fresh, runtime: { ...fresh.runtime, presence: 'online' } });
+    expect(attached).toMatchObject({ runtime: 'idle', operational: { primary: 'none', reasons: [] } });
+    expect(readSessionAwarenessWorkStatusV1({ awareness: { ...attached, viewer } }))
       .toMatchObject({ state: 'waiting', bucket: 'idle', tone: 'neutral', quietManualStanding: true });
     expect(readSessionAwarenessPresentationV1({ ...projectSessionAwarenessV1({
       ...fresh, pending: { hasPendingPermissionRequests: true },
