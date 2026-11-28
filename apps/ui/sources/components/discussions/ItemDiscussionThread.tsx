@@ -138,6 +138,13 @@ function ItemDiscussionThreadContent(
     [anchor, lookup],
   );
   const testID = props.testID ?? 'item-discussion-thread';
+  // An item's comments are part of its page: the composer is the page's flat card, flush with the Activity edge,
+  // and its empty line says what a comment here can do.
+  const placeholder = t('session.collaboration.discussion.controls.itemCommentPlaceholder');
+  const composerPresentation = React.useMemo(
+    () => ({ panelPresentation: 'document' as const, placeholder }),
+    [placeholder],
+  );
   return (
     <View testID={testID} style={styles.root}>
       {internal && lookup.kind === 'none' ? (
@@ -174,6 +181,7 @@ function ItemDiscussionThreadContent(
               discussionId: lookup.discussionId,
             }}
             {...(onPosted === undefined ? {} : { onMessagePosted: onPosted })}
+            composerPresentation={composerPresentation}
             active
           />
         </View>
@@ -193,6 +201,7 @@ function ItemDiscussionThreadContent(
           anchor={{ kind: 'task', entry: anchor }}
           onCreated={created}
           onRefused={refused}
+          presentation={composerPresentation}
         />
       )}
     </View>

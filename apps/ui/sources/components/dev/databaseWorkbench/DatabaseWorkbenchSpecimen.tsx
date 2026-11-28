@@ -2,11 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type {
-  PluginUiActionControlController,
   PluginUiHostApi,
   SurfaceContext,
 } from '@happier-dev/plugin-sdk/ui';
-import type { PluginUiActionControlPresentationV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import {
@@ -25,11 +23,8 @@ import { renderSurface as renderRail } from '@happier-dev/plugins-database-workb
 import {
   BundledPluginSurfaceMount,
   createBundledPluginFixtureHostApi,
+  createSpecimenActionControls,
 } from '@/components/dev/pluginUi/bundledPluginSurfaceFixture';
-import {
-  recordPluginActionControlPlacement,
-  type PluginSurfaceActionControls,
-} from '@/components/plugins/surfaces/pluginSurfaceActionControls';
 import {
   createPluginSurfaceContext,
   usePluginSurfaceEnvironment,
@@ -318,77 +313,6 @@ function connectionContent(descriptor: DatabaseDescriptorV1) {
   };
 }
 
-type SpecimenControl = {
-  presentation: PluginUiActionControlPresentationV1;
-  controller: PluginUiActionControlController;
-  busy: boolean;
-};
-
-/**
- * The host's Action controls, drawn by the host's own inline button (`PluginInlineActionControl`): a press asks the
- * author's controller to prepare, answers from the fixture as the Action executor would, and settles back, so Run and
- * Explain show their real results here. No other host machinery is stood in for.
- */
-function createSpecimenActionControls(
-  execute: (actionId: string, input: unknown) => Promise<unknown>,
-  review: DatabaseWorkbenchReadSetupState | undefined,
-) {
-  const bound = new Map<string, SpecimenControl & { action: string }>();
-  const listeners = new Set<() => void>();
-  let snapshot: ReturnType<PluginSurfaceActionControls['getSnapshot']> = Object.freeze([]);
-  const publish = () => {
-    snapshot = Object.freeze([...bound].map(([id, control]) => Object.freeze({ id, presentation: control.presentation, busy: control.busy })));
-    for (const listener of listeners) listener();
-  };
-  let next = 0;
-  const controls = {
-    getSnapshot: () => snapshot,
-    getSlotSnapshot: () => Object.freeze([]),
-    placeInline: () => () => {},
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-    async press(id: string) {
-      const control = bound.get(id);
-      if (!control) return;
-      const preparation = await control.controller.prepare({ signal: new AbortController().signal });
-      if (!preparation) return;
-      control.busy = true;
-      publish();
-      const refusal = control.action === CREATE_READ_ACCESS
-        ? readSetupRefusal(review, preparation.input as Record<string, unknown>) : null;
-      const execution = refusal
-        ?? { ok: true, result: await execute(control.action, preparation.input) } as Parameters<PluginUiActionControlController['onSettled']>[0];
-      control.busy = false;
-      publish();
-      control.controller.onSettled(execution);
-    },
-    commit: async () => undefined,
-    invalidatePreparations() {},
-    handleRequest: (() => undefined) as unknown as PluginSurfaceActionControls['handleRequest'],
-    dispose() {},
-  } satisfies PluginSurfaceActionControls;
-  const actionControl = (async (
-    request: Readonly<{ action: unknown; presentation: PluginUiActionControlPresentationV1 }>,
-    controller: PluginUiActionControlController,
-  ) => {
-    const id = `specimen-control-${next++}`;
-    bound.set(id, { action: typeof request.action === 'string' ? request.action : JSON.stringify(request.action), presentation: request.presentation, controller, busy: false });
-    publish();
-    const control = {
-      update: async (presentation: PluginUiActionControlPresentationV1) => {
-        const held = bound.get(id);
-        if (held) { held.presentation = presentation; publish(); }
-      },
-      dispose: () => { bound.delete(id); publish(); },
-    };
-    recordPluginActionControlPlacement(control, id);
-    return control;
-  }) as unknown as PluginUiHostApi['actionControl'];
-  return { controls, actionControl };
-}
-
 export function DatabaseWorkbenchSpecimen(
   props: Readonly<{
     surface: DatabaseWorkbenchSpecimenSurface;
@@ -455,7 +379,9 @@ export function DatabaseWorkbenchSpecimen(
     }, descriptor, actionId, input),
     [consoleState, descriptor, rowsState, statsState, review],
   );
-  const actionControls = React.useMemo(() => createSpecimenActionControls(execute, review), [execute, review]);
+  // Run and Explain answer from the fixture; read setup is refused as its review state says.
+  const actionControls = React.useMemo(() => createSpecimenActionControls(execute, (action, input) => action === CREATE_READ_ACCESS
+    ? readSetupRefusal(review, input as Record<string, unknown>) : null), [execute, review]);
   // `read-setup-writer` mounts the host's Workbench recoveries as an app page does; with no signed-in Account bound here,
   // its write setup draws its own waiting state rather than a fixture copy of it.
   const presentation = React.useMemo(() => ({ actionControls: actionControls.controls,

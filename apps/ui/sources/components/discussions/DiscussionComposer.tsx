@@ -125,8 +125,25 @@ function DiscussionComposerInput(props: Readonly<{
 // card sits as far from the pane's bottom edge as from its sides.
 const styles = StyleSheet.create((theme) => ({
     root: { paddingBottom: theme.space.s8 },
+    /** A document places its card itself (an item's Activity): no seat gap below it. */
+    rootDocument: { paddingBottom: 0 },
     hint: { ...Typography.variant('meta'), color: theme.colors.text.tertiary, flexShrink: 1, marginRight: theme.space.s4 },
 }));
+
+/** A document's card shares its section's left and right edges: no seat gutter, no conversation column cap. */
+const DOCUMENT_COLUMN = Object.freeze({ contentPaddingHorizontal: 0, maxWidthCap: null });
+
+/**
+ * Where the composer sits, chosen by its host. Omitted: the conversation's floating composer in the composer seat.
+ * `document`: one flat hairline card in a page's flow (an item's Activity), flush with the page's column, with no
+ * coat, seat gutter or conversation column cap. `embedded`: inside a card its host already draws (a Doc passage
+ * thread). `placeholder` is the host's own empty-field line; one that already says how to address someone stands
+ * in for the addressing hint beside Send.
+ */
+export type DiscussionComposerPresentation = Readonly<{
+    placeholder?: string;
+    panelPresentation?: 'document' | 'embedded';
+}>;
 
 export function DiscussionComposer(props: Readonly<{
     scope: ServerAccountScope;
@@ -161,11 +178,7 @@ export function DiscussionComposer(props: Readonly<{
     contextItems?: readonly AgentInputAttachmentsRowItem[];
     /** Opened for writing (a comment just started): the field takes the caret once, when it can. */
     focusOnOpen?: boolean;
-    /** What the empty field says; a narrow host (a Doc passage thread) passes a shorter line than the Discussion's own. */
-    placeholder?: string;
-    /** A composer nested in another surface (a Doc passage thread card) draws no floating coat of its own. */
-    panelPresentation?: 'embedded';
-}>): React.ReactElement {
+} & DiscussionComposerPresentation>): React.ReactElement {
     const { scope, availability, disabled, accountLifetime } = props;
     const controlsDisabled = disabled || props.isSendDisabled === true;
     const recordingVisibility = useSessionRecordingVisibility(availability === 'available' && !disabled);
@@ -519,7 +532,9 @@ export function DiscussionComposer(props: Readonly<{
     const [composerWidth, setComposerWidth] = React.useState<number | null>(null);
     const hintFits = composerWidth !== null && composerWidth >= HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
     // A new Discussion's page says how addressing works itself, so the line beside send is for a running thread.
-    const addressingHint = phone || !hintFits || !props.discussionId ? undefined : <Text testID="session-discussion-composer-hint" style={styles.hint} numberOfLines={1}>{t('session.collaboration.discussion.composer.mentionHint')}</Text>;
+    // A host's own placeholder already tells the person how to address someone.
+    const documentPanel = props.panelPresentation === 'document';
+    const addressingHint = phone || !hintFits || !props.discussionId || props.placeholder !== undefined ? undefined : <Text testID="session-discussion-composer-hint" style={styles.hint} numberOfLines={1}>{t('session.collaboration.discussion.composer.mentionHint')}</Text>;
     const readDocument = React.useCallback(() => ({ ...latestRef.current, revision: revisionRef.current }), []);
     const renderInput = (binding: Partial<React.ComponentProps<typeof AgentInput>> = {}, focusChanged?: (focused: boolean) => void) => {
         return (
@@ -535,6 +550,7 @@ export function DiscussionComposer(props: Readonly<{
                 placeholder={placeholder}
                 inputAccessibilityLabel={placeholder}
                 panelPresentation={props.panelPresentation}
+                {...(documentPanel ? DOCUMENT_COLUMN : {})}
                 submitAccessibilityLabel={t('common.send')}
                 onChangeText={onChangeText}
                 structuredInputMentions={composerMentions}
@@ -556,7 +572,7 @@ export function DiscussionComposer(props: Readonly<{
         );
     };
     return (
-        <View testID="session-discussion-composer-root" style={styles.root}
+        <View testID="session-discussion-composer-root" style={[styles.root, documentPanel ? styles.rootDocument : null]}
             onLayout={(event) => { const width = Math.round(event.nativeEvent.layout.width); setComposerWidth(current => current === width ? current : width); }}>
             <DiscussionComposerMount
                 composer={composer} scope={scope} lifetime={accountLifetime}

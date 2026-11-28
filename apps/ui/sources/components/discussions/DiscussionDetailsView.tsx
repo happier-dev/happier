@@ -98,7 +98,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { randomUUID } from '@/platform/randomUUID';
 import { createDiscussionClient, type DiscussionClientOutcome, type DiscussionExecutableParticipantInviteOutcome } from '@/sync/api/discussions/discussionActions';
 import { prepareDiscussionParticipantMentions } from './prepareDiscussionParticipantMentions';
-import type { DiscussionComposerValue } from './DiscussionComposer';
+import type { DiscussionComposerPresentation, DiscussionComposerValue } from './DiscussionComposer';
 import {
     useServerCredentialAccountScopeBindings,
     type ServerCredentialAccountScopeBinding,
@@ -329,6 +329,8 @@ export function DiscussionDetailsView(props: Readonly<{
     onOpened?: (discussion: DiscussionOpenedSummaryV1) => void;
     /** One of the person's own posts was committed and observed here (an embedding host resets its mode). */
     onMessagePosted?: () => void;
+    /** An embedding host's seat for the composer (an item's Activity draws it as a flat document card). */
+    composerPresentation?: DiscussionComposerPresentation;
 }>): React.ReactElement | null {
     const requestedServerIds = React.useMemo(() => [props.target.address.serverId], [props.target.address.serverId]);
     const bindings = useServerCredentialAccountScopeBindings(requestedServerIds);
@@ -579,7 +581,7 @@ function transcriptEdgeSlotProps(frame: TranscriptListShellFrame, visualTop: Rea
     return { header: slots.listHeaderNode, footer: slots.listFooterNode };
 }
 
-type DiscussionProps = Readonly<{ target: Extract<DiscussionDetailsTarget, { kind: 'discussion' }>; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; active: boolean; standaloneSurface: boolean; hostSessionAddress?: SessionAddress; onClose?: () => void; onOpened?: (discussion: DiscussionOpenedSummaryV1) => void; onMessagePosted?: () => void }>;
+type DiscussionProps = Readonly<{ target: Extract<DiscussionDetailsTarget, { kind: 'discussion' }>; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; active: boolean; standaloneSurface: boolean; hostSessionAddress?: SessionAddress; onClose?: () => void; onOpened?: (discussion: DiscussionOpenedSummaryV1) => void; onMessagePosted?: () => void; composerPresentation?: DiscussionComposerPresentation }>;
 type DiscussionSurfaceProps = Omit<DiscussionProps, 'target'> & Readonly<{ target: DiscussionDetailsTarget; draftPresentation?: DiscussionSurfacePresentation }>;
 type DiscussionSource = Readonly<{
     scope: ServerAccountScope;
@@ -1004,6 +1006,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     const managedRuns = useDiscussionManagedWorkflowRuns({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
         enabled: !drafting && props.active && !accessRevoked });
+    // A Run's operations here (Run again, Another round, Retry) act in this Discussion: an archived one offers none.
+    const runsActionable = discussion?.archivedAt === null;
+    const canEditRun = (runId: string) => runsActionable && managedRuns.callerAccessByRunId?.[runId]?.canEdit === true;
     const { chips: runChips, capture: patternCapture } = useDiscussionRunChips({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
         paneScopeId: pane.scopeId,
         disabled: !discussion?.capabilities.postMessages || composerBlocked || mutationsDisabled || discussion?.archivedAt !== null });
@@ -1418,7 +1423,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return <DiscussionMessageRow
             workflowRetry={workflowRun && invocation ? <DiscussionWorkflowInvocationRetry messageId={item.message.id}
                 run={workflowRun} invocation={invocation} accountLifetime={props.accountLifetime}
-                canEdit={managedRuns.callerAccessByRunId?.[workflowRun.id]?.canEdit === true} /> : undefined}
+                canEdit={canEditRun(workflowRun.id)} /> : undefined}
             message={item.message}
             parentMessage={parentMessage}
             parentAuthorLabel={parentMessage ? resolveDiscussionMessageSpeakerLabel(parentMessage, {
@@ -1612,7 +1617,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                             // after its last reply; the run's operations sit on exactly one of them (lab T4 FD).
                             const runProps = { run: item.run, metadata: managedRuns.metadataByRunId?.[item.run.id],
                                 supportsAnotherRound: managedRuns.supportsAnotherRoundByRunId?.[item.run.id],
-                                canEdit: managedRuns.callerAccessByRunId?.[item.run.id]?.canEdit === true,
+                                canEdit: canEditRun(item.run.id),
                                 accountLifetime: props.accountLifetime, onStarted: managedRuns.onStarted,
                                 publishedMessageIds: publishedByRun.get(item.run.id) ?? NO_MESSAGE_IDS, onSaveAsPattern: patternCapture.open };
                             const factError = workflowInvocations.errors[item.run.id];
@@ -1701,7 +1706,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         composer={discussion.archivedAt === null && discussion.capabilities.postMessages ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
             roster, onRefreshParticipants: refreshRoster, availability: 'available', disabled: composerBlocked || mutationsDisabled,
             onSend: (content, attachments) => void send(content, attachments), draftAddress,
-            prepareParticipantMentions, extraActionChips: runChips, recipients: recipientChoices, contextItems } : null}
+            prepareParticipantMentions, extraActionChips: runChips, recipients: recipientChoices, contextItems, ...props.composerPresentation } : null}
     />;
 }
 

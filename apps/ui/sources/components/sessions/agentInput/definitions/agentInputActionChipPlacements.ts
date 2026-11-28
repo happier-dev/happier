@@ -7,8 +7,9 @@ export function getLinkedFilesActionChipPlacement(): AgentInputControlPlacement 
     return { id: 'linkedFiles', title: t('navigationPlacement.linkedFiles'), icon: 'at', defaultPlacement: 'overflow', menu: { disclosure: false } };
 }
 
+/** `@` leads a Discussion composer's toolbar beside "+" (work-loop R3 comment boxes); a person can still move it. */
 export function getMentionActionChipPlacement(): AgentInputControlPlacement {
-    return { id: 'shortcuts:mention', title: t('session.collaboration.discussion.composer.mention'), icon: 'at', defaultPlacement: 'overflow' };
+    return { id: 'shortcuts:mention', title: t('session.collaboration.discussion.composer.mention'), icon: 'at', defaultPlacement: 'pinned' };
 }
 
 export function getSessionSourceContextActionChipPlacement(): AgentInputControlPlacement {

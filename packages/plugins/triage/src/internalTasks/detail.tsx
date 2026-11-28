@@ -65,7 +65,12 @@ function InternalTaskDetail(context: RenderContext): React.ReactElement {
         ? <Text variant="meta" value={text('plugins.triage.internal.sharedCanEdit', 'Shared with you · You can edit')} /> : null}
     {/* The last good read stays; a failed refresh over it is one quiet line, not an error card above the notes. */}
     {currentRead.failed ? <Status tone="warning" label={text('plugins.triage.internal.unavailable', 'This task could not be read')} /> : null}
-    {currentRead.task.notes === undefined ? null : <Text variant="reading" value={currentRead.task.notes} />}
+    {currentRead.task.notes?.trim()
+      ? <Text variant="reading" value={currentRead.task.notes} />
+      // No notes yet: one quiet line where they will go (the Notes pencil writes them), never an empty chapter. A
+      // View-only reader cannot add any, so for them the chapter simply holds nothing.
+      : access === 'view' ? null
+        : <Text variant="reading" tone="muted" value={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes…')} />}
     {/* Labels are a typed property: the aggregate's PropertyList draws them once, above the notes. */}
     {currentRead.task.links?.map(link => <Text key={link.url} variant="meta" value={link.title ? `${link.title} · ${link.url}` : link.url} />)}
   </Stack>;

@@ -27,6 +27,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { Switch } from '@/components/ui/forms/Switch';
 import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -282,7 +283,6 @@ export function WorkflowMoreSettings(
 }
 
 const PRIORITY_IDS: readonly AutomationV3RulePriority[] = ['normal', 'high'];
-const POST_SUMMARY_IDS: readonly ('off' | 'on')[] = ['off', 'on'];
 
 /**
  * Priority, Concurrency limit, and Q11 Post a summary (when triggered by an authorized connected source).
@@ -305,13 +305,6 @@ function WorkflowTriggerDispatchRows(
     () => PRIORITY_IDS.map((id) => ({
       id,
       label: id === 'high' ? t('workflows.page.sections.priorityHigh') : t('workflows.page.sections.priorityNormal'),
-    })),
-    [],
-  );
-  const postSummaryTabs = React.useMemo(
-    () => POST_SUMMARY_IDS.map((id) => ({
-      id,
-      label: id === 'on' ? t('workflows.page.sections.postSummaryOn') : t('workflows.page.sections.postSummaryOff'),
     })),
     [],
   );
@@ -367,17 +360,14 @@ function WorkflowTriggerDispatchRows(
         </Text>
       ) : (
         <View style={styles.dispatchField}>
-          <SegmentedTabBar<'off' | 'on'>
-            tabs={postSummaryTabs}
-            activeTabId={dispatch.postSummaryToSource ? 'on' : 'off'}
-            onSelectTab={(next) => {
-              const enabled = next === 'on';
+          {/* One yes-or-no choice is one switch (lab rule:v:finish). */}
+          <Switch
+            testID={`${id}-post-summary`}
+            accessibilityLabel={t('workflows.page.sections.postSummaryRow')}
+            value={dispatch.postSummaryToSource}
+            onValueChange={(enabled) => {
               if (enabled !== dispatch.postSummaryToSource) dispatch.onChange?.({ postSummaryToSource: enabled });
             }}
-            segmentSizing="content"
-            accessibilityLabel={t('workflows.page.sections.postSummaryRow')}
-            role="radiogroup"
-            testIDPrefix={`${id}-post-summary`}
           />
           <Text style={styles.note}>{t('workflows.page.sections.postSummaryNote')}</Text>
         </View>

@@ -172,7 +172,7 @@ export type TextFieldProps = Readonly<{
   allowEmpty?: boolean;
   /** `field` only: the value is an identifier, path or header value, set in the host's mono face once typed. */
   monospace?: boolean;
-  /** `field` + `multiline` only: starts this many lines tall and grows with what is typed (a one-line comment box). */
+  /** `multiline` `field` or `document`: starts this many lines tall and grows with what is typed (a one-line comment box). */
   minLines?: number;
   /** `field` only: the field's refusal, shown beneath the box and announced. */
   error?: string;

@@ -121,6 +121,12 @@ describe('composer control catalog', () => {
         expect(buildAgentInputPlacementDescriptors({ coreControls: [] })).toEqual([]);
     });
 
+    it('pins `@` beside "+" in a Discussion composer rather than folding it into the menu', () => {
+        // Work-loop R3 detail:A and external-act: "+ @" lead every comment box's toolbar.
+        expect(buildAgentInputPlacementCatalog({ context: 'discussion' })
+            .find(control => control.id === 'shortcuts:mention')?.defaultPlacement).toBe('pinned');
+    });
+
     it('groups known controls by their actual composer context, with no duplicate placement ids', () => {
         const groups = buildAgentInputPlacementCatalogGroups();
         expect(groups.map(group => group.id)).toEqual(['session', 'newSession', 'workflow', 'discussion']);

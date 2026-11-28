@@ -9,7 +9,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
-import { DiscussionComposer } from './DiscussionComposer';
+import { DiscussionComposer, type DiscussionComposerPresentation } from './DiscussionComposer';
 import type { DiscussionDetailsTarget } from './discussionDetailsTarget';
 import { discussionFailureLabel } from './discussionFailureLabel';
 import { useDiscussionDraft } from './useDiscussionDraft';
@@ -33,6 +33,8 @@ export function DiscussionInlineCreateComposer(
     /** A refusal this caller resolves itself (an item thread that another device created first). */
     onRefused?: (errorCode: DiscussionErrorCodeV1 | string | undefined) => void;
     onOpenDiscussion?: () => void;
+    /** How the host seats the composer (an item's Activity: a flat document card and its own placeholder). */
+    presentation?: DiscussionComposerPresentation;
   }>,
 ): React.ReactElement {
   const { binding } = props;
@@ -120,6 +122,7 @@ export function DiscussionInlineCreateComposer(
           }
           draftAddress={create.draftAddress}
           focusOnOpen={props.focusOnOpen === true}
+          {...props.presentation}
         />
       )}
     </>

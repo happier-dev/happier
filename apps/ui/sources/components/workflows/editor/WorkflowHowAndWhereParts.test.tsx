@@ -232,7 +232,7 @@ describe('More settings', () => {
     await screen.update(render());
     expect(field().props.value).toBe('5');
     // Post a summary is omitted when no authorized connected source trigger is present (e.g. internal Task trigger).
-    expect(screen.findByTestId('wf-more-settings-dispatch-post-summary:on')).toBeNull();
+    expect(screen.findByTestId('wf-more-settings-dispatch-post-summary')).toBeNull();
     await screen.unmount();
   });
 
@@ -259,9 +259,11 @@ describe('More settings', () => {
     // Off by default: closed summary does not claim posting.
     expect(screen.getTextContent()).not.toContain(t('workflows.page.sections.postSummarySummaryOn'));
     await screen.pressByTestIdAsync('wf-gh-more-settings-toggle');
-    expect(screen.findByTestId('wf-gh-more-settings-dispatch-post-summary:off')).not.toBeNull();
-    expect(screen.findByTestId('wf-gh-more-settings-dispatch-post-summary:on')).not.toBeNull();
-    await screen.pressByTestIdAsync('wf-gh-more-settings-dispatch-post-summary:on');
+    // One yes-or-no choice is one switch (lab rule:v:finish), off by default.
+    const toggle = () => screen.findAll((node) => node.props?.testID === 'wf-gh-more-settings-dispatch-post-summary'
+      && typeof node.props.onValueChange === 'function')[0]!;
+    expect(toggle().props.value).toBe(false);
+    await act(async () => { toggle().props.onValueChange(true); });
     expect(changes).toEqual([{ postSummaryToSource: true }]);
     await screen.update(render());
     await screen.pressByTestIdAsync('wf-gh-more-settings-toggle');

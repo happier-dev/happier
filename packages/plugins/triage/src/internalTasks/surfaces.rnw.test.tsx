@@ -267,6 +267,18 @@ it('tells a recipient whose task it is not and whether they can change it', asyn
   await expect(own.queryByText('Shared with you · You can edit')).resolves.toBeUndefined();
 });
 
+it('says where notes go on a task with none that this person can edit, and nothing to a View-only reader', async () => {
+  const { notes: _notes, ...withoutNotes } = taskList().todos[0]!;
+  const empty = (access: 'owner' | 'edit' | 'view') => async () => (await mountSurface(renderDetail, () => ({ status: 'applied',
+    scope: taskList().scope, todo: { ...withoutNotes, ...(access === 'owner' ? {} : { ownerAccountId: 'other' }), access } }),
+    access === 'owner' ? detailInput() : detailInput('task-a', 1, 'other'))).fixture;
+  await expect((await empty('owner')()).getByText('Add notes…')).resolves.toBeDefined();
+  await expect((await empty('edit')()).getByText('Add notes…')).resolves.toBeDefined();
+  const viewer = await empty('view')();
+  await expect(viewer.getByText('Shared with you · View only')).resolves.toBeDefined();
+  await expect(viewer.queryByText('Add notes…')).resolves.toBeUndefined();
+});
+
 it('says why a shared task cannot be opened instead of a generic read failure', async () => {
   const { fixture: keyless } = await mountSurface(renderDetail, () => ({ status: 'refused', reason: 'task_content_unavailable' }),
     detailInput('task-a', 1, 'other'));

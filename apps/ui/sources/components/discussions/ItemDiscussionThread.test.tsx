@@ -30,6 +30,8 @@ import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/se
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 
+import { t } from '@/text';
+
 import { ItemDiscussionThread } from './ItemDiscussionThread';
 import { seedDiscussionDraft } from './useDiscussionDraft';
 
@@ -229,6 +231,20 @@ describe('ItemDiscussionThread', () => {
     expect(
       readOnly.screen.findByTestId('new-session-composer-input'),
     ).toBeNull();
+  });
+
+  it('seats the first comment as a flat card in the item’s page, flush with its column, with the item’s own line', async () => {
+    discussionApi.list.mockImplementation(() => listed([]));
+    const { screen } = await mount();
+    const seat = screen.root
+      .findAll((node) => typeof node.props.onSend === 'function' && 'panelPresentation' in node.props)
+      .at(-1);
+    expect(seat?.props.panelPresentation).toBe('document');
+    expect(seat?.props.contentPaddingHorizontal).toBe(0);
+    expect(seat?.props.maxWidthCap).toBeNull();
+    expect(composerInput(screen).props.placeholder).toBe(
+      t('session.collaboration.discussion.controls.itemCommentPlaceholder'),
+    );
   });
 
   it('creates the thread anchored to the item on the first Send, then opens it', async () => {

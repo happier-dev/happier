@@ -116,11 +116,13 @@ export function TriageAgentStep(props: Readonly<{
         title={text('plugins.triage.surface.detail.agent.workUnnamed', 'The agent\u2019s work')}
         testID="triage-story-agent"
       >
+        {/* Two equal ways in, both quiet: the header's agent button stays the page's one primary. The host draws an
+            Action.Control at the plugin Button's default height, so Start takes that height too and the pair lines up. */}
         <Row gap="small" align="center" wrap>
           <Button title={text('plugins.triage.surface.detail.agent.start', 'Start a Session')} variant="secondary"
-            size="small" onPress={entry.start} />
+            onPress={entry.start} />
           <Action.Control action={TRIAGE_SESSION_HANDOFF_ACTION_REF_V1}
-            title={text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…')} variant="plain"
+            title={text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…')} variant="secondary"
             controller={entry.sendControl} />
         </Row>
       </Step>

@@ -306,7 +306,8 @@ const WorkflowRunsNavigationEntry = React.memo(function WorkflowRunsNavigationEn
           testID={`${props.testIDPrefix}:${entry.key}`}
           title={props.title}
           count={entry.count}
-          needsYouStatus={entry.needsYou ? entry.mark?.status ?? null : null}
+          // The row's state already stands in its status slot: the needs-you treatment alone, no second mark.
+          needsYou={entry.needsYou}
           {...(entry.mark?.status ? { status: <WorkStatusRowMark testIDSuffix={`workflow-runs-nav-${facet}-${entry.key}`} status={entry.mark.status} /> } : {})}
           selected={isSelected}
           onPress={() => props.onSelect(isSelected ? null : { facet, key: entry.key })}

@@ -1,10 +1,9 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { AttentionBanner, AttentionBannerGroup } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -17,10 +16,11 @@ import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-import type { WorkflowRunCollectionRow } from './useWorkflowRunCollection';
-import type {
-  WorkflowRunsNow,
-  WorkflowRunsNowMachine,
+import type { WorkflowRunCollection, WorkflowRunCollectionRow } from './useWorkflowRunCollection';
+import {
+  projectWorkflowRunsNow,
+  type WorkflowRunsNow,
+  type WorkflowRunsNowMachine,
 } from './workflowRunsNow';
 import { applyWorkflowRunsBotPause, projectWorkflowRunsBotPause, type WorkflowRunsBotPause } from './workflowRunsBotPause';
 
@@ -88,7 +88,7 @@ export const WorkflowRunsNowSections = React.memo(
               now,
             )}
           >
-            <View style={styles.cards}>
+            <AttentionBannerGroup testID="workflow-runs:now:needs-you:group">
               {hero.map((row) => (
                 <WorkflowRunsNowCard
                   key={row.key}
@@ -96,7 +96,7 @@ export const WorkflowRunsNowSections = React.memo(
                   onOpen={() => router.push(row.route as never)}
                 />
               ))}
-            </View>
+            </AttentionBannerGroup>
           </ItemGroup>
         ) : null}
         {now.machines.length > 0 ? (
@@ -141,6 +141,21 @@ export const WorkflowRunsNowSections = React.memo(
     );
   },
 );
+
+/**
+ * The Runs page's "Now" over the one Run collection, for every Runs page (the wide page under its header, a phone or
+ * column page above its rows): the projection keeps its previous value while nothing it shows changed.
+ */
+export function WorkflowRunsNowForCollection(props: Readonly<{ model: WorkflowRunCollection }>): React.ReactElement {
+  const { model } = props;
+  const previous = React.useRef<WorkflowRunsNow | undefined>(undefined);
+  const complete = model.runs.status === 'loaded' && !model.runs.hasMore;
+  const now = React.useMemo(() => {
+    previous.current = projectWorkflowRunsNow(model.rows, { complete }, previous.current);
+    return previous.current;
+  }, [complete, model.rows]);
+  return <WorkflowRunsNowSections now={now} serverId={model.runs.serverId ?? null} />;
+}
 
 /**
  * The person's own Bots on this Home and their pause (work-loop factory lab `queue:A`): Pause all stops new
@@ -205,7 +220,8 @@ const WorkflowRunsNowCard = React.memo(function WorkflowRunsNowCard(
   const { row } = props;
   const held = row.run.summary?.heldStep ?? null;
   const status = row.status;
-  const description = [held?.label ?? status?.word ?? null, row.workflow.title]
+  // The section already says these runs need the person: each row says what it waits on, then whose run it is.
+  const description = [held?.label ?? null, row.workflow.title]
     .filter(Boolean)
     .join(' · ');
   return (
@@ -275,9 +291,6 @@ const WorkflowRunsNowMachineRow = React.memo(function WorkflowRunsNowMachineRow(
 });
 
 const styles = StyleSheet.create((theme) => ({
-  cards: {
-    gap: theme.space.s8,
-  },
   count: {
     color: theme.colors.text.secondary,
     fontVariant: ['tabular-nums'],

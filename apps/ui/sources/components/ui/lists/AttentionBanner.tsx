@@ -101,6 +101,7 @@ export const AttentionBanner = React.memo(function AttentionBanner(props: Readon
     const iconName: IconName = props.iconName ?? (tone === 'neutral' ? 'info' : 'warning');
     const presentationTheme = usePluginUiTheme(theme);
     const contained = usePageListInsets() === 'contained';
+    const grouped = React.useContext(AttentionBannerGroupContext);
     const [detailsOpen, setDetailsOpen] = React.useState(false);
     const [compact, setCompact] = React.useState(false);
     const fullWidthAction = compact && props.compactActionPlacement === 'full-width';
@@ -115,7 +116,8 @@ export const AttentionBanner = React.memo(function AttentionBanner(props: Readon
         : null;
     const actions = props.action || props.control || props.secondaryAction || (props.moreActions?.length ?? 0) > 0 ? (
         // Narrow, the ways forward move beneath one another at one width instead of wrapping ragged.
-        <View style={[styles.actions, compact ? styles.actionsStacked : null, fullWidthAction ? { width: '100%' } : null]}>
+        // A grouped notice is a row of a list: its way forward keeps its own width under the words, not the card's.
+        <View style={[styles.actions, compact && !grouped ? styles.actionsStacked : null, fullWidthAction ? { width: '100%' } : null]}>
             {actionLeads ? actionButton : null}
             {typeof props.control === 'function' ? props.control({ stacked: compact }) : props.control ?? null}
             {actionLeads ? null : actionButton}
@@ -134,8 +136,8 @@ export const AttentionBanner = React.memo(function AttentionBanner(props: Readon
                 description={props.description}
                 tone={tone}
                 theme={presentationTheme}
-                backgroundColor={palette.background}
-                borderColor={palette.border}
+                backgroundColor={grouped ? 'transparent' : palette.background}
+                borderColor={grouped ? 'transparent' : palette.border}
                 announce={props.announce ?? 'none'}
                 accessibilityLiveRegion={props.accessibilityLiveRegion}
                 icon={props.icon ?? <Icon name={iconName} size={ICON_SIZE.md} color={palette.foreground} />}
@@ -194,9 +196,43 @@ export const AttentionBanner = React.memo(function AttentionBanner(props: Readon
     // its padding, and on a page it keeps the sheets' inset, so its edge is theirs.
     // The notice is an Element: over an atmosphere band or wallpaper its tint needs the Elements backing beneath it, or
     // the art shows through its words (DESIGN.md, "Elements need a backing"). Over a plain page the backing is the card's solid paint.
+    // Inside a group the card (its backing, tint and hairline) is the group's; the notice is one of its rows.
+    if (grouped) return banner;
     const backed = <GlassSurface surfaceGroup="card" nested finishRole={null} style={styles.backing}>{banner}</GlassSurface>;
     return props.placement === 'inline' ? backed : <ItemGroup surface="none" containerStyle={contained ? styles.column : undefined}>{backed}</ItemGroup>;
 });
+
+/** Set by `AttentionBannerGroup`: its notices draw as rows of the group's one card. */
+const AttentionBannerGroupContext = React.createContext(false);
+
+/**
+ * Several notices of one tone that belong together (the Runs "Needs you" hero, lab `queue:A:live`): one tinted card
+ * with the tone's hairline, its notices as rows divided by a hairline on the text edge, each keeping its own words and
+ * way forward. A stack of separate cards reads as separate problems; the group reads as one list of things waiting.
+ */
+export function AttentionBannerGroup(props: Readonly<{
+    testID: string;
+    tone?: 'warning' | 'neutral' | 'danger';
+    children: readonly React.ReactElement[];
+}>) {
+    const { theme } = useUnistyles();
+    const palette = theme.colors.state[props.tone ?? 'warning'];
+    return (
+        <GlassSurface surfaceGroup="card" nested finishRole={null} style={stylesheet.backing}>
+            <View testID={props.testID} style={[stylesheet.group, { backgroundColor: palette.background }]}>
+                <View pointerEvents="none" style={[stylesheet.groupEdge, { borderColor: palette.border }]} />
+                <AttentionBannerGroupContext.Provider value>
+                    {props.children.map((child, index) => (
+                        <React.Fragment key={child.key ?? index}>
+                            {index > 0 ? <View style={[stylesheet.groupDivider, { backgroundColor: palette.border }]} /> : null}
+                            {child}
+                        </React.Fragment>
+                    ))}
+                </AttentionBannerGroupContext.Provider>
+            </View>
+        </GlassSurface>
+    );
+}
 
 function AttentionBannerStrip(props: React.ComponentProps<typeof AttentionBanner>) {
     const { theme } = useUnistyles();
@@ -302,6 +338,19 @@ const stripStyles = StyleSheet.create((theme) => ({
 const stylesheet = StyleSheet.create((theme) => ({
     column: { marginHorizontal: 0 },
     backing: { borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx },
+    group: { borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx, overflow: 'hidden' },
+    // The tone's hairline on every edge, as faint as a single notice's (the shared banner's edge).
+    groupEdge: {
+        position: 'absolute', top: 0, right: 0, bottom: 0, left: 0,
+        borderWidth: 1, borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx, opacity: 0.32,
+    },
+    // Rows divide on the text edge, like a sheet's rows.
+    groupDivider: {
+        height: 1,
+        opacity: 0.24,
+        marginLeft: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx + HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+        marginRight: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
+    },
     actions: {
         flexDirection: 'row',
         alignItems: 'center',

@@ -37,8 +37,7 @@ import {
   type WorkflowRunCollection,
   type WorkflowRunCollectionRow,
 } from './useWorkflowRunCollection';
-import { projectWorkflowRunsNow, type WorkflowRunsNow } from './workflowRunsNow';
-import { WorkflowRunsNowSections } from './WorkflowRunsNowSections';
+import { WorkflowRunsNowForCollection } from './WorkflowRunsNowSections';
 
 /** How long a finished run took; a run still going has no "took" yet. */
 export function readWorkflowRunTook(
@@ -84,21 +83,14 @@ export function WorkflowRunsHome(): React.ReactElement {
     'workflow-runs-space',
     'section',
   );
-  // The page's "Now" (lab `queue:A:live`): who needs the person, then the fleet's slots, over the table's own rows.
-  const previousNow = React.useRef<WorkflowRunsNow | undefined>(undefined);
-  const complete = model.runs.status === 'loaded' && !model.runs.hasMore;
-  const now = React.useMemo(() => {
-    previousNow.current = projectWorkflowRunsNow(model.rows, { complete }, previousNow.current);
-    return previousNow.current;
-  }, [complete, model.rows]);
   return (
-    <WorkflowRunsPage model={model} head={(columnsMenu) => <>
+    <WorkflowRunsPage model={model} head={(columnsMenu, now) => <>
       <PageHeader
         testID="workflow-runs:header"
         title={t('workflows.tabs.runs')}
         description={t('workflows.destination.history.description')}
       />
-      <WorkflowRunsNowSections now={now} serverId={model.runs.serverId ?? null} />
+      {now}
       {/* Scene 8's one toolbar: the run space and its search lead, the filters end the line. */}
       <View testID="workflow-runs:scope-line" style={styles.controlLine}>
         {header.titleControl}
@@ -130,10 +122,15 @@ export function WorkflowRunsHome(): React.ReactElement {
  */
 export function WorkflowRunsPage(props: Readonly<{
   model: WorkflowRunCollection;
-  /** The wide page's head; it places the table's View menu (Group by, then Columns) in its toolbar. */
-  head?: (columnsMenu: React.ReactNode) => React.ReactNode;
+  /**
+   * The wide page's head; it places the table's View menu (Group by, then Columns) in its toolbar and the page's "Now"
+   * under its header. Without a head (a phone, whose main-screen head owns the title, search and View) "Now" leads.
+   */
+  head?: (columnsMenu: React.ReactNode, now: React.ReactNode) => React.ReactNode;
 }>): React.ReactElement {
   const { model } = props;
+  // The page's "Now" (lab `queue:A:live`): who needs the person, then the fleet's slots, over the table's own rows.
+  const nowSections = <WorkflowRunsNowForCollection model={model} />;
   const { lines } = model.display;
   const runDetails = React.useMemo(() => resolveWorkflowRunRowDetails(model.display.details), [model.display.details]);
   const { readPluginDetail } = model;
@@ -275,7 +272,7 @@ export function WorkflowRunsPage(props: Readonly<{
     <ItemList pageColumn="wide">
       <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
         <PageContentColumn>
-          {props.head?.(columnsMenu)}
+          {props.head ? props.head(columnsMenu, nowSections) : nowSections}
           <Collection<WorkflowRunCollectionRow>
             testID="workflow-runs:collection"
             model={collection}

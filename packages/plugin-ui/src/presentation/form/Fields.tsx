@@ -428,8 +428,8 @@ export type HappierTextFieldProps = Readonly<{
   /** `field` only: an identifier, path or header value set in the host's mono face once typed. */
   monospace?: boolean;
   /**
-   * `field` + `multiline` only: the box starts this many lines tall and grows with what is typed (a comment box
-   * that opens as one line). Absent: the field's fixed multiline height.
+   * `multiline` `field` or `document` body: it starts this many lines tall and grows with what is typed (a comment box
+   * that opens as one line). Absent: the field's fixed multiline height, or a document body's room for a few lines.
    */
   minLines?: number;
   /**
@@ -596,8 +596,9 @@ export function HappierTextField(props: HappierTextFieldProps) {
     color: props.theme.colors.text,
   }, scaleOwnership.metricScale);
   const documentLineHeight = typeof documentTextStyle?.lineHeight === 'number' ? documentTextStyle.lineHeight : 0;
-  // A body leaves room for a few lines before anything is written; a title is one line until it wraps.
-  const documentMinHeight = documentLineHeight * (documentRole === 'body' && props.multiline ? 3 : 1);
+  // A body leaves room for a few lines before anything is written (a comment box asks for one with `minLines`); a
+  // title is one line until it wraps.
+  const documentMinHeight = documentLineHeight * (documentRole === 'body' && props.multiline ? props.minLines ?? 3 : 1);
   const wellStyle = {
     minHeight: props.multiline ? 96 : undefined,
     borderWidth: 1,

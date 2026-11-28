@@ -6,13 +6,20 @@ import type {
   ResourceContent,
   SurfaceContext,
 } from '@happier-dev/plugin-sdk/ui';
-import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui';
+import type {
+  PluginUiActionControlController,
+} from '@happier-dev/plugin-sdk/ui';
+import { PLUGIN_UI_HOST_API_VERSION_V1, type PluginUiActionControlPresentationV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } from '@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts';
 import { readBundledPluginUiAppArtifactAssetBytes } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactAssetReader';
 import { evaluatePluginUiCommonJsBundle } from '@/components/plugins/reactNative/commonJsEvaluator';
 import type { PluginReactNativeSurfaceModule } from '@/components/plugins/reactNative/PluginReactNativeSurface';
 import { createPluginUiPrivatePresentationHost } from '@/components/plugins/surfaces/pluginUiPrivatePresentationHost';
+import {
+  recordPluginActionControlPlacement,
+  type PluginSurfaceActionControls,
+} from '@/components/plugins/surfaces/pluginSurfaceActionControls';
 import {
   projectPluginUiHostPalette,
   readPluginUiHostTypography,
@@ -118,6 +125,78 @@ export function createBundledPluginFixtureHostApi(
     writeClipboard: async () => undefined,
     openExternalLink: async () => undefined,
   } satisfies PluginUiHostApi;
+}
+
+type SpecimenControl = {
+  action: string;
+  presentation: PluginUiActionControlPresentationV1;
+  controller: PluginUiActionControlController;
+  busy: boolean;
+};
+type SpecimenControlExecution = Parameters<PluginUiActionControlController['onSettled']>[0];
+
+/**
+ * The host's Action controls, drawn by the host's own inline button (`PluginInlineActionControl`): a press asks the
+ * author's controller to prepare, answers from the fixture as the Action executor would (or with the fixture's own
+ * refusal), and settles back, so a specimen's controls show their real results. No other host machinery is stood in
+ * for. Pass `controls` as the presentation's `actionControls` and `actionControl` as the Host API method.
+ */
+export function createSpecimenActionControls(
+  execute: (actionId: string, input: unknown) => Promise<unknown>,
+  refuse?: (actionId: string, input: unknown) => SpecimenControlExecution | null,
+) {
+  const bound = new Map<string, SpecimenControl>();
+  const listeners = new Set<() => void>();
+  let snapshot: ReturnType<PluginSurfaceActionControls['getSnapshot']> = Object.freeze([]);
+  const publish = () => {
+    snapshot = Object.freeze([...bound].map(([id, control]) => Object.freeze({ id, presentation: control.presentation, busy: control.busy })));
+    for (const listener of listeners) listener();
+  };
+  let next = 0;
+  const controls = {
+    getSnapshot: () => snapshot,
+    getSlotSnapshot: () => Object.freeze([]),
+    placeInline: () => () => {},
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    async press(id: string) {
+      const control = bound.get(id);
+      if (!control) return;
+      const preparation = await control.controller.prepare({ signal: new AbortController().signal });
+      if (!preparation) return;
+      control.busy = true;
+      publish();
+      const execution = refuse?.(control.action, preparation.input)
+        ?? { ok: true, result: await execute(control.action, preparation.input) } as SpecimenControlExecution;
+      control.busy = false;
+      publish();
+      control.controller.onSettled(execution);
+    },
+    commit: async () => undefined,
+    invalidatePreparations() {},
+    handleRequest: (() => undefined) as unknown as PluginSurfaceActionControls['handleRequest'],
+    dispose() {},
+  } satisfies PluginSurfaceActionControls;
+  const actionControl = (async (
+    request: Readonly<{ action: unknown; presentation: PluginUiActionControlPresentationV1 }>,
+    controller: PluginUiActionControlController,
+  ) => {
+    const id = `specimen-control-${next++}`;
+    bound.set(id, { action: typeof request.action === 'string' ? request.action : JSON.stringify(request.action), presentation: request.presentation, controller, busy: false });
+    publish();
+    const control = {
+      update: async (presentation: PluginUiActionControlPresentationV1) => {
+        const held = bound.get(id);
+        if (held) { held.presentation = presentation; publish(); }
+      },
+      dispose: () => { bound.delete(id); publish(); },
+    };
+    recordPluginActionControlPlacement(control, id);
+    return control;
+  }) as unknown as PluginUiHostApi['actionControl'];
+  return { controls, actionControl };
 }
 
 /** The bundled artifact's `renderSurface`, evaluated once from the app's own artifact inventory. */
