@@ -141,7 +141,7 @@ export type WorkspaceSyncCommittedCopyRemoval = Readonly<{
 export async function inspectWorkspaceSyncCommittedCopy(input: Omit<WorkspaceSyncCommittedCopyRemoval, 'rootFingerprint'> & Readonly<{
   rootFingerprint?: string;
   measureSize?: true;
-}>): Promise<Readonly<{ rootFingerprint: string; sizeBytes?: number }>> {
+}>): Promise<Readonly<{ canonicalRoot: string; rootFingerprint: string; sizeBytes?: number }>> {
   input.signal?.throwIfAborted();
   const receipt = await inspectCommittedWorkspaceTargetMaterialization({
     targetPath: input.rootPath,
@@ -150,7 +150,7 @@ export async function inspectWorkspaceSyncCommittedCopy(input: Omit<WorkspaceSyn
     ...(input.measureSize ? { measureSize: true } : {}),
     ...(input.workerCopyCreation ? { workerCopyCreation: input.workerCopyCreation } : {}),
   });
-  return { rootFingerprint: receipt.committed.rootFingerprint,
+  return { canonicalRoot: receipt.committed.canonicalRoot, rootFingerprint: receipt.committed.rootFingerprint,
     ...(receipt.sizeBytes === undefined ? {} : { sizeBytes: receipt.sizeBytes }) };
 }
 

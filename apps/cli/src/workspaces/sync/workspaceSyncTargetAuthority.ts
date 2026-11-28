@@ -77,7 +77,8 @@ import {
   type WorkspaceSyncTargetBootstrapDependencies,
   type WorkspaceSyncTargetBootstrapInput,
 } from './workspaceSyncTargetBootstrap';
-import type { WorkspaceSyncRequesterCopyCustody } from './workspaceSyncFinalReadyFact';
+import { matchesWorkspaceSyncFinalReadyFact, type WorkspaceSyncRequesterCopyCustody } from './workspaceSyncFinalReadyFact';
+import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 import type { WorkspaceSyncSourceRootLoan } from './workspaceSyncTypes';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
@@ -1534,19 +1535,28 @@ export function createWorkspaceSyncTargetAuthority(
     entry: RetainedBootstrap | RetainedNativeBootstrap,
   ): boolean => relationshipOwnsEndpoint(snapshot, entry, true);
 
+  const matchesInstalledWorkerCopyBinding = (
+    binding: WorkspaceSyncRequesterCopyCustody,
+    relationship: WorkspaceSyncRelationshipV1,
+    source: WorkspaceRefV1,
+    installationId: string | undefined,
+  ): boolean => binding.accountServerId === localServerId
+    && binding.actorAccountId === dependencies.localAccountId
+    && binding.relationship.relationshipId === relationship.relationshipId
+    && areWorkspaceSyncRelationshipDefinitionsEqual(binding.relationship, relationship)
+    && areWorkspaceSyncWorkerCopyProvenancesEqual(binding.relationship, relationship)
+    && binding.sourceWorkspace.id === source.id && binding.sourceWorkspace.rootPath === source.rootPath
+    && binding.sourceWorkspace.machineId === resolveWorkspaceSyncExecutionMachineIdV1(source)
+    && binding.target.machineId === localMachineId && binding.target.installationId === installationId;
+
   const resolveInstalledWorkerCopyCustody = (
     binding: WorkspaceSyncRequesterCopyCustody,
     relationship: WorkspaceSyncRelationshipV1,
     source: WorkspaceRefV1,
     target: WorkspaceRefV1,
   ): WorkspaceSyncRequesterCopyCustody | undefined => {
-    if (binding.accountServerId !== localServerId || binding.actorAccountId !== dependencies.localAccountId
-      || binding.relationship.relationshipId !== relationship.relationshipId
-      || !areWorkspaceSyncRelationshipDefinitionsEqual(binding.relationship, relationship)
-      || !areWorkspaceSyncWorkerCopyProvenancesEqual(binding.relationship, relationship)
-      || binding.sourceWorkspace.id !== source.id || binding.sourceWorkspace.rootPath !== source.rootPath
-      || binding.sourceWorkspace.machineId !== resolveWorkspaceSyncExecutionMachineIdV1(source)
-      || binding.target.machineId !== localMachineId) return undefined;
+    if (!matchesInstalledWorkerCopyBinding(binding, relationship, source,
+      readInstallationIdentityIfExistsSync()?.installationId)) return undefined;
     const installed = readSnapshot();
     const committed = installed?.relationships.find(candidate => candidate.relationshipId === relationship.relationshipId);
     if (!committed?.enabled || committed.committedAtMs === null
@@ -1555,8 +1565,7 @@ export function createWorkspaceSyncTargetAuthority(
     const installedTarget = resolveWorkspaceRefById(installed?.workspaceRefs ?? [], target.id, localServerId);
     if (!installedSource || installedSource.rootPath !== source.rootPath
       || resolveWorkspaceSyncExecutionMachineIdV1(installedSource) !== binding.sourceWorkspace.machineId
-      || !installedTarget || installedTarget.rootPath !== target.rootPath || !isLocalWorkspace(installedTarget)
-      || binding.target.installationId !== readInstallationIdentityIfExistsSync()?.installationId) return undefined;
+      || !installedTarget || installedTarget.rootPath !== target.rootPath || !isLocalWorkspace(installedTarget)) return undefined;
     return { ...binding, relationship: committed };
   };
 
@@ -2661,6 +2670,35 @@ export function createWorkspaceSyncTargetAuthority(
         }, context, phase)
       : null;
   };
+  const assertInstalledCopyCleanupCustody = async (
+    resolved: ReturnType<typeof resolveCommittedCopy>,
+    context: RpcHandlerContext,
+    actionContext: ReturnType<typeof buildActionExecutorContextForRpc>,
+    inspected: Awaited<ReturnType<typeof inspectWorkspaceSyncCommittedCopy>>,
+  ) => {
+    const { copy, relationship, workspace, snapshot } = resolved;
+    const installationId = readInstallationIdentityIfExistsSync()?.installationId;
+    const accountId = dependencies.localAccountId;
+    const refused = () => authorityError('forbidden', 'Workspace cleanup requires the retained copy custodian');
+    if (!accountId || !installationId) throw refused();
+    const admission = context.machineAdmission;
+    if (admission && (admission.machineId !== localMachineId || admission.installationId !== installationId
+      || admission.custodianAccountId !== accountId)) throw refused();
+    const identity = selectHostRequesterExecutionIdentity({ actionContext, hostHomeServerIdentityId: localServerId,
+      hostCustodianAccountId: accountId, hostExecutionTarget: { machineId: localMachineId, installationId } });
+    if (identity.kind === 'unknown' || identity.requester.accountId !== accountId
+      || !isHostRequesterUnrestrictedOwner(identity)) throw refused();
+    const source = resolveWorkspaceRefById(snapshot.workspaceRefs, copy.workerCopyCreation.sourceWorkspaceRefId, localServerId);
+    const fact = await readWorkspaceSyncFinalReadyFact(copy.materializationDirectory, relationship.relationshipId, copy.endpointRole);
+    if (!source || fact?.v !== 2
+      || !matchesInstalledWorkerCopyBinding(fact.requesterCopyCustody, relationship, source, installationId)
+      || !matchesWorkspaceSyncFinalReadyFact(fact, {
+        relationshipId: relationship.relationshipId, endpointRole: copy.endpointRole, targetWorkspaceRefId: workspace.id,
+        canonicalRoot: inspected.canonicalRoot, rootFingerprint: inspected.rootFingerprint,
+        policyDigest: relationship.contentPolicy.policyDigest, requesterCopyCustody: fact.requesterCopyCustody,
+      })) throw refused();
+    context.signal.throwIfAborted();
+  };
   const localAdmittedTarget = (
     workspace: WorkspaceRefV1 | null,
     rootPath: string,
@@ -2837,10 +2875,8 @@ export function createWorkspaceSyncTargetAuthority(
         && (relationship.alphaWorkspaceRefId === resolved.workspace.id || relationship.betaWorkspaceRefId === resolved.workspace.id))) {
         throw authorityError('workspace_root_in_use', 'Workspace copy still belongs to a relationship');
       }
-      if (retirePreparedCopy) {
-        assertCommittedCopyRelationshipCurrent(resolved.snapshot, resolved.relationship);
-        await inspectWorkspaceSyncCommittedCopy(resolved.copy);
-      }
+      if (retirePreparedCopy) assertCommittedCopyRelationshipCurrent(resolved.snapshot, resolved.relationship);
+      const inspected = retirePreparedCopy ? await inspectWorkspaceSyncCommittedCopy(resolved.copy) : undefined;
       // Finish cleanup while the admitted requester and the target's retained custody still exist.
       const resolveProjectRuntime = dependencies.resolveProjectRuntime;
       const preparation = resolveProjectRuntime ? await (async () => {
@@ -2852,6 +2888,8 @@ export function createWorkspaceSyncTargetAuthority(
         });
         const runtime = await resolveProjectRuntime(context);
         if (!runtime) throw authorityError('project_setup_operation_unavailable', 'Requester Project cleanup is unavailable');
+        if (!native) await assertInstalledCopyCleanupCustody(resolved, context, actionContext,
+          inspected ?? await inspectWorkspaceSyncCommittedCopy(resolved.copy));
         const admitted = native && context.retainedCheckoutTeardown;
         const association = admitted ? { workspace: admitted.data
           ? { ...resolved.workspace, projectKey: admitted.data.project.projectId } : resolved.workspace,

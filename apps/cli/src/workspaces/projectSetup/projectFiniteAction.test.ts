@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
-import { mkdtemp, mkdir, rm, writeFile, readFile, access, cp, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, readFile, access, cp, chmod, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -105,6 +105,7 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { createWorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
 import { workspaceSyncMaterializationReceiptPath } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
+import { writeWorkspaceSyncFinalReadyFact } from '@/workspaces/sync/workspaceSyncFinalReadyFact';
 import { beginWorkspaceTargetMaterialization } from '@/scm/workspace/workspaceExportMaterialization';
 import { computeWorkspaceSyncRootFingerprint, readWorkspaceSyncRootObjectIdentity } from '@/workspaces/sync/workspaceSyncRootIdentity';
 import { createWorkspaceSyncSourceOperationContinuation, openWorkspaceSyncTargetOperationContinuation } from '@/api/rpc/workspaceSyncOperationContinuation';
@@ -2551,7 +2552,10 @@ describe('authenticated finite Project Action owner', () => {
         { exitCode: 0, transport: 'local', stop: false }, { exitCode: 7, transport: 'local', stop: false },
         { exitCode: 0, transport: 'remote', stop: false }, { exitCode: 7, transport: 'remote', stop: false },
         { exitCode: 0, transport: 'remote', stop: true },
-    ] as const)('runs $transport Sync-copy cleanup in its original retirement operation before removing bytes (exit $exitCode, stop $stop)', async ({ exitCode, transport, stop }) => {
+        { exitCode: 0, transport: 'local', stop: false, mismatch: 'installation' },
+        { exitCode: 0, transport: 'local', stop: false, mismatch: 'account' },
+    ] as const)('checks retained custody for $transport Sync-copy cleanup (%j)', async ({ exitCode, transport, stop, ...scenario }) => {
+        const mismatch = 'mismatch' in scenario ? scenario.mismatch : undefined;
         const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'true' }] } });
         const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
@@ -2569,9 +2573,10 @@ describe('authenticated finite Project Action owner', () => {
         const copyRelationshipId = 'cleanup-copy';
         const workerCopyCreation = { serverId: 'home', relationshipId: copyRelationshipId,
             sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'accepted' };
+        const receiptPath = workspaceSyncMaterializationReceiptPath(stateRoot, copyRelationshipId, 'beta');
         const materialization = await beginWorkspaceTargetMaterialization({ targetPath: h.root,
             backupDirectoryPrefix: '.happier-sync-backup',
-            receiptPath: workspaceSyncMaterializationReceiptPath(stateRoot, copyRelationshipId, 'beta'),
+            receiptPath,
             targetFence: { state: 'nonempty', identity: await readWorkspaceSyncRootObjectIdentity(h.root), workerCopyCreation } });
         if (!materialization.previousTargetPath) throw new Error('Expected the real materialization source');
         await cp(materialization.previousTargetPath, h.root, { recursive: true });
@@ -2583,7 +2588,23 @@ describe('authenticated finite Project Action owner', () => {
             mode: 'keep_synced', enabled: true, createdAtMs: 1, updatedAtMs: 1,
             contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
             provenance: { kind: 'worker_clean_copy', sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'accepted' } };
-        const authority = createWorkspaceSyncTargetAuthority({ localServerId: 'home', localMachineId: 'machine',
+        const rootFingerprint = await computeWorkspaceSyncRootFingerprint(h.root);
+        const installation = { version: 1 as const, installationId: 'installation', createdAt: 1,
+            publicKey: Buffer.from(h.receivingInstallation.publicKey).toString('base64url'),
+            privateKey: Buffer.from(h.receivingInstallation.secretKey).toString('base64url') };
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
+        await writeWorkspaceSyncFinalReadyFact(receiptPath.replace(/\.json$/, '.ready.json'), {
+            v: 2, relationshipId: copyRelationshipId, endpointRole: 'beta', targetWorkspaceRefId: 'accepted',
+            canonicalRoot: await realpath(h.root), rootFingerprint, policyDigest: expectedRelationship.contentPolicy.policyDigest,
+            requesterCopyCustody: {
+                accountServerId: 'home', actorAccountId: mismatch === 'account' ? 'previous-owner' : 'owner',
+                sourceWriter: { machineId: 'machine', installationId: installation.installationId },
+                sourceWorkspace: { id: 'source', machineId: 'source-machine', rootPath: '/source' },
+                target: { machineId: 'machine', installationId: mismatch === 'installation' ? 'previous-installation' : installation.installationId },
+                relationship: expectedRelationship,
+            },
+        });
+        const authority = createWorkspaceSyncTargetAuthority({ localServerId: 'home', localMachineId: 'machine', localAccountId: 'owner',
             getProjectSnapshot: () => ({ source: 'network', scopeKey: 'owner', graphRevision: 1, loadedAtMs: 1,
                 rows: [], organizations: [], relationships: [], workspaceRefs: [...h.workspaceRefs,
                     { id: 'source', serverId: 'home', machineId: 'source-machine', rootPath: '/source', createdAtMs: 1 }] }),
@@ -2594,7 +2615,7 @@ describe('authenticated finite Project Action owner', () => {
                 rpcContext: ingress, hostHomeServerIdentityId: 'home' }) }),
             bootstrap: { rootOwnershipManager, materializationDirectory: stateRoot } });
         const actionInput = { workspace: { serverId: 'home', refId: 'source' }, machineId: 'machine', expectedRelationship,
-            removeTargetCopy: { workspaceRefId: 'accepted', rootFingerprint: await computeWorkspaceSyncRootFingerprint(h.root) } };
+            removeTargetCopy: { workspaceRefId: 'accepted', rootFingerprint } };
         const pending = h.operationRuntime.observeExecution({ actionId: 'projects.worker.copy.retire', input: actionInput,
             actionRequestId: 'retire-copy', execute: async operation => {
                 const source = createWorkspaceSyncSourceOperationContinuation(operation);
@@ -2624,6 +2645,22 @@ describe('authenticated finite Project Action owner', () => {
         let completed: unknown;
         void pending.then(result => { completed = result; }, error => { completed = error; });
         const scope = { accountId: 'owner', machineId: 'machine' };
+        if (mismatch) {
+            try {
+                await expect.poll(() => completed !== undefined
+                    || h.operationRuntime.store.get(scope, 'operation')?.setupReview !== undefined).toBe(true);
+                expect(h.operationRuntime.store.get(scope, 'operation')?.setupReview).toBeUndefined();
+                await expect(pending).rejects.toMatchObject({ code: 'forbidden' });
+                expect(h.spawned).toEqual([]);
+                expect(facts).toEqual([]);
+                await expect(access(join(h.root, '.happier/project.json'))).resolves.toBeUndefined();
+            } finally {
+                await h.operationRuntime.handlers.cancel({ operationId: 'operation' });
+                await pending.catch(() => undefined);
+                await authority.releaseAllRetainedBootstraps();
+            }
+            return;
+        }
         await expect.poll(() => h.operationRuntime.store.get(scope, 'operation')?.setupReview?.code)
             .toBe('project_setup_consent_required');
         expect(completed).toBeUndefined();
