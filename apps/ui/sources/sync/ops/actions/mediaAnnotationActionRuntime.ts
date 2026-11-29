@@ -41,8 +41,10 @@ async function readSessionPicture(input: Readonly<{ scope: ServerAccountScope; s
     if (!transcript) return null;
     const video = input.timeMs !== undefined;
     let media: Readonly<{ name: string; path: string; mimeType: string; sizeBytes: number; attachmentHandle?: SessionMediaInlineImageAvailableSummary['attachmentHandle'] }> | null = null;
-    for (const message of Object.values(transcript.messagesById)) {
-        const messageMeta = 'meta' in message ? message.meta : null;
+    for (const id in transcript.messagesById) {
+        const message = transcript.messagesById[id];
+        if (!message || !('meta' in message) || !message.meta) continue;
+        const messageMeta = message.meta;
         const meta = readTranscriptSessionMediaMeta(messageMeta);
         const candidate = video
             ? meta?.inlineMedia.find(item => item.id === input.mediaId && item.mediaKind === 'video')

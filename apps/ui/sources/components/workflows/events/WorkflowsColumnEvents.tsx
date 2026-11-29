@@ -1,14 +1,19 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import {
   usePathname,
   useRouter,
 } from '@/components/appShell/workspace/destinationRoute';
+import { PageFrame } from '@/components/ui/layout/PageFrame';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import {
   createWorkflowEventRoute,
+  isWorkflowEventsPath,
   WORKFLOWS_EVENTS_ROUTE,
 } from '@/components/workflows/workflowsRoutes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -22,12 +27,7 @@ import {
 } from './WorkflowEventsList';
 import type { WorkflowEventFilter } from './workflowEventFacts';
 
-export function isWorkflowEventsPath(pathname: string): boolean {
-  return (
-    pathname === WORKFLOWS_EVENTS_ROUTE ||
-    pathname.startsWith(`${WORKFLOWS_EVENTS_ROUTE}/`)
-  );
-}
+export { isWorkflowEventsPath };
 
 function readOpenWorkflowEventKey(pathname: string): string | null {
   if (!pathname.startsWith(`${WORKFLOWS_EVENTS_ROUTE}/`)) return null;
@@ -114,6 +114,73 @@ export const WorkflowsColumnEventsRows = React.memo(
   },
 );
 
+/** The Workflows column's Events panel, lazy-loaded when Events is selected. */
+export const WorkflowsColumnEventsPanel = React.memo(function WorkflowsColumnEventsPanel(props: Readonly<{
+  active: boolean;
+  surface: 'plane' | 'page';
+  onChrome: (view: 'events', chrome: Readonly<{ search: null; conditionsHead: React.ReactNode }>) => void;
+}>) {
+  const presented = useLayoutPresentationActive();
+  const events = useWorkflowsColumnEvents(presented && props.active);
+  const chrome = React.useMemo(() => ({
+    search: null,
+    conditionsHead: (
+      <View style={styles.eventsHead}>
+        <WorkflowsColumnEventsListening state={events} />
+        <WorkflowsColumnEventsFilters state={events} />
+      </View>
+    ),
+  }), [events]);
+  React.useLayoutEffect(() => {
+    if (props.active) props.onChrome('events', chrome);
+  }, [chrome, props.active, props.onChrome]);
+  return <ItemList presentation="grouped" style={styles.list}>
+    <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface={props.surface}
+      active={presented && props.active} />
+  </ItemList>;
+});
+
+/** The Events view as the destination's page: the listening line and chips on the page's edge, then the rows. */
+export const WorkflowsColumnEventsPage = React.memo(function WorkflowsColumnEventsPage(props: Readonly<{ active: boolean }>) {
+  const presented = useLayoutPresentationActive();
+  const events = useWorkflowsColumnEvents(presented && props.active);
+  return <PageFrame column="wide" content="column" style={styles.pageRuns}>
+    <View style={styles.eventsPageHead}>
+      <WorkflowsColumnEventsListening state={events} />
+      <WorkflowsColumnEventsFilters state={events} />
+    </View>
+    <ItemList presentation="grouped" style={styles.list}>
+      <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface="page" active={presented && props.active} />
+    </ItemList>
+  </PageFrame>;
+});
+
+/** The phone main-screen Events host: feeds its listening/filter head up into MainScreenHeader and renders rows. */
+export const WorkflowsPhoneEventsHost = React.memo(function WorkflowsPhoneEventsHost(props: Readonly<{
+  active: boolean;
+  onHead: (head: React.ReactNode) => void;
+}>) {
+  const presented = useLayoutPresentationActive();
+  const events = useWorkflowsColumnEvents(presented && props.active);
+  const head = React.useMemo(() => (
+    <View style={styles.eventsHead}>
+      <WorkflowsColumnEventsListening state={events} />
+      <WorkflowsColumnEventsFilters state={events} />
+    </View>
+  ), [events]);
+  React.useLayoutEffect(() => {
+    if (props.active) props.onHead(head);
+  }, [head, props.active, props.onHead]);
+  return <ItemList presentation="grouped" style={styles.list}>
+    <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface="page"
+      active={presented && props.active} />
+  </ItemList>;
+});
+
 const styles = StyleSheet.create((theme) => ({
   filters: { paddingBottom: theme.space.s4 },
+  eventsHead: { gap: theme.space.s4, paddingTop: theme.space.s4 },
+  eventsPageHead: { paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx, paddingTop: theme.space.s12, gap: theme.space.s4 },
+  pageRuns: { flex: 1, paddingBottom: 0 },
+  list: { backgroundColor: 'transparent' },
 }));

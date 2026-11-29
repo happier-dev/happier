@@ -50,11 +50,14 @@ async function confinedPath(root: string, path: string) {
   if (!isPortableRelativePath(path)) return null;
   try {
     const absolute = join(root, path);
+    // Check lstat first so missing probes and direct symlinks reject without a redundant realpath syscall.
+    const stat = await lstat(absolute);
+    if (stat.isSymbolicLink()) return null;
     // Do not dereference a package link outside a person-selected root during preview.
     const actual = await realpath(absolute);
     const fromRoot = relative(root, actual);
     if (isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith('../') || fromRoot.startsWith('..\\')) return null;
-    return await lstat(absolute).then(stat => stat.isSymbolicLink() ? null : { absolute, stat });
+    return { absolute, stat };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
@@ -72,13 +75,14 @@ async function directory(root: string, path: string) {
 }
 
 async function markdownFiles(root: string, folder: string): Promise<string[]> {
-  const files: string[] = [];
-  for (const entry of await directory(root, folder)) {
+  const entries = await directory(root, folder);
+  const parts = await Promise.all(entries.map(async (entry) => {
     const path = `${folder}/${entry.name}`;
-    if (entry.isDirectory()) files.push(...await markdownFiles(root, path));
-    else if (entry.isFile() && entry.name.endsWith('.md')) files.push(path);
-  }
-  return files;
+    if (entry.isDirectory()) return markdownFiles(root, path);
+    if (entry.isFile() && entry.name.endsWith('.md')) return [path];
+    return [];
+  }));
+  return parts.flat();
 }
 
 function localId(name: string) {
@@ -150,8 +154,11 @@ export async function projectVendorPluginContent(root: string, identity: string)
   let mcpPath: string | undefined;
   let portable = false;
   const other = new Set<string>();
-  for (const layout of layouts) {
-    const raw = await text(root, layout.manifest);
+  // Wave 1: probe all 4 manifest layouts concurrently and pick the first match in canonical layout order.
+  const layoutTexts = await Promise.all(layouts.map(layout => text(root, layout.manifest)));
+  for (let index = 0; index < layouts.length; index++) {
+    const layout = layouts[index]!;
+    const raw = layoutTexts[index];
     if (raw === undefined) continue;
     const candidate = readJson(raw);
     if (layout.manifest === 'plugin.json' && (typeof candidate?.$schema !== 'string' || !candidate.$schema.startsWith('https://agent-plugins.org/'))) continue;
@@ -183,33 +190,83 @@ export async function projectVendorPluginContent(root: string, identity: string)
     skills.push({ id, directory: folder });
     return true;
   };
-  const skillPaths = (await directory(root, 'skills')).filter(entry => entry.isDirectory()).map(entry => `skills/${entry.name}`);
+
+  const families = ['commands', 'agents'] as const;
+  const familyDeclarations = families.map((family) => {
+    const rawDeclarations = Array.isArray(metadata[family]) ? metadata[family] : metadata[family] === undefined ? [] : [metadata[family]];
+    const dirTargets: string[] = [];
+    const items: Array<{ kind: 'invalid' } | { kind: 'file'; path: string } | { kind: 'dir'; dirIndex: number }> = [];
+    for (const declaration of rawDeclarations) {
+      if (typeof declaration !== 'string') { items.push({ kind: 'invalid' }); continue; }
+      const path = declaration.replace(/^\.\//, '').replace(/\/$/, '');
+      if (path.endsWith('.md')) items.push({ kind: 'file', path });
+      else { items.push({ kind: 'dir', dirIndex: dirTargets.length }); dirTargets.push(path); }
+    }
+    return { family, dirTargets, items };
+  });
+
+  const nativeMcp = metadata.mcpServers;
+  const extraMcpPath = typeof nativeMcp === 'string' ? nativeMcp.replace(/^\.\//, '') : undefined;
+
+  // Wave 2: discover skills, commands, agents, MCP, hooks, and sentinel paths concurrently.
+  const [skillEntries, familyDiscovery, rawMcp, rawHooks, ruleEntries, appSentinel, lspSentinel] = await Promise.all([
+    directory(root, 'skills'),
+    Promise.all(familyDeclarations.map(async ({ family, dirTargets }) => {
+      const [defaultFiles, declaredDirFiles] = await Promise.all([
+        markdownFiles(root, family),
+        Promise.all(dirTargets.map(dir => markdownFiles(root, dir))),
+      ]);
+      return { defaultFiles, declaredDirFiles };
+    })),
+    text(root, extraMcpPath ?? mcpPath),
+    metadata.hooks === undefined ? text(root, 'hooks/hooks.json') : Promise.resolve(undefined),
+    directory(root, 'rules'),
+    confinedPath(root, '.app.json'),
+    confinedPath(root, '.lsp.json'),
+  ]);
+
+  const skillPaths = skillEntries.filter(entry => entry.isDirectory()).map(entry => `skills/${entry.name}`);
   const declaredSkills = Array.isArray(metadata.skills) ? metadata.skills : metadata.skills === undefined ? [] : [metadata.skills];
   for (const declaration of declaredSkills) {
     if (typeof declaration === 'string') skillPaths.push(declaration.replace(/^\.\//, '').replace(/\/SKILL\.md$/, '').replace(/\/$/, ''));
     else other.add('skills');
   }
-  for (const path of new Set(skillPaths)) {
-    const markdown = await text(root, `${path}/SKILL.md`);
-    if (!markdown || !appendSkill(localId(basename(path)), path)) other.add('skills');
-  }
+  const uniqueSkillPaths = [...new Set(skillPaths)];
 
-  const contentCounts = { skills: skills.length, commands: 0, agents: 0, mcpServers: 0 };
-  for (const family of ['commands', 'agents'] as const) {
-    const filesByPath = new Set(await markdownFiles(root, family));
-    const declarations = Array.isArray(metadata[family]) ? metadata[family] : metadata[family] === undefined ? [] : [metadata[family]];
-    for (const declaration of declarations) {
-      if (typeof declaration !== 'string') { notImported[family]++; continue; }
-      const path = declaration.replace(/^\.\//, '').replace(/\/$/, '');
-      if (path.endsWith('.md')) filesByPath.add(path);
+  const familyFileLists = familyDeclarations.map(({ family, items }, index) => {
+    const discovered = familyDiscovery[index]!;
+    const filesByPath = new Set(discovered.defaultFiles);
+    for (const item of items) {
+      if (item.kind === 'invalid') { notImported[family]++; continue; }
+      if (item.kind === 'file') filesByPath.add(item.path);
       else {
-        const found = await markdownFiles(root, path);
+        const found = discovered.declaredDirFiles[item.dirIndex]!;
         if (found.length === 0) notImported[family]++;
         for (const file of found) filesByPath.add(file);
       }
     }
-    for (const path of filesByPath) {
-      const markdown = await text(root, path);
+    return { family, paths: [...filesByPath] };
+  });
+
+  // Wave 3: read all skill, command, and agent markdown files concurrently, then apply in deterministic order.
+  const [skillMarkdowns, familyMarkdowns] = await Promise.all([
+    Promise.all(uniqueSkillPaths.map(path => text(root, `${path}/SKILL.md`))),
+    Promise.all(familyFileLists.map(({ paths }) => Promise.all(paths.map(path => text(root, path))))),
+  ]);
+
+  for (let index = 0; index < uniqueSkillPaths.length; index++) {
+    const path = uniqueSkillPaths[index]!;
+    const markdown = skillMarkdowns[index];
+    if (!markdown || !appendSkill(localId(basename(path)), path)) other.add('skills');
+  }
+
+  const contentCounts = { skills: skills.length, commands: 0, agents: 0, mcpServers: 0 };
+  for (let familyIndex = 0; familyIndex < familyFileLists.length; familyIndex++) {
+    const { family, paths } = familyFileLists[familyIndex]!;
+    const markdowns = familyMarkdowns[familyIndex]!;
+    for (let index = 0; index < paths.length; index++) {
+      const path = paths[index]!;
+      const markdown = markdowns[index];
       const name = localId((path.startsWith(`${family}/`) ? path.slice(family.length + 1) : path).slice(0, -3));
       const id = `${family === 'commands' ? 'command' : 'agent'}-${name}`;
       const destination = `.happier-plugin/imported/${id}`;
@@ -220,9 +277,6 @@ export async function projectVendorPluginContent(root: string, identity: string)
     }
   }
 
-  const nativeMcp = metadata.mcpServers;
-  const extraMcpPath = typeof nativeMcp === 'string' ? nativeMcp.replace(/^\.\//, '') : undefined;
-  const rawMcp = await text(root, extraMcpPath ?? mcpPath);
   let mcpFile = readJson(rawMcp);
   if (portable && rawMcp !== undefined && (mcpFile?.$schema !== `${agentPluginsV1}mcp.schema.json` || !fields(mcpFile.mcpServers))) {
     notImported.mcpServers++;
@@ -257,12 +311,12 @@ export async function projectVendorPluginContent(root: string, identity: string)
   }
   const workflows = admitHappierExtension(fields(metadata.extensions), servers, other);
   contentCounts.mcpServers = servers.length;
-  const hooks = metadata.hooks ?? readJson(await text(root, 'hooks/hooks.json'))?.hooks;
+  const hooks = metadata.hooks ?? readJson(rawHooks)?.hooks;
   notImported.hooks = Array.isArray(hooks) ? hooks.length : Object.keys(fields(hooks) ?? {}).length || (hooks ? 1 : 0);
   for (const key of ['rules', 'lspServers', 'app', 'outputStyles'] as const) if (metadata[key] !== undefined) other.add(key);
-  if ((await directory(root, 'rules')).length) other.add('rules');
-  if (await confinedPath(root, '.app.json')) other.add('app');
-  if (await confinedPath(root, '.lsp.json')) other.add('lspServers');
+  if (ruleEntries.length) other.add('rules');
+  if (appSentinel) other.add('app');
+  if (lspSentinel) other.add('lspServers');
   const id = createHash('sha256').update(identity).digest('hex');
   return {
     manifest: { schemaVersion: 2, id: `imported.${id}`, displayName: metadata.name.trim(),

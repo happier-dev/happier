@@ -5,18 +5,16 @@ import { StyleSheet } from 'react-native-unistyles';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import type { PageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
-import { ItemList } from '@/components/ui/lists/ItemList';
+import { CollectionSkeletonRows } from '@/components/ui/lists/collection/CollectionList';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useWorkflowLibraryView } from '@/components/workflows/library/useWorkflowLibraryView';
 import { useWorkflowLibrarySpaceHeader } from '@/components/workflows/library/useWorkflowLibrarySpaceHeader';
 import { t } from '@/text';
 
-import { useWorkflowsColumnEvents, WorkflowsColumnEventsFilters, WorkflowsColumnEventsListening, WorkflowsColumnEventsRows } from '../events/WorkflowsColumnEvents';
-
 import { WorkflowsColumnActions } from './WorkflowsColumnActions';
-import { WorkflowRunsPage } from '../library/WorkflowRunsHome';
 import { CollectionColumnsMenuTrigger } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { useCollectionDisplayOptions } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import { useWorkflowGroupTabs, WorkflowRunsViewMenu, WorkflowsViewSheetBody } from '../library/WorkflowsViewMenu';
@@ -27,6 +25,13 @@ import {
   WorkflowsColumnLibraryContext,
   type WorkflowsColumnLentLibrary,
 } from './workflowsColumnCreation';
+
+const LazyWorkflowRunsPage = retryableLazy(() =>
+  import('../library/WorkflowRunsHome').then((m) => ({ default: m.WorkflowRunsPage })),
+);
+const LazyWorkflowsPhoneEventsHost = retryableLazy(() =>
+  import('../events/WorkflowsColumnEvents').then((m) => ({ default: m.WorkflowsPhoneEventsHost })),
+);
 
 export type WorkflowsColumnView = 'definitions' | 'runs' | 'events';
 
@@ -52,16 +57,23 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
   const presented = useLayoutPresentationActive();
   const phone = props.phone;
   const definitions = props.view === 'definitions';
-  const libraryView = useWorkflowLibraryView(presented && phone && definitions, phone);
+  const display = useCollectionDisplayOptions('workflow', true);
+  const libraryView = useWorkflowLibraryView(presented && phone && definitions, phone, {
+    enabled: phone,
+    projectGrouping: display.groupBy === 'project',
+  });
   const eventsShown = props.view === 'events';
-  const events = useWorkflowsColumnEvents(presented && phone && eventsShown);
+  const hasShownEventsRef = React.useRef(eventsShown);
+  if (eventsShown) hasShownEventsRef.current = true;
+  const [eventsHead, setEventsHead] = React.useState<React.ReactNode>(null);
   const spaceHeader = useWorkflowLibrarySpaceHeader(
     libraryView,
     'workflows-column-space',
   );
   // Runs read the one `workflowRun` collection (scene 8 D2): its space is the title, its search and filters the head's.
   const runsShown = props.view === 'runs';
-  const display = useCollectionDisplayOptions('workflow', true);
+  const hasShownRunsRef = React.useRef(runsShown);
+  if (runsShown) hasShownRunsRef.current = true;
   const workflowGroupTabs = useWorkflowGroupTabs();
   const createSection = libraryView.workflowSections.create;
   // The same Row details the page and the sidebar offer: the built-ins, then the plugin details the list admits.
@@ -168,12 +180,7 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
               {definitions ? spaceHeader.conditionRow : null}
               {runsShown ? runHeader.strip : null}
               {runsShown ? runHeader.conditionRow : null}
-              {eventsShown ? (
-                <View style={styles.eventsHead}>
-                  <WorkflowsColumnEventsListening state={events} />
-                  <WorkflowsColumnEventsFilters state={events} />
-                </View>
-              ) : null}
+              {eventsShown ? eventsHead : null}
             </>
           }
         />
@@ -188,20 +195,27 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
       </RetainedPanelSurface>
       {/* Runs are a page: the page list's rows and group labels, as the index (UI refinements 21:44Z, item 4). */}
       <RetainedPanelSurface isActive={props.view === 'runs'} hiddenMode="activity" testID="workflows-column:runs">
-        {phone ? <WorkflowRunsPage model={runs} /> : props.runsContent}
+        {phone ? (
+          hasShownRunsRef.current ? (
+            <React.Suspense fallback={<CollectionSkeletonRows count={3} />}>
+              <LazyWorkflowRunsPage model={runs} />
+            </React.Suspense>
+          ) : null
+        ) : props.runsContent}
       </RetainedPanelSurface>
       <RetainedPanelSurface isActive={eventsShown} hiddenMode="activity" testID="workflows-column:events">
-        {phone ? <ItemList presentation="grouped" style={styles.events}>
-          <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface="page"
-            active={presented && eventsShown} />
-        </ItemList> : props.eventsContent}
+        {phone ? (
+          hasShownEventsRef.current ? (
+            <React.Suspense fallback={<CollectionSkeletonRows count={3} />}>
+              <LazyWorkflowsPhoneEventsHost active={eventsShown} onHead={setEventsHead} />
+            </React.Suspense>
+          ) : null
+        ) : props.eventsContent}
       </RetainedPanelSurface>
     </View>
   );
 });
 
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create(() => ({
   column: { flex: 1, minHeight: 0 },
-  events: { backgroundColor: 'transparent' },
-  eventsHead: { gap: theme.space.s4, paddingTop: theme.space.s4 },
 }));

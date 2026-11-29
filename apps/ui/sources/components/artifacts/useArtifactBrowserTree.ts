@@ -9,17 +9,26 @@ import { getAcknowledgedPromptLibraryCatalogValue } from '@/sync/store/settings/
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
-import { projectArtifactBrowserTree, type ArtifactBrowserFilter } from './artifactBrowserModel';
+import {
+    projectArtifactBrowserTree,
+    projectArtifactBrowserTreeFromClassifiedRows,
+    type ArtifactBrowserFilter,
+    type ArtifactBrowserRow,
+} from './artifactBrowserModel';
 
 /** One narrow catalog subscription; views project the same tree rather than owning folder grouping. */
 export function useArtifactBrowserTree(filter: ArtifactBrowserFilter, collapsedFolderIds?: ReadonlySet<string>,
     /** A surface already holding the Artifacts it lists (a fixture page) passes them; the store is the default. */
-    listed?: readonly DecryptedArtifact[]) {
-    const stored = useArtifacts(listed ? 'none' : filter.kind === 'prompt' ? 'promptLibrary' : 'browserListed');
+    listed?: readonly DecryptedArtifact[],
+    /** Optional pre-classified baseline from the parent browser to avoid re-classifying on mount/search/sort. */
+    classifiedRows?: readonly ArtifactBrowserRow<DecryptedArtifact>[]) {
+    const stored = useArtifacts(listed || classifiedRows ? 'none' : filter.kind === 'prompt' ? 'promptLibrary' : 'browserListed');
     const artifacts = listed ?? stored;
     const catalog = usePromptLibraryCatalogValue('folders');
-    const tree = React.useMemo(() => projectArtifactBrowserTree(artifacts, filter,
-        { folders: catalog.value, collapsedFolderIds }), [artifacts, filter, catalog.value, collapsedFolderIds]);
+    const tree = React.useMemo(() => classifiedRows
+        ? projectArtifactBrowserTreeFromClassifiedRows(classifiedRows, filter, { folders: catalog.value, collapsedFolderIds })
+        : projectArtifactBrowserTree(artifacts, filter, { folders: catalog.value, collapsedFolderIds }),
+    [artifacts, classifiedRows, filter, catalog.value, collapsedFolderIds]);
     return { tree, catalog, canWrite: catalog.status === 'ready' && !catalog.stale && catalog.value !== null };
 }
 

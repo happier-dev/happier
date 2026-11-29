@@ -72,8 +72,10 @@ import { readArtifactActionFailure } from './artifactActionsClient';
 import { presentArtifactActionFailure } from './artifactActionFailure';
 
 import {
+  filterAndSortArtifactBrowserRows,
   projectArtifactBrowserRows,
   type ArtifactBrowserFilter,
+  type ArtifactBrowserRow,
   type ArtifactBrowserTreeNode,
 } from './artifactBrowserModel';
 import {
@@ -247,6 +249,10 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     filter: ArtifactBrowserFilter;
     /** A surface that already holds its Artifacts (the fixture browser); the store is the default. */
     artifacts?: readonly DecryptedArtifact[];
+    /** Optional pre-classified baseline from the parent browser so Folders view skips re-classifying. */
+    classifiedRows?: readonly ArtifactBrowserRow<DecryptedArtifact>[];
+    /** Optional pre-filtered rows from the parent browser so folder counts reuse the same pass. */
+    filteredRows?: readonly ArtifactBrowserRow<DecryptedArtifact>[];
     selectedArtifactId?: string | null;
     selection?: Readonly<{ store: ListMultiSelectionStore; retainedSelectionKeys: readonly string[] }>;
     onOpenArtifact: (artifactId: string) => void;
@@ -275,6 +281,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     props.filter,
     collapsed,
     props.artifacts,
+    props.classifiedRows,
   );
   const commands = useArtifactFolderCommands();
   const folders = catalog.value;
@@ -374,7 +381,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
   }, [folders]);
 
   // What each folder holds, its folders' items included, under the current filter.
-  const stored = useArtifacts(props.artifacts ? 'none' : props.filter.kind === 'prompt' ? 'promptLibrary' : 'browserListed');
+  const stored = useArtifacts(props.artifacts || props.filteredRows || props.classifiedRows ? 'none' : props.filter.kind === 'prompt' ? 'promptLibrary' : 'browserListed');
   const listed = props.artifacts ?? stored;
   const counts = React.useMemo(() => {
     const result = new Map<string, number>();
@@ -385,7 +392,10 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
       ]),
     );
     const rows = folders
-      ? projectArtifactBrowserRows(listed, props.filter, { folders })
+      ? (props.filteredRows
+        ?? (props.classifiedRows
+          ? filterAndSortArtifactBrowserRows(props.classifiedRows, props.filter, folders)
+          : projectArtifactBrowserRows(listed, props.filter, { folders })))
       : [];
     for (const row of rows) {
       const visited = new Set<string>();
@@ -397,7 +407,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
       }
     }
     return result;
-  }, [folders, listed, props.filter]);
+  }, [folders, listed, props.classifiedRows, props.filter, props.filteredRows]);
 
   const hostNode = React.useRef<unknown>(null);
   const rootZoneNode = React.useRef<unknown>(null);

@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { View } from 'react-native';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
@@ -70,7 +70,11 @@ import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workfl
 import { formatNextScheduledRun } from '../triggers/formatTriggerSummary';
 import { isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle } from '../presentation/workflowProblemPresentation';
-import { AccountTriggersSection, useAccountWorkflowEditor } from '../triggers/AccountTriggersSection';
+import { useAccountWorkflowEditor } from '../triggers/useAccountWorkflowEditor';
+
+const LazyAccountTriggersSection = retryableLazy(() =>
+    import('../triggers/AccountTriggersSection').then((m) => ({ default: m.AccountTriggersSection })),
+);
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { AccountWorkflowRowAnchor, isAccountWorkflowOff, isAccountWorkflowReviewRequired,
     type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
@@ -438,7 +442,11 @@ const passThroughPageScroller = (children: React.ReactNode) => children;
 /** A retained link to another Home's trigger keeps that Home's own list and editor. */
 function AddressedAccountTriggersSlot() {
     const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
-    return readSessionRouteServerId(params) ? <AccountTriggersSection /> : null;
+    return readSessionRouteServerId(params) ? (
+        <React.Suspense fallback={null}>
+            <LazyAccountTriggersSection />
+        </React.Suspense>
+    ) : null;
 }
 
 function useLibraryAnatomy(
@@ -666,15 +674,19 @@ function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSecti
         // exact revision in the editor, whose Run review admits the run.
         run: (definitionId) => router.push({ pathname: '/workflows/[id]', params: { id: definitionId, intent: 'run' } } as never),
         exportJson: (definitionId) => { void exportDefinition(definitionId); },
-        share: (definition, anchor) => showDocumentShareSheet({
-            ...(anchor ? { anchor } : {}),
-            kind: 'workflow-definition.v1', artifactId: definition.definitionId, name: formatWorkflowDefinitionLibraryTitle(definition),
-            subtitle: definition.contentStatus === 'available'
-                ? t('workflows.examples.stepCount', { count: definition.stepCount }) : t('common.unavailable'),
-            linkPath: createWorkflowDefinitionRoute(definition.definitionId),
-            // "Send a copy instead" is the existing JSON export (INT I2).
-            onSendCopy: () => { void exportDefinition(definition.definitionId); },
-        }),
+        share: (definition, anchor) => {
+            void import('@/components/sharing/documents/showDocumentShareSheet').then(({ showDocumentShareSheet }) =>
+                showDocumentShareSheet({
+                    ...(anchor ? { anchor } : {}),
+                    kind: 'workflow-definition.v1', artifactId: definition.definitionId, name: formatWorkflowDefinitionLibraryTitle(definition),
+                    subtitle: definition.contentStatus === 'available'
+                        ? t('workflows.examples.stepCount', { count: definition.stepCount }) : t('common.unavailable'),
+                    linkPath: createWorkflowDefinitionRoute(definition.definitionId),
+                    // "Send a copy instead" is the existing JSON export (INT I2).
+                    onSendCopy: () => { void exportDefinition(definition.definitionId); },
+                }),
+            );
+        },
         remove: (definition) => {
             const definitionId = definition.definitionId;
             const admissions = admitted.current;

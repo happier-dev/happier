@@ -4,11 +4,13 @@ import {
   useIsFocused,
   useLocalSearchParams,
 } from '@/components/appShell/workspace/destinationRoute';
-import PluginSettingsHomeScreen from '@/components/settings/plugins/PluginSettingsHomeScreen';
 import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
 import { StoreMachineSelectionProvider } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { t } from '@/text';
 
 import {
   StoreCategoryPage,
@@ -16,13 +18,16 @@ import {
   StoreJobPage,
   StoreJobsPage,
 } from './discover/StoreDiscoverPages';
-import { StoreKindPage, type StoreDirectoryKind } from './StoreKindPage';
-import { StoreSearchPage } from './StoreSearchPage';
-import { StoreSoftwarePage } from './StoreSoftwarePage';
-import { InstalledPage } from './inventory/InstalledPage';
-import { StoreUpdatesScreen } from './updates/StoreUpdatesScreen';
+import type { StoreDirectoryKind } from './StoreKindPage';
 import { StoreKindSurface } from './StoreKindSurface';
 import { STORE_KIND_ORDER } from './catalog/storeKinds';
+
+const LazyPluginSettingsHomeScreen = retryableLazy(() => import('@/components/settings/plugins/PluginSettingsHomeScreen'));
+const LazyStoreKindPage = retryableLazy(() => import('./StoreKindPage').then((m) => ({ default: m.StoreKindPage })));
+const LazyStoreSearchPage = retryableLazy(() => import('./StoreSearchPage').then((m) => ({ default: m.StoreSearchPage })));
+const LazyStoreSoftwarePage = retryableLazy(() => import('./StoreSoftwarePage').then((m) => ({ default: m.StoreSoftwarePage })));
+const LazyInstalledPage = retryableLazy(() => import('./inventory/InstalledPage').then((m) => ({ default: m.InstalledPage })));
+const LazyStoreUpdatesScreen = retryableLazy(() => import('./updates/StoreUpdatesScreen').then((m) => ({ default: m.StoreUpdatesScreen })));
 
 const DIRECTORY_KINDS = STORE_KIND_ORDER.filter(kind => kind !== 'software' && kind !== 'plugin');
 function isDirectoryKind(kind: unknown): kind is StoreDirectoryKind {
@@ -55,26 +60,26 @@ export const StoreScreen = React.memo(function StoreScreen() {
   let page: React.ReactElement;
   if (discover) page = <StoreDiscoverPage project={project} storeRoot={view === undefined} />;
   else if (view === 'kind' && params.kind === 'software')
-    page = <StoreSoftwarePage presented={focused} />;
+    page = <LazyStoreSoftwarePage presented={focused} />;
   else if (view === 'kind' && typeof params.kind === 'string' && (params.kind === 'app' || !isDirectoryKind(params.kind) && params.kind !== 'plugin'))
     page = <StoreKindSurface kind={params.kind} mode="browse" presented={focused} />;
   else if (view === 'kind' && isDirectoryKind(params.kind))
-    page = <StoreKindPage kind={params.kind} presented={focused} />;
-  else if (view === 'search') page = <StoreSearchPage presented={focused} />;
+    page = <LazyStoreKindPage kind={params.kind} presented={focused} />;
+  else if (view === 'search') page = <LazyStoreSearchPage presented={focused} />;
   // Installed is every kind Happier manages (S50-UI); Settings → Plugins keeps the plugin-only list.
-  else if (view === 'installed') page = <InstalledPage projectKey={project?.projectKey ?? null} />;
-  else if (view === 'updates') page = <StoreUpdatesScreen />;
+  else if (view === 'installed') page = <LazyInstalledPage projectKey={project?.projectKey ?? null} />;
+  else if (view === 'updates') page = <LazyStoreUpdatesScreen />;
   else if (view === 'jobs') page = <StoreJobsPage />;
   else if (view === 'job' && typeof params.job === 'string')
     page = <StoreJobPage jobId={params.job} catalogSourceId={catalogSourceId} />;
   else if (view === 'category' && typeof params.category === 'string')
     page = <StoreCategoryPage categoryId={params.category} catalogSourceId={catalogSourceId} />;
-  else page = <PluginSettingsHomeScreen />;
+  else page = <LazyPluginSettingsHomeScreen />;
 
   return <>
     {discover ? null : <PluginSurfaceProjectionDemand accountScope={accountScope} enabled={focused} />}
     <StoreMachineSelectionProvider presented={focused} accountScope={accountScope}>
-      {page}
+      {discover ? page : <React.Suspense fallback={<SkeletonRows rows={5} accessibilityLabel={t('common.loading')} />}>{page}</React.Suspense>}
     </StoreMachineSelectionProvider>
   </>;
 });

@@ -27,6 +27,8 @@ describe('video frame access (native)', () => {
       videoDurationMs: 60_000,
       emptyPollsAfterSeek: 1,
       encodes: 0,
+      disposedSurfaces: 0,
+      disposedSnapshots: 0,
     });
     decoder.videos.length = 0;
     decoder.log.length = 0;
@@ -57,6 +59,8 @@ describe('video frame access (native)', () => {
       { uri: 'file:///clip.mp4', seeks: [18_000], polls: 2, disposed: true },
     ]);
     expect(decoder.encodes).toBe(1);
+    expect(decoder.disposedSurfaces).toBe(1);
+    expect(decoder.disposedSnapshots).toBe(1);
   });
 
   it('returns a portrait recording upright at the demanded width', async () => {

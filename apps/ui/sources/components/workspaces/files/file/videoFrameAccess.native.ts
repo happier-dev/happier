@@ -45,6 +45,7 @@ function encodeUprightFrame(image: SkImage, rotation: number, width?: number): P
     if (!surface) throw namedError('NotSupportedError', 'Frame drawing is unavailable.');
     // A decoder frame can live in GPU memory; the raster surface draws its CPU copy.
     const pixels = image.makeNonTextureImage();
+    let snapshot: SkImage | null = null;
     try {
         const canvas = surface.getCanvas();
         canvas.scale(outWidth / naturalWidth, outHeight / naturalHeight);
@@ -53,9 +54,12 @@ function encodeUprightFrame(image: SkImage, rotation: number, width?: number): P
         canvas.translate(-image.width() / 2, -image.height() / 2);
         canvas.drawImage(pixels, 0, 0);
         surface.flush();
-        return { uri: `data:image/png;base64,${surface.makeImageSnapshot().encodeToBase64(ImageFormat.PNG)}`, width: outWidth, height: outHeight };
+        snapshot = surface.makeImageSnapshot();
+        return { uri: `data:image/png;base64,${snapshot.encodeToBase64(ImageFormat.PNG)}`, width: outWidth, height: outHeight };
     } finally {
+        snapshot?.dispose();
         pixels.dispose();
+        surface.dispose();
     }
 }
 

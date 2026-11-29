@@ -51,10 +51,9 @@ import { useArtifactStorageUsage } from './artifactActionsClient';
 import {
     ARTIFACT_BROWSER_KINDS,
     artifactViewRoute,
-    countArtifactBrowserKinds,
-    countArtifactBrowserSavedSince,
+    classifyAndOrganizeArtifacts,
+    filterAndSortArtifactBrowserRows,
     opensInArtifactView,
-    projectArtifactBrowserRows,
     readArtifactCodeLanguage,
     readArtifactPreview,
     readArtifactProvenance,
@@ -113,11 +112,16 @@ function rowTitle(row: ArtifactBrowserRow): string {
     return row.artifact.title || t('artifacts.untitled');
 }
 
-/** Listed artifacts saved since local midnight: the page's present-tense line. */
-function countSavedToday(artifacts: readonly DecryptedArtifact[], nowMs: number): number {
+/** Listed rows saved since local midnight: the page's present-tense line (already classified). */
+function countSavedTodayRows(rows: readonly ArtifactBrowserRow[], nowMs: number): number {
     const midnight = new Date(nowMs);
     midnight.setHours(0, 0, 0, 0);
-    return countArtifactBrowserSavedSince(artifacts, midnight.getTime());
+    const sinceMs = midnight.getTime();
+    let count = 0;
+    for (const row of rows) {
+        if ((row.artifact.createdAt ?? 0) >= sinceMs) count += 1;
+    }
+    return count;
 }
 
 /**
@@ -164,30 +168,26 @@ export function ArtifactsBrowser(props: Readonly<{
     const filter = React.useMemo(() => ({ query, kind, sort }), [query, kind, sort]);
     const folderTree = React.useRef<ArtifactFolderTreeHandle>(null);
 
-    const rows = React.useMemo(() => projectArtifactBrowserRows(artifacts, filter, { folders: props.folders }),
-        [artifacts, filter, props.folders]);
-    const eligibleRows = React.useMemo(() => projectArtifactBrowserRows(artifacts, { query: '', kind: 'all', sort }, { folders: props.folders }),
-        [artifacts, props.folders, sort]);
-    const eligibleKeys = React.useMemo(() => eligibleRows.map(readRowKey), [eligibleRows]);
-    const eligibleArtifacts = React.useMemo(() => eligibleRows.map(row => row.artifact), [eligibleRows]);
-    const counts = React.useMemo(() => countArtifactBrowserKinds(artifacts), [artifacts]);
-    const total = React.useMemo(() => [...counts.values()].reduce((sum, count) => sum + count, 0), [counts]);
+    const classified = React.useMemo(() => classifyAndOrganizeArtifacts(artifacts, props.folders),
+        [artifacts, props.folders]);
+    const rows = React.useMemo(() => filterAndSortArtifactBrowserRows(classified.allRows, filter, props.folders),
+        [classified.allRows, filter, props.folders]);
+    const { eligibleKeys, eligibleArtifacts, counts, total, byId } = classified;
     // The count line counts what the page lists: the chosen kinds, narrowed by a search (WAVE-ACCEPT-1118D: never
     // "1 artifact" above "No artifacts match"). The library's own total still decides the first visit and the meter.
-    const listed = React.useMemo(() => rows.map((row) => row.artifact), [rows]);
-    const savedToday = React.useMemo(() => countSavedToday(listed, Date.now()), [listed]);
+    const savedToday = React.useMemo(() => countSavedTodayRows(rows, Date.now()), [rows]);
 
     const besidePage = useDetailsPaneAvailable();
     const [openId, setOpenId] = React.useState<string | null>(props.initialOpenId ?? null);
     const openArtifact = React.useCallback((key: string | null) => {
         if (key === null) { setOpenId(null); return; }
-        const artifact = artifacts.find((candidate) => candidate.id === key);
+        const artifact = byId.get(key);
         if (!artifact) return;
         if (!opensInArtifactView(artifact)) { router.push(resolveArtifactOpenRoute(artifact) as never); return; }
         if (besidePage) setOpenId(key);
         else router.push(artifactViewRoute(key) as never);
-    }, [artifacts, besidePage, router]);
-    const openRow = artifacts.find((artifact) => artifact.id === openId) ?? null;
+    }, [byId, besidePage, router]);
+    const openRow = openId !== null ? byId.get(openId) ?? null : null;
     const paneOpen = openRow !== null;
 
     const model = useHappierCollection<ArtifactBrowserRow>({
@@ -224,7 +224,7 @@ export function ArtifactsBrowser(props: Readonly<{
     const header = (
         <>
             <BrowserHeader
-                total={listed.length}
+                total={rows.length}
                 partial={!loaded}
                 // The Artifacts' stored bytes are an Account fact: said beside the count only while the page lists the
                 // library itself, never beside a search or a single kind it does not describe.
@@ -313,6 +313,8 @@ export function ArtifactsBrowser(props: Readonly<{
                         testID="artifacts:folders"
                         accessibilityLabel={t('artifacts.title')}
                         artifacts={artifacts}
+                        classifiedRows={classified.allRows}
+                        filteredRows={rows}
                         filter={filter}
                         selectedArtifactId={paneOpen ? openId : null}
                         onOpenArtifact={openArtifact}

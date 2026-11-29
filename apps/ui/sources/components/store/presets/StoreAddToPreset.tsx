@@ -1,27 +1,20 @@
 import * as React from 'react';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { ManagedMachineConfigurationView } from '@/components/settings/machines/managed/ManagedMachineConfigurationView';
-import {
-  MachineProvisionerPicker,
-  type ManagedProvisionerSelection,
-} from '@/components/settings/machines/managed/MachineProvisionerPicker';
 import { describeMachineSetup } from '@/components/settings/machines/managed/MachineSetupSection';
 import {
   ManagedPresetMark,
   MANAGED_PROVISIONER_MARK_SIZE,
 } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
-import type { MachinePresetEditContinuation } from '@/components/settings/machines/managed/machinePresetEditDraft';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
   DropdownMenu,
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { PageHeader } from '@/components/ui/layout/PageHeader';
-import { ItemList } from '@/components/ui/lists/ItemList';
+import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 
@@ -32,8 +25,11 @@ import {
 import { useStorePresets } from './useStorePresets';
 import { StorePresetsReadFailure } from './StorePresetsReadFailure';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useStoreListingPaneTitle } from '../storeListingPaneTitle';
 import { foldOfflineSoftwareTargets, SoftwareMachineMark, softwareMachineFacts, softwareMachineName, useSoftwareMachines } from '../StoreSoftwareTargets';
+
+const LazyStorePresetEditorHandoff = retryableLazy(() =>
+  import('./StorePresetEditorHandoff').then((m) => ({ default: m.StorePresetEditorHandoff })),
+);
 
 const NO_SERVERS: readonly string[] = [];
 const NEW_PRESET = 'store.preset.new';
@@ -243,7 +239,8 @@ export function StoreAddToPresetButton(
 
 /**
  * The hand-off into the one preset editor (P20): the chosen preset's saved draft plus this item. Entering or
- * cancelling writes nothing; the editor's own Save stores it and returns here.
+ * cancelling writes nothing; the editor's own Save stores it and returns here. Loaded on demand so
+ * ManagedMachineConfigurationView and MachineProvisionerPicker stay off cold Plugin Detail & Store Listing routes.
  */
 export function StorePresetEditorHandoff(
   props: Readonly<{
@@ -252,102 +249,9 @@ export function StorePresetEditorHandoff(
     onReturn: () => void;
   }>,
 ) {
-  const { preset, serverId } = props.choice;
-  if (!preset)
-    return <StoreNewPresetHandoff serverId={serverId} item={props.item} itemName={props.choice.itemName} onReturn={props.onReturn} />;
-  return <StoreSavedPresetHandoff serverId={serverId} preset={preset} item={props.item} onReturn={props.onReturn} />;
-}
-
-function StoreSavedPresetHandoff(
-  props: Readonly<{
-    serverId: string;
-    preset: OpenedManagedMachinePresetV1;
-    item: StorePresetDoorItem;
-    onReturn: () => void;
-  }>,
-) {
-  const { preset, serverId, onReturn } = props;
-  useStoreListingPaneTitle(preset.name);
-  const continuation = React.useMemo(
-    (): MachinePresetEditContinuation => ({
-      item: props.item,
-      draft: {
-        name: preset.name,
-        ...(preset.setup ? { setup: preset.setup } : {}),
-      },
-      preset: { id: preset.id, revision: preset.revision },
-      onReturn,
-    }),
-    [preset, props.item, onReturn],
-  );
-  const provisioner = hasOpenedManagedMachinePresetCreationV1(preset)
-    ? buildQualifiedPluginContributionKey(preset.launch.provider)
-    : '';
   return (
-    <ManagedMachineConfigurationView
-      serverId={serverId}
-      provisioner={provisioner}
-      presetId={preset.id}
-      presetOnly
-      presetContinuation={continuation}
-    />
-  );
-}
-
-/**
- * "New preset" from the door: the provider picker the Presets page uses, kept in place so the item travels into the
- * new preset's editor already added. Its name is left for the editor to give (the provider's, as Add does).
- */
-function StoreNewPresetHandoff(
-  props: Readonly<{
-    serverId: string;
-    item: StorePresetDoorItem;
-    itemName?: string;
-    onReturn: () => void;
-  }>,
-) {
-  const { item, onReturn } = props;
-  useStoreListingPaneTitle(t('capabilities.store.softwarePage.presetsNew'));
-  const [selection, setSelection] =
-    React.useState<ManagedProvisionerSelection | null>(null);
-  const continuation = React.useMemo(
-    (): MachinePresetEditContinuation => ({ item, draft: { name: '' }, onReturn }),
-    [item, onReturn],
-  );
-  if (!selection)
-    return (
-      <ItemList>
-        <PageHeader
-          title={t('capabilities.store.softwarePage.presetsNew')}
-          // Why the person is here: the item joins the new preset's Setup (Store delta 2 fix 5).
-          description={props.itemName
-            ? t('capabilities.store.softwarePage.presetAddsItem', { name: props.itemName })
-            : t('machinePresets.empty')}
-          actions={
-            <RoundButton
-              testID="store.preset.new.cancel"
-              size="normal"
-              display="secondary"
-              title={t('common.cancel')}
-              onPress={onReturn}
-            />
-          }
-        />
-        <MachineProvisionerPicker
-          serverId={props.serverId}
-          presetOnly
-          onSelectProvisioner={setSelection}
-        />
-      </ItemList>
-    );
-  return (
-    <ManagedMachineConfigurationView
-      serverId={selection.serverId}
-      provisioner={selection.provisioner}
-      {...(selection.controller ? { initialController: selection.controller } : {})}
-      {...(selection.connectPurpose ? { initialConnectPurpose: selection.connectPurpose } : {})}
-      presetOnly
-      presetContinuation={continuation}
-    />
+    <React.Suspense fallback={<PaneLoadingFallback />}>
+      <LazyStorePresetEditorHandoff {...props} />
+    </React.Suspense>
   );
 }

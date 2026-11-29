@@ -31,6 +31,8 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createInboxItemRoute, readInboxApprovalServerId } from '@/components/inbox/inboxItemFocus';
 import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
+import { artifactViewRoute } from './artifactViewRoute';
+export { artifactViewRoute } from './artifactViewRoute';
 
 /**
  * The Artifacts browser's one reading of an Account Artifact: which kind it is, where it came from,
@@ -123,12 +125,6 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
         }
         default: return artifactViewRoute(artifact.id);
     }
-}
-
-/** A Doc's view; `thread` opens it at that passage thread (its card beside the passage, the passage marked). */
-export function artifactViewRoute(artifactId: string, anchor?: Readonly<{ thread: string }>): string {
-    const path = `/artifacts/${encodeURIComponent(artifactId)}`;
-    return anchor ? `${path}?thread=${encodeURIComponent(anchor.thread)}` : path;
 }
 
 /**
@@ -399,33 +395,82 @@ function artifactMatchesBrowserKind(filterKind: ArtifactBrowserFilter['kind'], k
     return filterKind === 'home' ? artifactLivesInArtifacts(artifact) : filterKind === 'all' || kind === filterKind;
 }
 
-/** Listed kinds in the chosen order, searched through title and private organization; a search spans every kind but a chosen one. */
-export function projectArtifactBrowserRows<T extends ArtifactBrowserArtifact>(
+export type ClassifiedArtifactBrowserBaseline<T extends ArtifactBrowserArtifact = DecryptedArtifact> = Readonly<{
+    allRows: readonly ArtifactBrowserRow<T>[];
+    counts: ReadonlyMap<ArtifactBrowserKind, number>;
+    total: number;
+    eligibleKeys: readonly string[];
+    eligibleArtifacts: readonly T[];
+    byId: ReadonlyMap<string, T>;
+}>;
+
+/** Classify and resolve personal folder organization for a single artifact without building collection-wide Maps or sorting. */
+export function projectArtifactBrowserRow<T extends ArtifactBrowserArtifact>(
+    artifact: T,
+    folders?: PromptFoldersV1 | null,
+): ArtifactBrowserRow<T> | null {
+    const kind = classifyArtifactBrowserKind(artifact);
+    if (kind === null) return null;
+    let placement: ReturnType<typeof resolveArtifactOrganizationHeaderV1> = {};
+    let organizationError: ArtifactBrowserRow<T>['organizationError'];
+    if (folders) {
+        try {
+            placement = resolveArtifactOrganizationHeaderV1({
+                artifactId: artifact.id,
+                organization: folders,
+                header: artifact.rawHeader ?? artifact.header ?? {},
+                owned: artifact.access === 'owner',
+            });
+        } catch { organizationError = 'invalid-stored-content'; }
+    }
+    return {
+        key: artifact.id,
+        kind,
+        artifact,
+        folderId: placement.folderId ?? null,
+        tags: placement.tags ?? [],
+        ...(organizationError ? { organizationError } : {}),
+    };
+}
+
+/** Single-pass baseline: classifies every listed artifact and resolves its organization once for rows, counts, selection, and tree views. */
+export function classifyAndOrganizeArtifacts<T extends ArtifactBrowserArtifact>(
     artifacts: readonly T[],
+    folders?: PromptFoldersV1 | null,
+): ClassifiedArtifactBrowserBaseline<T> {
+    const allRows: ArtifactBrowserRow<T>[] = [];
+    const counts = new Map<ArtifactBrowserKind, number>();
+    const eligibleKeys: string[] = [];
+    const eligibleArtifacts: T[] = [];
+    const byId = new Map<string, T>();
+    for (const artifact of artifacts) {
+        byId.set(artifact.id, artifact);
+        const row = projectArtifactBrowserRow(artifact, folders);
+        if (row === null) continue;
+        allRows.push(row);
+        counts.set(row.kind, (counts.get(row.kind) ?? 0) + 1);
+        eligibleKeys.push(row.key);
+        eligibleArtifacts.push(row.artifact);
+    }
+    return { allRows, counts, total: allRows.length, eligibleKeys, eligibleArtifacts, byId };
+}
+
+/** Filter and sort already-classified rows without re-classifying or re-parsing folder organization headers. */
+export function filterAndSortArtifactBrowserRows<T extends ArtifactBrowserArtifact>(
+    allRows: readonly ArtifactBrowserRow<T>[],
     filter: ArtifactBrowserFilter,
-    organization: ArtifactBrowserOrganization = {},
+    folders?: PromptFoldersV1 | null,
 ): readonly ArtifactBrowserRow<T>[] {
     const needle = filter.query.trim().toLocaleLowerCase();
+    const folderNames = needle
+        ? new Map((folders?.folders ?? []).map(folder => [folder.id, folder.name]))
+        : null;
     const rows: ArtifactBrowserRow<T>[] = [];
-    const folders = new Map((organization.folders?.folders ?? []).map(folder => [folder.id, folder]));
-    for (const artifact of artifacts) {
-        const kind = classifyArtifactBrowserKind(artifact);
-        if (kind === null) continue;
+    for (const row of allRows) {
         // A search under Home spans every kind; any other chosen kind still narrows it.
-        if (!(filter.kind === 'home' && needle) && !artifactMatchesBrowserKind(filter.kind, kind, artifact)) continue;
-        let placement: ReturnType<typeof resolveArtifactOrganizationHeaderV1> = {};
-        let organizationError: ArtifactBrowserRow<T>['organizationError'];
-        if (organization.folders) {
-            try {
-                placement = resolveArtifactOrganizationHeaderV1({ artifactId: artifact.id,
-                    organization: organization.folders, header: artifact.rawHeader ?? artifact.header ?? {},
-                    owned: artifact.access === 'owner' });
-            } catch { organizationError = 'invalid-stored-content'; }
-        }
-        const folderId = placement.folderId ?? null;
-        const tags = placement.tags ?? [];
-        if (needle && ![artifact.title ?? '', folders.get(folderId ?? '')?.name ?? '', ...tags].join('\n').toLocaleLowerCase().includes(needle)) continue;
-        rows.push({ key: artifact.id, kind, artifact, folderId, tags, ...(organizationError ? { organizationError } : {}) });
+        if (!(filter.kind === 'home' && needle) && !artifactMatchesBrowserKind(filter.kind, row.kind, row.artifact)) continue;
+        if (needle && ![row.artifact.title ?? '', folderNames?.get(row.folderId ?? '') ?? '', ...row.tags].join('\n').toLocaleLowerCase().includes(needle)) continue;
+        rows.push(row);
     }
     const byTitle = (a: ArtifactBrowserRow<T>, b: ArtifactBrowserRow<T>) =>
         (a.artifact.title ?? '').localeCompare(b.artifact.title ?? '', undefined, { sensitivity: 'base' });
@@ -437,20 +482,33 @@ export function projectArtifactBrowserRows<T extends ArtifactBrowserArtifact>(
     return rows;
 }
 
+/** Listed kinds in the chosen order, searched through title and private organization; a search spans every kind but a chosen one. */
+export function projectArtifactBrowserRows<T extends ArtifactBrowserArtifact>(
+    artifacts: readonly T[],
+    filter: ArtifactBrowserFilter,
+    organization: ArtifactBrowserOrganization = {},
+): readonly ArtifactBrowserRow<T>[] {
+    return filterAndSortArtifactBrowserRows(
+        classifyAndOrganizeArtifacts(artifacts, organization.folders).allRows,
+        filter,
+        organization.folders,
+    );
+}
+
 export type ArtifactBrowserTreeNode<T extends ArtifactBrowserArtifact = DecryptedArtifact> = HappierTreeNode & Readonly<{
     title: string;
 }> & (Readonly<{ kind: 'branch'; folder: PromptFolderEntryV1 }> | Readonly<{ kind: 'leaf'; row: ArtifactBrowserRow<T> }>);
 
-/** Visible rows for the shared Tree. Filtering keeps the ancestors of matching leaves. */
-export function projectArtifactBrowserTree<T extends ArtifactBrowserArtifact>(artifacts: readonly T[], filter: ArtifactBrowserFilter,
-    organization: ArtifactBrowserOrganization = {}): readonly ArtifactBrowserTreeNode<T>[] {
+/** Visible rows for the shared Tree from an already-classified baseline. */
+export function projectArtifactBrowserTreeFromClassifiedRows<T extends ArtifactBrowserArtifact>(
+    classifiedRows: readonly ArtifactBrowserRow<T>[],
+    filter: ArtifactBrowserFilter,
+    organization: ArtifactBrowserOrganization = {},
+): readonly ArtifactBrowserTreeNode<T>[] {
     const searching = filter.query.trim().length > 0;
-    // A kind-filtered tree still needs the complete classified rows to decide which folders
-    // are occupied. Classify and organize once, then derive the visible leaves from that
-    // baseline; rebuilding the projection for occupancy doubled the inventory work.
     const allRows = !searching && filter.kind !== 'all'
-        ? projectArtifactBrowserRows(artifacts, { ...filter, kind: 'all' }, organization)
-        : projectArtifactBrowserRows(artifacts, filter, organization);
+        ? filterAndSortArtifactBrowserRows(classifiedRows, { ...filter, kind: 'all' }, organization.folders)
+        : filterAndSortArtifactBrowserRows(classifiedRows, filter, organization.folders);
     const rows = !searching && filter.kind !== 'all'
         ? allRows.filter(row => artifactMatchesBrowserKind(filter.kind, row.kind, row.artifact))
         : allRows;
@@ -507,6 +565,16 @@ export function projectArtifactBrowserTree<T extends ArtifactBrowserArtifact>(ar
     };
     append(null, 0);
     return nodes;
+}
+
+/** Visible rows for the shared Tree. Filtering keeps the ancestors of matching leaves. */
+export function projectArtifactBrowserTree<T extends ArtifactBrowserArtifact>(artifacts: readonly T[], filter: ArtifactBrowserFilter,
+    organization: ArtifactBrowserOrganization = {}): readonly ArtifactBrowserTreeNode<T>[] {
+    return projectArtifactBrowserTreeFromClassifiedRows(
+        classifyAndOrganizeArtifacts(artifacts, organization.folders).allRows,
+        filter,
+        organization,
+    );
 }
 
 /** How many listed artifacts were saved at or after `sinceMs`: the same rows the total counts, never more. */

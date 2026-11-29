@@ -1,7 +1,7 @@
 import { StorageInventoryKindV1Schema, type StorageInventoryItemV1, type StorageInventoryKindV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { PromptFoldersV1 } from '@happier-dev/protocol/prompts/library/promptFoldersV1';
 
-import { projectArtifactBrowserRows, type ArtifactBrowserRow } from '@/components/artifacts/artifactBrowserModel';
+import { projectArtifactBrowserRow, type ArtifactBrowserRow } from '@/components/artifacts/artifactBrowserModel';
 import {
     discussionStorageMessageKey,
     readDiscussionAttachmentName,
@@ -149,8 +149,6 @@ export type AccountStorageDiscussionFileSource = Readonly<{
     from: (message: DiscussionStorageMessage, own: boolean) => string;
 }>;
 
-const ALL_KINDS = { query: '', kind: 'all', sort: 'size_desc' } as const;
-
 /** The Artifact ids a page names, once each (an Artifact and its old versions share one). */
 export function readAccountStorageItemArtifactIds(items: readonly StorageInventoryItemV1[]): readonly string[] {
     return [...new Set(items.flatMap((item) => item.location.kind === 'artifact' ? [item.location.artifactId] : []))];
@@ -166,7 +164,7 @@ export function projectAccountStorageItems(items: readonly StorageInventoryItemV
     return items.map((item) => {
         const artifactId = item.location.kind === 'artifact' ? item.location.artifactId : null;
         const artifact = artifactId === null ? undefined : artifacts.get(artifactId);
-        const row = artifact ? projectArtifactBrowserRows([artifact], ALL_KINDS, { folders })[0] ?? null : null;
+        const row = artifact ? projectArtifactBrowserRow(artifact, folders) : null;
         const location = item.location;
         const messageKey = location.kind === 'discussion' ? discussionStorageMessageKey(location.discussionId, location.messageId) : null;
         const exact = messageKey === null ? undefined : files?.exact.messages.get(messageKey);

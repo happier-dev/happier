@@ -28,9 +28,10 @@ function videoFixture(initialReadyState = 2) {
     vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,cGl4ZWxz');
     return {
         video, drawImage,
+        finishMetadata: () => { readyState = 1; video.dispatchEvent(new Event('loadedmetadata')); },
         finishLoad: () => { readyState = 2; video.dispatchEvent(new Event('loadeddata')); },
         decodeWithoutSeeked: () => { seeking = false; video.dispatchEvent(new Event('loadeddata')); },
-        finishSeek: () => { seeking = false; video.dispatchEvent(new Event('seeked')); },
+        finishSeek: () => { seeking = false; if (readyState < 2) readyState = 2; video.dispatchEvent(new Event('seeked')); },
     };
 }
 
@@ -406,5 +407,18 @@ describe('finite player source demand', () => {
         expect(remove.mock.calls).toHaveLength(add.mock.calls.length);
         fixture.finishSeek();
         expect(fixture.drawImage).not.toHaveBeenCalled();
+    });
+
+    it('uses preload=metadata and seeks directly to timeSeconds without decoding t=0 first', async () => {
+        const fixture = headlessFixture();
+        const result = withVideoFrameSource('blob:recording', (controls) => controls.readFrame({ timeSeconds: 5, width: 160 }));
+        expect(fixture.video.preload).toBe('metadata');
+        fixture.finishMetadata();
+        await Promise.resolve();
+        expect(fixture.video.currentTime).toBe(5);
+        fixture.finishSeek();
+        const frame = await result;
+        expect(frame).toMatchObject({ timeSeconds: 5, width: 160, height: 90 });
+        expect(fixture.drawImage).toHaveBeenCalledTimes(1);
     });
 });

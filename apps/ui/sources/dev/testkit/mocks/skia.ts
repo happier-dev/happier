@@ -20,6 +20,8 @@ export function createSkiaModuleMock() {
         // Platform video decoder: frames arrive after a seek settles, upright per the container's rotation.
         videoOpenable: true, videoRotation: 0 as 0 | 90 | 180 | 270, videoSize: { width: 8, height: 6 }, videoDurationMs: 60_000,
         emptyPollsAfterSeek: 1,
+        disposedSurfaces: 0,
+        disposedSnapshots: 0,
         videos: [] as Array<{ uri: string; seeks: number[]; polls: number; disposed: boolean }>,
     };
     const paint = () => ({ setAntiAlias() {}, setAlphaf() {}, setBlendMode() {}, setStyle() {}, setColor() {},
@@ -98,7 +100,12 @@ export function createSkiaModuleMock() {
             },
             Surface: { Make: (width: number, height: number) => {
                 const drawing = canvas();
-                return { getCanvas: () => drawing, makeImageSnapshot: () => image('untouched', width, height), flush() {} };
+                return {
+                    getCanvas: () => drawing,
+                    makeImageSnapshot: () => ({ ...image('untouched', width, height), dispose: () => { boundary.disposedSnapshots++; } }),
+                    flush() {},
+                    dispose: () => { boundary.disposedSurfaces++; },
+                };
             } },
             Video: async (uri: string) => {
                 if (!boundary.videoOpenable) throw new Error('Video could not be opened');

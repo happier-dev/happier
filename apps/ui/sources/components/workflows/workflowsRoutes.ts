@@ -9,3 +9,6 @@ export const WORKFLOWS_RUNS_ROUTE = '/workflows/runs';
 export function createWorkflowEventRoute(eventKey: string): `/workflows/events/${string}` {
     return `${WORKFLOWS_EVENTS_ROUTE}/${encodeURIComponent(eventKey)}`;
 }
+export function isWorkflowEventsPath(pathname: string): boolean {
+    return pathname === WORKFLOWS_EVENTS_ROUTE || pathname.startsWith(`${WORKFLOWS_EVENTS_ROUTE}/`);
+}

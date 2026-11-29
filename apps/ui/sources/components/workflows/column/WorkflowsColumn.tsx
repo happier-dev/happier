@@ -25,7 +25,8 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { HomeReachabilityGate, useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useWorkflowsDestinationAccess } from '@/components/workflows/gating/workflowsDestinationAccess';
-import { AccountTriggersSection, useAccountWorkflowEditor } from '@/components/workflows/triggers/AccountTriggersSection';
+import { useAccountWorkflowEditor } from '@/components/workflows/triggers/useAccountWorkflowEditor';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { AccountWorkflowRowAnchor, isAccountWorkflowOff, isAccountWorkflowReviewRequired,
     type AccountWorkflowLibraryRow } from '@/components/workflows/library/AccountWorkflowRowAnchor';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -58,14 +59,25 @@ import { CollectionRowSelectionWindow } from '@/components/ui/lists/collection/C
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
-import { WorkflowRunsHome } from '../library/WorkflowRunsHome';
 import { WorkflowRunsNowForCollection } from '../library/WorkflowRunsNowSections';
 import { useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { collectionSpaceSettingRefs } from '@/components/settings/session/collectionSpaceSettings';
 import { readOpenWorkflowDefinition } from './workflowsColumnModel';
 import { WorkflowLibraryFreshness } from '../library/WorkflowLibraryFreshness';
-import { isWorkflowEventsPath, useWorkflowsColumnEvents, WorkflowsColumnEventsFilters, WorkflowsColumnEventsListening, WorkflowsColumnEventsRows } from '../events/WorkflowsColumnEvents';
-import { WORKFLOWS_EVENTS_ROUTE, WORKFLOWS_LIBRARY_ROUTE, WORKFLOWS_RUNS_ROUTE } from '../workflowsRoutes';
+import { isWorkflowEventsPath, WORKFLOWS_EVENTS_ROUTE, WORKFLOWS_LIBRARY_ROUTE, WORKFLOWS_RUNS_ROUTE } from '../workflowsRoutes';
+
+const LazyAccountTriggersSection = retryableLazy(() =>
+    import('@/components/workflows/triggers/AccountTriggersSection').then((m) => ({ default: m.AccountTriggersSection })),
+);
+const LazyWorkflowRunsHome = retryableLazy(() =>
+    import('../library/WorkflowRunsHome').then((m) => ({ default: m.WorkflowRunsHome })),
+);
+const LazyWorkflowsColumnEventsPanel = retryableLazy(() =>
+    import('../events/WorkflowsColumnEvents').then((m) => ({ default: m.WorkflowsColumnEventsPanel })),
+);
+const LazyWorkflowsColumnEventsPage = retryableLazy(() =>
+    import('../events/WorkflowsColumnEvents').then((m) => ({ default: m.WorkflowsColumnEventsPage })),
+);
 
 
 function isRunPath(pathname: string): boolean {
@@ -149,6 +161,10 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
             </View>
             {props.definitionsContent === undefined ? null : <WorkflowsColumnActions canCreate={ownsCreation} />}
         </View>;
+    const hasShownRunsRef = React.useRef(view === 'runs');
+    if (view === 'runs') hasShownRunsRef.current = true;
+    const hasShownEventsRef = React.useRef(view === 'events');
+    if (view === 'events') hasShownEventsRef.current = true;
     // Without a shell column, Definitions is the full home, not a second compact navigation list.
     // The same view owner still reaches Runs; the home carries its own page identity, actions and spaces.
     if (props.definitionsContent !== undefined && access.kind === 'workflows') {
@@ -171,10 +187,14 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
                     <WorkflowsPhonePage view={view} onSelectView={selectViewFromControl} ownsCreation={ownsCreation}
                         phone={headsPage && phone}
                         definitionsContent={props.definitionsContent} pageHeader={pageHeader}
-                        runsContent={!pageChrome ? <WorkflowRunsHome /> : headsPage
-                            ? <PageFrame column="wide" content="column" style={styles.pageRuns}><WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} /></PageFrame>
-                            : <WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} />}
-                        eventsContent={<WorkflowsColumnEventsPage active={view === 'events'} />} />
+                        runsContent={!pageChrome
+                            ? (hasShownRunsRef.current ? <React.Suspense fallback={<CollectionSkeletonRows count={3} />}><LazyWorkflowRunsHome /></React.Suspense> : null)
+                            : headsPage
+                                ? <PageFrame column="wide" content="column" style={styles.pageRuns}><WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} /></PageFrame>
+                                : <WorkflowsColumnRunsPage pathname={pathname} active={view === 'runs'} />}
+                        eventsContent={hasShownEventsRef.current
+                            ? <React.Suspense fallback={<CollectionSkeletonRows count={3} />}><LazyWorkflowsColumnEventsPage active={view === 'events'} /></React.Suspense>
+                            : null} />
                 </WorkflowsColumnHeadsPageContext.Provider>
             </WorkflowsColumnOwnsCreationContext.Provider>
         </WorkflowsColumnCreationRefContext.Provider>;
@@ -290,31 +310,6 @@ const WorkflowsColumnRunsPanel = React.memo(function WorkflowsColumnRunsPanel(pr
     </ItemList>;
 });
 
-const WorkflowsColumnEventsPanel = React.memo(function WorkflowsColumnEventsPanel(props: Readonly<{
-    active: boolean;
-    surface: 'plane' | 'page';
-    onChrome: (view: WorkflowsColumnView, chrome: WorkflowsColumnTabChrome) => void;
-}>) {
-    const presented = useLayoutPresentationActive();
-    const events = useWorkflowsColumnEvents(presented && props.active);
-    const chrome = React.useMemo<WorkflowsColumnTabChrome>(() => ({
-        search: null,
-        conditionsHead: (
-            <View style={styles.eventsHead}>
-                <WorkflowsColumnEventsListening state={events} />
-                <WorkflowsColumnEventsFilters state={events} />
-            </View>
-        ),
-    }), [events]);
-    React.useLayoutEffect(() => {
-        if (props.active) props.onChrome('events', chrome);
-    }, [chrome, props.active, props.onChrome]);
-    return <ItemList presentation="grouped" style={styles.definitionsList}>
-        <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface={props.surface}
-            active={presented && props.active} />
-    </ItemList>;
-});
-
 /**
  * The column's one list (R9, R8-7): Definitions and Runs switch inside the same list and header, so the
  * switch's thumb glides and nothing above it moves: it lives in the band under the title in both views. Definitions carry the saved-space title, strip and
@@ -331,6 +326,9 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
     const definitions = props.view === 'definitions';
     const runsShown = props.view === 'runs';
     const eventsShown = props.view === 'events';
+    const hasShownEventsRef = React.useRef(eventsShown);
+    if (eventsShown) hasShownEventsRef.current = true;
+    const hasShownEvents = hasShownEventsRef.current;
     const [chromeByTab, setChromeByTab] = React.useState<Partial<Record<WorkflowsColumnView, WorkflowsColumnTabChrome>>>({});
     const updateTabChrome = React.useCallback((tab: WorkflowsColumnView, chrome: WorkflowsColumnTabChrome) => {
         setChromeByTab((current) => current[tab] === chrome ? current : { ...current, [tab]: chrome });
@@ -340,13 +338,18 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
         () => <WorkflowsColumnDefinitionsPanel active={definitions} onChrome={updateTabChrome} />,
         [definitions, updateTabChrome],
     );
+    const runsPathname = runsShown ? props.pathname : '';
     const runsPanel = React.useMemo(
-        () => <WorkflowsColumnRunsPanel active={runsShown} pathname={props.pathname} onChrome={updateTabChrome} />,
-        [props.pathname, runsShown, updateTabChrome],
+        () => <WorkflowsColumnRunsPanel active={runsShown} pathname={runsPathname} onChrome={updateTabChrome} />,
+        [runsPathname, runsShown, updateTabChrome],
     );
     const eventsPanel = React.useMemo(
-        () => <WorkflowsColumnEventsPanel active={eventsShown} surface={props.surface} onChrome={updateTabChrome} />,
-        [eventsShown, props.surface, updateTabChrome],
+        () => hasShownEvents ? (
+            <React.Suspense fallback={<CollectionSkeletonRows count={3} />}>
+                <LazyWorkflowsColumnEventsPanel active={eventsShown} surface={props.surface} onChrome={updateTabChrome} />
+            </React.Suspense>
+        ) : null,
+        [eventsShown, hasShownEvents, props.surface, updateTabChrome],
     );
     const { theme } = useUnistyles();
     const viewSwitch = <SegmentedTabBar<WorkflowsColumnView>
@@ -526,7 +529,11 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
         </View> : null}
         {accountEditor.popover}
         {/* A retained link to another Home's trigger keeps that Home's own list and editor. */}
-        {readSessionRouteServerId(params) ? <AccountTriggersSection answersLink={false} /> : null}
+        {readSessionRouteServerId(params) ? (
+            <React.Suspense fallback={null}>
+                <LazyAccountTriggersSection answersLink={false} />
+            </React.Suspense>
+        ) : null}
         {split.sharedWithYou.length > 0 ? <>
             <CollectionListGroupLabel testID="workflows-column:group:sharedWithYou" title={t('workflows.destination.sections.sharedWithYou')}
                 count={split.sharedWithYou.length} />
@@ -655,21 +662,6 @@ const styles = StyleSheet.create((theme) => ({
     stale: { paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset, paddingTop: theme.space.s4 },
     // A column section's state is the one in-list state line, on the rows' content edge.
 }));
-
-/** The Events view as the destination's page: the listening line and chips on the page's edge, then the rows. */
-const WorkflowsColumnEventsPage = React.memo(function WorkflowsColumnEventsPage(props: Readonly<{ active: boolean }>) {
-    const presented = useLayoutPresentationActive();
-    const events = useWorkflowsColumnEvents(presented && props.active);
-    return <PageFrame column="wide" content="column" style={styles.pageRuns}>
-        <View style={styles.eventsPageHead}>
-            <WorkflowsColumnEventsListening state={events} />
-            <WorkflowsColumnEventsFilters state={events} />
-        </View>
-        <ItemList presentation="grouped" style={styles.definitionsList}>
-            <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface="page" active={presented && props.active} />
-        </ItemList>
-    </PageFrame>;
-});
 
 /** Whether main holds the Runs table itself (`/workflows/runs`), not one open run. */
 function isRunsTablePath(pathname: string): boolean {

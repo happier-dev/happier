@@ -76,12 +76,44 @@ function waitForDecodedFrame(video: HTMLVideoElement, signals: readonly AbortSig
         for (const signal of signals) signal.addEventListener('abort', aborted);
         try {
             if (timeSeconds !== undefined && video.currentTime !== timeSeconds) video.currentTime = timeSeconds;
+            else if (!seeks && video.readyState < 2 && video.preload === 'metadata') video.preload = 'auto';
             if (video.error) failed();
             else ready();
         } catch (error) {
             cleanup();
             reject(error);
         }
+    });
+}
+
+function waitForMetadata(video: HTMLVideoElement, signals: readonly AbortSignal[]): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const readyEvents = ['loadedmetadata', 'loadeddata', 'canplay'] as const;
+        const failedEvents = ['error', 'emptied', 'abort'] as const;
+        const cleanup = () => {
+            for (const event of readyEvents) video.removeEventListener(event, ready);
+            for (const event of failedEvents) video.removeEventListener(event, failed);
+            for (const signal of signals) signal.removeEventListener('abort', aborted);
+        };
+        const ready = () => {
+            if (video.readyState < 1) return;
+            cleanup();
+            resolve();
+        };
+        const failed = () => {
+            cleanup();
+            reject(new DOMException('The player could not decode the requested frame.', 'NotSupportedError'));
+        };
+        const aborted = () => {
+            cleanup();
+            reject(new DOMException('The player frame read was cancelled.', 'AbortError'));
+        };
+        if (signals.some((signal) => signal.aborted)) { aborted(); return; }
+        for (const event of readyEvents) video.addEventListener(event, ready);
+        for (const event of failedEvents) video.addEventListener(event, failed);
+        for (const signal of signals) signal.addEventListener('abort', aborted);
+        if (video.error) failed();
+        else ready();
     });
 }
 
@@ -143,11 +175,11 @@ export async function withVideoFrameSource<Result>(
     };
     signal?.addEventListener('abort', release);
     try {
-        video.preload = 'auto';
+        video.preload = 'metadata';
         video.muted = true;
         video.playsInline = true;
         video.src = uri;
-        await waitForDecodedFrame(video, [lifetime.signal]);
+        await waitForMetadata(video, [lifetime.signal]);
         lifetime.signal.throwIfAborted();
         const result = await operation({
             seekTo: (timeSeconds) => {

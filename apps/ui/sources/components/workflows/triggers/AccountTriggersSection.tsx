@@ -122,132 +122,37 @@ function AccountTriggerReviewLink({ automationId, triggerId, accountLifetime }: 
 }
 
 /** Hydrate an interacted row through its admitted scope; opening the list never inventories private bodies. */
-export function useAccountWorkflowEditor(props: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null;
-    read: Pick<ReturnType<typeof useWorkflowTriggerSets>, 'sets' | 'retry' | 'attachedPage'>;
-    /** A selected Session attachment can arrive before its admitted lifetime page. */
-    lifetimeSessionId?: string }>) {
-    const { sets, retry: refresh } = props.read;
-    const captureLifetime = () => props.accountLifetime === undefined
-        ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
+import { useAccountWorkflowEditor, type AccountWorkflowEditorOpenState } from './useAccountWorkflowEditor';
+
+export { useAccountWorkflowEditor };
+
+/** Popover host for `useAccountWorkflowEditor`, loaded lazily only when a trigger popover is opened. */
+export function AccountTriggerEditorPopover(props: Readonly<{
+    open: AccountWorkflowEditorOpenState;
+    setOpen: React.Dispatch<React.SetStateAction<AccountWorkflowEditorOpenState | null>>;
+    sets: readonly WorkflowTriggerSetV1[];
+    workflowOptions: ReturnType<typeof useTriggerThenOptions>['workflowOptions'];
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    refresh: () => void;
+    toggle: (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>, next: boolean) => Promise<void>;
+    openTriggerAsWorkflow: ReturnType<typeof useOpenTriggerAsWorkflow>;
+}>) {
+    const { open, setOpen, sets, workflowOptions, refresh, toggle, openTriggerAsWorkflow } = props;
     const actionOptions = props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime };
-    // History is the open settings' pushed page (the same shell, popover or sheet), so it opens where the person is.
-    const [open, setOpen] = React.useState<Readonly<{ set: WorkflowTriggerSetV1; triggerId: AccountTriggerRow['triggerId']; anchor: React.RefObject<View | null>; refusal?: string; history?: boolean }> | null>(null);
-    const thenOptions = useTriggerThenOptions({ ...actionOptions, libraryEnabled: open !== null, sets, attachedPage: props.read.attachedPage });
-    const openTriggerAsWorkflow = useOpenTriggerAsWorkflow(props.accountLifetime);
-    const add = React.useCallback(async (request: Parameters<typeof addWorkflowTrigger>[0],
-        accountLifetime: ServerAccountScopeLifetime | null | undefined) => {
-        const write = await addWorkflowTrigger(request, { accountLifetime });
-        refresh();
-        return write;
-    }, [refresh]);
-    const readSet = async (automationId: string) => {
-        const held = sets.find(candidate => candidate.automationId === automationId);
-        if (held) return held;
-        // The exact Account query intentionally excludes Session-lifetime records.
-        // Hydrate a cold Session through its existing admitted query and select this row.
-        if (props.lifetimeSessionId) {
-            const scoped = (await listWorkflowTriggerSets({ lifetimeSession: { sessionId: props.lifetimeSessionId } }, actionOptions))
-                .find(candidate => candidate.automationId === automationId);
-            if (scoped) return scoped;
-        }
-        const set = (await listWorkflowTriggerSets({ automationId }, actionOptions)).find(candidate => candidate.automationId === automationId);
-        if (!set) throw new WorkflowActionError({ message: 'source_unavailable', rawCode: 'source_unavailable' });
-        return set;
-    };
-    const [pending, setPending] = React.useState<ReadonlySet<string>>(() => new Set());
-    const openRow = useEventCallback(async (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'> & Partial<Pick<AccountTriggerRow, 'legacy'>>,
-        anchor: React.RefObject<View | null>, intent?: 'review') => {
-        const lifetime = captureLifetime();
-        let set: WorkflowTriggerSetV1;
-        try {
-            set = sets.find(candidate => candidate.automationId === row.automationId) ?? await readSet(row.automationId);
-        } catch (error) {
-            if (lifetime?.isCurrent()) void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
-            return;
-        }
-        if (!lifetime?.isCurrent()) return;
-        if (isWorkflowTriggerSourceGone(set)) {
-            if (intent === 'review') setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.legacy.notAvailable') });
-            else void remove(row);
-            return;
-        }
-        if (set.legacy?.lockedReason === 'review_required') {
-            if (pending.has(set.automationId)) return;
-            const lifetime = captureLifetime();
-            setPending((current) => new Set(current).add(set.automationId));
-            try {
-                const reviewed = await reviewWorkflowTriggerSet(set.automationId, actionOptions);
-                if (!lifetime?.isCurrent()) return;
-                if (readWorkflowTriggerSetForm(reviewed, row.triggerId) === null) {
-                    setOpen({ set: reviewed, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.legacy.changeUnavailable') });
-                    return;
-                }
-                setOpen({ set: reviewed, triggerId: row.triggerId, anchor });
-            } catch (error) {
-                if (lifetime?.isCurrent()) setOpen({ set, triggerId: row.triggerId, anchor, refusal: formatWorkflowProblemMessage(error) });
-            } finally {
-                setPending((current) => { const next = new Set(current); next.delete(set.automationId); return next; });
-            }
-            return;
-        }
-        if (readWorkflowTriggerSetForm(set, row.triggerId) === null) {
-            setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.legacy.changeUnavailable') });
-            return;
-        }
-        setOpen({ set, triggerId: row.triggerId, anchor });
-    });
-    /** A trigger whose Workflow is gone offers only this; `triggerId: null` is the whole retained set. */
-    const remove = useEventCallback(async (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>) => {
-        if (pending.has(row.automationId)) return;
-        setPending((current) => new Set(current).add(row.automationId));
-        try {
-            const lifetime = captureLifetime();
-            const set = await readSet(row.automationId);
-            if (!lifetime?.isCurrent()) return;
-            // The Action owns the confirmation; declining it leaves the row and says nothing.
-            await removeWorkflowTrigger(accountTriggerRemoval(set, row.triggerId), actionOptions);
-            refresh();
-        } catch (error) {
-            if (error instanceof WorkflowActionError && error.rawCode === 'approval_canceled') return;
-            void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
-        } finally {
-            setPending((current) => { const next = new Set(current); next.delete(row.automationId); return next; });
-        }
-    });
-    const toggle = useEventCallback(async (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>, next: boolean) => {
-        if (pending.has(row.automationId)) return;
-        setPending((current) => new Set(current).add(row.automationId));
-        try {
-            const lifetime = captureLifetime();
-            const set = await readSet(row.automationId);
-            if (set.legacy?.lockedReason === 'review_required') return;
-            if (set.legacy && !await Modal.confirm(t('workflows.triggers.legacy.editNotice'),
-                t('workflows.triggers.legacy.conversionBoundary'), {
-                    confirmText: t(next ? 'workflows.triggers.popover.turnOn' : 'workflows.triggers.popover.turnOff'),
-                })) return;
-            if (!lifetime?.isCurrent()) return;
-            await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime);
-            refresh();
-        } catch (error) {
-            void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
-        } finally {
-            setPending((current) => { const next = new Set(current); next.delete(row.automationId); return next; });
-        }
-    });
-    const openTrigger = open?.triggerId == null ? undefined : open.set.triggers.find((trigger) => trigger.id === open.triggerId);
-    const openEnabled = open !== null && open.set.enabled && openTrigger?.enabled !== false;
+    const openTrigger = open.triggerId == null ? undefined : open.set.triggers.find((trigger) => trigger.id === open.triggerId);
+    const openEnabled = open.set.enabled && openTrigger?.enabled !== false;
     // A one-time schedule that already ran stays enabled on the server; Turn off/on would read as armed (R12 M12).
     const openSpent = openTrigger ? presentSpentOnceSchedule(openTrigger) : null;
     // History reads the current list's occurrence, not the revision kept open for editing.
-    const liveSet = open?.history ? sets.find(set => set.automationId === open.set.automationId) ?? open.set : undefined;
-    const liveTrigger = liveSet?.triggers.find(trigger => trigger.id === open?.triggerId);
-    const popover = open === null ? null : (
+    const liveSet = open.history ? sets.find(set => set.automationId === open.set.automationId) ?? open.set : undefined;
+    const liveTrigger = liveSet?.triggers.find(trigger => trigger.id === open.triggerId);
+    return (
         <AccountTriggerPopover
             key={`${open.set.automationId}:${open.triggerId ?? 'manual'}`}
             set={open.set}
             triggerId={open.triggerId}
             anchorRef={open.anchor}
-            workflowOptions={thenOptions.workflowOptions}
+            workflowOptions={workflowOptions}
             refusal={open.refusal}
             {...actionOptions}
             onRequestClose={() => setOpen(null)}
