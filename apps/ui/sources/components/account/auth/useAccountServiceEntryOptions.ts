@@ -129,6 +129,7 @@ export function resolveAccountServiceEntryProbeTarget(input: Readonly<{
  */
 export function useAccountServiceEntryOptions(
     targetContext: AccountServiceEntryTargetContext = noAccountServiceTargetContext,
+    { discover = true }: Readonly<{ discover?: boolean }> = {},
 ): AccountServiceEntryOptions {
     const deviceSelection = React.useSyncExternalStore(
         (listener) => subscribeAccountServiceEndpoint(() => listener()),
@@ -136,7 +137,7 @@ export function useAccountServiceEntryOptions(
         resolveSelectedAccountServiceEndpoint,
     );
     const unresolvedTarget = resolveAccountServiceEntryProbeTarget({ targetContext, deviceSelection });
-    const unresolvedProbe = unresolvedTarget.probe;
+    const unresolvedProbe = discover ? unresolvedTarget.probe : null;
     const effectiveKey = effectiveSignInServiceKey(unresolvedTarget.effective);
     const effectiveSignInService = React.useMemo(
         () => unresolvedTarget.effective,

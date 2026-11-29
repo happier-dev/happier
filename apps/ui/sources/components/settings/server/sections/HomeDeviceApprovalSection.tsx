@@ -1,27 +1,21 @@
-import { isAccountCurrentnessEntityIdV1 } from '@happier-dev/protocol/changes';
 import * as React from 'react';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildAuthenticatedAccountEntryHref } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
-import { HOME_LOGIN_APPROVALS_HTTP_PATH_V1, createHomeLoginRequesterFingerprintV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { createHomeLoginRequesterFingerprintV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { Platform, StyleSheet, View } from 'react-native';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { readHostActivelyViewed, useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
-import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { readHomeAccountDepartures } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import {
     decideHomeDeviceApproval,
     listHomeDeviceApprovals,
     type HomeDeviceApprovalDecisionResult,
     type HomeDeviceApprovalDecision,
-    type HomeDeviceApprovalListItem,
-    type HomeDeviceApprovalTarget,
 } from '@/auth/approval/homeDeviceApprovalClient';
-import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import {
     formatEnrollmentExpiry,
     formatHomeEnrollmentTargetLabel,
 } from '@/auth/pairing/pairingPresentation';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -30,7 +24,6 @@ import { Text } from '@/components/ui/text/Text';
 import {
     buildHomeConnectionDescriptorForProfile,
     resolveServerProfileScopeId,
-    areServerProfileIdentifiersEquivalent,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import {
@@ -47,10 +40,13 @@ import { AUTHENTICATED_ACCOUNT_ENTRY_ROUTE } from '@/components/navigation/accou
 import { t } from '@/text';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 
-type PendingApproval = Readonly<{
-    home: ServerProfile;
-    approval: HomeDeviceApprovalListItem;
-}>;
+import {
+    ApprovalProjectionContext,
+    HomeDeviceApprovalProjectionProvider,
+    withHomeApprovalTarget,
+    type ApprovalProjection,
+    type PendingApproval,
+} from './homeDeviceApprovalProjection';
 
 type LoadState =
     | Readonly<{ kind: 'loading'; items: readonly PendingApproval[] }>
@@ -68,7 +64,6 @@ type StatusAnnouncement = Readonly<{
     text: string;
 }>;
 
-type ApprovalLoadMode = 'interactive' | 'background';
 type ApprovalDecisionFailure = Extract<HomeDeviceApprovalDecisionResult, { ok: false }>;
 
 function homeLabel(home: ServerProfile): string {
@@ -95,11 +90,10 @@ function describeApprovalLoadFailure(
     return failing.length > 0 ? t('homeDeviceApproval.loadErrorFailed', { homes: failing.join(', ') }) : null;
 }
 
-function approvalSnapshotKey(items: readonly PendingApproval[]): string {
-    return items
-        .map(({ home, approval }) => `${home.id}:${approval.approvalId}:${approval.expiresAtMs}`)
-        .sort()
-        .join('|');
+function describeApprovalItems(items: readonly PendingApproval[]): string {
+    return items.length === 0
+        ? t('inbox.emptyDescription')
+        : `${t('homeDeviceApproval.title')}: ${items.map(({ home }) => homeLabel(home)).join(', ')}`;
 }
 
 /**
@@ -127,40 +121,45 @@ const styles = StyleSheet.create({
     },
 });
 
-async function withHomeApprovalTarget<T>(
-    home: ServerProfile,
-    unavailable: T,
-    operation: (target: HomeDeviceApprovalTarget) => Promise<T>,
-    /** The result for a Home this device cannot ask at all (no descriptor, or signed out); defaults to `unavailable`. */
-    notSignedIn: T = unavailable,
-): Promise<T> {
-    const descriptor = buildHomeConnectionDescriptorForProfile(home);
-    if (!descriptor) return notSignedIn;
-    const credentials = await TokenStorage.getCredentialsForServerUrl(
-        descriptor.canonicalServerUrl,
-        { serverId: descriptor.homeServerIdentityId },
-    ).catch(() => null);
-    if (!credentials?.token) return notSignedIn;
-    const resolution = await resolveHomeEnrollmentTransport(descriptor, {
-        verification: { kind: 'authenticated', token: credentials.token },
-    });
-    if (!resolution.ok) return unavailable;
-    const { transport } = resolution;
-    try {
-        return await operation({ transport, credentials });
-    } finally {
-        try {
-            await transport.close();
-        } catch {
-            // The operation result is authoritative; transport teardown is best-effort.
-        }
-    }
+export function HomeDeviceApprovalSection({ homes }: Readonly<{ homes: readonly ServerProfile[] }>) {
+    const projection = React.useContext(ApprovalProjectionContext);
+    return projection
+        ? <HomeDeviceApprovalSectionContent homes={homes} projection={projection} />
+        : <HomeDeviceApprovalProjectionProvider homes={homes}><StandaloneApprovalSection homes={homes} /></HomeDeviceApprovalProjectionProvider>;
 }
 
-export function HomeDeviceApprovalSection({ homes }: Readonly<{ homes: readonly ServerProfile[] }>) {
+function StandaloneApprovalSection({ homes }: Readonly<{ homes: readonly ServerProfile[] }>) {
+    return <HomeDeviceApprovalSectionContent homes={homes} projection={React.useContext(ApprovalProjectionContext)!} />;
+}
+
+function HomeDeviceApprovalSectionContent({ homes, projection }: Readonly<{
+    homes: readonly ServerProfile[];
+    projection: ApprovalProjection;
+}>) {
     const router = useRouter();
     const invokingPath = usePathname();
-    const [state, setState] = React.useState<LoadState>({ kind: 'loading', items: [] });
+    const { observations, register } = projection;
+    const presented = useLayoutPresentationActive();
+    React.useLayoutEffect(() => presented ? register(homes) : undefined, [homes, presented, register]);
+    const selected = React.useMemo(() => homes.map((home) => {
+        const observation = observations.get(resolveServerProfileScopeId(home));
+        return observation?.home === home ? observation : undefined;
+    }), [homes, observations]);
+    const state = React.useMemo<LoadState>(() => {
+        const items = selected.flatMap((observation) => observation?.items ?? []);
+        if (selected.some((observation) => !observation || observation.kind === 'loading')) return { kind: 'loading', items };
+        const errors = selected.filter((observation) => observation?.kind === 'error');
+        if (errors.length === 0) return { kind: 'ready', items };
+        const failures = errors.flatMap((observation) => observation?.failure ? [observation.failure] : []);
+        return {
+            kind: 'error', items, reason: describeApprovalLoadFailure(failures),
+            unreachableServerIds: failures.length === errors.length && failures.every(({ result }) => !result.ok && result.status === 0)
+                ? failures.map(({ home }) => resolveServerProfileScopeId(home)) : [],
+        };
+    }, [selected]);
+    const load = React.useCallback(async () => {
+        await Promise.all(selected.map((observation) => observation?.load()));
+    }, [selected]);
     const [busyKeys, setBusyKeys] = React.useState<readonly string[]>([]);
     const [decisionFailures, setDecisionFailures] = React.useState<ReadonlyMap<string, ApprovalDecisionFailure>>(() => new Map());
     const [expandedRequestKeys, setExpandedRequestKeys] = React.useState<readonly string[]>([]);
@@ -173,15 +172,6 @@ export function HomeDeviceApprovalSection({ homes }: Readonly<{ homes: readonly 
         text: t('common.loading'),
     });
     const mountedRef = React.useRef(false);
-    const approvalItemsRef = React.useRef<readonly PendingApproval[]>([]);
-    const approvalSnapshotKeyRef = React.useRef<string | null>(null);
-    const approvalRefreshPromiseRef = React.useRef<Promise<void> | null>(null);
-    const approvalReloadRequestedRef = React.useRef(false);
-    const homesRef = React.useRef(homes);
-    homesRef.current = homes;
-    const presented = useLayoutPresentationActive();
-    const presentedRef = React.useRef(presented);
-    presentedRef.current = presented;
     const pendingEnrollment = React.useSyncExternalStore(
         subscribePendingDirectoryHomeEnrollment,
         getPendingDirectoryHomeEnrollment,
@@ -192,134 +182,25 @@ export function HomeDeviceApprovalSection({ homes }: Readonly<{ homes: readonly 
         setAnnouncement((current) => ({ revision: current.revision + 1, text }));
     }, []);
 
-    const load = React.useCallback((mode: ApprovalLoadMode = 'interactive', invalidated = false): Promise<void> => {
-        const inFlight = approvalRefreshPromiseRef.current;
-        if (inFlight) {
-            // A committed wake cannot join a snapshot that began before that commit.
-            if (invalidated) approvalReloadRequestedRef.current = true;
-            return inFlight;
-        }
-        approvalReloadRequestedRef.current = false;
-
-        const operation = (async () => {
-            if (mode === 'interactive' && mountedRef.current) {
-                setState((current) => ({ kind: 'loading', items: current.items }));
-            }
-            try {
-                const results = await Promise.all(homes.map(async (home) => ({
-                    home,
-                    result: await withHomeApprovalTarget(
-                        home,
-                        { ok: false, reason: 'request_failed', status: 0 } as const,
-                        listHomeDeviceApprovals,
-                        // A signed-out Home has no approvals this device can see; that is not a failure to retry.
-                        { ok: false, reason: 'unauthorized', status: 401 } as const,
-                    ),
-                })));
-                if (!mountedRef.current || homesRef.current !== homes) return;
-
-                const failures = results.filter(({ result }) => !result.ok && result.reason !== 'unauthorized');
-                const failed = failures.length > 0;
-                if (failed && mode === 'background') return;
-
-                const items = results.flatMap(({ home, result }) => result.ok
-                    ? result.items.map((approval) => ({ home, approval }))
-                    : []);
-                const nextSnapshotKey = approvalSnapshotKey(items);
-                const changed = nextSnapshotKey !== approvalSnapshotKeyRef.current;
-                if (mode === 'background' && !changed) return;
-                approvalItemsRef.current = items;
-                approvalSnapshotKeyRef.current = failed ? null : nextSnapshotKey;
-                setState(failed
-                    ? {
-                        kind: 'error',
-                        items,
-                        reason: describeApprovalLoadFailure(failures),
-                        unreachableServerIds: failures.every(({ result }) => !result.ok && result.status === 0)
-                            ? failures.map(({ home }) => resolveServerProfileScopeId(home))
-                            : [],
-                    }
-                    : { kind: 'ready', items });
-                publishAnnouncement(
-                    failed
-                        ? t('homeDeviceApproval.loadError')
-                        : items.length === 0
-                            ? t('inbox.emptyDescription')
-                            : `${t('homeDeviceApproval.title')}: ${items.map(({ home }) => homeLabel(home)).join(', ')}`,
-                );
-            } catch {
-                if (mountedRef.current && homesRef.current === homes && mode === 'interactive') {
-                    approvalSnapshotKeyRef.current = null;
-                    setState((current) => ({ kind: 'error', items: current.items, reason: null, unreachableServerIds: [] }));
-                    publishAnnouncement(t('homeDeviceApproval.loadError'));
-                }
-            }
-        })();
-        approvalRefreshPromiseRef.current = operation;
-        void operation.finally(() => {
-            if (approvalRefreshPromiseRef.current === operation) {
-                approvalRefreshPromiseRef.current = null;
-                if (approvalReloadRequestedRef.current && mountedRef.current && presentedRef.current && readHostActivelyViewed()) {
-                    approvalReloadRequestedRef.current = false;
-                    void loadRef.current('background');
-                }
-            }
-        });
-        return operation;
-    }, [homes, publishAnnouncement]);
-    const loadRef = React.useRef(load);
-    loadRef.current = load;
-    const observedLoadRef = React.useRef<typeof load | null>(null);
-
     React.useEffect(() => {
         mountedRef.current = true;
-        return () => {
-            mountedRef.current = false;
-        };
+        return () => { mountedRef.current = false; };
     }, []);
 
-    // Visible means presented and viewed; the host half re-runs these effects without rendering the section.
-    useHostActivelyViewedEffect((viewed) => {
-        if (!presented || !viewed) return;
-        const mode = observedLoadRef.current === load ? 'background' : 'interactive';
-        observedLoadRef.current = load;
-        // Foreground revalidation keeps the existing hydrated/error presentation.
-        void load(mode, true);
-    }, [load, presented]);
-
-    useHostActivelyViewedEffect((viewed) => {
-        if (!presented || !viewed) return;
-        const matchesHome = (serverId: string) => homes.some(home => areServerProfileIdentifiersEquivalent(resolveServerProfileScopeId(home), serverId));
-        const stopChanges = subscribeHomeAccountChange(event => {
-            if (!matchesHome(event.serverId)) return;
-            if (event.source === 'connected' || event.entityIds === undefined
-                || event.entityIds.includes(HOME_LOGIN_APPROVALS_HTTP_PATH_V1) || event.entityIds.some(isAccountCurrentnessEntityIdV1)) {
-                void load('background', true);
-            }
-        }, {
-            serverIds: homes.map(resolveServerProfileScopeId),
-            // Approvals are feed-covered; only a failed or never-completed read retries on reconnect.
-            reconnect: { readNotCurrent: () => approvalSnapshotKeyRef.current === null },
-        });
-        const stopCredentials = subscribeHomeCredentialChange(event => {
-            if (matchesHome(event.serverId)) void load('background', true);
-        });
-        return () => { stopChanges(); stopCredentials(); };
-    }, [homes, load, presented]);
-
-    useHostActivelyViewedEffect((viewed) => {
-        if (!presented || !viewed || state.items.length === 0) return;
-        const expiresAtMs = state.items.reduce(
-            (earliest, { approval }) => Math.min(earliest, approval.expiresAtMs),
-            Infinity,
-        );
-        // Expiry has no server mutation to push. Wake once at the Home's actual
-        // deadline; creation, decisions and reconnects use the Account push above.
-        const timeout = setTimeout(() => { void load('background', true); }, Math.max(0, expiresAtMs - Date.now()));
-        return () => clearTimeout(timeout);
-    }, [load, state.items, presented]);
+    const lastAnnouncement = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (state.kind === 'loading') return;
+        const text = state.kind === 'error' ? t('homeDeviceApproval.loadError') : describeApprovalItems(state.items);
+        if (text === lastAnnouncement.current) return;
+        lastAnnouncement.current = text;
+        publishAnnouncement(text);
+    }, [publishAnnouncement, state]);
 
     const decide = React.useCallback(async (item: PendingApproval, decision: HomeDeviceApprovalDecision) => {
+        const serverId = resolveServerProfileScopeId(item.home);
+        const observation = observations.get(serverId);
+        const isCurrent = () => readHomeAccountDepartures(serverId) === item.accountDepartures;
+        if (!isCurrent()) return;
         const key = `${item.home.id}:${item.approval.approvalId}`;
         setBusyKeys((current) => current.includes(key) ? current : [...current, key]);
         setDecisionFailures((current) => {
@@ -334,16 +215,17 @@ export function HomeDeviceApprovalSection({ homes }: Readonly<{ homes: readonly 
             result = await withHomeApprovalTarget(
                 item.home,
                 unavailable,
-                (target) => decideHomeDeviceApproval(target, item.approval.approvalId, decision),
+                (target) => isCurrent() ? decideHomeDeviceApproval(target, item.approval.approvalId, decision) : Promise.resolve(unavailable),
             );
         } catch {
             result = unavailable;
         } finally {
             setBusyKeys((current) => current.filter((candidate) => candidate !== key));
         }
+        if (!isCurrent()) return;
         if (!result.ok) {
             if (result.reason === 'already_decided') {
-                await load();
+                await observation?.load();
                 return;
             }
             const failure = result;
@@ -353,15 +235,14 @@ export function HomeDeviceApprovalSection({ homes }: Readonly<{ homes: readonly 
             return;
         }
         setExpandedRequestKeys((current) => current.filter((candidate) => candidate !== key));
-        const remainingItems = approvalItemsRef.current.filter((candidate) => (
-            candidate.approval.approvalId !== item.approval.approvalId
-            || candidate.home.id !== item.home.id
-        ));
-        approvalItemsRef.current = remainingItems;
-        approvalSnapshotKeyRef.current = approvalSnapshotKey(remainingItems);
-        setState({ kind: 'ready', items: remainingItems });
+        if (state.kind === 'ready') {
+            lastAnnouncement.current = describeApprovalItems(state.items.filter((candidate) => (
+                candidate.home !== item.home || candidate.approval.approvalId !== item.approval.approvalId
+            )));
+        }
+        observation?.remove(item.approval.approvalId);
         publishAnnouncement(`${decision === 'approve' ? t('homeDeviceApproval.approved') : t('homeDeviceApproval.rejected')}: ${homeLabel(item.home)}`);
-    }, [load, publishAnnouncement]);
+    }, [observations, publishAnnouncement, state]);
 
     const runPendingEnrollmentOperation = React.useCallback(async (
         homeName: string,

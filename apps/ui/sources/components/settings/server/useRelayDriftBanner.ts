@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { getDefaultSystemTaskRunner, useSystemTaskSnapshot } from '@/components/systemTasks';
-import { readCachedMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
+import { useCachedMachineDoctorSnapshot, type CachedMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
 import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -45,7 +45,7 @@ function daemonFactsFromLocalStatus(
 }
 
 function daemonFactsFromDoctorSnapshot(
-    cachedDoctorSnapshot: ReturnType<typeof readCachedMachineDoctorSnapshot>,
+    cachedDoctorSnapshot: CachedMachineDoctorSnapshot | null,
 ): ThisComputerDaemonFacts | null {
     if (!cachedDoctorSnapshot) {
         return null;
@@ -74,7 +74,7 @@ function readAppSameOriginRelayUrl(): string | null {
 
 function resolveDoctorLocalRelayCandidate(params: Readonly<{
     activeRelayUrl: string;
-    doctorSnapshot: ReturnType<typeof readCachedMachineDoctorSnapshot>;
+    doctorSnapshot: CachedMachineDoctorSnapshot | null;
 }>): string | null {
     const doctorServer = params.doctorSnapshot?.snapshot.server;
     if (!doctorServer) {
@@ -125,12 +125,12 @@ export function useRelayDriftBannerFromLocalControl(
     runner: SystemTaskRunner,
 ): RelayDriftBanner | null {
     const activeServerSnapshot = getActiveServerSnapshot();
-    const administrationTargetSelection = useMachineAdministrationTargetSelection(
+    const { selectedTarget, resolveExecutionTarget } = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.relayDrift, { rows: 'selected' },
     );
     const resolveRelayExecutionTarget = React.useCallback(() => {
-        const expectedTarget = administrationTargetSelection.selectedTarget;
-        const resolved = administrationTargetSelection.resolveExecutionTarget();
+        const expectedTarget = selectedTarget;
+        const resolved = resolveExecutionTarget();
         if (
             expectedTarget === null
             || resolved === null
@@ -140,8 +140,10 @@ export function useRelayDriftBannerFromLocalControl(
             return null;
         }
         return resolved;
-    }, [activeServerSnapshot.serverId, administrationTargetSelection]);
+    }, [activeServerSnapshot.serverId, resolveExecutionTarget, selectedTarget]);
     const executionTarget = resolveRelayExecutionTarget();
+    const doctorServerId = executionTarget?.serverId;
+    const doctorMachineId = executionTarget?.machine.id;
     const [repairTaskId, setRepairTaskId] = React.useState<string | null>(null);
     const [isRepairStarting, setIsRepairStarting] = React.useState(false);
     const repairTaskSnapshot = useSystemTaskSnapshot(runner, repairTaskId);
@@ -154,17 +156,9 @@ export function useRelayDriftBannerFromLocalControl(
     const isRepairUnavailable = runner.mode === 'unavailable'
         || localDaemonControl.isUnavailable
         || (localDaemonFacts === null
-            && (executionTarget === null || localDaemonStatus?.machineId !== executionTarget.machine.id));
+            && (executionTarget === null || localDaemonStatus?.machineId !== doctorMachineId));
 
-    const cachedDoctorSnapshot = React.useMemo(() => {
-        if (!executionTarget) {
-            return null;
-        }
-        return readCachedMachineDoctorSnapshot({
-            serverId: executionTarget.serverId,
-            machineId: executionTarget.machine.id,
-        });
-    }, [executionTarget]);
+    const cachedDoctorSnapshot = useCachedMachineDoctorSnapshot(doctorServerId, doctorMachineId);
 
     const activeWebappUrl = resolveWebappUrlFromServerUrl(activeServerSnapshot.serverUrl);
     const activeLocalRelayUrl = React.useMemo(() => {
@@ -194,8 +188,7 @@ export function useRelayDriftBannerFromLocalControl(
     // R10: no facts from either source, no banner. Only this computer's own read is comparable with
     // the signed-in account; the doctor cache describes another machine and never names one.
     const connection = React.useMemo(() => {
-        const daemonFacts = localDaemonFacts
-            ?? (executionTarget ? daemonFactsFromDoctorSnapshot(cachedDoctorSnapshot) : null);
+        const daemonFacts = localDaemonFacts ?? daemonFactsFromDoctorSnapshot(cachedDoctorSnapshot);
         return resolveThisComputerConnection({
             daemon: daemonFacts,
             activeRelayUrl: activeServerSnapshot.serverUrl,
@@ -209,7 +202,6 @@ export function useRelayDriftBannerFromLocalControl(
         appAccount.accountId,
         appAccount.accountLabel,
         cachedDoctorSnapshot,
-        executionTarget,
         localDaemonFacts,
     ]);
 
@@ -266,15 +258,16 @@ export function useRelayDriftBannerFromLocalControl(
         }
     }, [isRepairStarting, isRepairUnavailable, localDaemonControl.status?.machineId, localDaemonFacts, repairTaskSnapshot, resolveRelayExecutionTarget, runner]);
 
+    const cancelLocalRepair = localDaemonControl.cancel;
     const handleCancelRepair = React.useCallback(() => {
         if (canonicalRepairSnapshot && canonicalRepairSnapshot.result == null) {
-            localDaemonControl.cancel();
+            cancelLocalRepair();
             return;
         }
         if (repairTaskId && repairTaskSnapshot && repairTaskSnapshot.result == null) {
             void runner.cancel(repairTaskId);
         }
-    }, [canonicalRepairSnapshot, localDaemonControl, repairTaskId, repairTaskSnapshot, runner]);
+    }, [cancelLocalRepair, canonicalRepairSnapshot, repairTaskId, repairTaskSnapshot, runner]);
 
     return React.useMemo(() => {
         if (!connection) return null;

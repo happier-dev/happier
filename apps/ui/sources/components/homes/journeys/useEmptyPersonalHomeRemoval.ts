@@ -1,7 +1,8 @@
 import * as React from 'react';
 
 import { removeServerProfileUiAction } from '@/components/serverProfiles/removeServerProfileUiAction';
-import { usePersonalHomeRuntimeOperations } from '@/components/settings/server/localControl/usePersonalHomeRuntimeOperations';
+import { usePersonalHomeRuntimeUninstall } from '@/components/settings/server/localControl/usePersonalHomeRuntimeOperations';
+import { useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
 import { useServerCredentialAccountScopeResolutions } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolveServerProfileScopeId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -25,7 +26,7 @@ async function readEmpty(serverId: string): Promise<boolean | null> {
  * the Home governance owner (`getHomeEmptiness`, the `home.emptiness.get` Action). A failed or
  * unanswered read is unknown, never empty, so the option simply is not offered. Removal reads it
  * again at the moment of removal, then stops and uninstalls the runtime and removes the saved Home
- * through their owners (`usePersonalHomeRuntimeOperations`, `removeServerProfileUiAction`).
+ * through their owners (`usePersonalHomeRuntimeUninstall`, `removeServerProfileUiAction`).
  */
 export function useEmptyPersonalHomeRemoval(profile: ServerProfile | null): EmptyPersonalHomeRemoval | null {
     const serverId = profile ? resolveServerProfileScopeId(profile) : null;
@@ -33,7 +34,7 @@ export function useEmptyPersonalHomeRemoval(profile: ServerProfile | null): Empt
     const resolutions = useServerCredentialAccountScopeResolutions(serverIds);
     const bound = serverId ? resolutions.get(serverId)?.kind === 'bound' : false;
     const [empty, setEmpty] = React.useState<Readonly<{ serverId: string; isEmpty: boolean }> | null>(null);
-    const { operations } = usePersonalHomeRuntimeOperations();
+    const uninstallRuntime = usePersonalHomeRuntimeUninstall(useLocalRuntimeActionExecution());
 
     React.useEffect(() => {
         if (!serverId || !bound) return;
@@ -44,9 +45,8 @@ export function useEmptyPersonalHomeRemoval(profile: ServerProfile | null): Empt
         return () => { cancelled = true; };
     }, [bound, serverId]);
 
-    const uninstallRuntime = operations.uninstallRuntime;
     const remove = React.useCallback(async () => {
-        if (!profile || !serverId || !uninstallRuntime) return 'unavailable' as const;
+        if (!profile || !serverId) return 'unavailable' as const;
         const stillEmpty = await readEmpty(serverId);
         if (stillEmpty === null) return 'unavailable' as const;
         if (!stillEmpty) {
@@ -58,6 +58,6 @@ export function useEmptyPersonalHomeRemoval(profile: ServerProfile | null): Empt
         return removed.kind === 'completed' ? 'removed' as const : 'unavailable' as const;
     }, [profile, serverId, uninstallRuntime]);
 
-    const offered = empty !== null && empty.serverId === serverId && empty.isEmpty && !!uninstallRuntime;
+    const offered = empty !== null && empty.serverId === serverId && empty.isEmpty;
     return React.useMemo(() => (offered ? { remove } : null), [offered, remove]);
 }

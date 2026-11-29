@@ -211,7 +211,7 @@ describe('useRelayDriftBanner', () => {
             banner = useRelayDriftBanner();
             return null;
         }
-        await renderScreen(React.createElement(Probe));
+        const screen = await renderScreen(React.createElement(Probe));
 
         expect(banner).toMatchObject({
             actionDisabled: true,
@@ -221,6 +221,14 @@ describe('useRelayDriftBanner', () => {
             await banner?.onPress();
         });
         expect(start.mock.calls.some(([spec]) => spec.kind !== 'daemon.service.status.v1')).toBe(false);
+
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const profile = connection && getServerProfileById(connection.serverId);
+        if (!profile) throw new Error('Expected the selected Home profile');
+        const { clearCachedMachineDoctorSnapshot } = await import('@/components/machines/doctorSnapshot/machineDoctorSnapshotCache');
+        clearCachedMachineDoctorSnapshot({ serverId: profile.id, machineId: 'machine-1' });
+        await screen.update(React.createElement(Probe));
+        expect(banner).toBeNull();
     });
 
     it('does not show drift when the daemon public relay matches the active relay', async () => {
@@ -348,6 +356,32 @@ describe('useRelayDriftBanner', () => {
             kind: 'warning',
             title: 'machine.thisComputer.title.daemon_url_mismatch',
         });
+    });
+
+    it('retains the relay warning across unrelated renders with the same repair target', async () => {
+        const { useRelayDriftBanner } = await import('./useRelayDriftBanner');
+        localDaemonControlState.status = {
+            serviceInstalled: true,
+            daemonRunning: true,
+            needsAuth: false,
+            machineId: 'machine-1',
+            daemonServerUrl: 'https://daemon-relay.example.test',
+            daemonAccountId: 'acct_1',
+        };
+
+        const banners: (RelayDriftBanner | null)[] = [];
+        function Probe({ tick }: { tick: number }) {
+            void tick;
+            banners.push(useRelayDriftBanner());
+            return null;
+        }
+
+        const screen = await renderScreen(<Probe tick={0} />);
+        const initial = banners.at(-1);
+        expect(initial).toMatchObject({ kind: 'warning' });
+        await screen.update(<Probe tick={1} />);
+        await screen.update(<Probe tick={2} />);
+        expect(banners.slice(-2).every((banner) => banner === initial)).toBe(true);
     });
 
     // S11: this computer's daemon is healthy on the app's own Home but signed in to another

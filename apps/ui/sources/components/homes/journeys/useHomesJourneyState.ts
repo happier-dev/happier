@@ -24,7 +24,7 @@ type JourneyHomes = Readonly<{
 }>;
 
 /** This device's saved Homes as the journeys read them: when saved, confirmed sign-in, and which is its own. */
-function useJourneyHomes(): JourneyHomes {
+export function useJourneyHomes(): JourneyHomes {
     const generation = useServerProfilesGeneration();
     const profiles = React.useMemo(() => listServerProfiles(), [generation]);
     const authStatus = useServerAuthStatusByServerId(profiles);
@@ -41,8 +41,7 @@ function useJourneyHomes(): JourneyHomes {
 }
 
 /** Whether Get set up shows "Already use Happier?" on this device. */
-export function useAlreadyUseHappierOffer(): boolean {
-    const { homes } = useJourneyHomes();
+export function readAlreadyUseHappierOffer({ homes }: JourneyHomes): boolean {
     return resolveAlreadyUseHappierOffer({ canHostPersonalHome: canHostPersonalHomeHere(), homes });
 }
 
@@ -55,7 +54,10 @@ export type HomesReconcileState = Readonly<{
 
 /** The reconcile offer (J2) and the one way to settle it. */
 export function useHomesReconcileState(): HomesReconcileState {
-    const { homes, profiles } = useJourneyHomes();
+    return useHomesReconcileStateFromHomes(useJourneyHomes());
+}
+
+export function useHomesReconcileStateFromHomes({ homes, profiles }: JourneyHomes): HomesReconcileState {
     const acknowledged = useHomesJourneyAcknowledgements();
     const offer = React.useMemo(
         () => resolveHomesReconcileOffer({ homes, acknowledgedHomeIds: acknowledged }),

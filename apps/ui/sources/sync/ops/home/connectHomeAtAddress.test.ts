@@ -548,6 +548,30 @@ describe('connectHomeAtAddress', () => {
         expect(profileFacts()).toEqual(before);
     });
 
+    it('starts both public probes before health completes and waits for both before saving', async () => {
+        const { operation, before, profileFacts } = await owner();
+        const immediateFetch = boundary.fetch.getMockImplementation()!;
+        let finishHealth!: () => void;
+        const healthPending = new Promise<void>((resolve) => { finishHealth = resolve; });
+        boundary.fetch.mockImplementation(async (url: RequestInfo | URL) => {
+            if (String(url).endsWith('/health')) await healthPending;
+            return immediateFetch(url);
+        });
+        const connection = operation.connectHomeAtAddress(input());
+        try {
+            await vi.waitFor(() => {
+                const paths = boundary.fetch.mock.calls.map(([url]) => new URL(String(url)).pathname);
+                expect(paths.filter((path) => path === '/health')).toHaveLength(1);
+                expect(paths.filter((path) => path === '/v1/features')).toHaveLength(1);
+            });
+            expect(profileFacts()).toEqual(before);
+        } finally {
+            finishHealth();
+            await connection;
+        }
+        await expect(connection).resolves.toMatchObject({ kind: 'connected' });
+    });
+
     it('waits for valid slow public features before adopting the Home', async () => {
         const { operation, before, profileFacts } = await owner();
         const immediateFetch = boundary.fetch.getMockImplementation()!;

@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { MMKV } from 'react-native-mmkv';
 import {
     DoctorSnapshotSchema,
@@ -19,7 +20,17 @@ export function buildMachineDoctorSnapshotCacheKey(input: Readonly<{ serverId: s
 
 export function readCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string }>): CachedMachineDoctorSnapshot | null {
     const key = buildMachineDoctorSnapshotCacheKey(input);
-    const raw = storage.getString(key);
+    return decodeMachineDoctorSnapshot(key, storage.getString(key));
+}
+
+/** Keep parsing local to the selected Machine's value and see replacements on the next render. */
+export function useCachedMachineDoctorSnapshot(serverId: string | undefined, machineId: string | undefined): CachedMachineDoctorSnapshot | null {
+    const key = serverId && machineId ? buildMachineDoctorSnapshotCacheKey({ serverId, machineId }) : null;
+    const raw = key ? storage.getString(key) : undefined;
+    return useMemo(() => key ? decodeMachineDoctorSnapshot(key, raw) : null, [key, raw]);
+}
+
+function decodeMachineDoctorSnapshot(key: string, raw: string | undefined): CachedMachineDoctorSnapshot | null {
     if (!raw) return null;
 
     let parsed: unknown;

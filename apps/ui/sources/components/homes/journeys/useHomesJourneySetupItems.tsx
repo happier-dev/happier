@@ -17,7 +17,7 @@ import { LaptopHomeNudgeTile } from './nudge/LaptopHomeNudgeTile';
 import { useLaptopHomeNudgeFacts } from './nudge/useLaptopHomeNudgeFacts';
 import { presentReconcileHomesSheet } from './reconcile/ReconcileHomesSheet';
 import { presentUseServiceAsHomeSheet } from './serviceHome/UseServiceAsHomeSheet';
-import { useAlreadyUseHappierOffer, useHomesReconcileState } from './useHomesJourneyState';
+import { readAlreadyUseHappierOffer, useHomesReconcileStateFromHomes, useJourneyHomes, type HomesReconcileState } from './useHomesJourneyState';
 import { useJourneyAccountService } from './useJourneyAccountService';
 
 /** Stable ids of the Homes journeys' Get set up items (for the host's dismissed-steps store). */
@@ -42,10 +42,11 @@ export function useHomesJourneySetupItems(input: Readonly<{
     layout?: 'card' | 'row';
 }> = {}): readonly SetupBlockItem[] {
     const router = useRouter();
-    const service = useJourneyAccountService();
-    const alreadyUse = useAlreadyUseHappierOffer();
-    const reconcile = useHomesReconcileState();
+    const journeyHomes = useJourneyHomes();
+    const alreadyUse = readAlreadyUseHappierOffer(journeyHomes);
+    const reconcile = useHomesReconcileStateFromHomes(journeyHomes);
     const nudge = useLaptopHomeNudgeFacts();
+    const service = useJourneyAccountService(alreadyUse || nudge !== null);
     const pathRef = React.useRef<AlreadyUsePath>('service');
     useAutoPresentReconcile(reconcile);
 
@@ -137,7 +138,7 @@ const presentedThisRun = new Set<string>();
  * Home comes back. An offer already standing when the app started stays on its setup tile instead
  * of interrupting.
  */
-function useAutoPresentReconcile(state: ReturnType<typeof useHomesReconcileState>): void {
+function useAutoPresentReconcile(state: HomesReconcileState): void {
     const { offer, profiles } = state;
     React.useEffect(() => {
         if (!offer) return;

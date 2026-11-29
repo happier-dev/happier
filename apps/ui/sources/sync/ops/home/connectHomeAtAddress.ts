@@ -20,6 +20,7 @@ import {
 import { canonicalizeServerUrl, createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { isInsecureRemoteHttpServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
 import { createEndpointReadinessProbe, isWebMixedContentBlocked } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 export type HomeAddressChangeConfirmation = Readonly<{ previousUrl: string; nextUrl: string }>;
@@ -62,36 +63,49 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
         if (!accepted) return { kind: 'declined' };
     }
 
-    const readiness = await createEndpointReadinessProbe({
-        endpoint: enteredUrl,
-        token: null,
-        purpose: 'home_address_connection',
-        ...(input.signal ? { signal: input.signal } : {}),
-    })();
-    throwIfAborted(input.signal);
-    if (readiness.status === 'retry_later' && readiness.blockedBy === 'mixed_content') {
-        return { kind: 'mixed_content' };
-    }
-    if (readiness.status !== 'ready') {
-        return {
-            kind: 'unreachable',
-            remediation: resolveEndpointReachabilityRemediation({
-                endpointUrl: enteredUrl,
-                readiness,
-                platformOs: Platform.OS,
-                isDesktopShell: isDesktopHost(),
-            }),
-        };
-    }
+    const speculativeProbe = new AbortController();
+    const featureSignal = mergeAbortSignals([input.signal, speculativeProbe.signal]);
+    const probes: { features?: ReturnType<typeof probeServerFeaturesAtUrl> } = {};
+    let snapshot: Awaited<ReturnType<typeof probeServerFeaturesAtUrl>>;
+    try {
+        const readiness = await createEndpointReadinessProbe({
+            endpoint: enteredUrl,
+            token: null,
+            purpose: 'home_address_connection',
+            ...(input.signal ? { signal: input.signal } : {}),
+            onAdmitted: () => {
+                probes.features = probeServerFeaturesAtUrl({
+                    endpointUrl: enteredUrl,
+                    // Admission requires a feature snapshot. The shared probe owns its deadline.
+                    timeoutMs: 0,
+                    signal: featureSignal.signal,
+                });
+                // Cancellation can settle discovery before readiness consumes it.
+                void probes.features.catch(() => {});
+            },
+        })();
+        throwIfAborted(input.signal);
+        if (readiness.status === 'retry_later' && readiness.blockedBy === 'mixed_content') {
+            return { kind: 'mixed_content' };
+        }
+        if (readiness.status !== 'ready') {
+            return {
+                kind: 'unreachable',
+                remediation: resolveEndpointReachabilityRemediation({
+                    endpointUrl: enteredUrl,
+                    readiness,
+                    platformOs: Platform.OS,
+                    isDesktopShell: isDesktopHost(),
+                }),
+            };
+        }
 
-    const snapshot = await probeServerFeaturesAtUrl({
-        endpointUrl: enteredUrl,
-        // Home admission has no feature fallback: let the shared probe own its
-        // request deadline instead of treating a short foreground wait as failure.
-        timeoutMs: 0,
-        ...(input.signal ? { signal: input.signal } : {}),
-    });
-    throwIfAborted(input.signal);
+        snapshot = (await probes.features) ?? { status: 'error', reason: 'network' };
+        throwIfAborted(input.signal);
+    } finally {
+        speculativeProbe.abort();
+        featureSignal.dispose();
+    }
     if (snapshot.status !== 'ready') return { kind: 'unreachable', remediation: null };
     const advertisedUrl = canonicalizeServerUrl(snapshot.features.capabilities.server?.canonicalServerUrl ?? '');
     const learnedIdentity = snapshot.serverIdentityId

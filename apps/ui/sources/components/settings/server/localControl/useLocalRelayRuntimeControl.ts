@@ -220,7 +220,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
     const [bridgeUnavailable, setBridgeUnavailable] = React.useState(false);
     const isUnavailable = runner.mode === 'unavailable' || bridgeUnavailable;
     const [statusTaskId, setStatusTaskId] = React.useState<string | null>(null);
-    const [actionTaskId, setActionTaskId] = React.useState<string | null>(null);
+    const [actionTask, setActionTask] = React.useState<Readonly<{ taskId: string; refreshStatusOnSuccess: boolean }> | null>(null);
     const [lastStatus, setLastStatus] = React.useState<RelayRuntimeStatusData | null>(null);
     const lastStatusRef = React.useRef<RelayRuntimeStatusData | null>(null);
     const [lastErrorMessage, setLastErrorMessage] = React.useState<string | null>(null);
@@ -234,7 +234,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
     const handledActionTaskIdRef = React.useRef<string | null>(null);
 
     const statusSnapshot = useSystemTaskSnapshot(runner, statusTaskId);
-    const actionSnapshot = useSystemTaskSnapshot(runner, actionTaskId);
+    const actionSnapshot = useSystemTaskSnapshot(runner, actionTask?.taskId ?? null);
     const operationSnapshot = useSystemTaskSnapshot(runner, operationTaskId);
 
     const startTask = React.useCallback(async (
@@ -336,6 +336,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
     const runAction = React.useCallback(async (
         kind: RelayRuntimeActionKind | PersonalHomeTaskKind,
         taskOptions: LocalRelayRuntimeTaskOptions = {},
+        refreshStatusOnSuccess = kind !== 'relay.runtime.personal_home.inspect.v1',
     ): Promise<SystemTaskStartOutcome> => {
         if (isUnavailable) {
             return unavailableTaskStart();
@@ -345,7 +346,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
             return started;
         }
         handledActionTaskIdRef.current = null;
-        setActionTaskId(started.taskId);
+        setActionTask({ taskId: started.taskId, refreshStatusOnSuccess });
         return started;
     }, [isUnavailable, startTask]);
 
@@ -408,7 +409,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
             && registration.spec.params.action === 'personalHome.relocate'
         ));
         if (!continued) return;
-        setActionTaskId(continued.taskId);
+        setActionTask({ taskId: continued.taskId, refreshStatusOnSuccess: true });
         setOperationTaskId(continued.taskId);
         setActiveOperationSpec({ ...continued.spec, params: redactSensitiveSystemTaskJsonValue(continued.spec.params) });
     }, [runner]);
@@ -446,8 +447,8 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
             setLastErrorMessage(null);
         }
 
-        void refreshStatus().catch(() => {});
-    }, [actionSnapshot, refreshStatus]);
+        if (actionTask?.refreshStatusOnSuccess) void refreshStatus().catch(() => {});
+    }, [actionSnapshot, actionTask?.refreshStatusOnSuccess, refreshStatus]);
 
     const activeTaskSnapshot = React.useMemo<SystemTaskRunState | null>(() => {
         const snapshot = actionSnapshot?.result ? null : actionSnapshot ?? (statusSnapshot?.result ? null : statusSnapshot);
@@ -472,7 +473,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
             ...taskOptions,
             runtimeTarget: { channel: currentStatus.channel, mode: currentStatus.mode },
             purpose: currentStatus.purpose,
-        });
+        }, false);
         if (started.status !== 'started') return started;
         const taskId = started.taskId;
         if (promptContinuation) runner.registerPromptContinuation?.(taskId, promptContinuation);
@@ -487,8 +488,11 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
             return { status: 'failed', message: message ?? t('errors.operationFailed') };
         }
         setLastErrorMessage(null);
+        // This awaited completion owns the read even when a follow-up inspection
+        // immediately replaces the action snapshot. Inspection itself only reads.
+        if (kind !== 'relay.runtime.personal_home.inspect.v1') void refreshStatus().catch(() => {});
         return { status: 'completed', result };
-    }, [isUnavailable, runAction, runner]);
+    }, [isUnavailable, refreshStatus, runAction, runner]);
 
     const refreshInspection = React.useCallback(async (): Promise<PersonalHomeInspectionOutcome> => {
         const outcome = await runPersonalHomeTask('relay.runtime.personal_home.inspect.v1', {}, false);
@@ -557,10 +561,9 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
         return { status: 'inspected', inspection: facts };
     }, [runPersonalHomeTask]);
 
-    const refreshAfterMutation = React.useCallback(() => {
-        void refreshStatus().catch(() => {});
+    const inspectAfterMutation = React.useCallback(() => {
         void refreshInspection().catch(() => {});
-    }, [refreshInspection, refreshStatus]);
+    }, [refreshInspection]);
 
     return {
         requiresAction: mountedAction.requiresAction,
@@ -597,9 +600,9 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
             const backup = readPersonalHomeBackupFacts(outcome.result.data);
             if (!backup) return null;
             setLastOperation({ operation: 'backup', backup });
-            if (input.refreshAfterSuccess !== false) refreshAfterMutation();
+            if (input.refreshAfterSuccess !== false) inspectAfterMutation();
             return backup;
-        }, [refreshAfterMutation, runPersonalHomeTask]),
+        }, [inspectAfterMutation, runPersonalHomeTask]),
         verifyPersonalHomeBackup: React.useCallback(async (input: Readonly<{ archivePath: string }>) => {
             const archivePath = input.archivePath.trim();
             if (!archivePath) return null;
@@ -645,9 +648,9 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
                 error: typeof data?.error === 'string' ? data.error : null,
             };
             setLastOperation({ operation: 'restore', restore });
-            refreshAfterMutation();
+            inspectAfterMutation();
             return restore;
-        }, [refreshAfterMutation, runPersonalHomeTask]),
+        }, [inspectAfterMutation, runPersonalHomeTask]),
         recoverPersonalHomeRestore: React.useCallback(async () => {
             if (inspection?.restoreRecovery.status !== 'rollback_available') return null;
             const outcome = await runPersonalHomeTask('relay.runtime.personal_home.restore.v1', { personalHomeOperation: { action: 'recover' } });
@@ -659,9 +662,9 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
                 error: typeof data?.error === 'string' ? data.error : null,
             };
             setLastOperation({ operation: 'restore', restore });
-            refreshAfterMutation();
+            inspectAfterMutation();
             return restore;
-        }, [inspection?.restoreRecovery.status, refreshAfterMutation, runPersonalHomeTask]),
+        }, [inspection?.restoreRecovery.status, inspectAfterMutation, runPersonalHomeTask]),
         erasePersonalHomeData: React.useCallback(async (promptContinuation?: SystemTaskPromptContinuation) => {
             let erasedIdentity = inspectionRef.current?.homeServerIdentityId ?? null;
             // R15 c: the Home is going away. Once the person confirmed the erase — and before the task
@@ -679,9 +682,9 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
             if (outcome.status !== 'completed') return null;
             const erase = await completePersonalHomeErase(outcome.result, erasedIdentity);
             setLastOperation({ operation: 'erase', erase });
-            refreshAfterMutation();
+            inspectAfterMutation();
             return erase;
-        }, [refreshAfterMutation, runPersonalHomeTask, runner]),
+        }, [inspectAfterMutation, runPersonalHomeTask, runner]),
         startExternalOperation: React.useCallback(async (
             spec: SystemTaskSpec,
             options: Readonly<{ promptContinuation?: SystemTaskPromptContinuation;
@@ -703,7 +706,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
                 setBridgeUnavailable(false);
                 setLastErrorMessage(null);
                 handledActionTaskIdRef.current = null;
-                setActionTaskId(taskId);
+                setActionTask({ taskId, refreshStatusOnSuccess: true });
                 setOperationTaskId(taskId);
                 setActiveOperationSpec({ ...spec, params: redactSensitiveSystemTaskJsonValue(spec.params) });
                 return taskId;

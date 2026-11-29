@@ -45,8 +45,8 @@ export function resolveJourneyAccountNoun(input: Readonly<{ isDefault: boolean; 
  * policy): "Already use Happier?", Add a Home and "Use <service> as your Home" all read it here, so
  * the name, the methods and whether the service is also a Home cannot disagree between them.
  */
-export function useJourneyAccountService(): JourneyAccountService {
-    const entry = useAccountServiceEntryOptions();
+export function useJourneyAccountService(discover = true): JourneyAccountService {
+    const entry = useAccountServiceEntryOptions(undefined, { discover });
     const discovery = entry.status === 'ready' ? entry.discovery : null;
     const url = discovery?.endpointUrl ?? entry.endpoint.url;
     const named = useAccountServiceDisplayName({

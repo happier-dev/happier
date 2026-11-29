@@ -24,12 +24,22 @@ export async function resolveServerSelectionGroupActivation(params: Readonly<{
         };
     }
 
+    // Start all lookups together. Consume them in group order so a later
+    // member's rejection or delay cannot displace an earlier signed-in Home.
+    const reads = serverIds.map(async (serverId) => {
+        try {
+            return { kind: 'resolved', candidate: { serverId, authStatus: await params.resolveAuthStatus(serverId) } } as const;
+        } catch (error) {
+            return { kind: 'failed', error } as const;
+        }
+    });
     let fallback: ServerSelectionGroupActivation | null = null;
-    for (const serverId of serverIds) {
-        const authStatus = await params.resolveAuthStatus(serverId);
-        const candidate = { serverId, authStatus } as const;
+    for (const read of reads) {
+        const result = await read;
+        if (result.kind === 'failed') throw result.error;
+        const { candidate } = result;
         fallback ??= candidate;
-        if (authStatus === 'signedIn') return candidate;
+        if (candidate.authStatus === 'signedIn') return candidate;
     }
     return fallback;
 }

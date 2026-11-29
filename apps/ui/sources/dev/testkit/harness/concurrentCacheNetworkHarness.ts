@@ -32,6 +32,7 @@ export async function createConcurrentCacheNetworkHarness(suite: string) {
                 secureValues.set(key, String(args?.value)); return null;
             }
             if (command === 'desktop_secure_storage_remove') { secureValues.delete(key); return null; }
+            if (command === 'desktop_app_windows_teardown' || command === 'desktop_app_windows_auth_changed') return;
             throw new Error(`Unexpected native boundary command: ${command}`);
         },
     };

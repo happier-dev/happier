@@ -57,10 +57,17 @@ async function renderDevice() {
 
 describe('Homes on this device', () => {
     it('does not expose desktop runtime operations on the browser', async () => {
+        const { adoptPersonalHomeProfileAndComplete, setAccountServiceEndpoint } = await import('@/sync/domains/server/serverProfiles');
+        const serviceUrl = 'https://home-b.example.test';
+        await setAccountServiceEndpoint({ url: serviceUrl, source: 'user' });
+        await adoptPersonalHomeProfileAndComplete({ source: 'desktop-personal-home', descriptor: {
+            serverUrl: 'https://home-a.example.test', homeServerIdentityId: 'srv_home_a', displayName: 'Personal',
+        } });
         const screen = await renderDevice();
         expect(screen.findByTestId('settings.localRelayRuntime.status')).toBeNull();
         expect(screen.findByTestId('settings.localTailscale.status')).toBeNull();
         expect(screen.findByTestId('settings.server.personalHomeConsole')).toBeNull();
+        expect(home.requestsFor('/v1/features').filter(({ serverUrl }) => serverUrl === serviceUrl)).toHaveLength(0);
     });
 
     it('keeps connection details behind the device disclosure', async () => {

@@ -307,49 +307,58 @@ export function useServerSettingsScreenController(): ServerSettingsController {
         return new Set(resolvedActiveSelection.allowedServerIds);
     }, [editedGroupProfile, resolvedActiveSelection.allowedServerIds]);
 
-    const concurrentActions = useServerSettingsConcurrentActions({
+    const concurrentActionInputs = React.useMemo(() => ({
         activeGroupId: editedGroupId,
         serverSelectionGroupsRaw: serverSelectionGroups,
-        setServerSelectionGroups: (value) => setHomeViewSelectionSettings(
+        setServerSelectionGroups: (value: ServerSelectionGroup[]) => setHomeViewSelectionSettings(
             (current) => ({
                 ...current,
                 serverSelectionGroups: normalizeServerSelectionGroupsForSettings(value),
             }),
             { targetScope: routineSelectionScope },
         ),
-    });
+    }), [editedGroupId, routineSelectionScope, serverSelectionGroups, setHomeViewSelectionSettings]);
+    const { onTogglePresentation, onToggleConcurrentServer } = useServerSettingsConcurrentActions(concurrentActionInputs);
 
-    const profileActions = useServerSettingsServerProfileActions({
+    const onAfterSignedOutSwitch = React.useCallback(() => router.replace('/'), [router]);
+    const profileActionInputs = React.useMemo(() => ({
         authStatusByServerId,
         selectionScope: routineSelectionScope,
-        onSwitchServerById: async (serverId, scope) => {
-            return await switchServerById(serverId, { scope });
-        },
-        onAfterSignedOutSwitch: () => router.replace('/'),
+        onSwitchServerById: (serverId: string, scope?: 'tab' | 'device') => switchServerById(serverId, { scope }),
+        onAfterSignedOutSwitch,
         setRevision,
-    });
+    }), [authStatusByServerId, onAfterSignedOutSwitch, routineSelectionScope, switchServerById]);
+    const { onSwitchServer, onRenameServer, onRemoveServer } = useServerSettingsServerProfileActions(profileActionInputs);
 
-    const groupActions = useServerSettingsGroupActions({
+    const groupPresentation = (activeGroupProfile?.presentation ?? 'grouped') === 'flat-with-badge' ? 'flat-with-badge' : 'grouped';
+    const groupActionInputs = React.useMemo(() => ({
         servers,
         activeServerId: activeServerIdValue,
         validServerIds,
         authStatusByServerId,
         normalizedGroupProfiles,
         activeGroupId: activeMultiServerProfileId,
-        groupPresentation: (activeGroupProfile?.presentation ?? 'grouped') === 'flat-with-badge' ? 'flat-with-badge' : 'grouped',
+        groupPresentation,
         selectionScope: routineSelectionScope,
         setRevision,
-        onSwitchServerById: async (serverId) => {
+        onSwitchServerById: async (serverId: string) => {
             return await switchServerById(serverId, {
                 preserveSelectionTarget: true,
                 scope: routineSelectionScope,
             });
         },
-        onAfterSignedOutSwitch: () => router.replace('/'),
+        onAfterSignedOutSwitch,
         setHomeViewSelectionSettings,
-    });
+    }), [
+        activeMultiServerProfileId, activeServerIdValue, authStatusByServerId, groupPresentation, normalizedGroupProfiles,
+        onAfterSignedOutSwitch, routineSelectionScope, servers, setHomeViewSelectionSettings, switchServerById, validServerIds,
+    ]);
+    const { onSwitchGroup, onRenameGroup, onRemoveGroup, onCreateServerGroup } = useServerSettingsGroupActions(groupActionInputs);
 
-    return {
+    const groupSelectionPresentation = (editedGroupProfile?.presentation ?? 'grouped') === 'flat-with-badge' ? 'flat-with-badge' : 'grouped';
+    const editedServerGroupName = editedGroupId && editedGroupId !== activeMultiServerProfileId ? editedGroupProfile?.name ?? null : null;
+
+    return React.useMemo(() => ({
         servers,
         serverGroups: normalizedGroupProfiles,
         activeServerId: activeServerIdValue,
@@ -362,20 +371,25 @@ export function useServerSettingsScreenController(): ServerSettingsController {
         relayDriftBanner,
         homeRecovery: route.recovery,
 
-        onSwitchServer: profileActions.onSwitchServer,
-        onSwitchGroup: groupActions.onSwitchGroup,
-        onRenameServer: profileActions.onRenameServer,
-        onRemoveServer: profileActions.onRemoveServer,
-        onRenameGroup: groupActions.onRenameGroup,
-        onRemoveGroup: groupActions.onRemoveGroup,
-        onCreateServerGroup: groupActions.onCreateServerGroup,
+        onSwitchServer,
+        onSwitchGroup,
+        onRenameServer,
+        onRemoveServer,
+        onRenameGroup,
+        onRemoveGroup,
+        onCreateServerGroup,
 
-        groupSelectionPresentation: (editedGroupProfile?.presentation ?? 'grouped') === 'flat-with-badge' ? 'flat-with-badge' : 'grouped',
+        groupSelectionPresentation,
         editedServerGroupId: editedGroupId,
-        editedServerGroupName: editedGroupId && editedGroupId !== activeMultiServerProfileId ? editedGroupProfile?.name ?? null : null,
+        editedServerGroupName,
         selectedGroupServerIds: selectedConcurrentServerIds,
         onEditGroupMembers,
-        onToggleGroupPresentation: concurrentActions.onTogglePresentation,
-        onToggleGroupServer: concurrentActions.onToggleConcurrentServer,
-    };
+        onToggleGroupPresentation: onTogglePresentation,
+        onToggleGroupServer: onToggleConcurrentServer,
+    }), [
+        activeGroupId, activeLocalRelayUrl, activeServerIdValue, activeServerUrl, authStatusByServerId, deviceDefaultServerId,
+        editedGroupId, editedServerGroupName, groupSelectionPresentation, homeConnectionSummaryByServerId, normalizedGroupProfiles,
+        onCreateServerGroup, onEditGroupMembers, onRemoveGroup, onRemoveServer, onRenameGroup, onRenameServer, onSwitchGroup,
+        onSwitchServer, onToggleConcurrentServer, onTogglePresentation, relayDriftBanner, route.recovery, selectedConcurrentServerIds, servers,
+    ]);
 }

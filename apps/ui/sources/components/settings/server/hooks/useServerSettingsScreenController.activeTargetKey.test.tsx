@@ -56,6 +56,15 @@ async function renderController() {
 }
 
 describe('useServerSettingsScreenController', () => {
+    it('retains the published controller across a parent render with unchanged inputs', async () => {
+        await addHomes();
+        const hook = await renderController();
+        await waitForHomeGovernance(() => expect(Object.values(hook.getCurrent().authStatusByServerId)).toContain('signedIn'));
+        const previous = hook.getCurrent();
+        await hook.rerender();
+        expect(hook.getCurrent()).toBe(previous);
+    });
+
     it('keeps group view selection separate from the focused Home', async () => {
         const { a } = await addHomes();
         await updateEffectiveHomeViewState(() => ({

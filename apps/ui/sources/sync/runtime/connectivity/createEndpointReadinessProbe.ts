@@ -92,6 +92,7 @@ export function createEndpointReadinessProbe(params: Readonly<{
     token: string | null | (() => string | null) | (() => Promise<string | null>);
     signal?: AbortSignal;
     purpose?: EndpointReadinessProbePurpose;
+    onAdmitted?: () => void;
 }>): () => Promise<EndpointReadinessProbeResult> {
     const endpoint = normalizeAbsoluteHttpBaseUrl(params.endpoint);
     const resolveToken = async (): Promise<string | null> => {
@@ -116,6 +117,8 @@ export function createEndpointReadinessProbe(params: Readonly<{
         if (blocked) return blocked;
         // The guard above establishes an absolute HTTP endpoint.
         if (!endpoint) throw new Error('Invalid endpoint URL');
+        throwIfAborted(params.signal);
+        params.onAdmitted?.();
         return await new Promise<EndpointReadinessProbeResult>((resolve, reject) => {
             let settled = false;
             let unsubscribe = () => {};

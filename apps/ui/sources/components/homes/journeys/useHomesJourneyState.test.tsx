@@ -16,6 +16,35 @@ describe('Homes journey acknowledgement history', () => {
     beforeEach(async () => { await homes.reset(); await resetPersistentUiStateForTest(); });
     afterEach(async () => { standardCleanup(); await homes.reset(); vi.restoreAllMocks(); });
 
+    it('reads each Home once and skips service discovery when neither service tile is offered', async () => {
+        const { useHomesJourneySetupItems } = await import('./useHomesJourneySetupItems');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { setAccountServiceEndpoint } = await import('@/sync/domains/server/serverProfiles');
+        await homes.addHome({ name: 'Work', serverUrl: 'https://work-journey.test', accountId: 'work' });
+        await homes.addHome({ name: 'Project', serverUrl: 'https://project-journey.test', accountId: 'projects' });
+        const serviceUrl = 'https://work-journey.test';
+        await setAccountServiceEndpoint({ url: serviceUrl, source: 'user' });
+
+        const credentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        const hook = await renderHook(() => useHomesJourneySetupItems());
+        expect(hook.getCurrent()).toEqual([]);
+        expect(homes.requestsFor('/v1/features').filter(({ serverUrl }) => serverUrl === serviceUrl)).toHaveLength(0);
+        expect(credentials.mock.calls.filter(([url]) => url === 'https://work-journey.test')).toHaveLength(1);
+        expect(credentials.mock.calls.filter(([url]) => url === 'https://project-journey.test')).toHaveLength(1);
+    });
+
+    it('skips relocation discovery when the removal journey has no Personal Home', async () => {
+        const { useEmptyPersonalHomeRemoval } = await import('./useEmptyPersonalHomeRemoval');
+        const { setAccountServiceEndpoint } = await import('@/sync/domains/server/serverProfiles');
+        const serviceUrl = 'https://removal-service.test';
+        await homes.addHome({ name: 'Service', serverUrl: serviceUrl, accountId: 'service' });
+        await setAccountServiceEndpoint({ url: serviceUrl, source: 'user' });
+
+        const hook = await renderHook(() => useEmptyPersonalHomeRemoval(null));
+        expect(hook.getCurrent()).toBeNull();
+        expect(homes.requestsFor('/v1/features').filter(({ serverUrl }) => serverUrl === serviceUrl)).toHaveLength(0);
+    });
+
     it('settles the real signed-in Homes offer across visits without preference writes', async () => {
         const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
         const personalId = await homes.addHome({ name: 'Personal', serverUrl: 'https://personal-journey.test',

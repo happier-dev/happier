@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { HomeDeviceApprovalProjectionProvider } from '../sections/homeDeviceApprovalProjection';
 import { Platform } from 'react-native';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -73,7 +74,9 @@ export function HomesCollectionProvider(props: Readonly<{ children: React.ReactN
         controller.servers,
     ]);
     const value = React.useMemo(() => ({ controller, collection }), [collection, controller]);
-    return <HomesCollectionContext.Provider value={value}>{props.children}</HomesCollectionContext.Provider>;
+    return <HomesCollectionContext.Provider value={value}>
+        <HomeDeviceApprovalProjectionProvider homes={controller.servers}>{props.children}</HomeDeviceApprovalProjectionProvider>
+    </HomesCollectionContext.Provider>;
 }
 
 export function useHomesCollection(): HomesCollectionContextValue {

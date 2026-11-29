@@ -17,6 +17,7 @@ const { AuthProvider } = await import('@/auth/context/AuthContext');
 
 const h = await createConcurrentCacheNetworkHarness('approval-push');
 const { HomeDeviceApprovalSection } = await import('./HomeDeviceApprovalSection');
+const { HomesCollectionProvider, useHomesCollection } = await import('../collection/HomesCollection');
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let homes: Awaited<ReturnType<typeof h.profiles.adoptHomeProfile>>[];
 const pending = new Map<string, HomeDeviceApprovalRequestV1[]>();
@@ -53,6 +54,15 @@ afterAll(() => h.dispose());
 function request(id: string, expiresAtMs = Date.now() + 600_000): HomeDeviceApprovalRequestV1 {
     return homeDeviceApprovalRequestFixture({ approvalId: id, accountId: 'account-b', deviceLabel: id, expiresAtMs });
 }
+function RailApprovalDetail({ target }: Readonly<{ target: 'device' | 'home' }>) {
+    const { controller } = useHomesCollection();
+    const selected = React.useMemo(() => {
+        const ids = new Set((target === 'device' ? homes : [homes[1]]).map(h.profiles.resolveServerProfileScopeId));
+        return controller.servers.filter((profile) => ids.has(h.profiles.resolveServerProfileScopeId(profile)));
+    }, [controller.servers, target]);
+    return <HomeDeviceApprovalSection homes={selected} />;
+}
+
 async function start() {
     await h.start();
     await vi.waitFor(() => expect(h.storage.getState().concurrentSessionListCacheByServerId[
@@ -86,6 +96,63 @@ describe('Home approval composed push', () => {
         }
     });
 
+    it('keeps the observed approvals and carriers across device → Home → device rail navigation', async () => {
+        pending.set(h.homeC.serverUrl, [request('kept-across-rails')]);
+        await h.start();
+        const rail = (target: 'device' | 'home') => <AuthProvider initialCredentials={null}>
+            <HomesCollectionProvider>
+                <RailApprovalDetail key={target} target={target} />
+            </HomesCollectionProvider>
+        </AuthProvider>;
+        screen = await renderScreen(rail('device'));
+        await vi.waitFor(() => expect(card('kept-across-rails')).not.toBeNull());
+        expect(approvalReads()).toHaveLength(homes.length);
+        await vi.waitFor(() => expect(h.network.socketBoundaries.some(socket => socket.serverUrl === h.homeC.serverUrl)).toBe(true));
+        const carrier = h.socket(h.homeC);
+        await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+        expect(carrier.socket.connected).toBe(true);
+        const socketCount = h.network.socketBoundaries.length;
+        const initialReads = approvalReads().map(({ url }) => url.origin);
+
+        await screen.update(rail('home'));
+        await vi.waitFor(() => expect(card('kept-across-rails')).not.toBeNull());
+        await screen.update(rail('device'));
+        await vi.waitFor(() => expect(card('kept-across-rails')).not.toBeNull());
+
+        expect(approvalReads().map(({ url }) => url.origin)).toEqual(initialReads);
+        expect(h.network.socketBoundaries).toHaveLength(socketCount);
+        expect(carrier.socket.connected).toBe(true);
+    });
+
+    it('clears a departed Account’s approvals while an old response is still pending', async () => {
+        pending.set(h.homeC.serverUrl, [request('departed-account')]);
+        await start();
+        await vi.waitFor(() => expect(card('departed-account')).not.toBeNull());
+        let releaseResponse: () => void = () => {};
+        const oldResponse = new Promise<void>((resolve) => { releaseResponse = resolve; });
+        let requestStarted = false;
+        h.setResponder(async (input) => {
+            const url = new URL(String(input));
+            if (url.origin !== h.homeC.serverUrl || url.pathname !== HOME_LOGIN_APPROVALS_HTTP_PATH_V1) return null;
+            requestStarted = true;
+            await oldResponse;
+            return Response.json([request('departed-account')]);
+        });
+        try {
+            await wake(h.homeC);
+            await vi.waitFor(() => expect(requestStarted).toBe(true));
+            await act(async () => {
+                const options = { serverId: h.profiles.resolveServerProfileScopeId(homes[1]) };
+                expect(await h.TokenStorage.removeCredentialsForServerUrl(h.homeC.serverUrl, options)).toBe(true);
+                expect(await h.TokenStorage.getCredentialsForServerUrl(h.homeC.serverUrl, options)).toBeNull();
+            });
+            await vi.waitFor(() => expect(card('departed-account')).toBeNull());
+        } finally {
+            await act(async () => { releaseResponse(); });
+        }
+        expect(card('departed-account')).toBeNull();
+    });
+
     it('does zero idle discovery reads for 300s and observes a shortened real expiry without polling', async () => {
         await start();
         const initialReads = approvalReads().length;
@@ -101,7 +168,7 @@ describe('Home approval composed push', () => {
         const beforeExpiry = approvalReads().length;
         await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
         await vi.waitFor(() => expect(card('expiring')).toBeNull());
-        expect(approvalReads()).toHaveLength(beforeExpiry + homes.length);
+        expect(approvalReads()).toHaveLength(beforeExpiry + 1);
         const socket = h.socket(h.homeC);
         await screen!.update(view(false));
         await vi.waitFor(() => expect(socket.socket.connected).toBe(false));
