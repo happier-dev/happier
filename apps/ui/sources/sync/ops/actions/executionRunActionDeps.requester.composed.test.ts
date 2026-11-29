@@ -338,16 +338,17 @@ it.each(['review.new_round', 'review.follow_up'] as const)('starts %s with the s
         serverIdentityId: 'srv_review_child', accountId: 'requester', currentAccount: true });
     const next = { runId: 'next-review-run', callId: 'next-call', sidechainId: 'next-sidechain',
         reviewRound: { reviewId: 'retained-review', roundOrdinal: 2 } };
+    const rootActionId = childActionId === 'review.new_round' ? childActionId : 'execution.run.action';
     const boundary = await answerExternalActionAccountForHome(homes, serverId, {
-        machineId: 'machine', actionId: 'execution.run.action', tokenEpoch: 0,
+        machineId: 'machine', actionId: rootActionId, tokenEpoch: 0,
         execute(input, context) {
-            expect(getActionSpec('execution.run.action').inputSchema.parse(input)).toMatchObject({
-                sessionId: null, runId: 'retained-review-run', actionId: childActionId,
-            });
+            expect(getActionSpec(rootActionId).inputSchema.parse(input)).toMatchObject(childActionId === 'review.new_round'
+                ? { runId: 'retained-review-run', target: { kind: 'detached' } }
+                : { sessionId: null, runId: 'retained-review-run', actionId: childActionId });
             expect(context.requesterAccountContext.token).toBeTruthy();
             expect(context.invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
             expect(context.authorization.binding).toMatchObject({ accountId: 'requester',
-                machineId: 'machine', actionId: 'execution.run.action' });
+                machineId: 'machine', actionId: rootActionId });
             return { ok: true, result: next };
         },
     });
@@ -359,7 +360,7 @@ it.each(['review.new_round', 'review.follow_up'] as const)('starts %s with the s
         : await execute('execution.run.action', { sessionId: null, runId: 'retained-review-run',
             actionId: childActionId, input: { instructions: 'Inspect the follow-up.' } }, context);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: childActionId === 'review.new_round' ? next : { ok: true, result: next } });
-    expect(homes.requestsFor('/v1/actions/execution.run.action')).toHaveLength(1);
+    expect(homes.requestsFor(`/v1/actions/${rootActionId}`)).toHaveLength(1);
     expect(machineMethods).not.toContain('machine:execution.run.action');
 });
 

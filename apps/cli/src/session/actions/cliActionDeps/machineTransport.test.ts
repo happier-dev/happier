@@ -17,7 +17,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignIn';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { readAgentTargetReadinessV1 } from '@happier-dev/protocol/actions/executor/agents/agentBackendReadiness';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -34,6 +34,44 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import type { CapabilitiesDetectRequest } from '@happier-dev/protocol/capabilities';
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each([
+  { runActionId: 'review.new_round', rootActionId: 'review.new_round',
+    rootInput: { runId: 'retained-review', target: { kind: 'detached' }, fresh: true } },
+  { runActionId: 'review.follow_up', rootActionId: 'execution.run.action',
+    rootInput: { runId: 'retained-review', sessionId: null, actionId: 'review.follow_up', input: { fresh: true } } },
+])('admits the original detached $runActionId under its semantic root', async ({ runActionId, rootActionId, rootInput }) => {
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'member', tokenEpoch: 0,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+  const key = nacl.sign.keyPair().publicKey;
+  // Home HTTP is the system boundary. Keep the original requester projection,
+  // Machine selection and admission issuer real, and retain Home's typed refusal.
+  vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
+    ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
+    : { status: 200, data: { machine: {
+      id: 'machine', active: true, installationId: 'installation', installationPublicKey: Buffer.from(key).toString('base64'),
+      kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform,
+        happyCliVersion: '0.0.0-test', homeDir: '/home/member', happyHomeDir: '/home/member/.happier' }),
+      metadataVersion: 1, daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
+      access: { custodian: { accountId: 'member', displayName: 'Member' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    } } });
+  let observed: { url: string; body: unknown } | undefined;
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    observed = { url: String(url), body };
+    return { status: 403, data: { error: 'invalid_request', code: 'credential_scope_denied', requestId: 'new-round' } };
+  });
+  const transport = createCliMachineActionTransport({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+    serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.example.test' });
+  const result = await transport.callMachineAction({ machineId: 'machine', method: RPC_METHODS.EXECUTION_RUN_ACTION,
+    effectActionId: 'execution.run.action', request: { runId: 'retained-review', sessionId: null,
+      actionId: runActionId, input: { fresh: true } },
+    context: { surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', actionRequestId: 'new-round' },
+  }).catch(error => error);
+  expect(result).toMatchObject({ rpcErrorCode: 'credential_scope_denied' });
+  expect(observed).toMatchObject({ url: `https://home.example.test/v1/actions/${rootActionId}/execution-authorization`,
+    body: { machineId: 'machine', envelope: { requestId: 'new-round', target: { kind: 'machine', machineId: 'machine' }, input: rootInput } } });
+});
 
 it.each(['owner', 'member'] as const)('prepares a signed Session with %s Machine facts without a serialized self-RPC', async accountId => {
   const target = { kind: 'machine' as const, machineId: 'machine' };

@@ -1,6 +1,7 @@
 import { actionTargetUnavailable, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type ActionExecutorContext, type ActionId } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { projectExternalActionRequesterInvocationV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -36,6 +37,8 @@ export function createUiAccountActionTransport(params: Readonly<{
     transport: AccountActionTransport;
 }>): UiAccountActionExecute {
     return async (args) => {
+        const reviewRun = projectReviewNewRoundRunInvocationV1(args.actionId, args.input, args.context);
+        if (reviewRun) args = { ...args, ...reviewRun };
         try {
             params.account.assertCurrent();
         } catch {

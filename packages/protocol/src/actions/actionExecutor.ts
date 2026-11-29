@@ -63,8 +63,6 @@ import { dispatchMachineManaged } from './executor/machine/managed.js';
 import { dispatchAgentsSubagents1, dispatchAgentsSubagents2 } from './executor/agents/subagents.js';
 import { dispatchReviewDispatch1, dispatchReviewDispatch2, reviewScopeForInput } from './executor/review/dispatch.js';
 import { prepareReviewEngineAdmissionV1 } from './executor/review/engineAdmission.js';
-import { isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from './actionIds.js';
-import { ExecutionRunActionInputSchema } from './specs/executionRuns.js';
 import { dispatchRunsDispatch1, dispatchRunsDispatch2 } from './executor/runs/dispatch.js';
 import { dispatchAgentsAcp, projectAcpUpsertRefusal } from './executor/agents/acp.js';
 import { dispatchAgentsCatalog } from './executor/agents/catalog.js';
@@ -106,7 +104,7 @@ import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, sameSe
 import { resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionAttestedContextCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
 import type { SessionMessageSendAdmission } from './executor/callerContext.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, buildAvailableExecutionBackendOptionKeys, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, classifyExecutionRunStartPreDispatchFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
+import { projectReviewNewRoundRunInvocationV1, resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, buildAvailableExecutionBackendOptionKeys, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, classifyExecutionRunStartPreDispatchFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
 import type { ExecutionRunCallOptions } from './executor/executionRuns.js';
 import { normalizeId, readNullableString, readOptionalString } from './executor/inputReading.js';
 import { normalizeActionExecutorThrownError, completeActionResult, completeSessionHandoffActionResult, completeExecutionRunServiceActionResult, completeSpawnActionResult, settleActionOutput as projectTerminalActionOutput, invalidActionOutputFailure, isDeferredApprovalResult, carryActionFailureDiagnostic } from './executor/resultProjection.js';
@@ -8810,15 +8808,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   ): Promise<PrivatePrepareResult> => {
     // Public Run aliases share the semantic Action's admission and preferences.
     // Its private host child still dispatches the retained Run without recursion.
-    if (!hostInternal && isReviewNewRoundRunActionV1(actionId, readRecord(input).actionId)) {
-      const native = ExecutionRunActionInputSchema.safeParse(input);
-      if (native.success) {
-        const sessionId = resolveSessionIdFromInput(native.data, context ?? {});
-        actionId = REVIEW_NEW_ROUND_ACTION_ID_V1;
-        input = { ...readRecord(native.data.input), runId: native.data.runId,
-          ...(sessionId ? { sessionId } : { target: { kind: 'detached' } }) };
-      }
-    }
+    const reviewRun = !hostInternal && projectReviewNewRoundRunInvocationV1(actionId, input, context ?? {});
+    if (reviewRun) ({ actionId, input } = reviewRun);
     const normalizedContext = normalizeActionCallerContext(context ?? {});
     if (!normalizedContext) return settlePrepareResult(actionId, {
       ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',

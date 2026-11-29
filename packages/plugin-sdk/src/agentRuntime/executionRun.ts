@@ -101,6 +101,12 @@ export interface AgentExecutionRunRuntime extends Disposable {
   ): Promise<AgentExecutionRunSendResult>;
   stop(options?: Readonly<{ signal?: AbortSignal }>): Promise<AgentExecutionRunStopResult>;
   /**
+   * Resolves when finite execution and its native cleanup have finished. Hosts
+   * retain invocation resources until then, independently of Run terminal truth.
+   * This does not request cancellation; call stop() before waiting on active work.
+   */
+  waitForSettlement?(): Promise<void>;
+  /**
    * Subscribes to ordered Run events. The first watcher synchronously receives
    * events published before `open()` settled, closing the open/watch race; that
    * replay is then retired. Later watchers receive live fanout, or only the
@@ -438,7 +444,10 @@ export function createFiniteExecutionRunHostRuntime(
       });
     }
   })();
-  return lifecycle.runtime;
+  return Object.freeze({
+    ...lifecycle.runtime,
+    waitForSettlement: () => execution,
+  });
 }
 
 function createExecutionRunRuntimeFromConversation<Event extends AgentExecutionRunConversationEventV1>(

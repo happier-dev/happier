@@ -281,6 +281,7 @@ describe('installed Session signed lifecycle scope', () => {
         { rootAction: 'review.prepare_round', childAction: 'scm.diffSummary.capture', sessionTarget: true },
         { rootAction: 'review.new_round', childAction: 'scm.diffSummary.capture', sessionTarget: false },
         { rootAction: 'review.start', childAction: 'scm.status.snapshot', sessionTarget: false },
+        { rootAction: 'review.new_round', childAction: 'scm.status.snapshot', sessionTarget: false },
     ] as const)('admits $rootAction SCM preparation $childAction under its signed workspace', async ({ rootAction, childAction, sessionTarget }) => {
         const f = await fixture(rootAction, false, sessionTarget, '/repo');
         const target = f.authorization.binding.target;
@@ -325,8 +326,10 @@ describe('installed Session signed lifecycle scope', () => {
             requestId, params, privateKey: f.keys.secretKey });
         expect(await verifyExternalActionMachineRpcExecution({ ...execution, machineSignature: wrongMethodSignature },
             { method: wrongMethod, requestId, params })).toBeNull();
-        const unrelated = await fixture('review.settle_round', false, false, '/repo');
-        expect(await unrelated.verifyRequest('GET', `/v1/machines/${unrelated.machine.id}`, undefined, undefined, childAction)).toBeNull();
+        for (const unrelatedRoot of ['review.settle_round', 'execution.run.action']) {
+            const unrelated = await fixture(unrelatedRoot, false, false, '/repo');
+            expect(await unrelated.verifyRequest('GET', `/v1/machines/${unrelated.machine.id}`, undefined, undefined, childAction)).toBeNull();
+        }
     });
 
     it.each([

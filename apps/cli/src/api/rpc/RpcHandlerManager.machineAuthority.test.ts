@@ -270,6 +270,7 @@ it.each([
   ['review.start', RPC_METHODS.SCM_STATUS_SNAPSHOT],
   ['review.prepare_round', RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE],
   ['review.new_round', RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE],
+  ['review.new_round', RPC_METHODS.SCM_STATUS_SNAPSHOT],
 ] as const)('admits the Home-bound %s SCM preparation child at its installed Machine (%s)', async (actionId, method) => {
   const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-verified-review', binding: {
     accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 0 },
@@ -297,14 +298,13 @@ it.each([
     { ...request, machineAdmission: { ...request.machineAdmission, installationId: 'retired' } },
     { ...request, machineAdmission: { ...request.machineAdmission, actorAccountId: 'another-person' } },
     { ...request, callerInputAuthorization: { ...root, binding: { ...root.binding, actionId: 'review.settle_round' } } },
+    { ...request, callerInputAuthorization: { ...root, binding: { ...root.binding, actionId: 'execution.run.action' } } },
     { ...request, method: `machine:${RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_READ}` },
   ]) expect(await rpc.handleRequest(refused)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
   if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
-    for (const otherRoot of ['review.prepare_round', 'review.new_round'] as const) {
-      expect(await rpc.handleRequest({ ...request,
-        callerInputAuthorization: { ...root, binding: { ...root.binding, actionId: otherRoot } },
-      })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
-    }
+    expect(await rpc.handleRequest({ ...request,
+      callerInputAuthorization: { ...root, binding: { ...root.binding, actionId: 'review.prepare_round' } },
+    })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
   }
   homeAdmits = false;
   expect(await rpc.handleRequest(request)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });

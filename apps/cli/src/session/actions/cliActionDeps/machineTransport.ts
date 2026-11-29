@@ -1,6 +1,7 @@
 import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
 import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -132,6 +133,8 @@ export function createCliMachineActionTransport(
     // The original-Account invocation contract carries host and Plugin callers only.
     const caller = context.actionCaller ?? { kind: 'host' as const };
     if (caller.kind !== 'host' && caller.kind !== 'plugin') return null;
+    const reviewRun = projectReviewNewRoundRunInvocationV1(input.actionId, input.input, context);
+    if (reviewRun) input = { ...input, ...reviewRun };
     const target = { kind: 'machine' as const, machineId: input.machineId };
     const accountId = readAccountIdFromToken(params.credentials.token);
     const serverId = context.serverId ?? params.serverId;

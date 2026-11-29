@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, delimiter, dirname, join } from 'node:path';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ensureManagedJavaScriptRuntimeCommand, managedJavaScriptRuntimeBinPath, resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -79,7 +79,20 @@ describe('FIN selected Muse Review and convergence through public Actions', () =
     });
     if (!command) throw new Error('Review fixture managed JavaScript runtime unavailable');
     managedRuntimeDirectory = dirname(dirname(command));
+    // Home migration and source startup belong to the suite. Each case still
+    // receives a fresh Account, Machine, workspace and native executable state.
+    const features = { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+    const databaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
+      ?? (postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false })).homeDatabaseUrl;
+    fixture = await startFinJourneyFixture({ testDir: run.testDir('home'), dbProvider: 'postgres', requestObservation: {}, serverEnv: { ...features, DATABASE_URL: databaseUrl } });
   }, 0);
+  afterAll(async () => {
+    try { await fixture?.stop(); } finally {
+      fixture = undefined;
+      await postgres?.stop();
+      postgres = undefined;
+    }
+  });
   async function createSourceSession(account = owner) {
     // Paired-device credentials open a Session DEK, never content encrypted
     // directly with the Account recovery secret.
@@ -214,12 +227,9 @@ else {
 }
 `, { mode: 0o755 });
     const features = { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
-    const databaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
-      ?? (postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false })).homeDatabaseUrl;
-    fixture = await startFinJourneyFixture({ testDir, dbProvider: 'postgres', requestObservation: {},
-      serverEnv: { ...features, DATABASE_URL: databaseUrl } });
-    owner = await fixture.createAccount('review-owner');
-    machine = await fixture.enrollDaemon(owner, { prepareHome: async homeDir => {
+    fixture!.requestProxy?.clear();
+    owner = await fixture!.createAccount(`review-owner-${randomUUID()}`);
+    machine = await fixture!.enrollDaemon(owner, { prepareHome: async homeDir => {
       // Authoring uses this installation's managed runtime path. Reuse the
       // genuine provisioned runtime within each case's private tool root.
       const runtimeEnv = { ...process.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_MANAGED_TOOLS_ROOT: managedToolsRoot };
@@ -260,11 +270,7 @@ else {
   afterEach(async () => {
     try { await ui?.close(); } finally {
       ui = undefined;
-      try { await fixture?.stop(); } finally {
-        fixture = undefined;
-        await postgres?.stop();
-        postgres = undefined;
-      }
+      await machine?.daemon.stop();
     }
   });
   async function execute(actionId: ActionId, input: unknown) {
@@ -649,8 +655,8 @@ else {
     }));
     expect(next.runId).not.toBe(firstRunId);
     await act('execution.run.wait', { runId: next.runId, condition: 'terminal' });
-    expect(ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { runId: next.runId, includeStructured: true })))
-      .toMatchObject({ run: { status: 'succeeded' },
+    const nextRound = ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { runId: next.runId, includeStructured: true }));
+    expect(nextRound, JSON.stringify(nextRound.run.error)).toMatchObject({ run: { status: 'succeeded' },
       reviewFindings: { reviewOutcome: 'partial', findings: [{ filePath: 'README.md' }] } });
     const carried = ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId }));
     expect(carried.items).toHaveLength(1);
@@ -835,6 +841,13 @@ else {
         .toMatchObject({ state: 'partial', currentRoundOrdinal: round, counts: { total: 1 } });
     }
     await stopNativeRound(firstRunId, panelAuditPath, args => args[0] === 'job' && args[1] === 'wait');
+    // Stop publishes terminal truth before native cleanup drains. Observe the
+    // cleanup boundary before asserting it or tearing down the fixture daemon.
+    await waitFor(async () => {
+      const last = (await readFile(panelAuditPath, 'utf8')).trim().split('\n').at(-1);
+      const command = last ? JSON.parse(last) as { args: string[] } : undefined;
+      return command?.args[0] === 'daemon' && command.args[1] === 'stop';
+    }, { failFast: true, context: 'Roborev releases its native daemon after cancelling the held job' });
     const stoppedCommands: { args: string[] }[] = (await readFile(panelAuditPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(stoppedCommands.at(-1)).toMatchObject({ args: ['daemon', 'stop'] });
   });

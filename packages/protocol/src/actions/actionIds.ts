@@ -48,7 +48,8 @@ export function isReviewScmPreparationEffectV1(rootActionId: string, effectActio
   return effectActionId === 'scm.diffSummary.capture'
       && (rootActionId === REVIEW_START_ACTION_ID_V1 || rootActionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1
         || rootActionId === REVIEW_NEW_ROUND_ACTION_ID_V1)
-    || rootActionId === REVIEW_START_ACTION_ID_V1 && effectActionId === 'scm.status.snapshot';
+    || (rootActionId === REVIEW_START_ACTION_ID_V1 || rootActionId === REVIEW_NEW_ROUND_ACTION_ID_V1)
+      && effectActionId === 'scm.status.snapshot';
 }
 /** These roots persist Review round records through the existing Artifact writer. */
 export function isReviewRecordWriteActionIdV1(actionId: string): boolean {

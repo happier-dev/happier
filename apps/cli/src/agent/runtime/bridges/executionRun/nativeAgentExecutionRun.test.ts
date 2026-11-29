@@ -17,6 +17,7 @@ import type {
     AgentSessionRuntime,
     AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
     AgentSessionProviderBindingV1Schema,
     PortableRuntimeDescriptorV1Schema,
@@ -48,6 +49,7 @@ import { createExecutionRunControllerMessageHandler } from './messages/sessionSt
 import { createPiRuntimeEventProjector } from '@happier-dev/plugins-pi/agent/runtime/rpc/events';
 import { createSessionHooksService } from '@/plugins/runtime/hooks/session/service';
 import { readExecutionRunErrorCode } from './errors';
+import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 
 import {
     createNativeAgentExecutionRunHostRuntime,
@@ -63,6 +65,50 @@ import {
 afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+});
+
+it('keeps finite native cleanup and its credentials alive after host terminal retirement', async () => {
+    let finishCleanup!: () => void;
+    const cleanupAllowed = new Promise<void>(resolve => { finishCleanup = resolve; });
+    let cleanupStarted!: () => void;
+    const cleanupPending = new Promise<void>(resolve => { cleanupStarted = resolve; });
+    const effects: string[] = [];
+    const runtime: AgentRuntime = { executionRuns: {
+        open(request, context) {
+            return createFiniteExecutionRunHostRuntime({
+                request, signal: context.signal,
+                unsupportedSendDiagnostic: { code: 'unsupported', severity: 'error' },
+                mapFailure: () => ({ code: 'native_failed', severity: 'error' }),
+                async execute({ signal }) {
+                    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                    cleanupStarted();
+                    await cleanupAllowed;
+                    // The native process boundary uses its invocation lifetime,
+                    // separate from the operation's cancelled wait signal.
+                    context.signal.throwIfAborted();
+                    effects.push('native daemon stopped');
+                    return { status: 'cancelled' };
+                },
+            });
+        },
+    } };
+    const host = withExecutionRunHostRuntimeCleanup(createNativeAgentExecutionRunHostRuntime({
+        runtime,
+        lease: { pluginId: 'acme.finite', pluginVersion: '1.0.0', agentId: 'acme.finite/agents/default',
+            localAgentId: 'default', occurrenceId: 'cleanup-occurrence', isCurrent: () => true },
+        options: { cwd: '/repo', runId: 'finite-cleanup', scope: 'detached', backendId: 'acme.finite/agents/default',
+            permissionMode: 'read_only', start: { profileId: 'delegate' } },
+        supportsResume: false,
+    }), () => { effects.push('credentials released'); });
+    await host.provisionRuntime({ initialPrompt: 'start' });
+    const terminal = host.waitForTurnCompletion!().catch(() => undefined);
+    await host.cancel('finite-cleanup');
+    await cleanupPending;
+    const disposing = host.dispose();
+    await terminal;
+    finishCleanup();
+    await disposing;
+    expect(effects).toEqual(['native daemon stopped', 'credentials released']);
 });
 
 it.each([

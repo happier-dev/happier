@@ -1184,6 +1184,14 @@ provider errors still publish a failure, even while Stop is in progress.
 
 [`AgentRuntime`](../packages/plugin-sdk/src/agentRuntime/runtime.ts) has two mutually exclusive forms: a Session factory or an execution-only Run factory. A Session-capable Agent does not add an independent Run lifecycle. For Session-owned Runs, the host binds its Session runtime into the shared Execution Run adapter in [`nativeAgentExecutionRun.ts`](../apps/cli/src/agent/runtime/bridges/executionRun/nativeAgentExecutionRun.ts). Detached execution requires the Session factory's declared `executionRunContextV1` facet; it cannot fabricate a parent Session. The shared SDK implementation in [`executionRun.ts`](../packages/plugin-sdk/src/agentRuntime/executionRun.ts) owns correlated Run events, cancellation, terminalization and disposal for the finite/conversation adapters.
 
+In 0.3 development, the finite SDK adapter exposes `waitForSettlement()` for
+execution and its native cleanup. The host requests Stop, then retains the open
+Run's invocation signal, services and credentials until that promise settles.
+This lets cleanup commands finish after the work signal is cancelled. Run terminal
+publication and controller retirement remain independent of cleanup, including
+noncooperative execution. Runtimes that do not expose this optional operation
+retain best-effort disposal; the host does not wait for an unopened runtime.
+
 In 0.3 development, a detached native Run with host-owned MCP placement receives
 Happier Action discovery and execution through its own bound invocation services.
 The existing Action owner supplies the Run identity and admitted permission ceiling;

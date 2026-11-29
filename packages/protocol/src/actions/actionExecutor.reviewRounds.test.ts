@@ -547,7 +547,7 @@ describe('Review round preparation', () => {
     } });
   });
 
-  it('routes an explicit native New round through its retained Session action owner', async () => {
+  it.each(['review.new_round', 'execution.run.action'] as const)('routes an explicit native New round through its retained Session action owner (%s)', async actionId => {
     const receipt = { runId: 'next-native-run', callId: 'next-call', sidechainId: 'next-sidechain',
       reviewRound: { reviewId: 'same-review', roundOrdinal: 2 }, comparisonId: 'new-comparison' };
     const executor = createActionExecutor({
@@ -558,7 +558,10 @@ describe('Review round preparation', () => {
         return { ok: true, result: receipt };
       },
     });
-    await expect(executor.execute('review.new_round', { runId: 'previous-native-run', sessionId: 'actual-session', fresh: true },
+    const input = actionId === 'review.new_round'
+      ? { runId: 'previous-native-run', sessionId: 'actual-session', fresh: true }
+      : { runId: 'previous-native-run', sessionId: 'actual-session', actionId: 'review.new_round', input: { fresh: true } };
+    await expect(executor.execute(actionId, input,
       { surface: 'ui', serverId: 'home' })).resolves.toEqual({ ok: true, result: receipt });
   });
 

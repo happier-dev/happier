@@ -16,7 +16,9 @@ import { readActionFailureEnvelope, readFailureEnvelopeDetails } from './actionF
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import type { ActionExecuteFailure } from './types.js';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '../actionExecutionResult.js';
-import { type ActionId } from '../actionIds.js';
+import { isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { ExecutionRunActionInputSchema } from '../specs/executionRuns.js';
+import { resolveSessionIdFromInput } from './sessionScope.js';
 import { carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
 import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
 import { resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
@@ -26,6 +28,18 @@ import type { SessionModelRefV2 } from '../../providers/selection/v2.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { actionStartTargetUnavailableV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
+
+/** Public Run aliases and original Machine delivery share the semantic Review root. */
+export function projectReviewNewRoundRunInvocationV1(actionId: string, input: unknown, context: ActionExecutorContext):
+  Readonly<{ actionId: typeof REVIEW_NEW_ROUND_ACTION_ID_V1; input: Record<string, unknown> }> | null {
+  if (!isReviewNewRoundRunActionV1(actionId, readRecord(input).actionId)) return null;
+  const native = ExecutionRunActionInputSchema.safeParse(input);
+  if (!native.success) return null;
+  const sessionId = resolveSessionIdFromInput(native.data, context);
+  return { actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+    input: { ...readRecord(native.data.input), runId: native.data.runId,
+      ...(sessionId ? { sessionId } : { target: { kind: 'detached' } }) } };
+}
 
 /** Native Run dispatch consumes the same admitted selection for every start Action. */
 export async function startExecutionRunWithSelectionV1(

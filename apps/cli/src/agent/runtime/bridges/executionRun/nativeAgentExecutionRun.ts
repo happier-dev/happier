@@ -1066,6 +1066,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     let lastSequence = -1;
     let terminal = false;
     let disposed = false;
+    let disposePromise: Promise<void> | null = null;
     let openingInitialInput = false;
     let providerWorkObserved = false;
     let rejectedStart: ExecutionRunRejectedStartError | null = null;
@@ -1824,7 +1825,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             await terminalPromise;
         },
         async dispose() {
-            if (disposed) return;
+            if (disposePromise) return disposePromise;
             disposed = true;
             // The existing terminal fence settles completion waiters first, so
             // waiter settlement and controller retirement are independent of
@@ -1833,35 +1834,51 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 terminal = true;
                 rejectTurnCompletion(createDisposedError());
             }
-            ownedAbortController.abort(new Error('Native Agent execution run disposed'));
             recovery?.abort(new Error('Execution Run recovery disposed'));
             recovery = null;
             const watch = watchDisposable;
             watchDisposable = null;
             listeners.clear();
             runtimeEventListeners.clear();
-            // Cleanup is attempted exactly once, best effort: it must not
-            // block this return on a provider open that never settles, and a
-            // provider cleanup failure is logged nowhere the caller depends
-            // on. A late-settling open is disposed when it settles.
-            const cleanupOpened = (opened: NativeRun | null): void => {
-                if (!opened) return;
-                void Promise.resolve().then(() => opened.runtime.dispose()).catch(() => undefined);
-            };
-            if (nativeRuntime) {
-                cleanupOpened(nativeRuntime);
-            } else if (nativeRuntimePromise) {
-                void nativeRuntimePromise.then(cleanupOpened, () => undefined);
-            }
-            if (watch) {
-                void Promise.resolve().then(() => watch.dispose()).catch(() => undefined);
-            }
-            const contextLease = executionRunContextLease;
-            executionRunContextLease = null;
-            if (contextLease) {
-                if (params.sessionTurnRecoveryOwned) await contextLease.dispose();
-                else void contextLease.dispose().catch(() => undefined);
-            }
+            disposePromise = Promise.resolve().then(async () => {
+                // Finite cleanup uses the invocation's services after its work
+                // signal is cancelled. Keep those services and credentials alive
+                // until the finite owner confirms settlement. Controller terminal
+                // publication does not wait on this disposal promise.
+                if (nativeRuntime?.kind === 'finite' && nativeRuntime.runtime.waitForSettlement) {
+                    const runtime = nativeRuntime.runtime;
+                    void Promise.resolve().then(() => runtime.stop()).catch(() => undefined);
+                    try {
+                        await runtime.waitForSettlement?.();
+                    } catch {
+                        // Cleanup failure never replaces the Run's terminal result.
+                    }
+                }
+                ownedAbortController.abort(new Error('Native Agent execution run disposed'));
+                // Cleanup is attempted exactly once, best effort: it must not
+                // block this return on a provider open that never settles, and a
+                // provider cleanup failure is logged nowhere the caller depends
+                // on. A late-settling open is disposed when it settles.
+                const cleanupOpened = (opened: NativeRun | null): void => {
+                    if (!opened) return;
+                    void Promise.resolve().then(() => opened.runtime.dispose()).catch(() => undefined);
+                };
+                if (nativeRuntime) {
+                    cleanupOpened(nativeRuntime);
+                } else if (nativeRuntimePromise) {
+                    void nativeRuntimePromise.then(cleanupOpened, () => undefined);
+                }
+                if (watch) {
+                    void Promise.resolve().then(() => watch.dispose()).catch(() => undefined);
+                }
+                const contextLease = executionRunContextLease;
+                executionRunContextLease = null;
+                if (contextLease) {
+                    if (params.sessionTurnRecoveryOwned) await contextLease.dispose();
+                    else void contextLease.dispose().catch(() => undefined);
+                }
+            });
+            await disposePromise;
         },
     });
 }
