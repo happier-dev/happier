@@ -628,8 +628,12 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     params.signal?.throwIfAborted();
     if (params.machineTarget && params.machineTarget.machineId !== params.machineId) return failure('target_not_local');
     if (params.actionId === 'session.agent.transition' && !params.invocation) return failure('admission_unavailable');
-    if (params.invocation && (account.credentialAuthorityKind !== 'account'
-        || !ExternalActionRequesterInvocationV1Schema.safeParse(params.invocation).success)) return failure('admission_unavailable');
+    if (params.invocation) {
+        if (account.credentialAuthorityKind !== 'account') return failure('admission_unavailable');
+        const requesterInvocation = ExternalActionRequesterInvocationV1Schema.safeParse(params.invocation);
+        if (!requesterInvocation.success) return failure('admission_unavailable');
+        params = { ...params, invocation: requesterInvocation.data };
+    }
     const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
     let workflowPlacement: Extract<Awaited<ReturnType<typeof prepareUiManagedWorkflowPlacement>>, { kind: 'bound' }> | undefined;
     let workflowEncryption: Awaited<ReturnType<LazyActionAccountContext['resolveAccountEncryption']>> | undefined;
