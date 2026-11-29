@@ -7,6 +7,7 @@ import { PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY } from '../../../packages/cli-co
 import { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } from '../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { PLUGIN_PACKAGE_PREFIX, pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../../cli/scripts/build-owned/bundledPluginMembership.ts';
 import { readBundledPluginUiDeclarationSource, renderBundledPluginUiDeclarationSource } from './bundledPluginUiDeclarationSource.mjs';
+import { resolveBrandMarkOpticalScale } from './brandMarkOpticalScale.mjs';
 import { reapHistoricalTempRoots } from '../../stack/scripts/utils/dev_targets/historical_temp_roots.mjs';
 
 import {
@@ -698,9 +699,11 @@ async function collectBundledPluginBrandMarks(repoRoot, pluginManifests, exclude
     const path = assertArtifactPath(packageRoot, resource.path, manifest.id);
     const bytes = new Uint8Array(await readFile(path));
     const packageJson = parseJson(await readFile(join(packageRoot, 'package.json'), 'utf8'), packageRoot);
+    const opticalScale = resolveBrandMarkOpticalScale(bytes);
     marks.push({ pluginId: manifest.id, displayName: manifest.displayName, resourceId: resource.id,
       releaseVersion: packageJson.version, digest: computePluginUiArtifactSha256DigestV1(bytes), bytes,
-      ...(manifest.brand.monochrome === true ? { monochrome: true } : {}) });
+      ...(manifest.brand.monochrome === true ? { monochrome: true } : {}),
+      ...(opticalScale === undefined ? {} : { opticalScale }) });
     } catch (error) {
       pluginFailures.push(createBundledPluginPublicationFailure({ repoRoot,
         packageName: `${PLUGIN_PACKAGE_PREFIX}${directory}`, pluginId,

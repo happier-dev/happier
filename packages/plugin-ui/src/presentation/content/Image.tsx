@@ -205,16 +205,19 @@ export type HostCatalogMark = Readonly<{
   light?: ImageHostSource;
   dark?: ImageHostSource;
   monochrome?: boolean;
+  /** Drawn this much smaller inside its box, so a solid mark carries an open mark's weight (bundled marks' producer). */
+  opticalScale?: number;
 }>;
 
 /** The single drawing/fallback owner behind both public and private bindings. */
 export function HappierBrandMarkInternal(props: HappierBrandMarkProps & Readonly<{
   source?: ImageHostSource;
   imageHost?: ComponentType<ImageHostProps>;
+  opticalScale?: number;
 }>): ReactElement {
   const showName = props.showName === true;
   const fallback = resolveHappierBrandFallback(props.displayName);
-  const image = (
+  const drawing = (
     <HappierImage
       bytes={props.bytes}
       source={props.source}
@@ -229,6 +232,10 @@ export function HappierBrandMarkInternal(props: HappierBrandMarkProps & Readonly
       onDecodeError={props.onDecodeError}
     />
   );
+  // The box keeps its size, so the mark's neighbours do not move; only the drawing inside it is smaller.
+  const image = props.opticalScale !== undefined && props.opticalScale < 1
+    ? <View style={{ transform: [{ scale: props.opticalScale }] }}>{drawing}</View>
+    : drawing;
   const basePixels = resolveHappierImagePixels(props.size);
   const pixelSize = props.pixelSize === undefined ? undefined : resolveHappierImagePixels(props.size, props.pixelSize);
   const mark = pixelSize === undefined ? image : (

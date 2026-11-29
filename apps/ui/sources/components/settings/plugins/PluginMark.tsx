@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { HAPPIER_PAGE_METRICS, HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierCollectionListMark, HappierSelectionTileMarkSizeContext } from '@happier-dev/plugin-ui/presentation';
 import type { PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -79,12 +79,15 @@ const ROW_MARK_PX = 26;
 function PluginIdentityMark(props: PluginMarkProps) {
     const bundledBrand = useBundledPluginBrandPresentation(props.installedPackage ? null : props.pluginId, props.title, props.iconAgentId);
     const page = props.size === 'page';
+    // A row-sized mark in a tile's title-sized slot draws at the slot, bare, on the card's text edge.
+    const tileSlotPx = React.useContext(HappierSelectionTileMarkSizeContext);
+    const inTileSlot = (props.size ?? 'row') === 'row' && tileSlotPx !== null;
     const mark = <HappierBrandMark
         brand={props.brand ?? bundledBrand ?? { displayName: props.title }}
-        pixelSize={page ? HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx : props.size === 'glyph' ? ICON_SIZE.sm : ROW_MARK_PX}
+        pixelSize={page ? HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx : props.size === 'glyph' ? ICON_SIZE.sm : inTileSlot ? tileSlotPx : ROW_MARK_PX}
         externallyLabelled testID={props.testID}
     />;
-    if (props.size === 'glyph') return mark;
+    if (props.size === 'glyph' || inTileSlot) return props.dimmed && inTileSlot ? <HappierCollectionListMark dimmed>{mark}</HappierCollectionListMark> : mark;
     if (page) {
         return (
             <PageHeaderMarkSlot testID={props.testID} size="page">

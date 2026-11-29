@@ -74,25 +74,8 @@ export function DeploymentTargetPlans(props: DeploymentTargetPlansProps) {
   const anchorRef = React.useRef<View>(null);
   const title = t('newApp.deploy.plan.includedTitle', { platform: props.platform });
   const yourPlan = matchAccountPlan(props.plans, props.accountPlanLabel);
-  // One label column for the whole card, so every plan's values start at the same x (PAGE-ACCEPT-176 R4-D2).
-  const labels = React.useMemo(() => [...new Set(props.plans.flatMap((plan) => plan.facts.map((fact) => fact.label)))],
-    [props.plans]);
-  const [labelWidth, setLabelWidth] = React.useState<number | null>(null);
   return (
     <View style={styles.body}>
-      {labels.length > 0 ? (
-        <View style={styles.factMeasure} pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
-          onLayout={(event) => {
-            // Layout reports whole pixels on the web; the label's natural width can be a fraction over, so one more
-            // pixel keeps the widest label on its line.
-            const width = Math.ceil(event.nativeEvent.layout.width) + 1;
-            setLabelWidth((current) => current === width ? current : width);
-          }}>
-          {/* One line each, so the copy measures each label's natural width rather than wrapping to the narrowest. */}
-          {labels.map((label) => <Text key={label} variant="meta" numberOfLines={1}
-            style={{ color: theme.colors.text.secondary }}>{label}</Text>)}
-        </View>
-      ) : null}
       {yourPlan ? (
         <Text testID={`${props.testID}:yourPlan`} variant="meta" emphasis="medium" style={{ color: theme.colors.text.primary }}>
           {`${t('newApp.deploy.plan.yourPlan')} · ${yourPlan.title}`}
@@ -100,14 +83,12 @@ export function DeploymentTargetPlans(props: DeploymentTargetPlansProps) {
       ) : null}
       <View style={[styles.plans, props.columns ? styles.plansColumns : null]}>
         {props.plans.map((plan) => (
-          // jdF-where: the plan's name and price share its first line, then its facts (PAGE-ACCEPT-176 R3-D4).
-          <View key={plan.id} style={[styles.plan, props.columns ? styles.planColumn : null]}>
-            <View style={styles.planHead}>
-              <Text variant="meta" emphasis="medium" style={[styles.planTitle, { color: theme.colors.text.primary }]}>{plan.title}</Text>
-              {plan.price ? <Text variant="meta" emphasis="medium" style={{ color: theme.colors.text.primary }} accessibilityLabel={
-                `${t('newApp.deploy.plan.price')} ${formatDeclaredPlanPrice(plan.price)}`}>{formatDeclaredPlanPrice(plan.price)}</Text> : null}
-            </View>
-            {plan.facts.length > 0 ? <PlanFacts facts={plan.facts} labelWidth={labelWidth} /> : null}
+          // One grid per plan (owner 11-29): the name and each fact label share the label column; the price and each
+          // value share the value column, so the price stands on the values' edge (PAGE-ACCEPT-176 R3-D4).
+          <View key={plan.id} style={props.columns ? styles.planColumn : null}>
+            <PlanRow label={plan.title} value={plan.price ? formatDeclaredPlanPrice(plan.price) : null} lead
+              valueAccessibilityLabel={plan.price ? `${t('newApp.deploy.plan.price')} ${formatDeclaredPlanPrice(plan.price)}` : undefined} />
+            {plan.facts.map((fact, index) => <PlanRow key={`${index}:${fact.label}`} label={fact.label} value={factValue(fact)} />)}
           </View>
         ))}
       </View>
@@ -149,21 +130,21 @@ export function DeploymentOwnMachineCost(props: Readonly<{ machine: string; test
 }
 
 /**
- * A plan's facts as label · value rows on the card's one label column (as wide as its longest label, jdF-where), so
- * values keep one line in a half-width card and line up across plans; a value that still needs two lines keeps its own
- * row, so labels and values never drift.
+ * One row of a plan's grid. The label column is a fixed share of the plan's width, never its longest label, so values
+ * start at one x in every plan and in every card of a picker (cards share a width). A value too wide for the value
+ * column moves beneath its label instead of squeezing it (phones recompose); a long label wraps inside its column.
  */
-function PlanFacts(props: Readonly<{ facts: Plans[number]['facts']; labelWidth: number | null }>) {
+function PlanRow(props: Readonly<{ label: string; value: string | null; lead?: boolean; valueAccessibilityLabel?: string }>) {
   const { theme } = useUnistyles();
-  const label = { color: theme.colors.text.secondary };
+  const emphasis = props.lead ? 'medium' : undefined;
   return (
-    <View>
-      {props.facts.map((fact, index) => (
-        <View key={`${index}:${fact.label}`} style={styles.fact}>
-          <Text variant="meta" style={[label, styles.factLabel, props.labelWidth === null ? null : { width: props.labelWidth }]}>{fact.label}</Text>
-          <Text variant="meta" style={[styles.factValue, { color: theme.colors.text.primary }]}>{factValue(fact)}</Text>
-        </View>
-      ))}
+    <View style={[styles.planRow, props.lead ? styles.planLead : null]}>
+      <Text variant="meta" emphasis={emphasis} style={[styles.planLabel,
+        { color: props.lead ? theme.colors.text.primary : theme.colors.text.secondary }]}>{props.label}</Text>
+      {props.value === null ? null : (
+        <Text variant="meta" emphasis={emphasis} accessibilityLabel={props.valueAccessibilityLabel}
+          style={[styles.planValue, { color: theme.colors.text.primary }]}>{props.value}</Text>
+      )}
     </View>
   );
 }
@@ -209,18 +190,20 @@ function DeploymentTargetPlanComparison(props: Readonly<{ plans: Plans; title: s
   );
 }
 
+/** The label column's share of a plan's width: room for the declared labels' two words before the values. */
+const PLAN_LABEL_COLUMN = '40%';
+
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.space.s8 },
   plans: { gap: theme.space.s12 },
   plansColumns: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16 },
   plan: { gap: theme.space.s4 },
   planColumn: { flexGrow: 1, flexBasis: 0 },
-  planHead: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s8 },
-  planTitle: { flex: 1, minWidth: 0 },
-  fact: { flexDirection: 'row', gap: theme.space.s16 },
-  factLabel: { flexShrink: 0, maxWidth: '50%' },
-  factMeasure: { position: 'absolute', opacity: 0, alignItems: 'flex-start', left: 0, top: 0 },
-  factValue: { flex: 1, minWidth: 0 },
+  // A plan's grid: the label column's share of the plan, then the value column on one edge.
+  planRow: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s12 },
+  planLead: { paddingBottom: theme.space.s4 },
+  planLabel: { width: PLAN_LABEL_COLUMN, flexShrink: 0 },
+  planValue: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   peek: { alignSelf: 'flex-start' },
   comparison: { gap: theme.space.s12, padding: theme.space.s16 },
   headerRow: { flexDirection: 'row', gap: theme.space.s12, paddingBottom: theme.space.s8 },

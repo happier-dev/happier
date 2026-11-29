@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { createContext, useCallback, useMemo, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { I18nManager, Platform, Pressable, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native';
 
 import { resolveHappierTypeScale, type HappierTypeEmphasis, type HappierTypeRole } from '../text/typeScale.js';
@@ -1212,7 +1212,11 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 {hasPreview ? <View style={[styles.cardPreview, previewSize]} pointerEvents="none" aria-hidden>{option.preview}</View> : null}
                 <View style={[styles.titleRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.titleRowCentered : null]}>
                   {option.mark || glyph ? <View style={[styles.iconSlot, compact || below ? styles.iconSlotCompact : null]}>
-                    {option.mark ?? (glyph ? props.renderGlyph({ glyph, size: glyphSize, color: glyphColor }) : null)}
+                    {option.mark ? (
+                      <HappierSelectionTileMarkSizeContext.Provider value={compact || below ? CARD_ICON_BOX_PX.compact : null}>
+                        {option.mark}
+                      </HappierSelectionTileMarkSizeContext.Provider>
+                    ) : glyph ? props.renderGlyph({ glyph, size: glyphSize, color: glyphColor }) : null}
                   </View> : null}
                   <View style={[styles.textContainer, compact && !subtitleLine ? styles.textContainerCentered : null]}>
                     {/* The name wraps in full (a long service name is never cut) and its badge follows it,
@@ -1373,6 +1377,13 @@ const CARD_ICON_BOX_PX = {
   comfortable: 32,
   compact: Platform.OS === 'ios' ? 18 : 20,
 } as const;
+
+/**
+ * Host-only: the size an identity mark draws at in a tile's title-sized mark slot (a compact card, or a card whose body
+ * sits below), so a host mark fills the slot on the card's text edge instead of overhanging it. Null elsewhere: the
+ * comfortable slot holds a row mark as it is.
+ */
+export const HappierSelectionTileMarkSizeContext = createContext<number | null>(null);
 
 function createTileStyles(colors: HappierSelectionTilesColors) {
   return StyleSheet.create({

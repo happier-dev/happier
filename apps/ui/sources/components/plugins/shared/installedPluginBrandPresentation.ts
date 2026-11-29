@@ -87,10 +87,11 @@ function admittedBrandPresentation(
     displayName: string,
     bytes: Uint8Array | null | undefined,
     monochrome?: boolean,
+    opticalScale?: number,
 ): InstalledPluginBrandPresentation | null {
     if (!bytes || bytes.byteLength === 0) return null;
     return materializeHappierRenderableImage(bytes).admitted
-        ? Object.freeze({ displayName, bytes, ...(monochrome ? { monochrome: true } : {}) })
+        ? Object.freeze({ displayName, bytes, ...(monochrome ? { monochrome: true } : {}), ...(opticalScale ? { opticalScale } : {}) })
         : null;
 }
 
@@ -104,7 +105,7 @@ function readBundledAgentArtwork(pluginId: string | null | undefined, displayNam
 export function readBundledPluginBrandPresentation(pluginId: string | null | undefined, displayName?: string, iconAgentId?: string | null): InstalledPluginBrandPresentation | null {
     const matches = BUNDLED_PLUGIN_BRAND_MARKS.filter((mark) => mark.pluginId === pluginId);
     const mark = matches.length === 1 ? matches[0] : null;
-    return (mark ? admittedBrandPresentation(mark.displayName, mark.bytes, mark.monochrome) : null)
+    return (mark ? admittedBrandPresentation(mark.displayName, mark.bytes, mark.monochrome, mark.opticalScale) : null)
         ?? readBundledAgentArtwork(pluginId, displayName, iconAgentId);
 }
 
