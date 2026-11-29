@@ -1,5 +1,5 @@
 diff --git a/build/Widgets.d.ts b/build/Widgets.d.ts
-index e19ee2677b05beae67b8e1711d562d47c2246500..e1a2817773c6000c1f2fd5a2ae1315780e9ece70 100644
+index e19ee26..e1a2817 100644
 --- a/build/Widgets.d.ts
 +++ b/build/Widgets.d.ts
 @@ -37,7 +37,7 @@ export declare class LiveActivity<T extends object = object> {
@@ -21,7 +21,7 @@ index e19ee2677b05beae67b8e1711d562d47c2246500..e1a2817773c6000c1f2fd5a2ae131578
       * Returns all currently active instances of this Live Activity type.
       */
 diff --git a/build/Widgets.js b/build/Widgets.js
-index cf74d11c593ccd8b8ffc8c9a019d30143442c7c0..0e12298d2c0b67207d5c09ba2f26a36b574d0273 100644
+index cf74d11..0e12298 100644
 --- a/build/Widgets.js
 +++ b/build/Widgets.js
 @@ -51,8 +51,8 @@ export class LiveActivity {
@@ -47,7 +47,7 @@ index cf74d11c593ccd8b8ffc8c9a019d30143442c7c0..0e12298d2c0b67207d5c09ba2f26a36b
      /**
       * Returns all currently active instances of this Live Activity type.
 diff --git a/build/Widgets.types.d.ts b/build/Widgets.types.d.ts
-index 0c8b0c03b8751f9910e088cc8ca16ed0d4deb194..c407af465a8263b75524b9ae0a601e9dccf048e2 100644
+index 0c8b0c0..c407af4 100644
 --- a/build/Widgets.types.d.ts
 +++ b/build/Widgets.types.d.ts
 @@ -247,11 +247,11 @@ export declare class NativeWidgetObject extends SharedObject {
@@ -65,7 +65,7 @@ index 0c8b0c03b8751f9910e088cc8ca16ed0d4deb194..c407af465a8263b75524b9ae0a601e9d
      getPushToken(): Promise<string | null>;
  }
 diff --git a/ios/LiveActivity.swift b/ios/LiveActivity.swift
-index a603765f9cc1ac1a1eeebb86f497e2c9b4d858ed..4156c364265477ed2ee4e6fc22b2f4b9ddbce326 100644
+index a603765..4156c36 100644
 --- a/ios/LiveActivity.swift
 +++ b/ios/LiveActivity.swift
 @@ -12,7 +12,7 @@ final class LiveActivity: SharedObject {
@@ -87,7 +87,7 @@ index a603765f9cc1ac1a1eeebb86f497e2c9b4d858ed..4156c364265477ed2ee4e6fc22b2f4b9
  
    func end(dismissalPolicy: LiveActivityDismissalPolicy?, afterDate: Date?, props: String?, contentDate: Date?) async throws {
 diff --git a/ios/LiveActivityFactory.swift b/ios/LiveActivityFactory.swift
-index caf1e050224d595d8c57c0a832de182fd35ad897..45264d3a628ae189586b8f22b1bc24e06d062d23 100644
+index caf1e05..45264d3 100644
 --- a/ios/LiveActivityFactory.swift
 +++ b/ios/LiveActivityFactory.swift
 @@ -13,7 +13,7 @@ final class LiveActivityFactory: SharedObject {
@@ -108,8 +108,151 @@ index caf1e050224d595d8c57c0a832de182fd35ad897..45264d3a628ae189586b8f22b1bc24e0
          pushType: LiveActivityFactory.pushNotificationsEnabled ? .token : nil
        )
  
+diff --git a/ios/Widgets/AppIntent.swift b/ios/Widgets/AppIntent.swift
+index 2c45354..5fbc5e1 100644
+--- a/ios/Widgets/AppIntent.swift
++++ b/ios/Widgets/AppIntent.swift
+@@ -73,30 +73,86 @@ struct WidgetUserInteraction: AppIntent {
+ }
+ 
+ @available(iOS 16.0, *)
+-struct LiveActivityUserInteraction: LiveActivityIntent {
++public struct LiveActivityUserInteraction: LiveActivityIntent {
+   // title is not used for non-discoverable intents, but it is required
+-  static var title: LocalizedStringResource = "User Interaction"
+-  static var isDiscoverable: Bool = false
++  public static var title: LocalizedStringResource = "User Interaction"
++  public static var isDiscoverable: Bool = false
+ 
+   @Parameter(title: "source")
+-  var source: String?
++  public var source: String?
+ 
+   @Parameter(title: "target")
+-  var target: String?
++  public var target: String?
+ 
+-  init() {}
+-  init(source: String?, target: String?) {
++  public init() {}
++  public init(source: String?, target: String?) {
+     self.source = source
+     self.target = target
+   }
+ 
+-  func perform() async throws -> some IntentResult {
+-    WidgetsEvents.shared.sendNotification(type: .userEvent, data: [
+-      "source": source as Any,
+-      "target": target as Any,
+-      "timestamp": Int(Date().timeIntervalSince1970 * 1000)
+-    ])
++  public func perform() async throws -> some IntentResult {
++    sendLiveActivityUserInteraction(source: source, target: target)
++    return .result()
++  }
++}
++
++// The same interaction, but the system asks the person to unlock the device before
++// `perform()` runs (AppIntent.authenticationPolicy, IntentAuthenticationPolicy.requiresAuthentication).
++// Use it for any action that grants or answers on the person's behalf from the Lock Screen.
++@available(iOS 16.0, *)
++public struct LiveActivityAuthenticatedUserInteraction: LiveActivityIntent {
++  public static var title: LocalizedStringResource = "User Interaction"
++  public static var isDiscoverable: Bool = false
++  public static var authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
++
++  @Parameter(title: "source")
++  public var source: String?
++
++  @Parameter(title: "target")
++  public var target: String?
+ 
++  public init() {}
++  public init(source: String?, target: String?) {
++    self.source = source
++    self.target = target
++  }
++
++  public func perform() async throws -> some IntentResult {
++    sendLiveActivityUserInteraction(source: source, target: target)
++    return .result()
++  }
++}
++
++// The same interaction, but running it brings the app to the foreground (which itself needs an
++// unlocked device): Reply, Open and similar actions that continue in the app.
++@available(iOS 16.0, *)
++public struct LiveActivityOpenAppUserInteraction: LiveActivityIntent {
++  public static var title: LocalizedStringResource = "User Interaction"
++  public static var isDiscoverable: Bool = false
++  public static var openAppWhenRun: Bool = true
++
++  @Parameter(title: "source")
++  public var source: String?
++
++  @Parameter(title: "target")
++  public var target: String?
++
++  public init() {}
++  public init(source: String?, target: String?) {
++    self.source = source
++    self.target = target
++  }
++
++  public func perform() async throws -> some IntentResult {
++    sendLiveActivityUserInteraction(source: source, target: target)
+     return .result()
+   }
+ }
++
++private func sendLiveActivityUserInteraction(source: String?, target: String?) {
++  WidgetsEvents.shared.sendNotification(type: .userEvent, data: [
++    "source": source as Any,
++    "target": target as Any,
++    "timestamp": Int(Date().timeIntervalSince1970 * 1000)
++  ])
++}
+diff --git a/ios/Widgets/Utils.swift b/ios/Widgets/Utils.swift
+index 1cd5ca9..36abea2 100644
+--- a/ios/Widgets/Utils.swift
++++ b/ios/Widgets/Utils.swift
+@@ -52,7 +52,7 @@ func getLiveActivityNodes(forName name: String, props: String = "{}", environmen
+   return result?.toObject() as? [String: Any] ?? [:]
+ }
+ 
+-func getLiveActivityUrl(forName name: String) -> URL? {
++public func getLiveActivityUrl(forName name: String) -> URL? {
+   let data = WidgetsStorage.getData(forKey: "__expo_widgets_live_activity_\(name)_url")
+   if let data, let url = String(data: data, encoding: .utf8) {
+     return URL(string: url)
+diff --git a/ios/Widgets/WidgetLiveActivity.swift b/ios/Widgets/WidgetLiveActivity.swift
+index 9eae718..bd0bb36 100644
+--- a/ios/Widgets/WidgetLiveActivity.swift
++++ b/ios/Widgets/WidgetLiveActivity.swift
+@@ -3,11 +3,18 @@ import WidgetKit
+ import ExpoModulesCore
+ import ActivityKit
+ 
+-struct LiveActivityAttributes: ActivityAttributes {
++public struct LiveActivityAttributes: ActivityAttributes {
+   public struct ContentState: Codable, Hashable {
+-    var name: String
+-    var props: String
++    public var name: String
++    public var props: String
++
++    public init(name: String, props: String) {
++      self.name = name
++      self.props = props
++    }
+   }
++
++  public init() {}
+ }
+ 
+ @available(iOS 16.1, *)
 diff --git a/ios/WidgetsModule.swift b/ios/WidgetsModule.swift
-index 9620b9a097d90eb6ae27e28cc467c49d703734ff..a4ac1dbbcc06a929b8725e820ed760f73c0dbeed 100644
+index 9620b9a..a4ac1db 100644
 --- a/ios/WidgetsModule.swift
 +++ b/ios/WidgetsModule.swift
 @@ -72,8 +72,8 @@ public final class WidgetsModule: Module {
@@ -134,8 +277,381 @@ index 9620b9a097d90eb6ae27e28cc467c49d703734ff..a4ac1dbbcc06a929b8725e820ed760f7
        }
  
        AsyncFunction("end") { (instance: LiveActivity, dismissalPolicy: LiveActivityDismissalPolicy?, afterDate: Date?, props: String?, contentDate: Date?) in
+diff --git a/plugin/build/index.d.ts b/plugin/build/index.d.ts
+index 301982a..84cebc9 100644
+--- a/plugin/build/index.d.ts
++++ b/plugin/build/index.d.ts
+@@ -1,11 +1,14 @@
+ import { ConfigPlugin } from 'expo/config-plugins';
+ import { WidgetConfig } from './types/WidgetConfig.type';
++import { LiveActivityConfig } from './withWidgetSourceFiles';
+ type ExpoWidgetsConfigPluginProps = {
+     bundleIdentifier?: string;
+     groupIdentifier?: string;
++    deploymentTarget?: string;
+     enablePushNotifications?: boolean;
+     frequentUpdates?: boolean;
+     widgets?: WidgetConfig[];
++    liveActivity?: LiveActivityConfig;
+ };
+ declare const _default: ConfigPlugin<ExpoWidgetsConfigPluginProps | undefined>;
+ export default _default;
+diff --git a/plugin/build/index.js b/plugin/build/index.js
+index 39d4918..079ac57 100644
+--- a/plugin/build/index.js
++++ b/plugin/build/index.js
+@@ -15,7 +15,7 @@ const withTargetXcodeProject_1 = __importDefault(require("./xcode/withTargetXcod
+ const pkg = require('expo-widgets/package.json');
+ const withWidgets = (config, props) => {
+     let plugins = [];
+-    const deploymentTarget = '16.2';
++    const deploymentTarget = props?.deploymentTarget ?? '16.2';
+     const targetName = 'ExpoWidgetsTarget';
+     let bundleIdentifier = props?.bundleIdentifier;
+     if (!bundleIdentifier) {
+@@ -54,7 +54,7 @@ const withWidgets = (config, props) => {
+         ...plugins,
+         [withEasConfig_1.default, { targetName, bundleIdentifier, groupIdentifier }],
+         [withPodsLinking_1.default, { targetName }],
+-        [withWidgetSourceFiles_1.default, { targetName, widgets, groupIdentifier, onFilesGenerated: setFiles }],
++        [withWidgetSourceFiles_1.default, { targetName, widgets, groupIdentifier, onFilesGenerated: setFiles, liveActivity: props?.liveActivity }],
+         [withAppInfoPlist_1.default, { frequentUpdates, groupIdentifier }],
+         [withPushNotifications_1.default, { enablePushNotifications }],
+         [withAppGroupEntitlements_1.default, { groupIdentifier }],
+diff --git a/plugin/build/withWidgetSourceFiles.d.ts b/plugin/build/withWidgetSourceFiles.d.ts
+index 995d794..b4d2a30 100644
+--- a/plugin/build/withWidgetSourceFiles.d.ts
++++ b/plugin/build/withWidgetSourceFiles.d.ts
+@@ -5,6 +5,12 @@ type WidgetSourceFilesProps = {
+     groupIdentifier: string;
+     widgets: WidgetConfig[];
+     onFilesGenerated: (files: string[]) => void;
++    liveActivity?: LiveActivityConfig;
++};
++export type LiveActivityConfig = {
++    widgetName: string;
++    sourceFiles: string[];
++    svgAssets?: Record<string, string>;
+ };
+ declare const withWidgetSourceFiles: ConfigPlugin<WidgetSourceFilesProps>;
+ export default withWidgetSourceFiles;
+diff --git a/plugin/build/withWidgetSourceFiles.js b/plugin/build/withWidgetSourceFiles.js
+index 4cbe4da..7e66234 100644
+--- a/plugin/build/withWidgetSourceFiles.js
++++ b/plugin/build/withWidgetSourceFiles.js
+@@ -40,7 +40,7 @@ const plist_1 = __importDefault(require("@expo/plist"));
+ const config_plugins_1 = require("expo/config-plugins");
+ const fs = __importStar(require("fs"));
+ const path = __importStar(require("path"));
+-const withWidgetSourceFiles = (config, { widgets, targetName, onFilesGenerated, groupIdentifier }) => (0, config_plugins_1.withDangerousMod)(config, [
++const withWidgetSourceFiles = (config, { widgets, targetName, onFilesGenerated, groupIdentifier, liveActivity }) => (0, config_plugins_1.withDangerousMod)(config, [
+     'ios',
+     async (config) => {
+         const projectRoot = config.modRequest.platformProjectRoot;
+@@ -57,13 +57,14 @@ const withWidgetSourceFiles = (config, { widgets, targetName, onFilesGenerated,
+         };
+         fs.writeFileSync(entitlementsPath, plist_1.default.build(entitlementsContent));
+         const infoPlistPath = createInfoPlist(groupIdentifier, targetDirectory);
+-        const indexSwiftPath = createIndexSwift(widgets, targetDirectory);
++        const indexSwiftPath = createIndexSwift(widgets, targetDirectory, liveActivity?.widgetName);
+         const widgetSwiftPaths = widgets.map((widget) => createWidgetSwift(widget, targetDirectory));
+-        onFilesGenerated([entitlementsPath, infoPlistPath, indexSwiftPath, ...widgetSwiftPaths]);
++        const liveActivityPaths = createLiveActivityFiles(liveActivity, config.modRequest.projectRoot, targetDirectory);
++        onFilesGenerated([entitlementsPath, infoPlistPath, indexSwiftPath, ...widgetSwiftPaths, ...liveActivityPaths]);
+         return config;
+     },
+ ]);
+-const createIndexSwift = (widgets, targetPath) => {
++const createIndexSwift = (widgets, targetPath, liveActivityWidgetName) => {
+     const indexFilePath = path.join(targetPath, `index.swift`);
+     const numberOfWidgets = widgets.length;
+     const numberOfBundles = Math.ceil(numberOfWidgets / 4);
+@@ -77,11 +78,11 @@ internal import ExpoWidgets
+             const end = Math.min(start + 4, numberOfWidgets);
+             const widgetChunk = widgets.slice(start, end);
+             const isLastChunk = i === numberOfBundles - 1;
+-            output += addIndexSwiftChunk(widgetChunk, i, isLastChunk);
++            output += addIndexSwiftChunk(widgetChunk, i, isLastChunk, liveActivityWidgetName);
+         }
+     }
+     else {
+-        output += addIndexSwiftChunk([], 0, true);
++        output += addIndexSwiftChunk([], 0, true, liveActivityWidgetName);
+     }
+     fs.writeFileSync(indexFilePath, output);
+     return indexFilePath;
+@@ -96,12 +97,12 @@ const createInfoPlist = (groupIdentifier, targetPath) => {
+     fs.writeFileSync(infoPlistPath, infoPlist(groupIdentifier));
+     return infoPlistPath;
+ };
+-const addIndexSwiftChunk = (widgets, index, isLastChunk) => `
++const addIndexSwiftChunk = (widgets, index, isLastChunk, liveActivityWidgetName) => `
+ ${index === 0 ? '@main' : ''}
+ struct ExportWidgets${index}: WidgetBundle {
+   var body: some Widget {
+     ${widgets.map((widget) => `${widget.name}()`).join('\n\t')}
+-    ${!isLastChunk ? `ExportWidgets${index + 1}().body` : `WidgetLiveActivity()`}
++    ${!isLastChunk ? `ExportWidgets${index + 1}().body` : `${liveActivityWidgetName ?? 'WidgetLiveActivity'}()`}
+   }
+ }`;
+ const widgetSwift = (widget) => `import WidgetKit
+@@ -134,4 +135,34 @@ const infoPlist = (groupIdentifier) => `<?xml version="1.0" encoding="UTF-8"?>
+ </dict>
+ </plist>
+ `;
++// A native SwiftUI Live Activity: its sources are copied into the target, its widget replaces
++// WidgetLiveActivity in the bundle, and its SVG marks become a template asset catalog.
++const createLiveActivityFiles = (liveActivity, projectRoot, targetPath) => {
++    if (!liveActivity) {
++        return [];
++    }
++    const sourcePaths = (liveActivity.sourceFiles ?? []).map((sourceFile) => {
++        const destination = path.join(targetPath, path.basename(sourceFile));
++        fs.copyFileSync(path.resolve(projectRoot, sourceFile), destination);
++        return destination;
++    });
++    const svgAssets = Object.entries(liveActivity.svgAssets ?? {});
++    if (svgAssets.length === 0) {
++        return sourcePaths;
++    }
++    const catalogPath = path.join(targetPath, 'LiveActivityAssets.xcassets');
++    fs.mkdirSync(catalogPath, { recursive: true });
++    fs.writeFileSync(path.join(catalogPath, 'Contents.json'), JSON.stringify({ info: { author: 'xcode', version: 1 } }, null, 2));
++    for (const [assetName, svgPath] of svgAssets) {
++        const imageSetPath = path.join(catalogPath, `${assetName}.imageset`);
++        fs.mkdirSync(imageSetPath, { recursive: true });
++        fs.copyFileSync(path.resolve(projectRoot, svgPath), path.join(imageSetPath, `${assetName}.svg`));
++        fs.writeFileSync(path.join(imageSetPath, 'Contents.json'), JSON.stringify({
++            images: [{ filename: `${assetName}.svg`, idiom: 'universal' }],
++            info: { author: 'xcode', version: 1 },
++            properties: { 'preserves-vector-representation': true, 'template-rendering-intent': 'template' },
++        }, null, 2));
++    }
++    return [...sourcePaths, catalogPath];
++};
+ exports.default = withWidgetSourceFiles;
+diff --git a/plugin/build/xcode/withTargetXcodeProject.js b/plugin/build/xcode/withTargetXcodeProject.js
+index ca91138..c587d9c 100644
+--- a/plugin/build/xcode/withTargetXcodeProject.js
++++ b/plugin/build/xcode/withTargetXcodeProject.js
+@@ -40,6 +40,11 @@ const withTargetXcodeProject = (config, { targetName, bundleIdentifier, deployme
+         productFile,
+         widgetFiles: swiftWidgetFiles,
+     });
++    // Asset catalogs (native Live Activity marks) need a Resources phase on the widget target.
++    const assetCatalogs = getFileUris().filter((file) => file.endsWith('.xcassets'));
++    if (assetCatalogs.length > 0) {
++        xcodeProject.addBuildPhase(assetCatalogs, 'PBXResourcesBuildPhase', 'Resources', targetUuid);
++    }
+     (0, addPbxGroup_1.addPbxGroup)(xcodeProject, {
+         targetName,
+         widgetFiles: getFileUris(),
+diff --git a/plugin/src/index.ts b/plugin/src/index.ts
+index ca400ba..05dd96c 100644
+--- a/plugin/src/index.ts
++++ b/plugin/src/index.ts
+@@ -7,7 +7,7 @@ import withEasConfig from './withEasConfig';
+ import withIosWarning from './withIosWarning';
+ import withPodsLinking from './withPodsLinking';
+ import withPushNotifications from './withPushNotifications';
+-import withWidgetSourceFiles from './withWidgetSourceFiles';
++import withWidgetSourceFiles, { LiveActivityConfig } from './withWidgetSourceFiles';
+ import withTargetXcodeProject from './xcode/withTargetXcodeProject';
+ 
+ const pkg = require('expo-widgets/package.json');
+@@ -17,16 +17,20 @@ type ExpoWidgetsConfigPluginProps = {
+   bundleIdentifier?: string;
+   // App group identifier used for communication between the main app and widgets. Defaults to `group.<main app bundle identifier>`.
+   groupIdentifier?: string;
++  // Widget target minimum, which must cover the app's compiled native modules.
++  deploymentTarget?: string;
+   // Enable push notifications for widgets. Defaults to false.
+   enablePushNotifications?: boolean;
+   // Enable frequent updates for widgets. Defaults to false.
+   frequentUpdates?: boolean;
+   widgets?: WidgetConfig[];
++  // A native SwiftUI Live Activity that replaces the JavaScript-rendered one.
++  liveActivity?: LiveActivityConfig;
+ };
+ 
+ const withWidgets: ConfigPlugin<ExpoWidgetsConfigPluginProps | undefined> = (config, props) => {
+   let plugins: (StaticPlugin | ConfigPlugin | string)[] = [];
+-  const deploymentTarget = '16.2';
++  const deploymentTarget = props?.deploymentTarget ?? '16.2';
+   const targetName = 'ExpoWidgetsTarget';
+ 
+   let bundleIdentifier = props?.bundleIdentifier;
+@@ -72,7 +76,7 @@ const withWidgets: ConfigPlugin<ExpoWidgetsConfigPluginProps | undefined> = (con
+     ...plugins,
+     [withEasConfig, { targetName, bundleIdentifier, groupIdentifier }],
+     [withPodsLinking, { targetName }],
+-    [withWidgetSourceFiles, { targetName, widgets, groupIdentifier, onFilesGenerated: setFiles }],
++    [withWidgetSourceFiles, { targetName, widgets, groupIdentifier, onFilesGenerated: setFiles, liveActivity: props?.liveActivity }],
+     [withAppInfoPlist, { frequentUpdates, groupIdentifier }],
+     [withPushNotifications, { enablePushNotifications }],
+     [withAppGroupEntitlements, { groupIdentifier }],
+diff --git a/plugin/src/withWidgetSourceFiles.ts b/plugin/src/withWidgetSourceFiles.ts
+index 450e2c8..8b652ef 100644
+--- a/plugin/src/withWidgetSourceFiles.ts
++++ b/plugin/src/withWidgetSourceFiles.ts
+@@ -10,11 +10,21 @@ type WidgetSourceFilesProps = {
+   groupIdentifier: string;
+   widgets: WidgetConfig[];
+   onFilesGenerated: (files: string[]) => void;
++  liveActivity?: LiveActivityConfig;
++};
++
++export type LiveActivityConfig = {
++  // Swift type of the native Live Activity widget; replaces WidgetLiveActivity in the bundle.
++  widgetName: string;
++  // Project-relative Swift sources copied into the widget target.
++  sourceFiles: string[];
++  // Asset name -> project-relative SVG, compiled into a template asset catalog.
++  svgAssets?: Record<string, string>;
+ };
+ 
+ const withWidgetSourceFiles: ConfigPlugin<WidgetSourceFilesProps> = (
+   config,
+-  { widgets, targetName, onFilesGenerated, groupIdentifier }
++  { widgets, targetName, onFilesGenerated, groupIdentifier, liveActivity }
+ ) =>
+   withDangerousMod(config, [
+     'ios',
+@@ -34,16 +44,31 @@ const withWidgetSourceFiles: ConfigPlugin<WidgetSourceFilesProps> = (
+       fs.writeFileSync(entitlementsPath, plist.build(entitlementsContent));
+ 
+       const infoPlistPath = createInfoPlist(groupIdentifier, targetDirectory);
+-      const indexSwiftPath = createIndexSwift(widgets, targetDirectory);
++      const indexSwiftPath = createIndexSwift(widgets, targetDirectory, liveActivity?.widgetName);
+       const widgetSwiftPaths = widgets.map((widget) => createWidgetSwift(widget, targetDirectory));
+-
+-      onFilesGenerated([entitlementsPath, infoPlistPath, indexSwiftPath, ...widgetSwiftPaths]);
++      const liveActivityPaths = createLiveActivityFiles(
++        liveActivity,
++        config.modRequest.projectRoot,
++        targetDirectory
++      );
++
++      onFilesGenerated([
++        entitlementsPath,
++        infoPlistPath,
++        indexSwiftPath,
++        ...widgetSwiftPaths,
++        ...liveActivityPaths,
++      ]);
+ 
+       return config;
+     },
+   ]);
+ 
+-const createIndexSwift = (widgets: WidgetConfig[], targetPath: string): string => {
++const createIndexSwift = (
++  widgets: WidgetConfig[],
++  targetPath: string,
++  liveActivityWidgetName?: string
++): string => {
+   const indexFilePath = path.join(targetPath, `index.swift`);
+   const numberOfWidgets = widgets.length;
+   const numberOfBundles = Math.ceil(numberOfWidgets / 4);
+@@ -58,10 +83,10 @@ internal import ExpoWidgets
+       const end = Math.min(start + 4, numberOfWidgets);
+       const widgetChunk = widgets.slice(start, end);
+       const isLastChunk = i === numberOfBundles - 1;
+-      output += addIndexSwiftChunk(widgetChunk, i, isLastChunk);
++      output += addIndexSwiftChunk(widgetChunk, i, isLastChunk, liveActivityWidgetName);
+     }
+   } else {
+-    output += addIndexSwiftChunk([], 0, true);
++    output += addIndexSwiftChunk([], 0, true, liveActivityWidgetName);
+   }
+ 
+   fs.writeFileSync(indexFilePath, output);
+@@ -83,13 +108,14 @@ const createInfoPlist = (groupIdentifier: string, targetPath: string): string =>
+ const addIndexSwiftChunk = (
+   widgets: WidgetConfig[],
+   index: number,
+-  isLastChunk: boolean
++  isLastChunk: boolean,
++  liveActivityWidgetName?: string
+ ): string => `
+ ${index === 0 ? '@main' : ''}
+ struct ExportWidgets${index}: WidgetBundle {
+   var body: some Widget {
+     ${widgets.map((widget) => `${widget.name}()`).join('\n\t')}
+-    ${!isLastChunk ? `ExportWidgets${index + 1}().body` : `WidgetLiveActivity()`}
++    ${!isLastChunk ? `ExportWidgets${index + 1}().body` : `${liveActivityWidgetName ?? 'WidgetLiveActivity'}()`}
+   }
+ }`;
+ 
+@@ -125,4 +151,50 @@ const infoPlist = (groupIdentifier: string) => `<?xml version="1.0" encoding="UT
+ </plist>
+ `;
+ 
++const createLiveActivityFiles = (
++  liveActivity: LiveActivityConfig | undefined,
++  projectRoot: string,
++  targetPath: string
++): string[] => {
++  if (!liveActivity) {
++    return [];
++  }
++  const sourcePaths = (liveActivity.sourceFiles ?? []).map((sourceFile) => {
++    const destination = path.join(targetPath, path.basename(sourceFile));
++    fs.copyFileSync(path.resolve(projectRoot, sourceFile), destination);
++    return destination;
++  });
++  const svgAssets = Object.entries(liveActivity.svgAssets ?? {});
++  if (svgAssets.length === 0) {
++    return sourcePaths;
++  }
++  const catalogPath = path.join(targetPath, 'LiveActivityAssets.xcassets');
++  fs.mkdirSync(catalogPath, { recursive: true });
++  fs.writeFileSync(
++    path.join(catalogPath, 'Contents.json'),
++    JSON.stringify({ info: { author: 'xcode', version: 1 } }, null, 2)
++  );
++  for (const [assetName, svgPath] of svgAssets) {
++    const imageSetPath = path.join(catalogPath, `${assetName}.imageset`);
++    fs.mkdirSync(imageSetPath, { recursive: true });
++    fs.copyFileSync(path.resolve(projectRoot, svgPath), path.join(imageSetPath, `${assetName}.svg`));
++    fs.writeFileSync(
++      path.join(imageSetPath, 'Contents.json'),
++      JSON.stringify(
++        {
++          images: [{ filename: `${assetName}.svg`, idiom: 'universal' }],
++          info: { author: 'xcode', version: 1 },
++          properties: {
++            'preserves-vector-representation': true,
++            'template-rendering-intent': 'template',
++          },
++        },
++        null,
++        2
++      )
++    );
++  }
++  return [...sourcePaths, catalogPath];
++};
++
+ export default withWidgetSourceFiles;
+diff --git a/plugin/src/xcode/withTargetXcodeProject.ts b/plugin/src/xcode/withTargetXcodeProject.ts
+index b8e6842..e7f6466 100644
+--- a/plugin/src/xcode/withTargetXcodeProject.ts
++++ b/plugin/src/xcode/withTargetXcodeProject.ts
+@@ -60,6 +60,11 @@ const withTargetXcodeProject: ConfigPlugin<TargetXcodeProjectProps> = (
+       widgetFiles: swiftWidgetFiles,
+     });
+ 
++    // Asset catalogs (native Live Activity marks) need a Resources phase on the widget target.
++    const assetCatalogs = getFileUris().filter((file) => file.endsWith('.xcassets'));
++    if (assetCatalogs.length > 0) {
++        xcodeProject.addBuildPhase(assetCatalogs, 'PBXResourcesBuildPhase', 'Resources', targetUuid);
++    }
+     addPbxGroup(xcodeProject, {
+       targetName,
+       widgetFiles: getFileUris(),
 diff --git a/src/Widgets.ts b/src/Widgets.ts
-index dc1d8521ce7be7db185091b4c075121dad9cdbf4..53fde6d13f27097a72c60a07954cf9dc26f875a9 100644
+index dc1d852..53fde6d 100644
 --- a/src/Widgets.ts
 +++ b/src/Widgets.ts
 @@ -76,8 +76,8 @@ export class LiveActivity<T extends object = object> {
@@ -161,7 +677,7 @@ index dc1d8521ce7be7db185091b4c075121dad9cdbf4..53fde6d13f27097a72c60a07954cf9dc
  
    /**
 diff --git a/src/Widgets.types.ts b/src/Widgets.types.ts
-index e576432dda50809488a234918943fbb84ac7d98a..204730a3c999bc58a0b50a89415b39a098c58f40 100644
+index e576432..204730a 100644
 --- a/src/Widgets.types.ts
 +++ b/src/Widgets.types.ts
 @@ -276,12 +276,12 @@ export declare class NativeWidgetObject extends SharedObject {
@@ -179,44 +695,3 @@ index e576432dda50809488a234918943fbb84ac7d98a..204730a3c999bc58a0b50a89415b39a0
    end(
      dismissalPolicy?: string,
      afterDate?: number,
-diff --git a/plugin/build/index.d.ts b/plugin/build/index.d.ts
---- a/plugin/build/index.d.ts
-+++ b/plugin/build/index.d.ts
-@@ -4,6 +4,7 @@
-     bundleIdentifier?: string;
-     groupIdentifier?: string;
-+    deploymentTarget?: string;
-     enablePushNotifications?: boolean;
-     frequentUpdates?: boolean;
-     widgets?: WidgetConfig[];
- };
-diff --git a/plugin/build/index.js b/plugin/build/index.js
---- a/plugin/build/index.js
-+++ b/plugin/build/index.js
-@@ -15,7 +15,7 @@
- const pkg = require('expo-widgets/package.json');
- const withWidgets = (config, props) => {
-     let plugins = [];
--    const deploymentTarget = '16.2';
-+    const deploymentTarget = props?.deploymentTarget ?? '16.2';
-     const targetName = 'ExpoWidgetsTarget';
-     let bundleIdentifier = props?.bundleIdentifier;
-     if (!bundleIdentifier) {
-diff --git a/plugin/src/index.ts b/plugin/src/index.ts
---- a/plugin/src/index.ts
-+++ b/plugin/src/index.ts
-@@ -17,6 +17,8 @@
-   bundleIdentifier?: string;
-   // App group identifier used for communication between the main app and widgets. Defaults to `group.<main app bundle identifier>`.
-   groupIdentifier?: string;
-+  // Widget target minimum, which must cover the app's compiled native modules.
-+  deploymentTarget?: string;
-   // Enable push notifications for widgets. Defaults to false.
-   enablePushNotifications?: boolean;
-   // Enable frequent updates for widgets. Defaults to false.
-@@ -27,4 +29,4 @@
- const withWidgets: ConfigPlugin<ExpoWidgetsConfigPluginProps | undefined> = (config, props) => {
-   let plugins: (StaticPlugin | ConfigPlugin | string)[] = [];
--  const deploymentTarget = '16.2';
-+  const deploymentTarget = props?.deploymentTarget ?? '16.2';
-   const targetName = 'ExpoWidgetsTarget';
