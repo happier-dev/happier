@@ -380,6 +380,33 @@ export function deploymentAccountPurgeCases() {
         expect(await db.artifact.findUnique({ where: { id: artifact.id } })).toEqual(artifact);
     });
 
+    it('erases a disposed Own-server Link after its proved installation was replaced', async () => {
+        const f = await fixture(true);
+        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { revision: 4 } });
+        await db.deployment.update({ where: { id: f.receipt.id }, data: {
+            teardownProof: { ...teardownProof(f.machine, false), targetLinkRevision: 2 },
+        } });
+        await db.machine.update({ where: { id: f.machine.id }, data: { installationId: randomUUID() } });
+        const target = { environmentId: f.environment.id, targetLinkId: f.link.id, targetKind: 'ownServer' };
+        const blocked = { status: 'failed', code: 'account_erasure_deployment_cleanup_required',
+            blocker: { reason: 'provider_resource', ...target } };
+        const domain = await db.deploymentDomain.findFirstOrThrow({ where: { targetLinkId: f.link.id } });
+        await db.deploymentDomain.update({ where: { id: domain.id }, data: { deletedAt: null, state: 'active' } });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual(blocked);
+        await db.deploymentDomain.update({ where: { id: domain.id }, data: { deletedAt: new Date() } });
+
+        // A tombstone is insufficient without exact proof for its own placement.
+        await db.deployment.update({ where: { id: f.receipt.id }, data: {
+            teardownProof: { ...teardownProof(f.machine, false), targetLinkRevision: 1 },
+        } });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual(blocked);
+        await db.deployment.update({ where: { id: f.receipt.id }, data: {
+            teardownProof: { ...teardownProof(f.machine, false), targetLinkRevision: 2 },
+        } });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await db.deploymentTargetLink.findUnique({ where: { id: f.link.id } })).toBeNull();
+    });
+
     it('refuses a retired graph when teardown retained a provider resource', async () => {
         const f = await fixture(true);
         await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { sourceKind: 'plugin', hostTargetId: null,

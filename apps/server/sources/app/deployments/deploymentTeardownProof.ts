@@ -15,19 +15,21 @@ export async function readLatestDeploymentTeardownInTx(tx: Tx, link: Readonly<{ 
         && latest.settledAt && accepted && parsed.success ? parsed.data : null };
 }
 
-/** Selective reduction and whole-target disposition consume the same exact
- * installation cleanup fact; their owners supply the applicable proof revision. */
-export async function hasCurrentDeploymentTeardownProofInTx(tx: Tx,
-    teardown: Awaited<ReturnType<typeof readLatestDeploymentTeardownInTx>>,
-    input: Readonly<{ targetLinkRevision: number; teardownDeploymentIds?: readonly string[];
-        machines: readonly Readonly<{ machineId: string; installationId: string }>[] }>,
-) {
-    const { latest, proof } = teardown;
-    if (!latest || !proof
-        || input.teardownDeploymentIds !== undefined && !input.teardownDeploymentIds.includes(latest.id)
-        || proof.targetLinkRevision !== input.targetLinkRevision || proof.machines.length !== input.machines.length
-        || !input.machines.every(member => proof.machines.some(proved => proved.machineId === member.machineId
-            && proved.installationId === member.installationId))) return false;
+type Teardown = Awaited<ReturnType<typeof readLatestDeploymentTeardownInTx>>;
+type TeardownSubject = Readonly<{ targetLinkRevision: number; teardownDeploymentIds?: readonly string[];
+    machines: readonly Readonly<{ machineId: string; installationId: string }>[] }>;
+
+export function matchesDeploymentTeardownProof({ latest, proof }: Teardown, input: TeardownSubject): boolean {
+    return !!latest && !!proof
+        && (input.teardownDeploymentIds === undefined || input.teardownDeploymentIds.includes(latest.id))
+        && proof.targetLinkRevision === input.targetLinkRevision && proof.machines.length === input.machines.length
+        && input.machines.every(member => proof.machines.some(proved => proved.machineId === member.machineId
+            && proved.installationId === member.installationId));
+}
+
+/** New disposition consumes cleanup proof for installations that are still current. */
+export async function hasCurrentDeploymentTeardownProofInTx(tx: Tx, teardown: Teardown, input: TeardownSubject) {
+    if (!matchesDeploymentTeardownProof(teardown, input)) return false;
     // A replacement installation cannot inherit an earlier installation's cleanup fact.
     const currentInstallations = new Map<string, string | null>();
     for (const ids of portableQueryChunks({ values: input.machines.map(member => member.machineId), bindingsPerValue: 1 })) {

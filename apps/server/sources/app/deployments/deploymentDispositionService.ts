@@ -20,7 +20,7 @@ import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx } from './deploymentPublication';
 import { withdrawEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { readDeploymentTeardownSubjectsInTx } from './deploymentTeardownSubjects';
-import { readLatestDeploymentTeardownInTx, hasCurrentDeploymentTeardownProofInTx } from './deploymentTeardownProof';
+import { readLatestDeploymentTeardownInTx, hasCurrentDeploymentTeardownProofInTx, matchesDeploymentTeardownProof } from './deploymentTeardownProof';
 import { loadDeploymentTargetRowsInTx, projectDeploymentTargetHeader, readDeploymentTargetLinkState } from './deploymentTargetLinkService';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -82,12 +82,12 @@ export async function readDeploymentTargetCleanupBlockerInTx(tx: Tx, link: Link,
     if (latest?.operation === 'teardown' && latest.startedAt && latest.state !== 'succeeded') return 'teardown_incomplete' as const;
     if (hasManagedDomain || state === 'provisioned' || state === 'deployed') return 'provider_resource' as const;
     if (await hasTransferredDeploymentCustodyInTx(tx, link, runtimeTargetLinkId)) return null;
-    return await hasCompleteTeardownProofInTx(tx, link, undefined, runtimeTargetLinkId, teardown) ? null : 'provider_resource' as const;
+    return await hasCompleteTeardownProofInTx(tx, link, undefined, runtimeTargetLinkId, teardown, undefined, 'accountCleanup') ? null : 'provider_resource' as const;
 }
 
 async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeploymentIds: readonly string[] | undefined,
     runtimeTargetLinkId: string | null, teardown: Awaited<ReturnType<typeof readLatestDeploymentTeardownInTx>>,
-    knownLinks?: readonly DeploymentTargetLinkHeaderV1[]) {
+    knownLinks?: readonly DeploymentTargetLinkHeaderV1[], purpose?: 'accountCleanup') {
     const state = readDeploymentTargetLinkState(link);
     if (teardownDeploymentIds === undefined && state === 'none' && link.deletedAt && !link.activeDeploymentId
         && link.sourceKind === 'host' && link.targetKind === 'ownServer' && link.machines.length > 0) return true;
@@ -99,8 +99,12 @@ async function hasCompleteTeardownProofInTx(tx: Tx, link: Link, teardownDeployme
     // Signed settlement advances once; canonical unlink/delete advances once
     // more. Only a retained read consumes that disposition, never new admission.
     const dispositionRevision = teardownDeploymentIds === undefined && link.deletedAt !== null ? 1 : 0;
-    return hasCurrentDeploymentTeardownProofInTx(tx, teardown, { teardownDeploymentIds,
-        targetLinkRevision: link.revision - 1 - dispositionRevision, machines: subjects });
+    const subject = { teardownDeploymentIds, targetLinkRevision: link.revision - 1 - dispositionRevision, machines: subjects };
+    // Erasure consumes completed disposition for the tombstone. Later changes to
+    // the Machine installation cannot undo teardown of the recorded subjects.
+    return purpose === 'accountCleanup' && dispositionRevision === 1 && !proof.retainedProviderResource
+        ? matchesDeploymentTeardownProof(teardown, subject)
+        : hasCurrentDeploymentTeardownProofInTx(tx, teardown, subject);
 }
 
 function installations(links: readonly Link[]) {
