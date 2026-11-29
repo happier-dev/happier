@@ -4670,14 +4670,37 @@ describe('deployment children retain their controller Action authority', () => {
         expect((await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } })).activeDeploymentId).toBe(f.receipt.id);
     });
 
-    it.each(['plain', 'e2ee'] as const)('admits copy source read only for the exact source-member restore in %s', async contentMode => {
-        const f = await fixture('team', 'account', { contentMode, separateContentOwner: true, separateMemberCustodian: true });
+    it.each([
+        { contentMode: 'plain', reinstall: false },
+        { contentMode: 'e2ee', reinstall: false },
+        { contentMode: 'plain', reinstall: true },
+    ] as const)('admits copy source read only for the exact source-member restore ($contentMode, reinstall=$reinstall)', async ({ contentMode, reinstall }) => {
+        const f = await fixture('team', 'account', { contentMode, separateContentOwner: true, separateMemberCustodian: !reinstall });
         await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { revision: f.environment.revision + 1 } });
         await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'failed' } });
-        const sourceActive = await db.deployment.create({ data: { ...f.receipt, id: crypto.randomUUID(),
+        let sourceLink = f.link;
+        let sourceMember = f.member;
+        if (reinstall) {
+            const keys = nacl.sign.keyPair();
+            sourceMember = { ...f.member, installationId: crypto.randomUUID(), keys };
+            await db.machine.update({ where: { id: f.member.id }, data: { installationId: sourceMember.installationId,
+                installationPublicKey: new Uint8Array(keys.publicKey) } });
+            const linkContent = await f.content('deployment-target-link.v1');
+            const relinked = await inTx(tx => linkDeploymentTargetInTx(tx, f.account.id, {
+                serverId, environmentId: f.environment.id, expectedRevision: f.environment.revision + 1,
+                requestKey: crypto.randomUUID(), targetId: 'own-server', role: 'runtime',
+                replacesLinkId: f.link.id, expectedTargetLinkRevision: f.link.revision,
+                machines: [{ machineId: f.member.id, installationId: sourceMember.installationId }],
+                ...linkContent,
+            }));
+            if (!relinked.ok) throw new Error(JSON.stringify(relinked));
+            sourceLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: relinked.targetLinkId } });
+            await db.deploymentTargetLinkMachine.updateMany({ where: { targetLinkId: sourceLink.id }, data: { state: 'active' } });
+        }
+        const sourceActive = await db.deployment.create({ data: { ...f.receipt, id: crypto.randomUUID(), targetLinkId: sourceLink.id,
             requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), state: 'succeeded',
             ...await f.content('deployment-receipt.v1') } });
-        await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: sourceActive.id } });
+        await db.deploymentTargetLink.update({ where: { id: sourceLink.id }, data: { activeDeploymentId: sourceActive.id } });
         const destinationSource = await inTx(tx => createProjectSourceInTx(tx, f.account.id, { serverId,
             requestKey: crypto.randomUUID(), name: 'Copy destination', audience: [], owner: { kind: 'team', teamId: f.team!.id }, repository: { protocol: 'https',
                 provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -4705,8 +4728,8 @@ describe('deployment children retain their controller Action authority', () => {
                 : { resourceId, mode: contentMode, content: resourceContent,
                     resourceDataKey: nacl.randomBytes(32), randomBytes: nacl.randomBytes })) } });
         const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
-            machineId: f.member.id, installationId: f.member.installationId,
-            resourceId, resourceRevision: 1 }, installationPublicKey: f.member.keys.publicKey,
+            machineId: sourceMember.id, installationId: sourceMember.installationId,
+            resourceId, resourceRevision: 1 }, installationPublicKey: sourceMember.keys.publicKey,
             content: { kind: 'secret', value: 'private-copy-repository-password' } });
         const sourceUses = (['repositoryPassword', 'accessKeyId', 'secretAccessKey'] as const).map(role => ({
             purpose: 'backupDestination' as const, configKey: 'destination' as const, role,
@@ -4729,22 +4752,22 @@ describe('deployment children retain their controller Action authority', () => {
         } });
         // This other SavedSecret is source-bound, but it is never a backup credential.
         const unused = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: f.environment.id,
-            machineId: f.member.id, installationId: f.member.installationId,
+            machineId: sourceMember.id, installationId: sourceMember.installationId,
             resourceId: unusedResourceId, resourceRevision: 1 },
-            installationPublicKey: f.member.keys.publicKey,
+            installationPublicKey: sourceMember.keys.publicKey,
             content: { kind: 'secret', value: unusedContent.value } });
         const destinationGrant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: destination.id,
-            machineId: f.member.id, installationId: f.member.installationId, resourceId, resourceRevision: 1 },
-            installationPublicKey: f.member.keys.publicKey, content: { kind: 'secret', value: 'destination-sentinel' } });
+            machineId: sourceMember.id, installationId: sourceMember.installationId, resourceId, resourceRevision: 1 },
+            installationPublicKey: sourceMember.keys.publicKey, content: { kind: 'secret', value: 'destination-sentinel' } });
         await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: f.environment.id, grants: [grant, unused] }));
         await inTx(tx => syncEnvironmentSecretGrantsInTx(tx, { environmentId: destination.id, grants: [destinationGrant] }));
         const actionId = 'deployments.backups.restore' as const;
-        const target = { kind: 'machine' as const, machineId: f.member.id };
+        const target = { kind: 'machine' as const, machineId: sourceMember.id };
         const input = { mode: 'prepare' as const, serverId, environmentId: destination.id,
-            targetLinkId: destinationLink.id, deploymentId: f.receipt.id, machineId: f.member.id,
-            installationId: f.member.installationId, expectedRevision: destination.revision,
+            targetLinkId: destinationLink.id, deploymentId: f.receipt.id, machineId: sourceMember.id,
+            installationId: sourceMember.installationId, expectedRevision: destination.revision,
             source: { kind: 'repository' as const, snapshotId: 'source-snapshot',
-                origin: { environmentId: f.environment.id, targetLinkId: f.link.id } },
+                origin: { environmentId: f.environment.id, targetLinkId: sourceLink.id } },
             destination: { kind: 'database' as const, service: 'database', database: 'copied_database' } };
         const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
         const mint = (value: DeploymentBackupRestoreInputV1 = input, accountId = f.account.id) => {
@@ -4754,7 +4777,7 @@ describe('deployment children retain their controller Action authority', () => {
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: serverId, accountId, authentication, actionId,
                     requestId: envelope.requestId, target: executionTarget }, input: value,
-                material: { type: 'dataKey', machineKey: f.member.contentKey }, randomBytes: nacl.randomBytes })
+                material: { type: 'dataKey', machineKey: sourceMember.contentKey }, randomBytes: nacl.randomBytes })
                 : { ...envelope, target: executionTarget, input: value };
             const deploymentNativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope: wire });
             return auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId, accountId, authentication,
@@ -4763,6 +4786,16 @@ describe('deployment children retain their controller Action authority', () => {
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(wire) },
             { input: wire.v === 1 ? value : deploymentNativeAdmission, deploymentNativeAdmission });
         };
+        if (reinstall) {
+            const sameEnvironment = { ...input, environmentId: f.environment.id, targetLinkId: sourceLink.id,
+                expectedRevision: f.environment.revision + 2, source: { kind: 'repository' as const, snapshotId: input.source.snapshotId } };
+            await expect.soft(mint(sameEnvironment)).resolves.toMatchObject({ binding: {
+                deploymentNativeAdmission: { deploymentId: f.receipt.id, targetLinkId: sourceLink.id },
+            } });
+            await expect(mint({ ...input, installationId: f.member.installationId })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+            await expect(mint({ ...input, source: { ...input.source,
+                origin: { environmentId: f.environment.id, targetLinkId: f.link.id } } })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        }
         const authorization = await mint();
         const confirmed = await mint({ ...input, mode: 'confirm', prepareOperationId: crypto.randomUUID() });
         expect(confirmed.binding.deploymentNativeAdmission).toMatchObject({
@@ -4792,18 +4825,18 @@ describe('deployment children retain their controller Action authority', () => {
             [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
             [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
             [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
-                effectActionId, target, installationId: f.member.installationId,
-                requestId: authorization.binding.requestId, method, path, body, privateKey: f.member.keys.secretKey }),
+                effectActionId, target, installationId: sourceMember.installationId,
+                requestId: authorization.binding.requestId, method, path, body, privateKey: sourceMember.keys.secretKey }),
         });
-        const secretBody = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id,
-            machineId: f.member.id, installationId: f.member.installationId,
+        const secretBody = { serverId, environmentId: f.environment.id, targetLinkId: sourceLink.id,
+            machineId: sourceMember.id, installationId: sourceMember.installationId,
             materialization: { kind: 'copySourceRead', deploymentId: f.receipt.id, actionOperationId: f.receipt.actionOperationId } };
         const signed = (value: unknown) => {
             const body = EnvironmentSecretLaunchAdmissionBodyV1Schema.parse(value);
             return { ...body, proof: signMachineInstallationProof({ payload: { version: 1,
                 accountId: f.account.id, machineId: body.machineId, installationId: body.installationId,
                 deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(
-                    body) } }, privateKey: f.member.keys.secretKey }) };
+                    body) } }, privateKey: sourceMember.keys.secretKey }) };
         };
         const admittedRestore = authorization.binding.deploymentNativeAdmission;
         if (!admittedRestore || !('kind' in admittedRestore) || admittedRestore.kind !== 'restore'
@@ -4832,13 +4865,13 @@ describe('deployment children retain their controller Action authority', () => {
             expect(delivered).toMatchObject({ ok: true });
             if (!delivered.ok) throw new Error(delivered.error);
             expect(delivered.grants).toEqual([grant]);
-            expect(openMachineSecretGrant({ grant: delivered.grants.find(value => value.kind === 'secret')!, machineId: f.member.id,
-                installationId: f.member.installationId, installationPrivateSeed: f.member.keys.secretKey.slice(0, 32) }))
+            expect(openMachineSecretGrant({ grant: delivered.grants.find(value => value.kind === 'secret')!, machineId: sourceMember.id,
+                installationId: sourceMember.installationId, installationPrivateSeed: sourceMember.keys.secretKey.slice(0, 32) }))
                 .toEqual({ kind: 'secret', value: 'private-copy-repository-password' });
             expect(openMachineSecretGrant({ grant, machineId: f.outsider.id, installationId: f.outsider.installationId,
                 installationPrivateSeed: f.outsider.keys.secretKey.slice(0, 32) })).toBeNull();
             const destinationSecretBody = { serverId, environmentId: destination.id, targetLinkId: destinationLink.id,
-                machineId: f.member.id, installationId: f.member.installationId,
+                machineId: sourceMember.id, installationId: sourceMember.installationId,
                 materialization: { kind: 'deployment', deploymentId: activeDestination.id,
                     actionOperationId: activeDestination.actionOperationId } };
             const destinationPath = `/v1/deployments/environments/${destination.id}/secret-launch-admission`;
@@ -4868,6 +4901,7 @@ describe('deployment children retain their controller Action authority', () => {
             for (const [readPath, effect] of [
                 [`/v1/deployments/environments/${f.environment.id}?serverId=${serverId}`, 'deployments.environments.get'],
                 [receiptPath(f.environment.id, f.receipt.id), 'deployments.receipts.get'],
+                [`/v1/artifacts/${f.receipt.contentArtifactId}`, actionId],
                 [`/v1/projects/sources/${f.environment.projectSourceId}?serverId=${serverId}`, 'projects.sources.read'],
                 [`/v1/artifacts/${sourceEnvironment.contentArtifactId}`, actionId],
                 [`/v1/deployments/environments/${destination.id}?serverId=${serverId}`, 'deployments.environments.get'],
@@ -4901,8 +4935,8 @@ describe('deployment children retain their controller Action authority', () => {
             const scratch = await mkdtemp(join(tmpdir(), 'happier-copy-source-'));
             try {
                 const materialized = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: f.environment.id,
-                    machineId: f.member.id, installationId: f.member.installationId,
-                    installationPrivateSeed: f.member.keys.secretKey.slice(0, 32), bindings: deliveredSourceBindings,
+                    machineId: sourceMember.id, installationId: sourceMember.installationId,
+                    installationPrivateSeed: sourceMember.keys.secretKey.slice(0, 32), bindings: deliveredSourceBindings,
                     backupDestinationUses: deliveredSourceBindings.filter((binding): binding is Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> => binding.purpose === 'backupDestination'),
                     grants: delivered.grants, backupConfigBaseDir: scratch,
                     assertCurrent: async () => {} });
@@ -4913,8 +4947,8 @@ describe('deployment children retain their controller Action authority', () => {
                     expect(JSON.stringify(materialized)).not.toContain('destination-sentinel');
                 } finally { materialized.dispose(); }
                 await expect(prepareEnvironmentSecretBindingsForLaunch({ environmentId: f.environment.id,
-                    machineId: f.member.id, installationId: f.member.installationId,
-                    installationPrivateSeed: f.member.keys.secretKey.slice(0, 32), bindings: [],
+                    machineId: sourceMember.id, installationId: sourceMember.installationId,
+                    installationPrivateSeed: sourceMember.keys.secretKey.slice(0, 32), bindings: [],
                     backupDestinationUses: sourceUses, grants: delivered.grants, backupConfigBaseDir: scratch,
                     assertCurrent: async () => {} })).rejects.toMatchObject({ code: 'secret_missing' });
             } finally { await rm(scratch, { recursive: true, force: true }); }
@@ -4934,6 +4968,13 @@ describe('deployment children retain their controller Action authority', () => {
                     headers: headers(refusedPath, refusedBody) });
                 expect(denied.statusCode).toBe(401);
                 expect(denied.json()).not.toHaveProperty('grants');
+            }
+            if (reinstall) {
+                await db.machine.update({ where: { id: sourceMember.id }, data: { revokedAt: new Date() } });
+                const revoked = await app.inject({ method: 'POST', url: path, payload: body, headers: headers(path, body) });
+                expect(revoked.statusCode).toBe(401);
+                expect(revoked.json()).not.toHaveProperty('grants');
+                return;
             }
             await db.deploymentEnvironment.update({ where: { id: f.environment.id },
                 data: { referencedSavedSecretRevisions: [{ resourceId, revision: 1 }] } });

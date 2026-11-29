@@ -495,12 +495,15 @@ export async function isDeploymentReadOperandInAdmittedScopeInTx(tx: Tx,
     }
     if (scope.deploymentIds && owned.deployment.some(id => !scope.deploymentIds!.has(id))) return false;
     if (scope.domainIds && owned.domain.some(id => !scope.domainIds!.has(id))) return false;
+    const native = binding.deploymentNativeAdmission;
+    const restoreCapture = native && 'kind' in native && native.kind === 'restore' && native.source.kind === 'repository'
+        ? { id: native.deploymentId, environmentId: native.source.origin?.environmentId ?? native.environmentId } : undefined;
     const [deployments, targetLinks, domains] = await Promise.all([
         owned.deployment.length === 0 ? 0 : tx.deployment.count({ where: { id: { in: owned.deployment }, environmentId: { in: environmentIds },
             ...(binding.deploymentNativeAdmission && 'kind' in binding.deploymentNativeAdmission && binding.deploymentNativeAdmission.kind === 'promote' ? { OR: [
                 { environmentId: binding.deploymentNativeAdmission.environmentId },
                 { environmentId: binding.deploymentNativeAdmission.sourceEnvironmentId, id: binding.deploymentNativeAdmission.sourceDeploymentId },
-            ] } : scope.receiptTargets ? { OR: [...scope.receiptTargets] } : {}) } }),
+            ] } : scope.receiptTargets ? { OR: [...scope.receiptTargets, ...(restoreCapture ? [restoreCapture] : [])] } : {}) } }),
         owned.targetLink.length === 0 ? 0 : tx.deploymentTargetLink.count({ where: { id: { in: owned.targetLink }, environmentId: { in: environmentIds } } }),
         owned.domain.length === 0 ? 0 : tx.deploymentDomain.count({ where: { id: { in: owned.domain }, environmentId: { in: environmentIds } } }),
     ]);

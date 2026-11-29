@@ -3842,9 +3842,16 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
         const link = await db.deploymentTargetLink.findFirst({ where: { id: scope.targetLinkId,
             environmentId: scope.environmentId }, select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, activeDeploymentId: true } });
         if (!environment || !link) continue;
-        const receipts = await db.deployment.findMany({ where: { environmentId: scope.environmentId,
-            targetLinkId: scope.targetLinkId, id: { in: [admission.deploymentId,
-                ...(scope.secretKind !== 'copySourceRead' && link.activeDeploymentId ? [link.activeDeploymentId] : [])] } },
+        // The root admitted this exact capture. Only its source Environment can
+        // read it; secret delivery for the incumbent still uses its selected Link.
+        const readsCapture = !copySource || scope.secretKind === 'copySourceRead';
+        const captureLink = admission.kind === 'restore' && admission.source.kind === 'repository'
+            ? {} : { targetLinkId: scope.targetLinkId };
+        const receipts = await db.deployment.findMany({ where: { environmentId: scope.environmentId, OR: [
+            ...(readsCapture ? [{ id: admission.deploymentId, ...captureLink }] : []),
+            ...(scope.secretKind !== 'copySourceRead' && link.activeDeploymentId
+                ? [{ id: link.activeDeploymentId, targetLinkId: scope.targetLinkId }] : []),
+        ] },
             select: { id: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, actionOperationId: true } });
         if (verified.effectActionId !== verified.binding.actionId) continue;
         if (proof.method.toUpperCase() === 'POST') {

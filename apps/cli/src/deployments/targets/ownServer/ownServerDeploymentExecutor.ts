@@ -168,14 +168,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         catch (error) { return failure(failureCode(error, input.request.context.signal?.aborted === true), error); }
     };
     type EnvironmentRequest = Readonly<{ input: { serverId: string; environmentId: string;
-        targetLinkId: string; expectedTargetLinkRevision?: number }; context: ActionExecutorContext }>;
+        targetLinkId: string; expectedTargetLinkRevision?: number }; context: ActionExecutorContext;
+        targetLinkScope?: 'selected' }>;
     async function readEnvironmentSnapshot(request: EnvironmentRequest, revision: number | undefined,
         observedEnvironment?: DeploymentEnvironmentDetailV1) {
         const signal = host.signal && request.context.signal ? AbortSignal.any([host.signal, request.context.signal])
             : host.signal ?? request.context.signal ?? new AbortController().signal;
         signal.throwIfAborted();
         if (request.input.serverId !== host.serverId) refuse('target_mismatch');
-        const environment = observedEnvironment ?? await host.readEnvironment({ environmentId: request.input.environmentId, context: request.context });
+        const environment = observedEnvironment ?? await host.readEnvironment({ environmentId: request.input.environmentId,
+            ...(request.targetLinkScope ? { targetLinkId: request.input.targetLinkId, targetLinkScope: request.targetLinkScope } : {}),
+            context: request.context });
         signal.throwIfAborted();
         const link = environment.targetLinks.find(item => item.targetLink.id === request.input.targetLinkId)?.targetLink;
         if (!link || revision !== undefined && (environment.environment.revision !== revision
@@ -466,7 +469,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     async function withNativeRestoreRuntime<T>(input: Readonly<{
         request: OwnServerDeploymentRuntimeRequest; snapshot: Snapshot;
         generation: OwnServerDeploymentReceipt; installationId: string;
-        copySource?: Readonly<{ environment: DeploymentEnvironmentDetailV1; receipt: OwnServerDeploymentReceipt }>;
+        copySource?: Readonly<{ environment: DeploymentEnvironmentDetailV1; targetLinkId: string; receipt: OwnServerDeploymentReceipt }>;
         operationKind?: OwnServerBackupRequestForHost['actionId'] | 'deployments.backups.restore';
         operationId?: string;
         backupDelivery?: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>;
@@ -549,7 +552,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         if (!recovery.runtime.acquireCopySourceSecrets) refuse('unsupported_action');
                         copySecrets = await recovery.runtime.acquireCopySourceSecrets!({
                             environmentId: input.copySource.environment.environment.id,
-                            targetLinkId: input.copySource.receipt.deployment.targetLinkId,
+                            targetLinkId: input.copySource.targetLinkId,
                             deploymentId: input.copySource.receipt.deployment.id,
                             actionOperationId: input.copySource.receipt.deployment.actionOperationId });
                     }
@@ -602,7 +605,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const { input, context } = request;
         // Saved Nightly operands can predate unrelated Environment edits.
         // Backup maintenance reads the current Environment; it does not mutate it.
-        const snapshot = await readEnvironment(request, undefined);
+        const snapshot = await readEnvironment(request.actionId === 'deployments.backups.prune' ? request
+            : { ...request, targetLinkScope: 'selected' }, undefined);
         if (input.machineId !== host.machineId || !snapshot.link.members.some(member => member.machineId === input.machineId
             && member.installationId === input.installationId)) refuse('target_mismatch');
         // The selected capture owns repository/configuration identity. Its old
@@ -680,7 +684,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const copy = input.mode === 'recover' ? undefined : repositorySource?.origin;
         const upload = input.source.kind === 'upload' ? request.upload : undefined;
         if (input.mode !== 'recover' && input.source.kind === 'upload' && (!upload || upload.transferId !== input.source.transferId)) refuse('restore_upload_unavailable');
-        const snapshot = await readEnvironment(request, input.mode === 'recover' ? undefined : input.expectedRevision);
+        const snapshot = await readEnvironment({ ...request, targetLinkScope: 'selected' },
+            input.mode === 'recover' ? undefined : input.expectedRevision);
         if (input.machineId !== host.machineId || !snapshot.link.members.some(member => member.machineId === input.machineId
             && member.installationId === input.installationId)) refuse('target_mismatch');
         const generationId = snapshot.link.activeDeploymentId;
@@ -704,7 +709,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // after the receipt owner has named a superseding activation if present.
             await readEnvironmentSnapshot(request, input.expectedRevision, snapshot.environment);
         }
-        const copySourceEnvironment = copy ? await host.readEnvironment({ environmentId: copy.environmentId, context }) : undefined;
+        const copySourceEnvironment = copy ? await host.readEnvironment({ environmentId: copy.environmentId,
+            targetLinkId: copy.targetLinkId, targetLinkScope: 'selected', context }) : undefined;
         const captureReceipt = repositorySource && (copy || input.mode === 'prepare' && !repositorySource.backupOperationId) ? await host.readReceipt({ environmentId: copy?.environmentId ?? input.environmentId,
             deploymentId: input.deploymentId, context }) : undefined;
         const backup = request.backup?.capture ?? captureReceipt?.content.ownServer?.preMigrationBackup;
@@ -719,7 +725,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const execute = (backupDelivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>) => withNativeRestoreRuntime<Exclude<OwnServerRestoreResultForHost, { evidence: unknown }>>({ request: runtimeRequest, backupDelivery,
             snapshot: { ...snapshot, content: generation.content, deployment: generation.deployment },
             generation, installationId: input.installationId,
-            ...(copySourceEnvironment && captureReceipt ? { copySource: { environment: copySourceEnvironment, receipt: captureReceipt } } : {}),
+            ...(copy && copySourceEnvironment && captureReceipt ? {
+                copySource: { environment: copySourceEnvironment, targetLinkId: copy.targetLinkId, receipt: captureReceipt },
+            } : {}),
             operationKind: 'deployments.backups.restore' },
         async ({ native, createInput, createUploadInput, runtime, createBackupInput, readActivation, recordActivation }) => {
             const activated = async (effect: Promise<Awaited<ReturnType<typeof confirmOwnServerNativeRestore>>>) => {

@@ -212,7 +212,9 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
         .some(member => member.machineId === input.machineId && member.installationId === input.installationId);
     const receipt = input.materialization.kind === 'deployment' || input.materialization.kind === 'copySourceRead'
         ? await tx.deployment.findFirst({ where: { id: input.materialization.deploymentId, environmentId: loaded.row.id,
-            targetLinkId: link.id, actionOperationId: input.materialization.actionOperationId } }) : null;
+            // The signed copy admission already fixed the exact capture receipt in
+            // this Environment. Its retained Link is independent of secret delivery.
+            ...(copySourceRead ? {} : { targetLinkId: link.id }), actionOperationId: input.materialization.actionOperationId } }) : null;
     if ((input.materialization.kind === 'deployment' || copySourceRead)
         && (!receipt || (copySourceRead ? receipt.id !== admittedBackup?.deploymentId : admittedBackup
             ? receipt.id !== link.activeDeploymentId || !['succeeded', 'running_unverified'].includes(receipt.state)

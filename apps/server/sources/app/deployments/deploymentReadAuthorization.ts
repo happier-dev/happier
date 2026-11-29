@@ -4,6 +4,7 @@ import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev
 import type { DeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionBindingAuthority, type ExternalActionBindingAuthorityV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { DatabaseAgentLevelV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
+import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases/access';
 import { readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -252,11 +253,20 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
         include: { machines: true } }) : null;
     const copy = scope.target === 'restore_receipt' && 'source' in admission
         && admission.source.kind === 'repository' && admission.source.origin;
-    if (!link || !receipt || !copy && (receipt.environmentId !== environment.id || receipt.targetLinkId !== link.id)) return null;
+    if (!link || !receipt || !copy && receipt.environmentId !== environment.id) return null;
     if (scope.target !== 'historical_receipt') {
         if (environment.deletedAt || environment.runtimeTargetLinkId !== link.id || link.deletedAt || link.detachedAt
             || link.role !== 'runtime' || link.sourceKind !== 'host' || link.targetKind !== 'ownServer'
             || scope.target !== 'restore_receipt' && link.activeDeploymentId !== receipt.id) return null;
+    }
+    if (!copy && receipt.targetLinkId !== link.id) {
+        if (scope.target !== 'restore_receipt' || !('source' in admission) || admission.source.kind !== 'repository'
+            || !link.predecessorTargetLinkId) return null;
+        const retained = await tx.deploymentTargetLink.findMany({ where: { environmentId: environment.id },
+            select: { id: true, environmentId: true, predecessorTargetLinkId: true } });
+        const headers = retained.map(row => ({ ...row, predecessorTargetLinkId: row.predecessorTargetLinkId ?? undefined }));
+        if (!getDeploymentTargetLinkLineageV1({ ...link, predecessorTargetLinkId: link.predecessorTargetLinkId },
+            headers).has(receipt.targetLinkId)) return null;
     }
     const receiptContents = !copy && hasDeploymentReceiptContentV1(receipt) ? [receipt] : [];
     if (!copy && !receiptContents.length) return null;

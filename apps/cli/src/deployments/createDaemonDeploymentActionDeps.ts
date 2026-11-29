@@ -383,6 +383,25 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!detail.ok) return refuse(detail.error);
         return detail;
     };
+    const readRetainedBackupOperations: typeof host.readBackupOperations = host.readBackupOperations
+        && (async (target, context) => {
+            const read = host.readBackupOperations!;
+            const detail = await readEnvironmentMetadata({ environmentId: target.environmentId, context });
+            const selected = detail.targetLinks.find(link => link.id === detail.environment.runtimeTargetLinkId);
+            const current = read(target, context);
+            if (!selected || selected.id !== target.targetLinkId || !selected.predecessorTargetLinkId
+                || !selected.members.some(member => member.state === 'active' && member.machineId === target.machineId
+                    && member.installationId === target.installationId)) return current;
+            // Read only exact requester-scoped receipts on this Machine. The
+            // Home's retained Link lineage supplies historical capture coordinates.
+            const lineage = getDeploymentTargetLinkLineageV1(selected, detail.targetLinks);
+            const predecessors = detail.targetLinks.flatMap(link => {
+                if (link.id === selected.id || !lineage.has(link.id)) return [];
+                const member = link.members.find(candidate => candidate.machineId === target.machineId);
+                return member ? [read({ ...target, targetLinkId: link.id, installationId: member.installationId }, context)] : [];
+            });
+            return (await Promise.all([current, ...predecessors])).flat();
+        });
     const readTargetLink = async (targetLink: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext) => {
         const content = readDeploymentTargetLinkArtifactV1(targetLink, await open(targetLink.contentArtifactId, context));
         if (!content.ok) return refuse(failure(content.error, content));
@@ -1585,9 +1604,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     };
     const deploymentRestore = createDeploymentRestoreActionForHost({ ...host, assertCurrent,
         readPreparation: host.readOperation, restore: target.restore, nativeSnapshot,
+        readBackupOperations: readRetainedBackupOperations,
         async checkData(request, input, context) {
             const environment = await targetHostReaders.readEnvironment({ environmentId: input.environmentId,
-                targetLinkId: input.targetLinkId, context });
+                targetLinkId: input.targetLinkId, targetLinkScope: 'selected', context });
             return executeOwnServerDatabaseOperationForHost({ host: { ...host, assertCurrent,
                 readEnvironment: targetHostReaders.readEnvironment, readReceipt: targetHostReaders.readAnyReceipt },
                 environment, installationId: input.installationId, request, context,
@@ -1648,7 +1668,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const deps = {
         deploymentTelemetrySet,
         deploymentChild,
-        deploymentBackupAction: createDeploymentBackupActionForHost({ ...host, assertCurrent, backup: target.backup }),
+        deploymentBackupAction: createDeploymentBackupActionForHost({ ...host, assertCurrent, backup: target.backup,
+            readBackupOperations: readRetainedBackupOperations }),
         projectReadinessRead: (async (input, context, executeCanonicalAction) => {
             try {
                 if (input.serverId !== host.serverId || input.machineId !== host.machineId) return {
