@@ -56,6 +56,11 @@ export async function openOwnServerDatabaseConnectionForHost(input: Readonly<{
         const runOperation: DatabaseConnectionOperationRunner = (execute, requestSignal) =>
             machineNativeEffectAdmission.run({ operation: { ...operation, signal: requestSignal ?? signal }, keys },
                 effect => machineNativeEffectAdmission.runStage(effect, execute));
+        // Home grants the exact deployment role before native exclusion is needed.
+        const admission = await readEnvironmentDataRoleLaunchAdmissionForHost({ credentials: host.credentials, serverId: host.serverId,
+            serverHttpBaseUrl: host.serverHttpBaseUrl, environmentId: target.environment.environmentId,
+            targetLinkId: target.targetLinkId, machineId: host.machineId, installationId: input.installationId,
+            expectedRevision: input.environment.environment.revision, deploymentId: target.deploymentId, service: target.serviceId, context, signal });
         const connection = await machineNativeEffectAdmission.run({ operation: { ...operation, signal }, keys }, async effect => {
             const docker = await scope.handle.readNativeDocker!({ signal });
             const containerPort = scope.definition.port ?? (scope.definition.engine === 'postgresql' ? 5432 : 3306);
@@ -70,46 +75,40 @@ export async function openOwnServerDatabaseConnectionForHost(input: Readonly<{
             const openConnection = isPostgresql
                 ? (await import('@happier-dev/databases/connection/postgresql')).openPostgresqlConnection
                 : (await import('@happier-dev/databases/connection/mysql')).openMysqlConnection;
-            const admission = await readEnvironmentDataRoleLaunchAdmissionForHost({ credentials: host.credentials, serverId: host.serverId,
-                serverHttpBaseUrl: host.serverHttpBaseUrl, environmentId: target.environment.environmentId,
-                targetLinkId: target.targetLinkId, machineId: host.machineId, installationId: input.installationId,
-                expectedRevision: input.environment.environment.revision, deploymentId: target.deploymentId, service: target.serviceId, context, signal });
+            const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: target.environment.environmentId,
+                machineId: host.machineId, installationId: input.installationId,
+                installationPrivateSeed: decodeBase64(installation.privateKey, 'base64url').slice(0, 32),
+                bindings: scope.environment.content.bindings, grants: admission.grants, use: scope.use, assertCurrent: admission.assertCurrent });
             try {
-                const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: target.environment.environmentId,
-                    machineId: host.machineId, installationId: input.installationId,
-                    installationPrivateSeed: decodeBase64(installation.privateKey, 'base64url').slice(0, 32),
-                    bindings: scope.environment.content.bindings, grants: admission.grants, use: scope.use, assertCurrent: admission.assertCurrent });
-                try {
-                    const password = prepared.operationalValues.get(environmentSecretBindingIdentityV1(scope.use));
-                    if (!password) return refuse(write ? 'write_role_setup_required' : 'read_role_setup_required');
-                    const url = new URL(`${scope.definition.engine}://127.0.0.1`);
-                    url.hostname = endpoint?.host === '::1' ? '[::1]' : '127.0.0.1';
-                    url.port = String(endpoint?.port ?? containerPort); url.username = write ? 'happier_rw' : 'happier_ro'; url.password = password;
-                    url.pathname = `/${encodeURIComponent(scope.definition.database)}`;
-                    // postgres:17 and mysql:8.4 ship Bash and cat. This relay has
-                    // no listener, SQL parser or credential in argv. Driver
-                    // cancellation borrows it under the admitted generation's
-                    // lifetime, so Action stop cannot prevent its own cleanup.
-                    const transport = endpoint ? {} : { openStream: () =>
-                        docker.openStream!(['exec', '-i', scope.containerId, '/bin/bash', '-c',
-                            `exec 3<>/dev/tcp/127.0.0.1/${containerPort} || exit; `
-                            + 'cat <&3 & reader=$!; cat <&0 >&3 & writer=$!; '
-                            + 'wait -n "$reader" "$writer"; kill "$reader" "$writer" 2>/dev/null; wait',
-                        ], scope.handle.retirementSignal) };
-                    return await machineNativeEffectAdmission.runStage(effect, () => openConnection(url.toString(), signal, {
-                        ...transport, runOperation,
-                        ...(isPostgresql ? write ? { writeRoleSetupSql: postgresqlWriteRoleSetupSql }
-                            : { access: 'read', sessionGuardSql: ownServerReadOnlyRoleGuardSql('postgresql') } : {}),
-                    })).catch((error: unknown) => {
-                            if (error && typeof error === 'object' && 'code' in error) {
-                                if (error.code === 'write_role_unavailable') return refuse(error.code);
-                                if (error.code === '42501') return refuse(write ? 'write_role_unavailable' : 'read_role_unavailable');
-                            }
-                            throw error;
-                        });
-                } finally { prepared.dispose(); }
-            } finally { await admission.release?.(); }
-        });
+                const password = prepared.operationalValues.get(environmentSecretBindingIdentityV1(scope.use));
+                if (!password) return refuse(write ? 'write_role_setup_required' : 'read_role_setup_required');
+                const url = new URL(`${scope.definition.engine}://127.0.0.1`);
+                url.hostname = endpoint?.host === '::1' ? '[::1]' : '127.0.0.1';
+                url.port = String(endpoint?.port ?? containerPort); url.username = write ? 'happier_rw' : 'happier_ro'; url.password = password;
+                url.pathname = `/${encodeURIComponent(scope.definition.database)}`;
+                // postgres:17 and mysql:8.4 ship Bash and cat. This relay has
+                // no listener, SQL parser or credential in argv. Driver
+                // cancellation borrows it under the admitted generation's
+                // lifetime, so Action stop cannot prevent its own cleanup.
+                const transport = endpoint ? {} : { openStream: () =>
+                    docker.openStream!(['exec', '-i', scope.containerId, '/bin/bash', '-c',
+                        `exec 3<>/dev/tcp/127.0.0.1/${containerPort} || exit; `
+                        + 'cat <&3 & reader=$!; cat <&0 >&3 & writer=$!; '
+                        + 'wait -n "$reader" "$writer"; kill "$reader" "$writer" 2>/dev/null; wait',
+                    ], scope.handle.retirementSignal) };
+                return await machineNativeEffectAdmission.runStage(effect, () => openConnection(url.toString(), signal, {
+                    ...transport, runOperation,
+                    ...(isPostgresql ? write ? { writeRoleSetupSql: postgresqlWriteRoleSetupSql }
+                        : { access: 'read', sessionGuardSql: ownServerReadOnlyRoleGuardSql('postgresql') } : {}),
+                })).catch((error: unknown) => {
+                        if (error && typeof error === 'object' && 'code' in error) {
+                            if (error.code === 'write_role_unavailable') return refuse(error.code);
+                            if (error.code === '42501') return refuse(write ? 'write_role_unavailable' : 'read_role_unavailable');
+                        }
+                        throw error;
+                    });
+            } finally { prepared.dispose(); }
+        }).finally(() => admission.release?.());
         let closing: Promise<void> | undefined;
         const close = () => {
             signal.removeEventListener('abort', onAbort);

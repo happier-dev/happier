@@ -180,6 +180,7 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                 if (!sizeAuthorization) throw new Error('Expected signed deployment size custody');
                 let activeRoot = sizeRoot;
                 let secretReads = 0;
+                const nativeReservationsDuringHomeReads: number[] = [];
                 vi.spyOn(axios, 'request').mockImplementation(async request => {
                     expect(new URL(request.url!).pathname).toBe(`/v1/deployments/environments/${detail.environment.id}/secret-launch-admission`);
                     const { proof, ...body } = EnvironmentSecretLaunchAdmissionInputV1Schema.parse(request.data);
@@ -193,6 +194,7 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                         installationId: installation.installationId, accountId,
                         deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body) } } })).toBe(true);
                     secretReads++;
+                    if (heldRead) nativeReservationsDuringHomeReads.push(machineNativeEffectAdmission.readObservedDockerEngineIds().length);
                     return { status: 200, data: EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: true, grants: [grant] }) };
                 });
                 const actionCancellation = new AbortController();
@@ -370,6 +372,9 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                 }
                 const opened = await service.resolve({ operation: 'describe', target }, 'read');
                 try {
+                    if (heldRead) {
+                        expect([...new Set(nativeReservationsDuringHomeReads)]).toEqual([0]);
+                    }
                     expect(await opened.connection.execute({ operation: 'statement.run', target, mode: 'read', statement }))
                         .toMatchObject({ ok: true, results: [{ columns: [{ name: 'duplicate' }, { name: 'duplicate' }, { name: 'exact' }],
                         rows: [{ cells: [{ type: 'null' }, { type: 'text', value: '' }, { type: 'integer', value: '9223372036854775807' }] }] }] });
@@ -440,6 +445,7 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                                             .toMatch(/^\s*1\s*$/mu);
                                     }, { timeout: 60_000 });
                                     const competitor = await createWriter('native-competing-writer', signal, write);
+                                    activeRoot = competitor.writeRoot;
                                     await expect(competitor.service.resolve(write, 'write')).rejects.toMatchObject({
                                         code: 'effect_in_progress', actionOperationId: writer.writeRoot.binding.requestId,
                                     });
