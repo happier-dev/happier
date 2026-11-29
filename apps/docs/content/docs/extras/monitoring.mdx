@@ -1,0 +1,33 @@
+---
+title: Monitor deployed services
+description: Create service checks in Deployments and read their results in Monitoring.
+---
+
+Open **Monitoring** to see which saved checks need attention and inspect their
+recent results.
+
+## Availability
+
+This guide describes unreleased 0.3 development. Use matching components
+with Deployments available and a Machine that can reach the check's target.
+
+## Add and read a check
+
+1. Open an app's **Checks and alerts** or a domain's menu in **Deployments**.
+2. Set up a check for an address, port or certificate. Review the target and
+   where the check will run.
+3. Open the check from **Monitoring**. **Needs you** shows checks that need
+   attention first. Open a row to see its latest result and available history.
+
+**Waiting for the first check** means there is no result yet. If the Machine
+that runs a check goes offline, look at the last-check time before relying on
+its result. Verify that a new result arrives once the Machine returns.
+
+For an instrumented app with a configured telemetry collector, you can
+[check a Key flow](/extras/deploy-an-app#check-an-endpoint-with-a-key-flow)
+using telemetry for the selected service and route.
+
+## Related
+
+- [Deploy an app](/extras/deploy-an-app)
+- [Notification routing](/extras/notifications-routing)

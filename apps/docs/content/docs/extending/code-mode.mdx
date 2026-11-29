@@ -1,0 +1,38 @@
+---
+title: Code Mode
+description: Load MCP tools on demand and inspect tool calls that an Agent groups into a script.
+---
+
+Use Code Mode to give an Agent access to a large tool catalog and let it
+discover each tool as needed.
+
+## Availability
+
+This guide describes unreleased 0.3 development. The Home must advertise
+`sessions.codeMode`. Native Code Mode also depends on the Agent, model,
+and session runtime.
+
+## Choose when an MCP server loads
+
+In the server's tool settings, choose **Every turn** to include its exposed
+tools as usual. This is the default. Choose **On demand** to let the Agent
+discover those tools when needed. The server's exposure and approval settings
+still apply.
+
+A session with an on-demand server or an enabled script runner can search its
+tool catalog, read descriptions and input schemas, and call the tools it can access.
+
+## Inspect scripts and approvals
+
+Expand a **Script** card in the transcript to inspect its code and recorded
+calls. Check the collapsed card for any pending approval.
+
+An Agent with shell access can run `happier tools run <file>` in a supported
+session with the script runner enabled. The command uses that session's tool
+connection and runs with the Agent shell's access.
+
+## Related
+
+- [Happier tools](/extending/happier-tools)
+- [MCP servers](/extending/mcp-servers)
+- [Permissions](/sessions/permissions)

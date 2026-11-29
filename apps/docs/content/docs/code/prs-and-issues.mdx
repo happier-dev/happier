@@ -163,7 +163,16 @@ is sent and keeps a structured attachment presentation in the transcript, so
 the Agent receives the selected work and the conversation keeps showing what
 you attached.
 
-## Pull-request explanations in development
+## Customize triage actions in development
+
+Open the **Actions** editor in **PRs & Issues** to add an action or change the
+name, order or availability of an existing one. Choose what workspace it needs
+and what happens when it runs. Select a **Launch profile** for its execution
+settings and a **Prompt** from the Prompt Library. An action can open an Agent
+session or start a review, depending on how you configure it.
+
+Choose the action on an entry, or select several entries and use the list
+toolbar. Review the selected entries and destination before confirming.
 
 The configured Actions catalog keeps your custom rows and order and adds missing
 built-in actions. A stored empty list therefore does not turn built-ins off.
@@ -171,6 +180,8 @@ Turn a built-in off explicitly to keep it unavailable; removing a custom action
 deletes that row. In the Actions editor's **Restore defaults** section, choose
 **Restore** to remove the override and show the current built-ins. If the catalog
 cannot be read, retry that read before starting an action.
+
+## Pull-request explanations in development
 
 The GitHub and GitLab sources' unreleased comparison retrieval keeps paged file evidence,
 captured base/head and explicit missing-patch or stale states. The PR detail

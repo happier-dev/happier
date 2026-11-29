@@ -1,0 +1,46 @@
+---
+title: Database Workbench
+description: Open a development or deployed database and review changes before applying them.
+---
+
+Use Database Workbench to inspect the database behind a checkout or deployment.
+
+## Availability
+
+This guide describes unreleased 0.3 development with the Database plugin
+available on the Machine. The operations offered depend on the database engine,
+target, and your access. Supported targets can use PostgreSQL, MySQL or SQLite.
+
+## Select a database
+
+- In a Project's development services, open **Databases**. You can also open
+  **Database** from the Project or Session side rail. Select the checkout
+  and database, or [add a connection](/organize/projects-and-worktrees#databases-and-telemetry).
+- In a deployed Environment, open **Data** and choose the database. If
+  Workbench asks for a read login, an Environment manager can set it up where
+  supported. See [deployment database setup](/extras/deploy-an-app#4-add-postgresql-and-configure-backups)
+  and [Railway connection requirements](/extras/deploy-an-app#link-a-railway-managed-database).
+
+## Read data and stage edits
+
+Check the database name and Machine before opening a table or running SQL.
+Open a table to browse rows and structure or use **Console** for SQL with typed
+parameters. SQL history is kept on the current device for that target.
+
+Stage edits and review the proposed changes before choosing **Apply**. If a row
+changed meanwhile, reload its current values or take the edit back. For a deployed
+database, check the target Environment and whether a backup and writer login
+are available. An Agent uses the database's configured agent access level.
+
+## Investigate queries
+
+Supported PostgreSQL targets show statement statistics and activity in
+**Insights**. Local capture can show statements associated with a worktree
+request and flag likely N+1 queries. Use [index suggestions](/organize/projects-and-worktrees#check-for-index-suggestions)
+when the database and query qualify. To inspect requests and exceptions from
+a deployed app, configure [production telemetry](/extras/deploy-an-app#production-telemetry-in-development).
+
+## Related
+
+- [Projects and worktrees](/organize/projects-and-worktrees)
+- [Deploy an app](/extras/deploy-an-app)

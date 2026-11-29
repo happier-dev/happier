@@ -3,6 +3,8 @@
   "pages": [
     "index",
     "deploy-an-app",
+    "database-workbench",
+    "monitoring",
     "automations",
     "workflows-ci",
     "notifications-routing",

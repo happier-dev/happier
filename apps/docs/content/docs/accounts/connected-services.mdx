@@ -390,6 +390,11 @@ a success notification, and replaying the same receipt does not send another one
 
 ## Choosing accounts on a swap
 
+For the upcoming 0.3 default, new pools start with automatic switching enabled.
+Open the pool's **Behavior** controls to turn it off when you want to choose
+accounts yourself. A switch still needs an eligible account and a reason allowed
+by the pool's policy. Check the saved policy on a pool you already created.
+
 In 0.3 development, a confirmed reauthentication failure on a pool's active
 account triggers its existing automatic-switch policy. When automatic switching
 and auth-expiry switching are enabled, Happier moves to a healthy eligible

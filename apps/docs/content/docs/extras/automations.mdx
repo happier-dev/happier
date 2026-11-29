@@ -96,6 +96,17 @@ cannot bypass this confirmation. A denied request leaves the Workflow
 unchanged. If the reviewed revision has changed, review it again before
 requesting conversion. Automatic recovery does not confirm conversion for you.
 
+### Run a workflow once from a session
+
+In unreleased 0.3 development, ask an Agent with Happier Workflow Actions to
+prepare a one-off Run. Describe the steps, where they should run, and where you
+want to review the result.
+
+The Agent uses an inline definition with `workflow.run.start`. The operation
+creates a Run in history without saving a reusable Workflow or enabling a trigger.
+Review the proposed steps and target when prompted, then follow the Run for
+results and approvals. Ask for a saved Workflow if you plan to use it again.
+
 ### Create or edit with an Agent
 
 In current 0.3 development source, **Create with an agent** opens a focused
