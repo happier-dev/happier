@@ -28,7 +28,7 @@ type SocketLike = Readonly<{
 
 type ReachabilityDeps = Readonly<{
     startReachability: (params: Readonly<{ serverUrl: string; token: string }>) => Promise<void>;
-    waitForReachable: (params: Readonly<{ serverUrl: string; token: string; timeoutMs: number }>) => Promise<void>;
+    waitForReachable: (params: Readonly<{ serverUrl: string; token: string; timeoutMs: number; signal: AbortSignal }>) => Promise<void>;
     subscribeNetworkAllowed: (listener: (allowed: boolean) => void) => () => void;
 }>;
 
@@ -44,7 +44,7 @@ type PoolEntry = {
     token: string;
     socket: SocketLike;
     inUseCount: number;
-    connectInFlight: Promise<void> | null;
+    connectInFlight: { controller: AbortController; result: Promise<void> } | null;
     idleDisconnectTimer: ReturnType<typeof setTimeout> | null;
 };
 
@@ -110,40 +110,22 @@ function readScopedRpcSocketIdleDisconnectMsFromEnv(): number {
     return parsed;
 }
 
-async function connectSocketWithTimeout(
-    socket: SocketLike,
-    timeoutMs: number,
-    signal?: AbortSignal,
-    options?: Readonly<{ resetOnTimeout?: boolean }>,
-): Promise<void> {
+class ScopedRpcSocketConnectionTimeoutError extends Error {
+    constructor() {
+        super('Scoped RPC socket connection timeout');
+    }
+}
+
+async function connectSocketWithTimeout(socket: SocketLike, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) throw new Error('Scoped RPC socket connection aborted');
     if (socket.connected) return;
-    // The background-task wrapper disconnects its socket in its own abort/failure handling,
-    // so it opts out of the timeout reset to avoid a second disconnect.
-    const resetOnTimeout = options?.resetOnTimeout !== false;
     await new Promise<void>((resolve, reject) => {
         let settled = false;
-        // A timed-out attempt can leave Socket.IO's Manager mid-handshake (engine readyState
-        // "opening") when the underlying request died without an error event - the Android
-        // background-freeze failure mode. Socket.connect() is a no-op while the Manager is
-        // "opening" or "open", so a reused pooled entry would wait for events that never arrive
-        // and time out on every later acquire. Reset only when the caller does not own the
-        // socket's lifetime: pooled entries are reused and nothing else disconnects them on
-        // failure, while signal-carrying (background-task) callers disconnect in their own
-        // abort/failure handling - resetting there would double their disconnect.
-        const resetSocketForNextAttempt = () => {
-            try {
-                socket.disconnect();
-            } catch (error) {
-                log.log(`[serverScopedRpcSocketPool] Failed to reset socket after connect failure: ${error instanceof Error ? error.message : String(error)}`);
-            }
-        };
         const timeoutId = setTimeout(() => {
             if (settled) return;
             settled = true;
             cleanup();
-            if (resetOnTimeout) resetSocketForNextAttempt();
-            reject(new Error('Scoped RPC socket connection timeout'));
+            reject(new ScopedRpcSocketConnectionTimeoutError());
         }, Math.max(1, timeoutMs));
 
         const cleanup = () => {
@@ -172,8 +154,6 @@ async function connectSocketWithTimeout(
             if (settled) return;
             settled = true;
             cleanup();
-            // No reset here: a caller that passed an abort signal owns the socket's lifetime
-            // and disconnects it in its own abort/failure handling.
             reject(new Error('Scoped RPC socket connection aborted'));
         };
 
@@ -222,6 +202,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                     serverUrl: params.serverUrl,
                     token: params.token,
                     timeoutMs: params.timeoutMs,
+                    signal: params.signal,
                 });
             },
             subscribeNetworkAllowed: subscribeServerReachabilityNetworkAllowed,
@@ -235,15 +216,20 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
 
     const buildKey = (serverUrl: string, token: string) => `${serverUrl}::${getOrCreateTokenCacheKey(token)}`;
 
-    const stopEntrySocket = async (entry: PoolEntry): Promise<void> => {
+    const stopEntrySocket = (entry: PoolEntry): void => {
         if (entry.idleDisconnectTimer) {
             clearTimeout(entry.idleDisconnectTimer);
             entry.idleDisconnectTimer = null;
         }
+        // A physical disconnect during the handshake does not emit a namespace
+        // disconnect event. Retire the pending attempt before it can be rejoined.
+        const attempt = entry.connectInFlight;
+        entry.connectInFlight = null;
+        attempt?.controller.abort();
         try {
             entry.socket.disconnect();
-        } catch {
-            // ignore
+        } catch (error) {
+            log.log(`[serverScopedRpcSocketPool] Failed to disconnect pooled socket: ${error instanceof Error ? error.message : String(error)}`);
         }
     };
 
@@ -255,13 +241,13 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             entry.idleDisconnectTimer = null;
         }
         if (idleMs === 0) {
-            void stopEntrySocket(entry);
+            stopEntrySocket(entry);
             return;
         }
         entry.idleDisconnectTimer = setTimeout(() => {
             entry.idleDisconnectTimer = null;
             if (entry.inUseCount > 0) return;
-            void stopEntrySocket(entry);
+            stopEntrySocket(entry);
         }, idleMs);
     };
 
@@ -280,30 +266,36 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             idleDisconnectTimer: null,
         };
 
-        socket.on('connect_error', (error: unknown) => {
-            applyUiClientUpgradeRequired(error);
-        });
-
         entriesByKey.set(key, entry);
         return entry;
     };
 
     const ensureConnected = async (entry: PoolEntry, timeoutMs: number): Promise<void> => {
         if (entry.socket.connected) return;
-        if (entry.connectInFlight) {
-            await entry.connectInFlight;
-            return;
-        }
-        const run = (async () => {
+        if (entry.connectInFlight) return await entry.connectInFlight.result;
+
+        const controller = new AbortController();
+        const { signal } = controller;
+        const result = (async () => {
             await deps.reachability.startReachability({ serverUrl: entry.serverUrl, token: entry.token });
-            await deps.reachability.waitForReachable({ serverUrl: entry.serverUrl, token: entry.token, timeoutMs });
-            await connectSocketWithTimeout(entry.socket, timeoutMs);
+            if (signal.aborted) throw new Error('Scoped RPC socket connection aborted');
+            await deps.reachability.waitForReachable({ serverUrl: entry.serverUrl, token: entry.token, timeoutMs, signal });
+            try {
+                await connectSocketWithTimeout(entry.socket, timeoutMs, signal);
+            } catch (error) {
+                // Socket.IO can retain a manager in "opening" after our deadline.
+                if (error instanceof ScopedRpcSocketConnectionTimeoutError && !signal.aborted) {
+                    stopEntrySocket(entry);
+                }
+                throw error;
+            }
         })();
-        entry.connectInFlight = run;
+        const attempt = { controller, result };
+        entry.connectInFlight = attempt;
         try {
-            await run;
+            await result;
         } finally {
-            if (entry.connectInFlight === run) {
+            if (entry.connectInFlight === attempt) {
                 entry.connectInFlight = null;
             }
         }
@@ -337,7 +329,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             // A stalled encryption await must not keep this socket alive.
             params.signal?.addEventListener('abort', disconnect, { once: true });
             try {
-                await connectSocketWithTimeout(socket, timeoutMs, params.signal, { resetOnTimeout: false });
+                await connectSocketWithTimeout(socket, timeoutMs, params.signal);
                 if (params.signal?.aborted) throw new Error('Scoped RPC socket connection aborted');
             } catch (error) {
                 disconnect();
@@ -382,11 +374,9 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
     };
 
     const stopAll = async (): Promise<void> => {
-        const entries = Array.from(entriesByKey.values());
-        await Promise.allSettled(entries.map(async (entry) => {
-            entry.inUseCount = 0;
-            await stopEntrySocket(entry);
-        }));
+        for (const entry of entriesByKey.values()) {
+            stopEntrySocket(entry);
+        }
     };
 
     const resetForTests = () => {

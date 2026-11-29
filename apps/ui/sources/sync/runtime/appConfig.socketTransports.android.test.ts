@@ -23,7 +23,7 @@ const manifestAppExtra = vi.hoisted(() => ({ app: {} as Record<string, unknown> 
 
 const { loadAppConfig } = await import('./appConfig');
 
-describe('loadAppConfig (socketForceWebsocketOnly Android default)', () => {
+describe('loadAppConfig (socket transport policy)', () => {
     const previousEnv = process.env.EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET;
 
     beforeEach(() => {
@@ -43,19 +43,12 @@ describe('loadAppConfig (socketForceWebsocketOnly Android default)', () => {
         else process.env.EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET = previousEnv;
     });
 
-    it('defaults Android to websocket-only sockets', () => {
-        platform.OS = 'android';
-        expect(loadAppConfig().socketForceWebsocketOnly).toBe(true);
-    });
-
-    it('keeps polling upgrades on other platforms', () => {
-        platform.OS = 'ios';
-        expect(loadAppConfig().socketForceWebsocketOnly).toBeUndefined();
-        platform.OS = 'web';
+    it.each(['android', 'ios', 'web'])('keeps polling available by default on %s', (os) => {
+        platform.OS = os;
         expect(loadAppConfig().socketForceWebsocketOnly).toBeUndefined();
     });
 
-    it('lets the manifest override the Android default in either direction', () => {
+    it('honors explicit manifest choices', () => {
         platform.OS = 'android';
         manifestAppExtra.app = { socketForceWebsocketOnly: false };
         expect(loadAppConfig().socketForceWebsocketOnly).toBe(false);
@@ -64,13 +57,10 @@ describe('loadAppConfig (socketForceWebsocketOnly Android default)', () => {
         expect(loadAppConfig().socketForceWebsocketOnly).toBe(true);
     });
 
-    it('lets EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET disable websocket-only on Android', () => {
+    it('lets the environment restore polling over an explicit WebSocket-only manifest', () => {
         platform.OS = 'android';
+        manifestAppExtra.app = { socketForceWebsocketOnly: true };
         process.env.EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET = '0';
-        try {
-            expect(loadAppConfig().socketForceWebsocketOnly).toBe(false);
-        } finally {
-            delete process.env.EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET;
-        }
+        expect(loadAppConfig().socketForceWebsocketOnly).toBe(false);
     });
 });
