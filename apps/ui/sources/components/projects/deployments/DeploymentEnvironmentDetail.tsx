@@ -2744,7 +2744,7 @@ function EnvironmentServiceRows(
             preferredListRatio={1}
             selection={{ multiple: { store: selection, isItemSelectable: canRestart } }}
             footer={<ListSelectionActionBar testID="project-deployments.environment.services.selection"
-              actions={[{ id: 'restart', label: t('machineServices.control.restart'), busy: bulkRestarting,
+              actions={[{ id: 'restart', label: t('machineServices.control.restart'), glyph: 'refresh', busy: bulkRestarting,
                 disabled: bulkRestarting || props.restart === null, testID: 'project-deployments.environment.services.restart-selected' }]}
               onAction={(_id, keys) => {
                 const selected = new Set(keys);

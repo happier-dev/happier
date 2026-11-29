@@ -70,9 +70,9 @@ export function BindingSelectionActions(props: Readonly<{
     <List.SelectionActionBar
       testID="channels-binding-selection-actions"
       actions={[
-        { id: 'pause', label: t('plugins.channels.selection.pause', 'Pause selected'), disabled: busy || unknown, busy },
-        { id: 'resume', label: t('plugins.channels.selection.resume', 'Resume selected'), disabled: busy || unknown },
-        ...(props.unlink === undefined ? [] : [{ id: 'unlink', label: t('plugins.channels.selection.unlink', 'Unlink selected'),
+        { id: 'pause', label: t('plugins.channels.selection.pause', 'Pause selected'), glyph: 'pause', disabled: busy || unknown, busy },
+        { id: 'resume', label: t('plugins.channels.selection.resume', 'Resume selected'), glyph: 'run', disabled: busy || unknown },
+        ...(props.unlink === undefined ? [] : [{ id: 'unlink', label: t('plugins.channels.selection.unlink', 'Unlink selected'), glyph: 'close' as const,
           emphasis: 'destructive' as const, disabled: busy || unknown }]),
       ]}
       status={busy ? t('plugins.channels.selection.working', 'Updating conversations…') : null}

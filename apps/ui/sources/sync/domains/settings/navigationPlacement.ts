@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import { resolveAnchoredListMoveV1, type AnchoredListPositionV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
 
-/** Device-local placement policy shared by the app and workspace rails and the Session bar. */
+/** Device-local placement policy for every customizable surface: the rails, the tab bars, the composer and the Session header, on desktop and phone. */
 export type NavigationPlacement = 'pinned' | 'overflow' | 'hidden';
 /** Automatic is catalog policy only; preferences continue to store explicit choices. */
 export type NavigationDefaultPlacement = NavigationPlacement | 'auto';
@@ -15,20 +15,21 @@ export type NavigationPlacementPreferences = Readonly<{
     orderedIds: readonly string[];
     placements: Readonly<Record<string, NavigationPlacement>>;
 }>;
-export const NAVIGATION_SURFACE_IDS = ['appRail', 'sessionRail', 'workspaceRail', 'sessionTabBar', 'projectTabBar', 'phoneLauncher', 'composer'] as const;
+export const NAVIGATION_SURFACE_IDS = ['appRail', 'sessionRail', 'workspaceRail', 'sessionTabBar', 'projectTabBar', 'phoneLauncher', 'composer', 'sessionHeader'] as const;
 export type NavigationSurfaceId = typeof NAVIGATION_SURFACE_IDS[number];
 export type DetailNavigationPlacement = Readonly<{
     desktop?: Readonly<{ pages?: NavigationPlacementPreferences; companions?: NavigationPlacementPreferences }>;
     phone?: Readonly<{ items?: NavigationPlacementPreferences }>;
 }>;
 export type NavigationSurfacePlacementsV1 = Readonly<Partial<Record<NavigationSurfaceId, NavigationPlacementPreferences>> & {
+    selectionBars?: Readonly<Record<string, NavigationPlacementPreferences>>;
     detailPages?: Readonly<Record<string, DetailNavigationPlacement>>;
     pageTabs?: Readonly<Record<string, 'bottom' | 'top'>>;
 }>;
 export type DetailNavigationAddress = Readonly<{ pageKind: string }> & (
     | Readonly<{ device: 'desktop'; section: 'pages' | 'companions' }>
     | Readonly<{ device: 'phone'; section: 'items' }>);
-export type NavigationPlacementAddress = NavigationSurfaceId | DetailNavigationAddress;
+export type NavigationPlacementAddress = NavigationSurfaceId | DetailNavigationAddress | Readonly<{ selectionBar: string }>;
 
 const navigationItemIdSchema = z.string().check(z.trim(), z.minLength(1));
 const completeNavigationPlacementPreferencesSchema = z.strictObject({
@@ -44,6 +45,7 @@ const detailNavigationPlacementSchema = z.strictObject({
     phone: z.optional(z.strictObject({ items: z.optional(NavigationPlacementPreferencesSchema) })),
 });
 export const NavigationSurfacePlacementsV1Schema = z.strictObject({
+    selectionBars: z.optional(z.record(navigationItemIdSchema, NavigationPlacementPreferencesSchema)),
     detailPages: z.optional(z.record(navigationItemIdSchema, detailNavigationPlacementSchema)),
     pageTabs: z.optional(z.record(navigationItemIdSchema, z.enum(['bottom', 'top']))),
     appRail: z.optional(NavigationPlacementPreferencesSchema),
@@ -53,12 +55,14 @@ export const NavigationSurfacePlacementsV1Schema = z.strictObject({
     projectTabBar: z.optional(NavigationPlacementPreferencesSchema),
     phoneLauncher: z.optional(NavigationPlacementPreferencesSchema),
     composer: z.optional(NavigationPlacementPreferencesSchema),
+    sessionHeader: z.optional(NavigationPlacementPreferencesSchema),
 });
 const storedNavigationPlacementPreferencesSchema = z.union([
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(completeNavigationPlacementPreferencesSchema),
     z.pipe(z.strictObject({}), z.transform(() => ({ orderedIds: [] as string[], placements: {} as Record<string, NavigationPlacement> }))),
 ]);
 export const StoredNavigationSurfacePlacementsV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(z.extend(NavigationSurfacePlacementsV1Schema, {
+    selectionBars: z.optional(z.record(navigationItemIdSchema, storedNavigationPlacementPreferencesSchema)),
     detailPages: z.optional(z.record(navigationItemIdSchema, z.object({
         desktop: z.optional(z.object({ pages: z.optional(storedNavigationPlacementPreferencesSchema), companions: z.optional(storedNavigationPlacementPreferencesSchema) })),
         phone: z.optional(z.object({ items: z.optional(storedNavigationPlacementPreferencesSchema) })),
@@ -70,13 +74,14 @@ export const StoredNavigationSurfacePlacementsV1Schema = (<T extends z.ZodMiniOb
     projectTabBar: z.optional(storedNavigationPlacementPreferencesSchema),
     phoneLauncher: z.optional(storedNavigationPlacementPreferencesSchema),
     composer: z.optional(storedNavigationPlacementPreferencesSchema),
+    sessionHeader: z.optional(storedNavigationPlacementPreferencesSchema),
 }));
 export const EMPTY_NAVIGATION_PLACEMENT_PREFERENCES: NavigationPlacementPreferences = Object.freeze({ orderedIds: Object.freeze([]), placements: Object.freeze({}) });
 export const SESSION_COCKPIT_DEFAULT_BAR_SURFACE_IDS = Object.freeze(['browse', 'git', 'companion', 'terminal'] as const);
 
 /** Existing addresses retain their storage; only missing addresses use detailPages. */
 export function resolveNavigationPlacementAddress(address: NavigationPlacementAddress): NavigationPlacementAddress {
-    if (typeof address === 'string') return address;
+    if (typeof address === 'string' || 'selectionBar' in address) return address;
     if (address.pageKind === 'session') {
         if (address.device === 'phone') return 'sessionTabBar';
         if (address.section === 'companions') return 'sessionRail';
@@ -109,6 +114,7 @@ export function readPhonePinnedBotSessionIds(stored: NavigationSurfacePlacements
 export function readNavigationPlacementPreferences(stored: NavigationSurfacePlacementsV1, address: NavigationPlacementAddress): NavigationPlacementPreferences | undefined {
     const resolved = resolveNavigationPlacementAddress(address);
     if (typeof resolved === 'string') return stored[resolved];
+    if ('selectionBar' in resolved) return stored.selectionBars?.[resolved.selectionBar];
     const kind = stored.detailPages?.[resolved.pageKind];
     return resolved.device === 'phone' ? kind?.phone?.items : kind?.desktop?.[resolved.section];
 }
@@ -116,6 +122,7 @@ export function readNavigationPlacementPreferences(stored: NavigationSurfacePlac
 export function navigationPlacementPatch(address: NavigationPlacementAddress, preferences: NavigationPlacementPreferences): NavigationSurfacePlacementsV1 {
     const resolved = resolveNavigationPlacementAddress(address);
     return typeof resolved === 'string' ? { [resolved]: preferences }
+        : 'selectionBar' in resolved ? { selectionBars: { [resolved.selectionBar]: preferences } }
         : { detailPages: { [resolved.pageKind]: { [resolved.device]: { [resolved.section]: preferences } } } };
 }
 
@@ -133,11 +140,13 @@ export function mergeNavigationSurfacePlacements(current: NavigationSurfacePlace
         if (!preferences || samePreferences(readNavigationPlacementPreferences(next, address), preferences)) return;
         const resolved = resolveNavigationPlacementAddress(address);
         if (typeof resolved === 'string') { next = { ...next, [resolved]: preferences }; return; }
+        if ('selectionBar' in resolved) { next = { ...next, selectionBars: { ...next.selectionBars, [resolved.selectionBar]: preferences } }; return; }
         const kind = next.detailPages?.[resolved.pageKind];
         next = { ...next, detailPages: { ...next.detailPages, [resolved.pageKind]: {
             ...kind, [resolved.device]: { ...kind?.[resolved.device], [resolved.section]: preferences },
         } } };
     };
+    for (const [id, preferences] of Object.entries(patch.selectionBars ?? {})) merge({ selectionBar: id }, preferences);
     for (const id of NAVIGATION_SURFACE_IDS) merge(id, patch[id]);
     for (const [kind, value] of Object.entries(patch.detailPages ?? {})) {
         merge({ pageKind: kind, device: 'desktop', section: 'pages' }, value.desktop?.pages);

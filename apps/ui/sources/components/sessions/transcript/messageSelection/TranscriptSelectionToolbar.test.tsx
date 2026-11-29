@@ -9,6 +9,7 @@ import { TranscriptSelectionToolbar } from './TranscriptSelectionToolbar';
 import { TranscriptSelectionToolbarController } from './TranscriptSelectionToolbarController';
 import { createReadOnlySessionTranscriptSource } from '../source/readOnlySessionTranscriptSource';
 import { SessionTranscriptSourceProvider } from '../source/SessionTranscriptSourceContext';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 const keyboardShortcutHandlersMock = vi.hoisted(() => vi.fn());
 const setClipboardStringSafeMock = vi.fn(async (_value: string) => true);
@@ -134,9 +135,10 @@ describe('TranscriptSelectionToolbar', () => {
 
         const countNode = screen.findByTestId('transcript-selection-toolbar-count');
         expect(countNode).not.toBeNull();
-        expect(countNode!.props.children).toBe('1 message selected');
+        expect(countNode!.props.accessibilityLabel).toBe('1 message selected');
         expect(findAllPressablesByTestId(screen, 'transcript-selection-copy')).toHaveLength(1);
-        expect(findAllPressablesByTestId(screen, 'transcript-selection-select-all')).toHaveLength(1);
+        // D3: Select all lives in the count chip menu, leaving the bar for verbs.
+        expect(screen.root.findAllByType(DropdownMenu).some(menu => menu.props.items.some((item: { testID?: string }) => item.testID === 'transcript-selection-select-all'))).toBe(true);
         expect(findAllPressablesByTestId(screen, 'transcript-selection-cancel')).toHaveLength(1);
     });
 
@@ -158,7 +160,6 @@ describe('TranscriptSelectionToolbar', () => {
         for (const testID of [
             'transcript-selection-copy',
             'discussion-selection-ask-agent',
-            'transcript-selection-select-all',
             'transcript-selection-cancel',
         ]) {
             expect(findAllPressablesByTestId(screen, testID)).toHaveLength(1);
@@ -194,7 +195,7 @@ describe('TranscriptSelectionToolbar', () => {
         expect(feedbackNode!.props.children).toBe('Copied');
         const countNode = screen.findByTestId('transcript-selection-toolbar-count');
         expect(countNode).not.toBeNull();
-        expect(countNode!.props.children).toBe('2 messages selected');
+        expect(countNode!.props.accessibilityLabel).toBe('2 messages selected');
 
         await pressByTestId(screen, 'transcript-selection-cancel');
         expect(screen.findAll((node) => typeof node.type === 'string' && node.props?.testID === 'transcript-selection-toolbar')).toHaveLength(0);

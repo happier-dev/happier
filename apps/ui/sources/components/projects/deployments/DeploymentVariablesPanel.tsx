@@ -745,7 +745,7 @@ export const DeploymentVariablesPanel = React.memo(
               preferredListRatio={1}
               selection={{ multiple: { store: selection } }}
               footer={<ListSelectionActionBar testID="project-deployments.environment.variables.selection"
-                actions={[{ id: 'remove', label: t('common.remove'), disabled: !editable,
+                actions={[{ id: 'remove', label: t('common.remove'), glyph: 'close', disabled: !editable,
                   testID: 'project-deployments.environment.variables.remove-selected' }]}
                 onAction={(_id, keys) => {
                   const selected = new Set(keys);

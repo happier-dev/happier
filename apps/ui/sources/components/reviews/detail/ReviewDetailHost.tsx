@@ -1,3 +1,4 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
 import { useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
@@ -32,7 +33,7 @@ import { ReviewReadFailure } from '../ReviewReadFailure';
 import { useReviewHumanActions } from '../useReviewHumanActions';
 import { useReviewHistory } from '../useReviewHistory';
 import { useReviewComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
-import { ReviewFindingPageBody, ReviewFindingRow, ReviewFindingTaskProjectionDemand, REVIEW_FINDING_DECISIONS, reviewFindingDecisionLabel } from '@/components/sessions/reviews/findings/ReviewFindingRow';
+import { ReviewFindingPageBody, ReviewFindingRow, ReviewFindingTaskProjectionDemand, REVIEW_FINDING_DECISIONS, reviewFindingDecisionGlyph, reviewFindingDecisionLabel } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import { formatReviewFindingLocation, reviewSeverityLabel } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
@@ -43,7 +44,7 @@ import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { projectReviewRoundReviewers, reviewCommentEngineName, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel,
   reviewRosterOf, reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers, type ReviewRoundReviewer, type ReviewRoundReviewerRead } from '../reviewRoundReviewers';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
@@ -642,12 +643,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           {findingsErrorNotice}
           {decisionBar ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         </ItemList>
-        {decisionBar ? <SelectionActionBar placement="pinned" testID="review-detail:decision-bar" visible
+        {decisionBar ? <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.reviewDecision} placement="pinned" testID="review-detail:decision-bar" visible
           accessibilityLabel={row.finding.title}
           actions={[...REVIEW_FINDING_DECISIONS.map(decision => ({ id: decision, label: reviewFindingDecisionLabel(decision),
             emphasis: 'secondary' as const, selected: row.decision === decision, testID: `review-detail:decision:${decision}`,
+            renderIcon: (color: string, size: number) => <Icon name={reviewFindingDecisionGlyph(decision)} size={size} color={color} />,
             disabled: !row.decidable, onPress: () => findings.onDecide(row.rowId, decision) })),
           ...(canEdit ? [{ id: 'create-task', label: t('runPage.review.createTask'), placement: 'menu' as const,
+            renderIcon: (color: string, size: number) => <Icon name="check-square" size={size} color={color} />,
             testID: 'review-detail:decision:create-task', onPress: () => { void findings.onCreateTask(row.rowId); } }] : [])]} /> : null}
       </View>
     );
@@ -845,19 +848,23 @@ function ReviewFindingBulkBar(props: Readonly<{
   return <>
     {selection.isSelectionMode && selectedRowIds.length > 0 && props.scope
       ? <ReviewFindingTaskProjectionDemand scope={props.scope} /> : null}
-    <SelectionActionBar placement="pinned" testID="review-detail:selection" visible={selection.isSelectionMode}
+    <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.reviewFindings} placement="pinned" testID="review-detail:selection" visible={selection.isSelectionMode}
       label={t('sessionsList.selectionSelectedCount', { count: selectedRowIds.length })}
+      count={selectedRowIds.length}
       dismiss={{ label: t('common.cancel'), presentation: 'glyph', disabled: busy, onPress: props.store.exit }}
       actions={[
         ...REVIEW_FINDING_DECISIONS.map(decision => ({ id: decision, label: reviewFindingDecisionLabel(decision),
           emphasis: decision === 'accept' ? 'primary' as const : 'secondary' as const,
           testID: `review-detail:bulk:${decision}`, disabled: busy || selectedRowIds.length === 0,
+          renderIcon: (color: string, size: number) => <Icon name={reviewFindingDecisionGlyph(decision)} size={size} color={color} />,
           onPress: () => { void props.onDecide(selectedRowIds, decision); } })),
         { id: 'needs_refinement', label: reviewFindingDecisionLabel('undecided'), emphasis: 'secondary',
           testID: 'review-detail:bulk:needs_refinement', disabled: busy || selectedRowIds.length === 0,
+          renderIcon: (color: string, size: number) => <Icon name={reviewFindingDecisionGlyph('undecided')} size={size} color={color} />,
           onPress: () => { void props.onDecide(selectedRowIds, 'needs_refinement'); } },
         { id: 'create-task', label: t('runPage.review.createTask'), emphasis: 'secondary', placement: 'menu',
           testID: 'review-detail:bulk:create-task', disabled: busy || selectedRowIds.length === 0,
+          renderIcon: (color: string, size: number) => <Icon name="check-square" size={size} color={color} />,
           onPress: () => { void props.onCreateTask(selectedRowIds); } },
       ]} />
   </>;

@@ -145,7 +145,7 @@ function Harness(props: HarnessProps): React.ReactElement {
       }}
       footer={props.withActionBar ? (
         <List.SelectionActionBar
-          actions={props.bulkActions ?? [{ id: 'attach', label: 'Attach all' }]}
+          actions={props.bulkActions ?? [{ id: 'attach', label: 'Attach all', glyph: 'add' }]}
           status={props.status}
           onAction={props.onAction ?? (() => undefined)}
           dismissLabel={props.dismissLabel}
@@ -523,7 +523,7 @@ describe('List multi-selection capability', () => {
   it('refuses a busy bulk action until its owner settles and shows the owner status', async () => {
     const onAction = vi.fn();
     const mounted = mount(<Harness withActionBar onAction={onAction} status="Attaching…"
-      bulkActions={[{ id: 'attach', label: 'Attach all', emphasis: 'primary', busy: true }]} />);
+      bulkActions={[{ id: 'attach', label: 'Attach all', glyph: 'add', emphasis: 'primary', busy: true }]} />);
     await chooseRow(mounted.container, 'Bravo');
     const attach = () => mounted.container.querySelector<HTMLElement>('[aria-label="Attach all"]');
     expect(mounted.container.textContent).toContain('Attaching…');
@@ -532,7 +532,7 @@ describe('List multi-selection capability', () => {
     expect(onAction).not.toHaveBeenCalled();
 
     await mounted.rerender(<Harness withActionBar onAction={onAction} status="Attached"
-      bulkActions={[{ id: 'attach', label: 'Attach all', emphasis: 'primary' }]} />);
+      bulkActions={[{ id: 'attach', label: 'Attach all', glyph: 'add', emphasis: 'primary' }]} />);
     expect(mounted.container.textContent).toContain('Attached');
     await act(async () => { attach()?.click(); });
     expect(onAction).toHaveBeenCalledWith('attach', ['b']);

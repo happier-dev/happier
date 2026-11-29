@@ -49,8 +49,8 @@ export function StoreInstalledPluginSelection(props: Readonly<{
     };
     return <>
         <ListSelectionActionBar testID="settings.plugins.installed.selection" actions={[
-            { id: 'update', label: t('common.update'), emphasis: 'primary', disabled: active !== null || !available('update'), busy: active === 'update' },
-            { id: 'uninstall', label: t('settingsPlugins.uninstall'), emphasis: 'destructive', disabled: active !== null || !available('uninstall'), busy: active === 'uninstall' },
+            { id: 'update', label: t('common.update'), glyph: 'refresh', emphasis: 'primary', disabled: active !== null || !available('update'), busy: active === 'update' },
+            { id: 'uninstall', label: t('settingsPlugins.uninstall'), glyph: 'close', emphasis: 'destructive', disabled: active !== null || !available('uninstall'), busy: active === 'uninstall' },
         ]} onAction={run} onDismiss={() => { if (!running.current) props.store.exit(); }} />
         {outcomes.map(({ plugin, settlement }) => <View key={plugin.pluginId} testID={`settings.plugins.installed.selection.outcome.${plugin.pluginId}`}>
             <Text variant="label">{plugin.title}</Text>

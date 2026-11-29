@@ -1,3 +1,4 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
 import Color from 'color';
 import { act, type ReactTestInstance } from 'react-test-renderer';
@@ -1199,7 +1200,8 @@ describe('web glass material', () => {
         for (const paint of paints) expect(String(flattenTestStyle(paint.props.style)?.backgroundColor)).toMatch(/--happier-glass-floating-background-color|^color-mix\(/);
         expect(screen.findHostByTestId('dock')?.findAll(node => node.props.children === 'Cancel')).not.toHaveLength(0);
     });
-    it('keeps the independent selection rail on its authored inverse fill with one floating finish', async () => {
+    // The selection bar floats on glass like the tab bar and menus (owner 2026-11-29, lab D3); only its primary verb is inverted.
+    it('paints the independent selection rail on the floating glass with one floating finish', async () => {
         const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
         const { GlassRuntimeEnvironmentProvider } = await import('./glassRuntimeEnvironment');
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
@@ -1207,14 +1209,14 @@ describe('web glass material', () => {
         const { lightTheme } = await import('@/theme');
         const screen = await renderScreen(<GlassRuntimeEnvironmentProvider value={{ desktopWindow: true, nativeWindowMaterialLive: true }}>
             <GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('everywhere') }}>
-                <SelectionActionBar visible label="2 selected" actions={[]} dismiss={{ label: 'Clear selection', onPress: () => {} }} />
+                <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.sessions} visible label="2 selected" actions={[]} dismiss={{ label: 'Clear selection', onPress: () => {} }} />
             </GlassMaterialSettingsProvider>
         </GlassRuntimeEnvironmentProvider>);
         const paints = screen.findAll(node => typeof node.type === 'string' && typeof flattenTestStyle(node.props.style)?.backgroundImage === 'string');
         expect(paints).toHaveLength(1);
         const background = String(flattenTestStyle(paints[0]!.props.style)?.backgroundColor);
-        const rendered = Color(resolveBrowserMaterialPaint(background));
-        expect(rendered.hexa()).toBe(Color(lightTheme.colors.button.primary.background).hexa());
+        expect(background).toMatch(/--happier-glass-floating-background-color|^color-mix\(/);
+        expect(Color(resolveBrowserMaterialPaint(background)).hexa()).not.toBe(Color(lightTheme.colors.button.primary.background).hexa());
     });
     it('paints a surface opened over a translucent dialog (a field\'s choices) on its own floating paint, even when it asks to be nested', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');

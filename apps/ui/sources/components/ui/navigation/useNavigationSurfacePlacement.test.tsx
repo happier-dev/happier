@@ -30,6 +30,26 @@ await loadSyncSingletonForTests();
 const initial = storage.getState();
 afterEach(() => { standardCleanup(); storage.setState(initial, true); });
 
+it('keeps another selection list idle while publishing a relevant placement change', async () => {
+    const transcript = { orderedIds: ['copy'], placements: {} };
+    storage.setState(state => ({ localSettings: { ...state.localSettings, navigationSurfacePlacementsV1: { selectionBars: { transcript } } } }));
+    let renders = 0;
+    const hook = await renderHook(() => { renders++; return useNavigationSurfacePlacement({ selectionBar: 'transcript' }).preferences; });
+    const mounted = renders;
+    const commit = async (list: string) => {
+        const parsed = navigationPlacementStorageBinding.parse({ selectionBars: { [list]: { orderedIds: ['copy'], placements: { copy: 'overflow' } } } });
+        if (!parsed.success) throw new Error('Expected valid selection placement');
+        await act(async () => navigationPlacementStorageBinding.commit(storage.getState().localSettings, parsed.value,
+            delta => storage.getState().applyLocalSettings(delta, { persist: false })));
+    };
+    await commit('inbox');
+    expect(renders).toBe(mounted);
+    expect(hook.getCurrent()).toBe(transcript);
+    await commit('transcript');
+    expect(hook.getCurrent().placements.copy).toBe('overflow');
+    expect(renders).toBe(mounted + 1);
+});
+
 it('commits deliberate rail pin/order and page-tab choices without an Inbox approval under Ask policy', async () => {
     const account = await createSecretSettingsTestHarness({ settings: settingsParse({
         actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },

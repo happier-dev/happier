@@ -323,17 +323,17 @@ describe('SessionListSelectionActionBarHost', () => {
         expect(screen.findByProps({ testID: 'session-list-selection-count' }).props['data-selected-count']).toBe(1);
     });
 
-    it('selects all visible sessions from the action bar', async () => {
+    // Select all lives with the count (lab D3): the count chip opens it, and it leaves once every visible row is selected.
+    it('selects all visible sessions from the count chip', async () => {
         const screen = await renderScreen(<ActionBarHarness />);
 
         await pressByTestId(screen, 'select-session-a');
-
-        const selectAll = screen.findByProps({ testID: 'session-list-selection-select-all-visible' });
-        expect(selectAll).toBeTruthy();
-
-        await act(async () => {
-            selectAll.props.onPress();
-        });
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        // The count chip's menu (the bar's anchored menu owner) carries Select all; choosing it is that menu's onSelect.
+        const countMenu = screen.findAllByType(DropdownMenu).find((menu) => menu.props.items
+            .some((item: { testID?: string }) => item.testID === 'session-list-selection-select-all-visible'))!;
+        expect(countMenu).toBeTruthy();
+        await act(async () => { countMenu.props.onSelect('select-all'); });
 
         const count = screen.findByProps({ testID: 'session-list-selection-count' });
         expect(count.props['data-selected-count']).toBe(2);

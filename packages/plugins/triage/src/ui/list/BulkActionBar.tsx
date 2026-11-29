@@ -3,6 +3,7 @@ import type { TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol
 import {
   Button,
   List,
+  type IconName,
   Row,
   Select,
   Stack,
@@ -98,21 +99,25 @@ const DESTINATIONS: readonly Readonly<{
   destination: TriageBulkSessionDestinationV1;
   labelKey: string;
   fallback: string;
+  glyph: IconName;
 }>[] = Object.freeze([
   {
     destination: 'oneSessionForAllEntries',
     labelKey: 'plugins.triage.surface.bulk.oneSession',
     fallback: 'One session for all',
+    glyph: 'send',
   },
   {
     destination: 'oneSessionPerEntry',
     labelKey: 'plugins.triage.surface.bulk.sessionPerEntry',
     fallback: 'A session each',
+    glyph: 'send',
   },
   {
     destination: 'attachAllToNewSession',
     labelKey: 'plugins.triage.surface.bulk.newSession',
     fallback: 'Attach to New Session',
+    glyph: 'add',
   },
 ]);
 
@@ -225,13 +230,14 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
         accessibilityLabel={text('plugins.triage.surface.bulk.label', 'Bulk actions')}
         testID="triage-bulk-action-bar"
         actions={[
-          { id: 'pin', label: text('plugins.triage.surface.bulk.pin', 'Pin selected'),
+          { id: 'pin', label: text('plugins.triage.surface.bulk.pin', 'Pin selected'), glyph: 'pin',
             disabled: busy || props.pins.busy || props.pins.unavailableReason !== null },
-          { id: 'unpin', label: text('plugins.triage.surface.bulk.unpin', 'Unpin selected'),
+          { id: 'unpin', label: text('plugins.triage.surface.bulk.unpin', 'Unpin selected'), glyph: 'pin',
             disabled: busy || props.pins.busy || props.pins.unavailableReason !== null },
           ...destinations.filter((candidate) => candidate.reason === null).map((candidate) => ({
           id: candidate.destination,
           label: text(candidate.labelKey, candidate.fallback),
+          glyph: candidate.glyph,
           disabled: busy || props.pins.busy,
           testID: `triage-bulk-${candidate.destination}`,
         }))]}
@@ -383,6 +389,10 @@ const UNAVAILABLE_COPY: Readonly<Record<
   TriageBulkUnavailableReasonV1,
   Readonly<{ key: string; fallback: string }>
 >> = Object.freeze({
+  handoffOutcomeUnknown: {
+    key: 'plugins.triage.surface.session.handoffOutcomeUnknown',
+    fallback: 'Happier could not confirm this action’s outcome. Check your Sessions for any work already started.',
+  },
   newSessionUnsupported: {
     key: 'plugins.triage.surface.bulk.newSessionUnsupported',
     fallback: 'This screen cannot open the New Session surface, so nothing was started.',

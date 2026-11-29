@@ -1,3 +1,4 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
@@ -8,6 +9,7 @@ import { usePublishCurrentUiContext } from '@/components/appShell/currentUiConte
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { discussionFailureLabel } from './discussionFailureLabel';
+import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 /** The bar consumes selection; lifecycle effects remain with the existing Action-backed repository. */
@@ -52,11 +54,12 @@ export function DiscussionListSelection(props: Readonly<{
     return <View>
         {failures.map(failure => <SurfaceStateCard key={failure.id} testID={`discussion-list-selection-failure-${failure.id}`}
             size="line" kind="error" title={failure.label} />)}
-        <SelectionActionBar testID="discussion-list-selection-bar" visible={selection.count > 0}
-            label={t('sessionsList.selectionSelectedCount', { count: selection.count })}
+        <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.discussions} testID="discussion-list-selection-bar" visible={selection.count > 0}
+            label={t('sessionsList.selectionSelectedCount', { count: selection.count })} count={selection.count}
             actions={(['archive', 'restore'] as const).filter(verb => selected.some(row => row.capabilities[verb])).map(verb => ({
                 id: verb, label: t(verb === 'archive' ? 'session.collaboration.discussion.archive' : 'session.collaboration.discussion.restore'),
                 testID: `discussion-list-selection-${verb}`, disabled: running, busy: running,
+                renderIcon: (color: string, size: number) => <Icon name={verb === 'archive' ? 'archive' : 'arrow-counter-clockwise'} size={size} color={color} />,
                 onPress: () => execute(verb),
             }))}
             dismiss={{ label: t('common.cancel'), disabled: running, onPress: () => { props.store.exit(); setFailures([]); } }} />

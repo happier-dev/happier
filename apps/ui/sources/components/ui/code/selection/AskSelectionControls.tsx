@@ -1,10 +1,11 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { useFloatingChromeClearance, usePageBottomSeat, useReportPageBottomBar } from '@/components/ui/layout/useFloatingChromeClearance';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 
@@ -100,7 +101,7 @@ export function AskSelectionControls(
         onLayout={onSeatLayout}
         style={[styles.phoneBarHost, { bottom: phoneBarBottom }]}
       >
-      <SelectionActionBar
+      <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.codeSelection}
         visible={visible}
         // Surface actions select prose, where a line count means nothing: the bar names the selection instead.
         label={customActions ? t('files.askSelection.toolbarLabel') : t('files.askSelection.lineCount', { count: lineCount })}
@@ -111,13 +112,14 @@ export function AskSelectionControls(
             ...(action.primary ? { emphasis: 'primary' as const } : {}),
             onPress: action.onPress,
             testID: `selection-bar-${action.id}`,
-            renderIcon: (color: string) => <Icon name={action.icon} size={ICON_SIZE.sm} color={color} />,
+            renderIcon: (color: string, size: number) => <Icon name={action.icon} size={size} color={color} />,
           })),
           {
             id: 'copy',
             label: t('files.askSelection.copy'),
             onPress: ask.copy,
             testID: 'selection-bar-copy',
+            renderIcon: (color: string, size: number) => <Icon name="copy" size={size} color={color} />,
           },
         ] : [
           {
@@ -126,9 +128,8 @@ export function AskSelectionControls(
             emphasis: 'primary',
             onPress: onAsk,
             testID: 'selection-bar-ask',
-            renderIcon: (color) => (
-              <Icon name="sparkle" size={16} color={color} />
-            ),
+            shortcutCommandId: 'editor.selection.ask' as const,
+            renderIcon: (color: string, size: number) => <Icon name="sparkle" size={size} color={color} />,
           },
           ...(onComment
             ? [
@@ -137,6 +138,7 @@ export function AskSelectionControls(
                   label: t('files.askSelection.comment'),
                   onPress: onComment,
                   testID: 'selection-bar-comment',
+                  renderIcon: (color: string, size: number) => <Icon name="chat" size={size} color={color} />,
                 },
               ]
             : []),
@@ -145,6 +147,7 @@ export function AskSelectionControls(
             label: t('files.askSelection.copy'),
             onPress: ask.copy,
             testID: 'selection-bar-copy',
+            renderIcon: (color: string, size: number) => <Icon name="copy" size={size} color={color} />,
           },
           // Other ways to ask are the rare path: on a phone they wait under the bar's ⋯, as behind Ask's chevron on desktop.
           ...menuItems.map((item) => ({
@@ -153,6 +156,7 @@ export function AskSelectionControls(
             placement: 'menu' as const,
             onPress: item.run,
             testID: `selection-bar-${item.id}`,
+            renderIcon: (color: string, size: number) => <Icon name="sparkle" size={size} color={color} />,
           })),
         ]}
         dismiss={{

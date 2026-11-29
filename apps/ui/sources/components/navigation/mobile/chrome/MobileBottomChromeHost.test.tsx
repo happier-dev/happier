@@ -69,6 +69,7 @@ const { createWorkspaceState } = await import('@/components/appShell/workspace/w
 const { PresentedSessionChromeFixture } = await import('@/dev/testkit/harness/presentedDetailChrome');
 const { MainAppTabBar } = await import('./bars/MainAppTabBar');
 const { PagePinnedBar } = await import('@/components/ui/layout/PagePinnedBar');
+const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
 const { SessionCockpitTabBar } = await import('./bars/SessionCockpitTabBar');
 const { SessionCockpitChromeRegistryProvider, useSessionCockpitChromeRegister, useSessionCockpitBottomChromeHeight } = await import(
     '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry'
@@ -97,12 +98,16 @@ function MeasurementReader() {
     return <Text testID="chrome-height">{useSessionCockpitBottomChromeHeight()}</Text>;
 }
 type HarnessProps = Readonly<{ mounted?: boolean; surface?: SessionMobileSurface; terminalAvailable?: boolean; detailsCount?: number; pageBar?: boolean; portal?: boolean; host?: boolean;
+    /** A page's pinned selection bar, shown while something is selected. */
+    selecting?: boolean;
     /** The app's two mount sites for the portal (the workspace shell, the route layout), as `SidebarNavigator` and `(app)/_layout` render them. */
     sites?: readonly ('shell' | 'route')[]; workspaceActive?: boolean }>;
-function Harness({ mounted = false, surface = 'chat', terminalAvailable = true, detailsCount = 0, pageBar = false, portal = false, host = true, sites, workspaceActive }: HarnessProps) {
+function Harness({ mounted = false, surface = 'chat', terminalAvailable = true, detailsCount = 0, pageBar = false, portal = false, host = true, sites, workspaceActive, selecting }: HarnessProps) {
     const body = <>
         {mounted ? <MountedSession surface={surface} terminalAvailable={terminalAvailable} detailsCount={detailsCount} /> : null}
         {pageBar ? <PagePinnedBar testID="page-bar"><Text>bar</Text></PagePinnedBar> : null}
+        {selecting === undefined ? null : <SelectionActionBar placement="pinned" listType="inbox" visible={selecting} label="2 selected" count={2}
+            actions={[]} dismiss={{ label: 'Clear selection', onPress: noop }} />}
         <PresentedSessionChromeFixture /><MeasurementReader />
         {sites ? sites.map(site => <SiteMarker key={site} site={site}><MobileBottomChromePortal site={site} /></SiteMarker>)
             : host ? portal ? <MobileBottomChromePortal site="route" /> : <MobileBottomChromeHost /> : null}
@@ -248,6 +253,18 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         await finishAnimations();
         expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
         await screen.update(<Harness />);
+        await finishAnimations();
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
+    });
+    // A phone's selection bar replaces the tab bar while selecting (owner 2026-11-29), and only while something is selected.
+    it('yields the tab bar to a pinned selection bar while it shows, and takes the bottom back when the selection clears', async () => {
+        const screen = await renderScreen(<Harness selecting={false} />);
+        await finishAnimations();
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
+        await screen.update(<Harness selecting />);
+        await finishAnimations();
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
+        await screen.update(<Harness selecting={false} />);
         await finishAnimations();
         expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
     });

@@ -11,14 +11,14 @@ import { HappierMaterialSurface, type HappierSurfaceProps } from '../layout/Surf
 /**
  * The ONE selection action bar (ui-primitives-audit §4): what every "N selected · actions · ✕" surface
  * draws — a plugin's `List.SelectionActionBar`, the transcript's and a conversation's message selection,
- * and the session list's bulk actions. It owns chrome only: the inverted pill, the count, one primary
- * action beside quiet ones, the ⋯ fold when the column is narrower than the bar, the ✕, and a short
- * enter/exit. It owns no selection, no execution, no confirmation and no progress — each consumer keeps
- * those and hands the bar a label and actions for the state it is in.
+ * and the session list's bulk actions. It owns chrome only: the floating material, the count (a chip that
+ * offers Select all), one primary action in the inverted fill beside quiet ones, whether labels show, the ⋯
+ * fold, the ✕, and a short enter/exit. It owns no selection, no execution, no confirmation and no progress —
+ * each consumer keeps those and hands the bar a label and actions for the state it is in.
  */
 export type HappierSelectionActionBarAction = Readonly<{
   id: string;
-  /** Already-translated. */
+  /** Already-translated. Printed while the bar's labels show; always the action's spoken name and help text. */
   label: string;
   accessibilityLabel?: string;
   /** One `primary` per bar; `destructive` for the irreversible one. Everything else is quiet. */
@@ -27,8 +27,10 @@ export type HappierSelectionActionBarAction = Readonly<{
   /** Work this action started is in flight; the press is refused until it settles. */
   busy?: boolean;
   testID?: string;
-  /** Drawn before the label in the bar's foreground colour. */
-  renderIcon?: (color: string) => ReactNode;
+  /** The action's glyph in the ink and size the bar asks for: before its label, or alone when labels give way. */
+  renderIcon: (color: string, size: number) => ReactNode;
+  /** The keyboard command this action also runs: the host's hint shows its keys (help text, held-modifier badge). */
+  shortcutCommandId?: string;
   /** `menu`: a rare action that always waits under ⋯, so the frequent ones keep their room. */
   placement?: 'inline' | 'menu';
   /**
@@ -37,6 +39,8 @@ export type HappierSelectionActionBarAction = Readonly<{
    */
   selected?: boolean;
   onPress: () => unknown;
+  /** A held finger or a right-click on the verb: its runtime's placement menu (keep in bar, move to ⋯, customize). */
+  onLongPress?: () => void;
 }>;
 
 export type HappierSelectionActionBarOverflowItem = Readonly<{
@@ -49,7 +53,7 @@ export type HappierSelectionActionBarOverflowItem = Readonly<{
 
 /**
  * What the embedding runtime supplies, so the bar keeps each runtime's own typography (core's font
- * scale, a plugin's environment text), glyph set and anchored menu without the bar owning a second one.
+ * scale, a plugin's environment text), glyph set, anchored menu and help text without the bar owning a second one.
  */
 export type HappierSelectionActionBarHost = Readonly<{
   Text: ComponentType<Readonly<{
@@ -61,13 +65,19 @@ export type HappierSelectionActionBarHost = Readonly<{
     /** Tabular figures, so a changing count does not jitter. `fontVariant` is host-private, not portable style. */
     tabularNumbers?: boolean;
   }>>;
-  renderGlyph: (glyph: 'dismiss' | 'more', color: string, size: number) => ReactNode;
+  /** `expand`: the count chip's small chevron; a runtime without one returns null. */
+  renderGlyph: (glyph: 'dismiss' | 'more' | 'expand', color: string, size: number) => ReactNode;
   OverflowMenu: ComponentType<Readonly<{
     items: readonly HappierSelectionActionBarOverflowItem[];
     onSelect: (id: string) => void;
     accessibilityLabel: string;
     renderTrigger: (open: () => void) => ReactNode;
   }>>;
+  /**
+   * The runtime's help text around one control: its name (labels can give way to glyphs) and the keys of its
+   * command, as a tooltip and a held-modifier badge. A runtime without either omits it.
+   */
+  ActionHint?: ComponentType<Readonly<{ label: string; shortcutCommandId?: string; children: ReactNode }>>;
 }>;
 
 export type HappierSelectionActionBarProps = Readonly<{
@@ -80,6 +90,13 @@ export type HappierSelectionActionBarProps = Readonly<{
   label?: string;
   labelAccessibilityLabel?: string;
   labelTestID?: string;
+  /**
+   * How many are selected, when `label` says so. The count is what lets the bar trade labels for glyphs: it shortens
+   * to the number when they give way. A bar without it (confirm, progress, a result, a choice) keeps every word.
+   */
+  count?: number;
+  /** Offered from the count, which then becomes a chip that opens it. */
+  selectAll?: Readonly<{ label: string; onPress: () => unknown; shortcutCommandId?: string; testID?: string }>;
   /** One quiet fact after the label ("Copied"). */
   status?: string | null;
   statusTestID?: string;
@@ -93,11 +110,26 @@ export type HappierSelectionActionBarProps = Readonly<{
     onPress: () => unknown;
     disabled?: boolean;
     testID?: string;
+    shortcutCommandId?: string;
   }>;
   /** Accessible name of the ⋯ that holds folded actions. */
   moreLabel?: string;
-  /** The inverted fill and its ink: the runtime's primary-button pair. */
-  colors: Readonly<{ background: string; foreground: string; destructive?: string; destructiveText?: string }>;
+  /**
+   * `pill` floats over a column; `capsule` is a phone bar standing in the tab bar's slot and shape (taller, round,
+   * spread across the width).
+   */
+  shape?: 'pill' | 'capsule';
+  /**
+   * `foreground`: the bar's ink on its floating material. `background`: the material's fill, for a runtime that
+   * paints no material of its own. `primary`: the inverted pair the one primary action (or the chosen option) wears.
+   */
+  colors: Readonly<{
+    foreground: string;
+    background?: string;
+    primary: Readonly<{ background: string; foreground: string }>;
+    destructive?: string;
+    destructiveText?: string;
+  }>;
   host: HappierSelectionActionBarHost;
   /** Defaults to the environment's reduced-motion fact. */
   reducedMotion?: boolean;
@@ -109,6 +141,8 @@ export type HappierSelectionActionBarProps = Readonly<{
 }>;
 
 export type HappierSelectionActionBarLayout = Readonly<{
+  /** Every inline action prints its label, or none does: the bar never shows some labels and drops others. */
+  labels: 'shown' | 'hidden';
   folded: boolean;
   inline: readonly HappierSelectionActionBarAction[];
   overflow: readonly HappierSelectionActionBarAction[];
@@ -117,77 +151,95 @@ export type HappierSelectionActionBarLayout = Readonly<{
 /** Sub-pixel layout rounding: a bar this close to its column's width is filling it. */
 const FILL_EPSILON_PX = 0.5;
 
+/** The pill's and the phone capsule's measures (selection-bar lab D3): inset, action square, radii, glyph. */
+const GEOMETRY = {
+  pill: { inset: 4, action: 32, radius: 12, actionRadius: 8, glyph: 14 },
+  capsule: { inset: 6, action: 44, radius: 28, actionRadius: 22, glyph: 20 },
+} as const;
+const ACTION_GAP = 2;
+
 /**
- * Whether the bar fits its column. The pill never grows past its column (`maxWidth: 100%`): content
- * wider than that squeezes the label and clips the actions instead, so a pill that fills its column is
- * the overflowing case. Then the primary action (else the first) stays in view and the rest wait under
- * ⋯. Actions placed in the `menu` are under ⋯ either way.
+ * What the bar shows, decided once from its own measured widths (the bar never grows past its column, so a bar
+ * that fills it is the overflowing case):
+ * - every listed action with its label when the labeled bar fits;
+ * - else every action as a glyph alone when that fits, the count shortened to its number;
+ * - else a glyph prefix that fits beside ⋯, the primary kept, the rest under ⋯.
+ * A bar whose words are its state (`canHideLabels` false) keeps them and folds to its primary instead. Actions placed
+ * in the `menu` are under ⋯ either way.
  */
 export function resolveHappierSelectionActionBarLayout(input: Readonly<{
   actions: readonly HappierSelectionActionBarAction[];
   containerWidth: number;
-  naturalWidth: number;
+  /** The bar's natural width with every listed action labeled. */
+  labeledWidth: number;
+  /** The bar's natural width with every listed action a glyph alone. */
+  glyphWidth: number;
+  canHideLabels: boolean;
+  /** One glyph action and its gap; defaults to the pill's. */
+  glyphSlotWidth?: number;
 }>): HappierSelectionActionBarLayout {
   const listed = input.actions.filter((action) => action.placement !== 'menu');
   const menu = input.actions.filter((action) => action.placement === 'menu');
-  const folded = input.containerWidth > 0
-    && input.naturalWidth > 0
-    && input.naturalWidth >= input.containerWidth - FILL_EPSILON_PX
-    && listed.length > 1;
-  if (!folded) return { folded: false, inline: listed, overflow: menu };
-  const kept = listed.find((action) => action.emphasis === 'primary') ?? listed[0]!;
-  return {
-    folded: true,
-    inline: [kept],
-    overflow: [...listed.filter((action) => action !== kept), ...menu],
-  };
+  const room = input.containerWidth - FILL_EPSILON_PX;
+  const primary = listed.find((action) => action.emphasis === 'primary');
+  if (input.containerWidth <= 0 || input.labeledWidth <= 0 || input.labeledWidth < room || listed.length === 0) {
+    return { labels: 'shown', folded: false, inline: listed, overflow: menu };
+  }
+  if (!input.canHideLabels) {
+    if (listed.length <= 1) return { labels: 'shown', folded: false, inline: listed, overflow: menu };
+    const kept = primary ?? listed[0]!;
+    return { labels: 'shown', folded: true, inline: [kept], overflow: [...listed.filter((action) => action !== kept), ...menu] };
+  }
+  if (input.glyphWidth <= 0 || input.glyphWidth < room) return { labels: 'hidden', folded: false, inline: listed, overflow: menu };
+  const slot = input.glyphSlotWidth ?? GEOMETRY.pill.action + ACTION_GAP;
+  const frame = input.glyphWidth - listed.length * slot - (menu.length > 0 ? slot : 0);
+  const fits = Math.max(1, Math.min(listed.length, Math.floor((room - frame - slot) / slot)));
+  let shown = listed.slice(0, fits);
+  if (primary && !shown.includes(primary)) shown = [...shown.slice(0, -1), primary];
+  return { labels: 'hidden', folded: true, inline: shown, overflow: [...listed.filter((action) => !shown.includes(action)), ...menu] };
 }
 
-/**
- * Whether a folded bar still cannot hold its label. The count is what the bar is about, so it never truncates:
- * the bar then draws its kept action as a glyph alone. A status line beside the label shrinks instead.
- */
-export function isHappierSelectionActionBarLabelSqueezed(input: Readonly<{
-  folded: boolean;
-  hasStatus: boolean;
-  labelNaturalWidth: number;
-  labelSlotWidth: number;
-  /** The slot was measured in the folded bar: the unfolded layout it replaced squeezed it with every action inline. */
-  labelSlotFolded: boolean;
-}>): boolean {
-  return input.folded && input.labelSlotFolded && !input.hasStatus && input.labelNaturalWidth > 0 && input.labelSlotWidth > 0
-    && input.labelSlotWidth - LABEL_PADDING * 2 < input.labelNaturalWidth - FILL_EPSILON_PX;
-}
-
-/** The pill's measures (collab lab D1 `.cb-selbar`): 12 radius, 4 inset, 30-tall actions, 2 apart. */
-const BAR_RADIUS = 12;
-const BAR_INSET = 4;
-const ACTION_HEIGHT = 32;
 /** The pill's own height, so a page that pins it can keep its last content clear of it. */
-export const HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX = ACTION_HEIGHT + BAR_INSET * 2;
-const ACTION_RADIUS = 8;
-const ACTION_GAP = 2;
+export const HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX = GEOMETRY.pill.action + GEOMETRY.pill.inset * 2;
 /** Each action's hit area takes half of the gap to its neighbour, so two glyph actions never overlap. */
 const ACTION_HIT_REACH = { left: ACTION_GAP / 2, right: ACTION_GAP / 2 } as const;
-const PRIMARY_FILL_OPACITY = 0.14;
-const DIVIDER_OPACITY = 0.2;
-const GLYPH_SIZE = 14;
+const DIVIDER_OPACITY = 0.16;
 const LABEL_PADDING = 8;
 const ENTER_OFFSET_Y = 8;
 
 const labelTextStyle: HappierPortableStyle = { fontSize: 13, lineHeight: 18, fontWeight: '600' };
+const capsuleLabelTextStyle: HappierPortableStyle = { fontSize: 15, lineHeight: 20, fontWeight: '600' };
 const actionTextStyle: HappierPortableStyle = { fontSize: 13, lineHeight: 18, fontWeight: '500' };
 const statusTextStyle: HappierPortableStyle = { fontSize: 12.5, lineHeight: 18 };
+const CHEVRON_SIZE = 12;
+
+/** Hidden from people and assistive tech, laid out at its natural width however narrow the column (lab D3 rule). */
+const GHOST_CLIP: HappierPortableStyle = { position: 'absolute', left: 0, top: 0, width: 0, height: 0, overflow: 'hidden', opacity: 0 };
+const GHOST_STAGE: HappierPortableStyle = { position: 'absolute', left: 0, top: 0, width: 10000, alignItems: 'flex-start' };
 
 type Presented = Readonly<{
   label?: string;
   labelAccessibilityLabel?: string;
   labelTestID?: string;
+  count?: number;
+  selectAll?: HappierSelectionActionBarProps['selectAll'];
   status?: string | null;
   statusTestID?: string;
   actions: readonly HappierSelectionActionBarAction[];
   dismiss: HappierSelectionActionBarProps['dismiss'];
 }>;
+
+type Geometry = (typeof GEOMETRY)[keyof typeof GEOMETRY];
+
+function actionBoxStyle(geometry: Geometry, labels: 'shown' | 'hidden'): HappierPortableStyle {
+  return labels === 'shown'
+    ? { height: geometry.action, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderRadius: geometry.actionRadius }
+    : { height: geometry.action, width: geometry.action, alignItems: 'center', justifyContent: 'center', borderRadius: geometry.actionRadius };
+}
+
+function formatCount(count: number): string {
+  return count.toLocaleString();
+}
 
 export function HappierSelectionActionBar(props: HappierSelectionActionBarProps) {
   const accessibility = useOptionalHappierUiAccessibility();
@@ -199,6 +251,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
       label: props.label,
       labelAccessibilityLabel: props.labelAccessibilityLabel,
       labelTestID: props.labelTestID,
+      count: props.count,
+      selectAll: props.selectAll,
       status: props.status,
       statusTestID: props.statusTestID,
       actions: props.actions,
@@ -207,7 +261,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   }
   const progress = useRef(new Animated.Value(props.visible ? 1 : 0)).current;
   const [containerWidth, setContainerWidth] = useState(0);
-  const [naturalWidth, setNaturalWidth] = useState(0);
+  const [labeledWidth, setLabeledWidth] = useState(0);
+  const [glyphWidth, setGlyphWidth] = useState(0);
 
   useEffect(() => {
     if (props.visible) setPresent(true);
@@ -234,60 +289,133 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const onContainerLayout = useCallback((event: LayoutChangeEvent) => {
     setContainerWidth(event.nativeEvent.layout.width);
   }, []);
+  const onLabeledLayout = useCallback((event: LayoutChangeEvent) => {
+    setLabeledWidth(event.nativeEvent.layout.width);
+  }, []);
+  const onGlyphLayout = useCallback((event: LayoutChangeEvent) => {
+    setGlyphWidth(event.nativeEvent.layout.width);
+  }, []);
   const presented = present || props.visible ? presentedRef.current : null;
+  const shape = props.shape ?? 'pill';
+  const geometry = GEOMETRY[shape];
   const layout = resolveHappierSelectionActionBarLayout({
     actions: presented?.actions ?? [],
     containerWidth,
-    naturalWidth,
+    labeledWidth,
+    glyphWidth,
+    canHideLabels: presented?.count !== undefined,
+    glyphSlotWidth: geometry.action + ACTION_GAP,
   });
-  const onPillLayout = useCallback((event: LayoutChangeEvent) => {
-    // The natural width is read only while nothing is folded; a folded bar is narrower by design.
-    if (!layout.folded) setNaturalWidth(event.nativeEvent.layout.width);
-  }, [layout.folded]);
-  // The count is what the bar is about, so it never truncates ("5 sel…"). When even the folded bar cannot hold
-  // it, the kept action draws its glyph alone (its name stays its accessible label). Decided once per column
-  // width: the compact bar is wider for the label, which must not flip it back.
-  const [labelNaturalWidth, setLabelNaturalWidth] = useState(0);
-  const [labelSlot, setLabelSlot] = useState<Readonly<{ width: number; folded: boolean }>>({ width: 0, folded: false });
-  const [compactAtWidth, setCompactAtWidth] = useState<number | null>(null);
-  const onLabelMeasure = useCallback((event: LayoutChangeEvent) => {
-    setLabelNaturalWidth(event.nativeEvent.layout.width);
-  }, []);
-  const onLabelSlotLayout = useCallback((event: LayoutChangeEvent) => {
-    setLabelSlot({ width: event.nativeEvent.layout.width, folded: layout.folded });
-  }, [layout.folded]);
-  const labelSqueezed = isHappierSelectionActionBarLabelSqueezed({
-    folded: layout.folded,
-    hasStatus: Boolean(presentedRef.current?.status),
-    labelNaturalWidth,
-    labelSlotWidth: labelSlot.width,
-    labelSlotFolded: labelSlot.folded,
-  });
-  useEffect(() => {
-    if (labelSqueezed && compactAtWidth !== containerWidth) setCompactAtWidth(containerWidth);
-  }, [compactAtWidth, containerWidth, labelSqueezed]);
-  const compact = layout.folded && compactAtWidth === containerWidth;
 
   if (!presented) return null;
   const dismiss = presented.dismiss;
-  const { background, foreground } = props.colors;
+  const { foreground, primary } = props.colors;
   const Text = props.host.Text;
-  const actionColor = (action: HappierSelectionActionBarAction) => (
-    action.emphasis === 'destructive' && props.colors.destructive ? props.colors.destructive : foreground
+  const Hint = props.host.ActionHint;
+  const capsule = shape === 'capsule';
+  const fill = capsule || layout.folded;
+  const listed = presented.actions.filter((action) => action.placement !== 'menu');
+  const menuOnly = presented.actions.some((action) => action.placement === 'menu');
+  const filled = (action: HappierSelectionActionBarAction) => action.emphasis === 'primary' || action.selected === true;
+  const inkOf = (action: HappierSelectionActionBarAction) => filled(action)
+    ? primary.foreground
+    : action.emphasis === 'destructive' && props.colors.destructive ? props.colors.destructive : foreground;
+  const labelInkOf = (action: HappierSelectionActionBarAction) => filled(action)
+    ? primary.foreground
+    : action.emphasis === 'destructive' ? props.colors.destructiveText ?? inkOf(action) : foreground;
+  const hinted = (label: string, shortcutCommandId: string | undefined, key: string, node: ReactNode) => (Hint
+    ? <Hint key={key} label={label} shortcutCommandId={shortcutCommandId}>{node}</Hint>
+    : node);
+  const countText = (labels: 'shown' | 'hidden') => (labels === 'hidden' && presented.count !== undefined ? formatCount(presented.count) : presented.label ?? '');
+  const countTextStyle = capsule ? capsuleLabelTextStyle : labelTextStyle;
+  const chip = presented.selectAll !== undefined && presented.count !== undefined;
+
+  // What both the bar and its two measuring ghosts draw for one action, so the measured width is the drawn one.
+  const actionFace = (action: HappierSelectionActionBarAction, labels: 'shown' | 'hidden') => (
+    <>
+      {filled(action) ? (
+        <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: geometry.actionRadius, backgroundColor: primary.background }} />
+      ) : null}
+      {action.renderIcon(inkOf(action), geometry.glyph)}
+      {labels === 'shown' ? <Text numberOfLines={1} style={{ ...actionTextStyle, color: labelInkOf(action) }}>{action.label}</Text> : null}
+    </>
+  );
+  const countFace = (labels: 'shown' | 'hidden', testID?: string) => (
+    <>
+      <Text testID={testID} accessibilityLabel={chip ? undefined : presented.labelAccessibilityLabel} numberOfLines={1} tabularNumbers
+        style={{ ...countTextStyle, color: foreground }}>{countText(labels)}</Text>
+      {chip ? props.host.renderGlyph('expand', foreground, CHEVRON_SIZE) : null}
+    </>
+  );
+  const countBoxStyle: HappierPortableStyle = chip
+    ? { height: geometry.action, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: LABEL_PADDING, borderRadius: geometry.actionRadius }
+    : { flexDirection: 'row', alignItems: 'center', paddingHorizontal: LABEL_PADDING };
+  const divider = <View style={{ width: 1, height: 18, backgroundColor: foreground, opacity: DIVIDER_OPACITY, marginHorizontal: 2 }} />;
+  const glyphBox: HappierPortableStyle = { height: geometry.action, minWidth: geometry.action, alignItems: 'center', justifyContent: 'center', borderRadius: geometry.actionRadius };
+  const dismissBoxStyle: HappierPortableStyle = { ...glyphBox, paddingHorizontal: dismiss?.presentation === 'label' ? 10 : 0 };
+  const dismissFace = dismiss ? (dismiss.presentation === 'label'
+    ? <Text numberOfLines={1} style={{ ...actionTextStyle, color: foreground }}>{dismiss.label}</Text>
+    : props.host.renderGlyph('dismiss', foreground, geometry.glyph)) : null;
+  const rowStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP, paddingHorizontal: geometry.inset };
+
+  // A measuring copy of the bar with every listed action inline, laid out at its natural width: never focusable,
+  // never announced, never drawn. Its status is left out, since a status shrinks rather than folding the bar.
+  const ghost = (labels: 'shown' | 'hidden', onLayout: (event: LayoutChangeEvent) => void) => (
+    <View style={GHOST_STAGE}>
+      <View onLayout={onLayout} style={rowStyle}>
+        {presented.label !== undefined ? <View style={countBoxStyle}>{countFace(labels)}</View> : null}
+        {presented.label !== undefined && presented.actions.length > 0 ? divider : null}
+        {listed.map((action) => <View key={action.id} style={actionBoxStyle(geometry, labels)}>{actionFace(action, labels)}</View>)}
+        {menuOnly ? <View style={glyphBox}>{props.host.renderGlyph('more', foreground, geometry.glyph)}</View> : null}
+        {dismiss ? <View style={dismissBoxStyle}>{dismissFace}</View> : null}
+      </View>
+    </View>
+  );
+
+  const countNode = presented.label === undefined ? null : chip ? (
+    <props.host.OverflowMenu
+      accessibilityLabel={presented.labelAccessibilityLabel ?? presented.label}
+      items={[{ id: 'select-all', label: presented.selectAll!.label, testID: presented.selectAll!.testID }]}
+      onSelect={() => { presented.selectAll?.onPress(); }}
+      renderTrigger={(open) => hinted(presented.selectAll!.label, presented.selectAll!.shortcutCommandId, 'count', (
+        <HappierPressable
+          testID={presented.labelTestID}
+          accessibilityLabel={presented.labelAccessibilityLabel ?? presented.label}
+          hasPopup="menu"
+          hitReach={ACTION_HIT_REACH}
+          onPress={open}
+          style={({ pressed }) => ({ ...countBoxStyle, opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1 })}
+        >
+          {countFace(layout.labels)}
+        </HappierPressable>
+      ))}
+    />
+  ) : (
+    <View style={{ ...countBoxStyle, gap: 8, flexShrink: 1, minWidth: 0 }}>
+      {countFace(layout.labels, presented.labelTestID)}
+      {presented.status ? (
+        <Text testID={presented.statusTestID} numberOfLines={1} style={{ ...statusTextStyle, color: foreground, opacity: 0.72 }}>
+          {presented.status}
+        </Text>
+      ) : null}
+    </View>
   );
 
   return (
     <View
       onLayout={onContainerLayout}
       pointerEvents={props.visible ? 'box-none' : 'none'}
-      style={[{ width: '100%', alignItems: layout.folded ? 'stretch' : 'center' }, props.style] as HappierStyleProp}
+      style={[{ width: '100%', alignItems: fill ? 'stretch' : 'center' }, props.style] as HappierStyleProp}
     >
+      <View pointerEvents="none" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={GHOST_CLIP}>
+        {ghost('shown', onLabeledLayout)}
+        {presented.count !== undefined ? ghost('hidden', onGlyphLayout) : null}
+      </View>
       <Animated.View
         role="toolbar"
         aria-label={props.accessibilityLabel}
         accessibilityLabel={props.accessibilityLabel}
         testID={props.visible ? props.testID : undefined}
-        onLayout={onPillLayout}
         style={{
           maxWidth: '100%',
           opacity: progress,
@@ -295,33 +423,19 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         }}
       >
         <HappierMaterialSurface materialRole="floating" finishRole="floating" nested={false} gradient={props.gradient} renderMaterialSurface={props.renderMaterialSurface} style={{
-          flexDirection: 'row', alignItems: 'center', justifyContent: layout.folded ? 'space-between' : 'flex-start', gap: ACTION_GAP,
-          maxWidth: '100%', padding: BAR_INSET, borderRadius: BAR_RADIUS, backgroundColor: background,
+          flexDirection: 'row', alignItems: 'center', justifyContent: fill ? 'space-between' : 'flex-start', gap: ACTION_GAP,
+          maxWidth: '100%', padding: geometry.inset, borderRadius: geometry.radius,
+          ...(props.colors.background === undefined ? {} : { backgroundColor: props.colors.background }),
         }}>
-        {presented.label !== undefined ? (
-        <View onLayout={onLabelSlotLayout} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: LABEL_PADDING, paddingRight: LABEL_PADDING, flexShrink: 1, minWidth: 0 }}>
-          <View pointerEvents="none" aria-hidden onLayout={onLabelMeasure} style={{ position: 'absolute', left: 0, top: 0, opacity: 0 }}>
-            <Text numberOfLines={1} tabularNumbers style={labelTextStyle}>{presented.label}</Text>
-          </View>
-          <Text
-            testID={presented.labelTestID}
-            accessibilityLabel={presented.labelAccessibilityLabel}
-            numberOfLines={1}
-            tabularNumbers
-            style={{ ...labelTextStyle, color: foreground }}
-          >{presented.label}</Text>
-          {presented.status ? (
-            <Text testID={presented.statusTestID} numberOfLines={1} style={{ ...statusTextStyle, color: foreground, opacity: 0.72 }}>
-              {presented.status}
-            </Text>
-          ) : null}
-        </View>
+        {countNode}
+        {presented.label !== undefined && chip && presented.status ? (
+          <Text testID={presented.statusTestID} numberOfLines={1} style={{ ...statusTextStyle, color: foreground, opacity: 0.72, flexShrink: 1 }}>
+            {presented.status}
+          </Text>
         ) : null}
-        {presented.label !== undefined && (layout.inline.length > 0 || layout.overflow.length > 0) ? (
-          <View style={{ width: 1, height: 18, backgroundColor: foreground, opacity: DIVIDER_OPACITY, marginHorizontal: 2 }} />
-        ) : null}
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP }}>
-          {layout.inline.map((action) => (
+        {presented.label !== undefined && (layout.inline.length > 0 || layout.overflow.length > 0) ? divider : null}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP, ...(capsule ? { flex: 1, justifyContent: 'space-around' } : {}) }}>
+          {layout.inline.map((action) => hinted(action.label, action.shortcutCommandId, action.id, (
             <HappierPressable
               key={action.id}
               testID={action.testID}
@@ -332,31 +446,22 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
               {...(action.selected === undefined ? {} : { accessibilityRole: 'radio' as const, checked: action.selected })}
               hitReach={ACTION_HIT_REACH}
               onPress={action.onPress}
+              {...(action.onLongPress ? {
+                onLongPress: action.onLongPress,
+                onContextMenu: (event: unknown) => {
+                  (event as { preventDefault?: () => void }).preventDefault?.();
+                  action.onLongPress?.();
+                },
+              } : {})}
+              // Rounded, never clipping: the hit area reaches past the pill, so its primary fill carries the radius itself.
               style={({ pressed }) => ({
-                height: ACTION_HEIGHT,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                paddingHorizontal: 10,
-                // Rounded, never clipping: the hit area reaches past the pill, so its primary fill carries
-                // the radius itself.
-                borderRadius: ACTION_RADIUS,
+                ...actionBoxStyle(geometry, layout.labels),
                 opacity: action.disabled ? 0.45 : pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
               })}
             >
-              {action.emphasis === 'primary' || action.selected === true ? (
-                <View
-                  pointerEvents="none"
-                  style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: ACTION_RADIUS, backgroundColor: foreground, opacity: PRIMARY_FILL_OPACITY }}
-                />
-              ) : null}
-              {action.renderIcon?.(actionColor(action)) ?? null}
-              {compact && action.renderIcon ? null : (
-                <Text numberOfLines={1} style={{ ...actionTextStyle,
-                  color: action.emphasis === 'destructive' ? props.colors.destructiveText ?? actionColor(action) : foreground }}>{action.label}</Text>
-              )}
+              {actionFace(action, layout.labels)}
             </HappierPressable>
-          ))}
+          )))}
           {layout.overflow.length > 0 ? (
             <props.host.OverflowMenu
               accessibilityLabel={props.moreLabel ?? ''}
@@ -368,48 +473,31 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
                 testID: action.testID,
               }))}
               onSelect={(id) => { layout.overflow.find((action) => action.id === id)?.onPress(); }}
-              renderTrigger={(open) => (
+              renderTrigger={(open) => hinted(props.moreLabel ?? '', undefined, 'more', (
                 <HappierPressable
                   accessibilityLabel={props.moreLabel}
                   hasPopup="menu"
                   hitReach={ACTION_HIT_REACH}
                   onPress={open}
-                  style={({ pressed }) => ({
-                    height: ACTION_HEIGHT,
-                    minWidth: ACTION_HEIGHT,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    borderRadius: ACTION_RADIUS,
-                    opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
-                  })}
+                  style={({ pressed }) => ({ ...glyphBox, opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1 })}
                 >
-                  {props.host.renderGlyph('more', foreground, GLYPH_SIZE)}
+                  {props.host.renderGlyph('more', foreground, geometry.glyph)}
                 </HappierPressable>
-              )}
+              ))}
             />
           ) : null}
-          {dismiss ? (
+          {dismiss ? hinted(dismiss.presentation === 'label' ? '' : dismiss.label, dismiss.shortcutCommandId, 'dismiss', (
           <HappierPressable
             testID={dismiss.testID}
             accessibilityLabel={dismiss.label}
             disabled={dismiss.disabled}
             hitReach={ACTION_HIT_REACH}
             onPress={dismiss.onPress}
-            style={({ pressed }) => ({
-              height: ACTION_HEIGHT,
-              minWidth: ACTION_HEIGHT,
-              paddingHorizontal: dismiss.presentation === 'label' ? 10 : 0,
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: ACTION_RADIUS,
-              opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
-            })}
+            style={({ pressed }) => ({ ...dismissBoxStyle, opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1 })}
           >
-            {dismiss.presentation === 'label'
-              ? <Text numberOfLines={1} style={{ ...actionTextStyle, color: foreground }}>{dismiss.label}</Text>
-              : props.host.renderGlyph('dismiss', foreground, GLYPH_SIZE)}
+            {dismissFace}
           </HappierPressable>
-          ) : null}
+          )) : null}
         </View>
         </HappierMaterialSurface>
       </Animated.View>

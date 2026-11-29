@@ -526,7 +526,7 @@ export function ReleaseAssets(
       testID="github-release-assets"
       selection={{ multiple: { store: selection } }}
       footer={<ListSelectionActionBar testID="github-release-assets-selection" actions={[{
-        id: 'download', label: t('plugins.github.releases.assets.downloadSelected', 'Download selected'), emphasis: 'primary', busy: bulkBusy,
+        id: 'download', label: t('plugins.github.releases.assets.downloadSelected', 'Download selected'), glyph: 'download', emphasis: 'primary', busy: bulkBusy,
       }]} onAction={(_operation, keys) => {
         if (bulkBusy) return;
         const byKey = new Map(rows.map(asset => [asset.assetId, asset]));

@@ -10,14 +10,13 @@ import { hitAreaClippingAncestors, readHitAreaReach } from './hitArea.testSuppor
 import {
   HappierSelectionActionBar,
   resolveHappierSelectionActionBarLayout,
-  isHappierSelectionActionBarLabelSqueezed,
   type HappierSelectionActionBarAction,
   type HappierSelectionActionBarHost,
 } from './SelectionActionBar.js';
 
 const host: HappierSelectionActionBarHost = {
   Text: (props) => <span data-testid={props.testID} aria-label={props.accessibilityLabel}>{props.children}</span>,
-  renderGlyph: (glyph) => <span>{glyph === 'dismiss' ? '✕' : '⋯'}</span>,
+  renderGlyph: (glyph) => <span>{glyph === 'dismiss' ? '✕' : glyph === 'more' ? '⋯' : '⌄'}</span>,
   OverflowMenu: (props) => (
     <div data-testid="overflow-menu">
       {props.renderTrigger(() => undefined)}
@@ -28,13 +27,14 @@ const host: HappierSelectionActionBarHost = {
   ),
 };
 
-const COLORS = { background: 'black', foreground: 'white' } as const;
+const COLORS = { background: 'black', foreground: 'white', primary: { background: 'white', foreground: 'black' } } as const;
+const glyph = (name: string) => () => <i data-glyph={name} />;
 
 function actions(onPress: (id: string) => void): readonly HappierSelectionActionBarAction[] {
   return [
-    { id: 'copy', label: 'Copy', onPress: () => onPress('copy') },
-    { id: 'send', label: 'Send to session', onPress: () => onPress('send') },
-    { id: 'ask', label: 'Ask Agent', emphasis: 'primary', onPress: () => onPress('ask') },
+    { id: 'copy', label: 'Copy', renderIcon: glyph('copy'), onPress: () => onPress('copy') },
+    { id: 'send', label: 'Send to session', renderIcon: glyph('send'), onPress: () => onPress('send') },
+    { id: 'ask', label: 'Ask Agent', emphasis: 'primary', renderIcon: glyph('ask'), onPress: () => onPress('ask') },
   ];
 }
 
@@ -71,7 +71,7 @@ describe('HappierSelectionActionBar', () => {
     const context = createSurfaceContext();
     const mounted = mountThroughReactNativeWeb(<PluginUiProvider context={context} hostApi={createHostApiStub(context)}>
       <HappierSelectionActionBar visible label="2 selected" moreLabel="More actions"
-        actions={[{ id: 'copy', label: 'Copy', onPress: () => {} }, { id: 'rare', label: 'Rare', placement: 'menu', onPress: () => {} }]}
+        actions={[{ id: 'copy', label: 'Copy', renderIcon: glyph('copy'), onPress: () => {} }, { id: 'rare', label: 'Rare', renderIcon: glyph('rare'), placement: 'menu', onPress: () => {} }]}
         dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={host} reducedMotion testID="bar" />
     </PluginUiProvider>);
     try {
@@ -195,55 +195,109 @@ describe('HappierSelectionActionBar', () => {
 
 describe('resolveHappierSelectionActionBarLayout', () => {
   const list = actions(() => undefined);
+  // One glyph action takes 32 + its 2 px gap; the count, divider and ✕ around them take the rest of the glyph width.
+  const nine = Array.from({ length: 9 }, (_, index) => ({ id: `verb-${index}`, label: `Verb ${index}`, renderIcon: glyph(`verb-${index}`),
+    ...(index === 7 ? { emphasis: 'primary' as const } : {}), onPress: () => undefined }));
 
-  it('shows every action when the bar fits its column', () => {
-    const layout = resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 900, naturalWidth: 520 });
-    expect(layout.folded).toBe(false);
+  it('shows every action with its label when the labeled bar fits its column', () => {
+    const layout = resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 900, labeledWidth: 520, glyphWidth: 200, canHideLabels: true });
+    expect(layout).toMatchObject({ labels: 'shown', folded: false });
     expect(layout.inline.map((action) => action.id)).toEqual(['copy', 'send', 'ask']);
     expect(layout.overflow).toEqual([]);
   });
 
-  it('keeps the primary action in view and folds the quiet ones into ⋯ when the column is narrower than the bar', () => {
-    const layout = resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 360, naturalWidth: 520 });
-    expect(layout.folded).toBe(true);
+  it('drops every label at once, never some, when only the glyphs fit', () => {
+    const layout = resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 360, labeledWidth: 520, glyphWidth: 200, canHideLabels: true });
+    expect(layout).toMatchObject({ labels: 'hidden', folded: false });
+    expect(layout.inline.map((action) => action.id)).toEqual(['copy', 'send', 'ask']);
+  });
+
+  it('treats a bar that fills its column as not fitting, because the bar never grows past it', () => {
+    expect(resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 520, labeledWidth: 520, glyphWidth: 200, canHideLabels: true }).labels).toBe('hidden');
+  });
+
+  it('keeps a glyph prefix and the primary when even the glyphs do not fit, and folds the rest under ⋯', () => {
+    // 9 glyphs need 9 × 34 = 306 beyond a 120 px frame; a 326 phone bar holds the frame, the ⋯ and five glyphs.
+    const layout = resolveHappierSelectionActionBarLayout({ actions: nine, containerWidth: 326, labeledWidth: 980, glyphWidth: 120 + 9 * 34, canHideLabels: true });
+    expect(layout).toMatchObject({ labels: 'hidden', folded: true });
+    expect(layout.inline.map((action) => action.id)).toEqual(['verb-0', 'verb-1', 'verb-2', 'verb-3', 'verb-7']);
+    expect(layout.overflow.map((action) => action.id)).toEqual(['verb-4', 'verb-5', 'verb-6', 'verb-8']);
+  });
+
+  it('keeps a rare action behind ⋯ in every mode, and leaves the frequent ones in view', () => {
+    const withRare = [...list, { id: 'side-run', label: 'Ask in a side run', renderIcon: glyph('side'), placement: 'menu', onPress: () => undefined } as const];
+    const wide = resolveHappierSelectionActionBarLayout({ actions: withRare, containerWidth: 900, labeledWidth: 560, glyphWidth: 240, canHideLabels: true });
+    expect(wide.inline.map((action) => action.id)).toEqual(['copy', 'send', 'ask']);
+    expect(wide.overflow.map((action) => action.id)).toEqual(['side-run']);
+    const glyphs = resolveHappierSelectionActionBarLayout({ actions: withRare, containerWidth: 300, labeledWidth: 560, glyphWidth: 240, canHideLabels: true });
+    expect(glyphs).toMatchObject({ labels: 'hidden', folded: false });
+    expect(glyphs.overflow.map((action) => action.id)).toEqual(['side-run']);
+  });
+
+  it('keeps every label on a bar whose words are its state (confirm, progress, a choice), folding to the primary instead', () => {
+    const layout = resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 300, labeledWidth: 520, glyphWidth: 200, canHideLabels: false });
+    expect(layout).toMatchObject({ labels: 'shown', folded: true });
     expect(layout.inline.map((action) => action.id)).toEqual(['ask']);
     expect(layout.overflow.map((action) => action.id)).toEqual(['copy', 'send']);
   });
 
-  it('folds when the bar already fills its column, because the bar never grows past it and its content is clipped', () => {
-    const layout = resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 358, naturalWidth: 358 });
-    expect(layout.folded).toBe(true);
-    expect(layout.inline.map((action) => action.id)).toEqual(['ask']);
+  it('shows labels and folds nothing before the widths are known', () => {
+    expect(resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 0, labeledWidth: 0, glyphWidth: 0, canHideLabels: true }))
+      .toMatchObject({ labels: 'shown', folded: false });
+  });
+});
+
+describe('HappierSelectionActionBar count chip', () => {
+  it('opens Select all from the count, and keeps ✕ the last control', async () => {
+    let selectedAll = 0;
+    const mounted = mountThroughReactNativeWeb(
+      <HappierSelectionActionBar visible label="2 selected" count={2} selectAll={{ label: 'Select all', onPress: () => { selectedAll += 1; } }}
+        actions={actions(() => {})} dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={host} reducedMotion testID="bar" />,
+    );
+    try {
+      const buttons = Array.from(mounted.container.querySelectorAll<HTMLElement>('[role="button"]'));
+      expect(buttons[0]?.getAttribute('aria-haspopup')).toBe('menu');
+      expect(buttons[0]?.textContent).toContain('2 selected');
+      expect(buttons.at(-1)?.getAttribute('aria-label')).toBe('Clear selection');
+      await click(Array.from(mounted.container.querySelectorAll<HTMLElement>('button')).find((button) => button.textContent === 'Select all'));
+      expect(selectedAll).toBe(1);
+    } finally {
+      mounted.unmount();
+    }
   });
 
-  it('keeps a rare action behind ⋯ even when the bar fits, and leaves the frequent ones in view', () => {
-    const withRare = [...list, { id: 'side-run', label: 'Ask in a side run', placement: 'menu', onPress: () => undefined } as const];
-    const layout = resolveHappierSelectionActionBarLayout({ actions: withRare, containerWidth: 900, naturalWidth: 520 });
-    expect(layout.folded).toBe(false);
-    expect(layout.inline.map((action) => action.id)).toEqual(['copy', 'send', 'ask']);
-    expect(layout.overflow.map((action) => action.id)).toEqual(['side-run']);
-    const folded = resolveHappierSelectionActionBarLayout({ actions: withRare, containerWidth: 300, naturalWidth: 520 });
-    expect(folded.inline.map((action) => action.id)).toEqual(['ask']);
-    expect(folded.overflow.map((action) => action.id)).toEqual(['copy', 'send', 'side-run']);
+  it('prints the count as plain text when the consumer offers no Select all', () => {
+    const mounted = mountThroughReactNativeWeb(
+      <HappierSelectionActionBar visible label="2 selected" count={2} actions={actions(() => {})}
+        dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={host} reducedMotion />,
+    );
+    try {
+      const buttons = Array.from(mounted.container.querySelectorAll<HTMLElement>('[role="button"]'));
+      expect(buttons.some((button) => button.getAttribute('aria-haspopup') === 'menu')).toBe(false);
+      expect(mounted.container.querySelector('[role="toolbar"]')?.textContent).toContain('2 selected');
+    } finally {
+      mounted.unmount();
+    }
   });
+});
 
-  it('never truncates the count: a folded bar whose label is squeezed draws its kept action as a glyph', () => {
-    // "5 selected" needs 68 px; the narrow sidebar's folded bar leaves it 40 (plus its 8 + 8 padding).
-    expect(isHappierSelectionActionBarLabelSqueezed({ folded: true, hasStatus: false, labelNaturalWidth: 68, labelSlotWidth: 56 , labelSlotFolded: true })).toBe(true);
-    expect(isHappierSelectionActionBarLabelSqueezed({ folded: true, hasStatus: false, labelNaturalWidth: 68, labelSlotWidth: 84 , labelSlotFolded: true })).toBe(false);
-    // An unfolded bar fits by definition, and nothing is known before both widths are measured.
-    expect(isHappierSelectionActionBarLabelSqueezed({ folded: false, hasStatus: false, labelNaturalWidth: 68, labelSlotWidth: 20 , labelSlotFolded: true })).toBe(false);
-    expect(isHappierSelectionActionBarLabelSqueezed({ folded: true, hasStatus: false, labelNaturalWidth: 0, labelSlotWidth: 20 , labelSlotFolded: true })).toBe(false);
-  });
-
-  it('judges the label only by a slot measured in the folded bar, never by the unfolded layout it replaced', () => {
-    // Unfolded, every action sat inline and squeezed the slot to 20 px; that width says nothing about the folded bar,
-    // and taking it latched the glyph-only bar although the folded bar holds "3 selected" and "Compose" (live, 11-18).
-    expect(isHappierSelectionActionBarLabelSqueezed({ folded: true, hasStatus: false, labelNaturalWidth: 64, labelSlotWidth: 20, labelSlotFolded: false })).toBe(false);
-    expect(isHappierSelectionActionBarLabelSqueezed({ folded: true, hasStatus: false, labelNaturalWidth: 64, labelSlotWidth: 20, labelSlotFolded: true })).toBe(true);
-  });
-
-  it('has nothing to fold before either width is known', () => {
-    expect(resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 0, naturalWidth: 0 }).folded).toBe(false);
+describe('HappierSelectionActionBar held verb', () => {
+  // The verb's placement menu (Keep in bar / Move to ⋯ / Customize bar…) opens from a held finger or a right-click.
+  it('hands a right-click on a verb to its onLongPress, and leaves the browser menu closed', async () => {
+    const held: string[] = [];
+    const mounted = mountThroughReactNativeWeb(
+      <HappierSelectionActionBar visible label="2 selected" count={2}
+        actions={actions(() => {}).map((action) => ({ ...action, onLongPress: () => held.push(action.id) }))}
+        dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={host} reducedMotion />,
+    );
+    try {
+      const copy = buttonNamed(mounted.container, 'Copy')!;
+      const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+      await act(async () => { copy.dispatchEvent(event); });
+      expect(held).toEqual(['copy']);
+      expect(event.defaultPrevented).toBe(true);
+    } finally {
+      mounted.unmount();
+    }
   });
 });

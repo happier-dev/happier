@@ -1,3 +1,4 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
 import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
@@ -11,6 +12,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
 import { executeOccurrenceRunAction } from '../run/occurrenceRunActions';
+import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
@@ -82,11 +84,12 @@ export function WorkflowCollectionSelection(props: Props) {
         } finally { setRunning(false); }
     };
     const prefix = props.kind === 'workflowDefinition' ? 'workflows-home:selection' : 'workflow-runs:selection';
-    return <SelectionActionBar testID={prefix} visible={selection.count > 0}
-        label={t('sessionsList.selectionSelectedCount', { count: selection.count })}
+    return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.workflows} testID={prefix} visible={selection.count > 0}
+        label={t('sessionsList.selectionSelectedCount', { count: selection.count })} count={selection.count}
         actions={[{ id: props.kind === 'workflowDefinition' ? 'delete' : 'cancel',
             label: props.kind === 'workflowDefinition' ? t('common.delete') : t('automations.detail.cancelRunConfirmButton'),
             testID: `${prefix}:${props.kind === 'workflowDefinition' ? 'delete' : 'cancel'}`, emphasis: 'destructive',
+            renderIcon: (color: string, size: number) => <Icon name={props.kind === 'workflowDefinition' ? 'trash' : 'stop'} size={size} color={color} />,
             disabled: running || !targets.some(target => target.available), busy: running,
             onPress: () => fireAndForget(run(), { tag: 'WorkflowCollectionSelection' }) }]}
         dismiss={{ label: t('common.cancel'), disabled: running, onPress: () => props.store.exit() }} />;

@@ -87,7 +87,7 @@ export function EntryList({ items, scopeKey, retainedKeys, onOpen }: {
       <List.SelectionActionBar
         actions={[{
           id: 'archive', label: t('entries.archive', 'Archive selected'),
-          emphasis: 'primary', busy,
+          glyph: 'check', emphasis: 'primary', busy,
         }]}
         status={busy ? t('entries.archiving', 'Archiving…') : null}
         onAction={(_id, keys) => { void archive.execute({ keys: [...keys] }); }}
@@ -105,6 +105,13 @@ provider. It uses Happier's shared bar, count, overflow menu, and clear control.
 A precise-pointer list without an authored bar still shows the default count
 and clear control. Touch offers Select/Done. Keep one bar per store, even when
 several groups share the selection.
+
+Every action names a `glyph` from Plugin UI's icon set. The bar decides from its
+own width whether labels show: all of them when they fit, otherwise every action
+as its glyph alone with the count shortened to a number (the label stays the
+action's tooltip and accessible name). When even the glyphs do not fit, it keeps
+the first ones and the primary and folds the rest under ⋯. There is no prop for
+this; a status or a Stop label keeps its words.
 
 `isItemSelectable` excludes placeholders, continuation rows, or other
 ineligible records from toggle, range, and select-all while leaving them

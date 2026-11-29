@@ -17,6 +17,9 @@ import { ProjectShellHeader } from '@/components/projects/shell/ProjectShellHead
 import { resolveProjectPageCatalog } from '@/components/projects/detail/projectPageCatalog';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { EntityFlatReorderList } from '@/components/ui/treeDragDrop/ui/EntityFlatReorder';
+import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
+import { Modal } from '@/modal';
 import { useNavigationSurfacePlacement, useNavigationSurfacePlacementActionWriter } from './useNavigationSurfacePlacement';
 import { navigationPlacementPatch, readNavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -48,6 +51,34 @@ afterEach(async () => { pointer.coarse = false; await standardCleanup(); });
 
 const items = [{ id: 'home', title: 'Home' }, { id: 'plugin:example:review', title: 'Review' }, { id: 'settings', title: 'Settings' }];
 const scope = { serverId: 'home-a', accountId: 'account-a' };
+
+it('opens selection customization from overflow and persists one list edit without touching another list', async () => {
+    const locks = installWebLockManagerMock();
+    const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
+    try {
+        const other = { orderedIds: ['archive'], placements: {} };
+        storage.getState().applyLocalSettings({ navigationSurfacePlacementsV1: { selectionBars: { inbox: other } } }, { persist: false });
+        const screen = await renderScreen(<SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.transcript} visible
+            actions={[{ id: 'copy', label: 'Copy', renderIcon: () => null, onPress() {} }]} />);
+        const menu = screen.root.findAllByType(DropdownMenu).find(node => node.props.items.some((item: { id: string }) => item.id === 'customize-bar'))!;
+        expect(menu.props.items.at(-1).id).toBe('customize-bar');
+        await act(async () => { menu.props.onSelect('customize-bar'); });
+        const config = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+        expect(config.component).toBe(NavigationPlacementCustomizer);
+        const editor = await renderScreen(<NavigationPlacementCustomizer {...config.props} surfaceId="sessionHeader" onClose={() => {}} />);
+        let publications = 0;
+        const unsubscribe = storage.subscribe((next, previous) => {
+            if (next.localSettings.navigationSurfacePlacementsV1 !== previous.localSettings.navigationSurfacePlacementsV1) publications++;
+        });
+        try {
+            await act(async () => { await editor.findHostByTestId('navigation-placement-customizer.placement:copy:overflow')!.props.onPress(); });
+            await vi.waitFor(() => expect(storage.getState().localSettings.navigationSurfacePlacementsV1.selectionBars?.transcript?.placements.copy).toBe('overflow'));
+            expect(publications).toBe(1);
+            expect(storage.getState().localSettings.navigationSurfacePlacementsV1.selectionBars?.inbox).toEqual(other);
+            expect(editor.findHostByTestId('navigation-placement-customizer.placement:copy:hidden')!.props.accessibilityState.disabled).toBe(true);
+        } finally { unsubscribe(); }
+    } finally { standardCleanup(); await account.dispose(); locks.restore(); }
+});
 async function mount() {
     // Controlled presentation boundary captures device-local saves; all controls and model are real.
     let preferences: NavigationPlacementPreferences = { orderedIds: [], placements: {} };

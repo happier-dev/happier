@@ -194,8 +194,8 @@ export function WorkflowsCollection({
       testID="github.actions.workflows"
       selection={{ multiple: { store: selection } }}
       footer={<ListSelectionActionBar testID="github.actions.workflows.selection" actions={[
-        { id: 'enableWorkflow', label: translate('plugins.github.actions.bulk.enable', 'Enable selected'), emphasis: 'primary', disabled: busy, busy: mutation.state.pending === 'enableWorkflow' },
-        { id: 'disableWorkflow', label: translate('plugins.github.actions.bulk.disable', 'Disable selected'), emphasis: 'destructive', disabled: busy, busy: mutation.state.pending === 'disableWorkflow' },
+        { id: 'enableWorkflow', label: translate('plugins.github.actions.bulk.enable', 'Enable selected'), glyph: 'run', emphasis: 'primary', disabled: busy, busy: mutation.state.pending === 'enableWorkflow' },
+        { id: 'disableWorkflow', label: translate('plugins.github.actions.bulk.disable', 'Disable selected'), glyph: 'stop', emphasis: 'destructive', disabled: busy, busy: mutation.state.pending === 'disableWorkflow' },
       ]} onAction={(operation, keys) => {
         if (busy || (operation !== 'enableWorkflow' && operation !== 'disableWorkflow')) return;
         const byKey = new Map((workflows ?? []).map(workflow => [workflow.id, workflow]));

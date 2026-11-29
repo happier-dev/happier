@@ -438,6 +438,13 @@ route focused on that item. Restoring the layout uses those same destinations.
 
 ### Right rail placement
 
+In 0.3 development, selection bars use the same `navigationPlacement.ts` owner through
+`{ selectionBar: listType }` addresses. The optional `selectionBars` map in device-local
+`navigationSurfacePlacementsV1` stores each list's order and pinned/overflow intent.
+Existing values without the map remain readable. Actions cannot be hidden; each surface
+supplies its default order and placement, and the shared bar owns folding to available width.
+The overflow menu opens the existing placement customizer.
+
 The right-sidebar catalog supplies each tab's default placement. Session essentials lead the rail:
 Info, Work and People, followed by Changes, Files and Terminal. Project and Discussion rails consume
 their own scoped catalog entries. Selection is separate from presentation order: an absent or stale

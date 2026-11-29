@@ -38,7 +38,7 @@ function PublicControls({ store }: { store: rootEntry.ListMultiSelectionStore })
       <rootEntry.Step marker={{ kind: 'state', state: 'passed', label: 'Passed' }} title="Checks">
         <rootEntry.Button title="Select entry" onPress={row.toggle} />
         <rootEntry.Text value={`Selected: ${selection.count}`} />
-        <rootEntry.ListSelectionActionBar actions={[{ id: 'inspect', label: 'Inspect selection' }]} onAction={() => store.clear()} />
+        <rootEntry.ListSelectionActionBar actions={[{ id: 'inspect', label: 'Inspect selection', glyph: 'search' }]} onAction={() => store.clear()} />
       </rootEntry.Step>
       <HappierDisclosure expanded={expanded} onExpandedChange={setExpanded} reducedMotion motion={HAPPIER_INSTANT_DISCLOSURE_MOTION}
         header={({ headerProps }) => <HappierPressable {...headerProps}><rootEntry.Text value="Show context" /></HappierPressable>}>

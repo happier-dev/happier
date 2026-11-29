@@ -1,3 +1,4 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
 import {
     View,
@@ -185,11 +186,12 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
     const count = selectedKeys?.size ?? 0;
     const bar = selecting && multipleSelect ? (
         <View style={styles.bar}>
-            <SelectionActionBar
+            <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.sessionChooser}
                 visible
                 testID={`${props.testID}-selection-bar`}
                 accessibilityLabel={t('sessionsList.selectionA11ySelectedCount', { count })}
                 label={t('sessionsList.selectionSelectedCount', { count })}
+                count={count}
                 actions={[{
                     id: 'submit',
                     testID: `${props.testID}-selection-submit`,
@@ -197,7 +199,7 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
                     emphasis: 'primary',
                     disabled: count === 0,
                     // The same Compose glyph as the session list's selection bar and the Compose tab.
-                    renderIcon: (color) => <Icon name="pencil-simple" size={14} color={color} />,
+                    renderIcon: (color, size) => <Icon name="pencil-simple" size={size} color={color} />,
                     onPress: submit,
                 }]}
                 dismiss={{

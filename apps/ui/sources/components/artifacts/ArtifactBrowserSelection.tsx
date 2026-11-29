@@ -1,3 +1,4 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
 import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
@@ -12,6 +13,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 import { useArtifactFolderCommands } from './ArtifactFolderTree';
@@ -87,12 +89,14 @@ export function ArtifactBrowserSelection(props: Readonly<{
             targets: selected.map(artifact => ({ context: artifactContext(artifact), label: artifact.title || t('artifacts.untitled'),
                 execute: input => execute(artifact, input) })) });
     };
-    return <SelectionActionBar testID="artifacts:selection" placement="pinned" visible={selection.count > 0}
-        label={t('sessionsList.selectionSelectedCount', { count: selection.count })}
+    return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.artifacts} testID="artifacts:selection" placement="pinned" visible={selection.count > 0}
+        label={t('sessionsList.selectionSelectedCount', { count: selection.count })} count={selection.count}
         actions={[
             { id: 'move', label: t('artifacts.browser.folders.moveTo'), testID: 'artifacts:selection:move', disabled: running || !folders.canWrite,
+                renderIcon: (color: string, size: number) => <Icon name="folder-open" size={size} color={color} />,
                 onPress: () => fireAndForget(move(), { tag: 'ArtifactBrowserSelection.move' }) },
             { id: 'delete', label: t('artifacts.delete'), testID: 'artifacts:selection:delete', emphasis: 'destructive',
+                renderIcon: (color: string, size: number) => <Icon name="trash" size={size} color={color} />,
                 disabled: running || !selected.some(artifact => readArtifactAccessCapabilities(artifact.access).canManage), busy: running,
                 onPress: () => fireAndForget(remove(), { tag: 'ArtifactBrowserSelection.delete' }) },
         ]}

@@ -1,5 +1,5 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
-import type { HappierSelectionActionBarAction } from '@happier-dev/plugin-ui/presentation';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -18,7 +18,8 @@ import { listSessionSelectionBarDescriptors } from '@/components/sessions/author
 import { buildBulkSessionComposeHref } from '@/components/sessions/bulkCompose/bulkSessionComposeRoute';
 import { useRouter } from 'expo-router';
 import { buildSessionBulkActionResultSummary } from '@/components/sessions/actions/sessionActionResultMessages';
-import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
+import { SelectionActionBar, type SelectionActionBarAction } from '@/components/ui/selection/SelectionActionBar';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useOptionalSafeAreaInsets } from '@/hooks/ui/useOptionalSafeAreaInsets';
 import { Modal } from '@/modal';
@@ -171,6 +172,11 @@ const stylesheet = StyleSheet.create(() => ({
         alignItems: 'center',
         pointerEvents: 'box-none',
     },
+    phoneHost: {
+        bottom: 0,
+        left: 0,
+        right: 0,
+    },
     stateMarker: {
         position: 'absolute',
         width: 0,
@@ -181,6 +187,7 @@ const stylesheet = StyleSheet.create(() => ({
 
 export function SessionListSelectionActionBarHost(props: SessionListSelectionActionBarHostProps = {}): React.ReactElement | null {
     const styles = stylesheet;
+    const phone = useDeviceType() === 'phone';
     const safeAreaInsets = useOptionalSafeAreaInsets();
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const selection = useOptionalSessionListSelectionState();
@@ -381,7 +388,9 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         label: string;
         labelAccessibilityLabel?: string;
         labelTestID?: string;
-        actions: readonly HappierSelectionActionBarAction[];
+        count?: number;
+        selectAll?: React.ComponentProps<typeof SelectionActionBar>['selectAll'];
+        actions: readonly SelectionActionBarAction[];
         dismiss: React.ComponentProps<typeof SelectionActionBar>['dismiss'];
     }> = runningAction
         ? {
@@ -424,6 +433,7 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                         label: confirmDescriptor.title,
                         accessibilityLabel: t('sessionsList.selectionConfirmA11yLabel', { action: confirmDescriptor.title }),
                         emphasis: confirmDescriptor.destructive ? 'destructive' : 'primary',
+                        renderIcon: (color, size) => <Icon name={confirmDescriptor.icon} size={size} color={color} />,
                         onPress: () => executeAction(confirmAction.request, confirmAction.targets, confirmAction.executionContext),
                     }],
                     dismiss: {
@@ -436,27 +446,29 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
                     label: t('sessionsList.selectionSelectedCount', { count: presentedCount }),
                     labelAccessibilityLabel: t('sessionsList.selectionA11ySelectedCount', { count: presentedCount }),
                     labelTestID: 'session-list-selection-count-label',
+                    count: presentedCount,
+                    // Select all lives with the count, offered while some visible Sessions are not selected yet.
+                    ...(hasUnselectedVisibleTargets ? { selectAll: {
+                        testID: 'session-list-selection-select-all-visible',
+                        label: t('sessionsList.selectionSelectAllVisible'),
+                        shortcutCommandId: 'sessions.selection.selectAll' as const,
+                        onPress: () => selectionActions?.selectAllVisible(),
+                    } } : {}),
                     actions: [
-                        ...actionDescriptors.map((descriptor): HappierSelectionActionBarAction => ({
+                        ...actionDescriptors.map((descriptor): SelectionActionBarAction => ({
                             id: descriptor.id,
                             testID: `session-list-selection-action-${safeActionTestId(descriptor.id)}`,
                             label: descriptor.title,
                             emphasis: 'kind' in descriptor ? 'primary' : descriptor.destructive ? 'destructive' : 'secondary',
                             disabled: selectedTargets.length === 0,
-                            renderIcon: (color) => <Icon name={descriptor.icon} size={14} color={color} />,
+                            renderIcon: (color, size) => <Icon name={descriptor.icon} size={size} color={color} />,
                             onPress: () => 'kind' in descriptor ? descriptor.onPress() : handleActionPress(descriptor),
                         })),
-                        ...(hasUnselectedVisibleTargets ? [{
-                            id: 'select-all-visible',
-                            testID: 'session-list-selection-select-all-visible',
-                            label: t('sessionsList.selectionSelectAllVisible'),
-                            accessibilityLabel: t('sessionsList.selectionSelectAllVisibleA11yLabel'),
-                            onPress: () => selectionActions?.selectAllVisible(),
-                        }] : []),
                     ],
                     dismiss: {
                         testID: 'session-list-selection-cancel',
                         label: t('sessionsList.selectionCancelA11yLabel'),
+                        shortcutCommandId: 'sessions.selection.clear',
                         onPress: handleCancelSelection,
                     },
                 };
@@ -465,15 +477,19 @@ export function SessionListSelectionActionBarHost(props: SessionListSelectionAct
         <View
             testID="session-list-selection-action-bar-host"
             pointerEvents="box-none"
-            style={[styles.host, { bottom: actionBarBottomInset }]}
+            // On a phone the bar is the page's pinned bar (it takes the tab bar's slot); in a column it floats here.
+            style={[styles.host, phone ? styles.phoneHost : { bottom: actionBarBottomInset }]}
         >
-            <SelectionActionBar
+            <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.sessions}
+                placement={phone ? 'pinned' : 'inline'}
                 visible={visible}
                 testID={visible ? 'session-list-selection-action-bar' : undefined}
                 accessibilityLabel={t('sessionsList.selectionA11ySelectedCount', { count: presentedCount })}
                 label={barState.label}
                 labelAccessibilityLabel={barState.labelAccessibilityLabel}
                 labelTestID={barState.labelTestID}
+                count={barState.count}
+                selectAll={barState.selectAll}
                 actions={barState.actions}
                 dismiss={barState.dismiss}
             />

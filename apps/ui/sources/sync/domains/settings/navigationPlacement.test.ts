@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     readNavigationSurfacePlacements,
+    readNavigationPlacementPreferences, navigationPlacementPatch, mergeNavigationSurfacePlacements,
     reorderNavigationPlacement,
     resolveNavigationOverflow,
     resolveNavigationPlacements,
@@ -10,6 +11,19 @@ import {
 } from './navigationPlacement';
 
 describe('navigation placements', () => {
+    it('keeps old stored layouts readable and merges independent per-list selection preferences', () => {
+        const original = { sessionRail: { orderedIds: ['files'], placements: {} } };
+        expect(readNavigationSurfacePlacements({ navigationSurfacePlacementsV1: original })).toEqual(original);
+        const preferences = { orderedIds: ['export', 'copy'], placements: { copy: 'overflow' as const } };
+        const patch = navigationPlacementPatch({ selectionBar: 'transcript' }, preferences);
+        expect(NavigationSurfacePlacementsV1Schema.parse(patch)).toEqual({ selectionBars: { transcript: preferences } });
+        const merged = mergeNavigationSurfacePlacements(original, patch);
+        expect(readNavigationPlacementPreferences(merged, { selectionBar: 'transcript' })).toEqual(preferences);
+        expect(merged.sessionRail).toBe(original.sessionRail);
+        expect(readNavigationSurfacePlacements({ navigationSurfacePlacementsV1: { ...merged,
+            selectionBars: { transcript: { ...preferences, future: true } } } })).toEqual(merged);
+    });
+
     it('stores one device-local Project layout, retains removed pages and clamps legal placement without rewriting intent', () => {
         const preferences = { orderedIds: ['removed', 'plugin:external:page', 'overview'], placements: { overview: 'hidden' as const, 'plugin:external:page': 'overflow' as const } };
         const parsed = NavigationSurfacePlacementsV1Schema.safeParse({ projectTabBar: preferences });
@@ -59,6 +73,9 @@ describe('navigation placements', () => {
 
     it('admits composer and explicit empty defaults while rejecting malformed nonempty preferences', () => {
         expect(NavigationSurfacePlacementsV1Schema.parse({ composer: {} })).toEqual({ composer: { orderedIds: [], placements: {} } });
+        // The customizer's writer parses through this strict schema; an unlisted surface would refuse every write.
+        expect(NavigationSurfacePlacementsV1Schema.parse({ sessionHeader: { orderedIds: ['ui.session.archive'], placements: { 'ui.session.archive': 'pinned' } } }))
+            .toEqual({ sessionHeader: { orderedIds: ['ui.session.archive'], placements: { 'ui.session.archive': 'pinned' } } });
         expect(NavigationSurfacePlacementsV1Schema.safeParse({ composer: { placements: {} } }).success).toBe(false);
         expect(readNavigationSurfacePlacements({ navigationSurfacePlacementsV1: { composer: { orderedIds: ['resume'], placements: { resume: 'overflow' }, future: true } } }).composer)
             .toEqual({ orderedIds: ['resume'], placements: { resume: 'overflow' } });

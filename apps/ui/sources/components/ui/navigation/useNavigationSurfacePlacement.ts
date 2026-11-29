@@ -18,13 +18,14 @@ export function useNavigationSurfacePlacement(address: NavigationPlacementAddres
     preferences: NavigationPlacementPreferences;
 }> {
     const resolved = resolveNavigationPlacementAddress(address);
-    const kind = typeof resolved === 'string' ? resolved : resolved.pageKind;
-    const device = typeof resolved === 'string' ? null : resolved.device;
-    const section = typeof resolved === 'string' ? null : resolved.section;
+    const selectionBar = typeof resolved !== 'string' && 'selectionBar' in resolved ? resolved.selectionBar : null;
+    const kind = typeof resolved === 'string' ? resolved : 'pageKind' in resolved ? resolved.pageKind : '';
+    const device = typeof resolved === 'string' || 'selectionBar' in resolved ? null : resolved.device;
+    const section = typeof resolved === 'string' || 'selectionBar' in resolved ? null : resolved.section;
     const selector = React.useCallback((stored: NavigationSurfacePlacementsV1) => !enabled ? undefined : readNavigationPlacementPreferences(stored,
-        device === 'phone' ? { pageKind: kind, device, section: 'items' }
+        selectionBar !== null ? { selectionBar } : device === 'phone' ? { pageKind: kind, device, section: 'items' }
             : device === 'desktop' ? { pageKind: kind, device, section: section === 'companions' ? section : 'pages' }
-                : kind as Extract<NavigationPlacementAddress, string>), [kind, device, section, enabled]);
+                : kind as Extract<NavigationPlacementAddress, string>), [kind, device, section, selectionBar, enabled]);
     const stored = useLocalSetting('navigationSurfacePlacementsV1', selector);
     const preferences = stored ?? EMPTY_NAVIGATION_PLACEMENT_PREFERENCES;
     return { preferences };

@@ -146,6 +146,7 @@ export function RowsExport(
       actions={[{
         id: 'export',
         label: translate('plugins.database.export.selectedAction', 'Export selected…'),
+        glyph: 'download',
         emphasis: 'primary',
         busy: saving === 'saving',
       }]}

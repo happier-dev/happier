@@ -49,6 +49,7 @@ export type NavigationPlacementFixedItem = Pick<NavigationPlacementItem, 'id' | 
 
 type CustomizerProps = Readonly<{
     surfaceId: NavigationSurfaceId;
+    title?: string;
     /** An addressed detail section uses the same editor and sparse settings writer. */
     address?: NavigationPlacementAddress;
     items: readonly NavigationPlacementItem[];
@@ -149,9 +150,9 @@ export function NavigationPlacementCustomizer(props: CustomizerProps & CustomMod
         <RoundButton title={t('common.done')} size="small" onPress={props.onClose} />
     </View>, [setPreferences, props.onClose, props.testID]);
     React.useEffect(() => {
-        props.setChrome?.({ kind: 'card', title: t(`navigationPlacement.${props.surfaceId}`), subtitle: props.description ?? t('navigationPlacement.description'),
+        props.setChrome?.({ kind: 'card', title: props.title ?? t(`navigationPlacement.${props.surfaceId}`), subtitle: props.description ?? t('navigationPlacement.description'),
             scrollHost: 'body', bodyScroll: scrollsInBody ? 'auto' : 'none', phonePresentation: 'sheet', footer, dimensions: { size: 'lg' } });
-    }, [footer, props.setChrome, props.surfaceId, props.description, scrollsInBody]);
+    }, [footer, props.setChrome, props.surfaceId, props.title, props.description, scrollsInBody]);
     return <NavigationPlacementCustomizerView {...props} scope={scope} preferences={owner.preferences}
         placementsBySurface={placementsBySurface} onChange={setPreferences} showHeader={false} scrollsInBody={scrollsInBody} />;
 }
@@ -317,7 +318,7 @@ export function NavigationPlacementCustomizerView(props: CustomizerProps & Reado
             }) })}
         </View> : null}
     <ItemList testID={testID} {...(inBody ? IN_BODY_LIST_PROPS : null)}>
-        {props.showHeader !== false ? <PageHeader title={t(`navigationPlacement.${props.surfaceId}`)} description={props.description ?? t('navigationPlacement.description')} /> : null}
+        {props.showHeader !== false ? <PageHeader title={props.title ?? t(`navigationPlacement.${props.surfaceId}`)} description={props.description ?? t('navigationPlacement.description')} /> : null}
         <PlacementRows dragSurfaceId={props.surfaceId} address={props.address ?? props.surfaceId} items={props.items}
             fixedItems={props.fixedItems} placementLabels={props.placementLabels} activeGroup={props.activeGroup}
             preferences={props.preferences} onChange={props.onChange} scope={props.scope}

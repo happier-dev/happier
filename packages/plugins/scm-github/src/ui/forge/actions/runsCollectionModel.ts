@@ -73,8 +73,8 @@ export function useGithubRunsCollectionV1(
   const selectionBar = React.createElement(ListSelectionActionBar, {
     testID: 'github.actions.runs.selection',
     actions: [
-      { id: 'rerunAll', label: translate('plugins.github.actions.bulk.rerun', 'Re-run selected'), emphasis: 'primary', disabled: busy, busy: mutation.state.pending === 'rerunAll' },
-      { id: 'cancelRun', label: translate('plugins.github.actions.bulk.cancel', 'Cancel selected'), emphasis: 'destructive', disabled: busy, busy: mutation.state.pending === 'cancelRun' },
+      { id: 'rerunAll', label: translate('plugins.github.actions.bulk.rerun', 'Re-run selected'), glyph: 'refresh', emphasis: 'primary', disabled: busy, busy: mutation.state.pending === 'rerunAll' },
+      { id: 'cancelRun', label: translate('plugins.github.actions.bulk.cancel', 'Cancel selected'), glyph: 'stop', emphasis: 'destructive', disabled: busy, busy: mutation.state.pending === 'cancelRun' },
     ],
     onAction: (operation, keys) => {
       if (busy || (operation !== 'rerunAll' && operation !== 'cancelRun')) return;

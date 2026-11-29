@@ -36,6 +36,7 @@ import {
 } from '../presentation/interaction/SelectionActionBar.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
+import { PluginUiIconGlyph, type IconName } from './Icon.js';
 import { Menu } from './Overlay.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 
@@ -260,7 +261,8 @@ export type ListBulkAction = Readonly<{
   labelKey?: string;
   /** Author-supplied fallback for `labelKey`, so a missing key never reaches a reader. */
   labelFallback?: string;
-  icon?: ReactNode;
+  /** The action's glyph from Plugin UI's icon set: drawn before its label, or alone when the bar's labels give way. */
+  glyph: IconName;
   tone?: HappierTone;
   /** Defaults to the existing tone-derived presentation. Offer one primary action per bar. */
   emphasis?: 'primary' | 'secondary' | 'destructive';
@@ -335,7 +337,8 @@ function usePluginSelectionBarHost(): HappierSelectionActionBarHost {
   return useMemo(() => ({
     Text: PluginSelectionBarText,
     OverflowMenu: PluginSelectionBarOverflowMenu,
-    renderGlyph: (glyph: 'dismiss' | 'more', color: string, size: number) => presentationHost
+    // The plugin Menu draws its own trigger, so the count is never a chip here and has no chevron to draw.
+    renderGlyph: (glyph: 'dismiss' | 'more' | 'expand', color: string, size: number) => glyph === 'expand' ? null : presentationHost
       ? presentationHost.renderIcon({ name: glyph === 'dismiss' ? 'close' : 'more', size, color })
       : <HappierText style={{ color, fontSize: size, lineHeight: size + 4 }}>{glyph === 'dismiss' ? '✕' : '⋯'}</HappierText>,
   }), [presentationHost]);
@@ -409,11 +412,13 @@ function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactEl
     <HappierSelectionActionBar
       visible={visible}
       label={translate(SELECTION_COUNT_TRANSLATION_KEY, '{count} selected', { count: String(snapshot.count) })}
+      count={snapshot.count}
       status={props.status}
       accessibilityLabel={props.accessibilityLabel ?? translate(SELECTION_ACTION_BAR_TRANSLATION_KEY, 'Selection actions')}
       testID={props.testID}
       style={props.style}
-      colors={{ background: theme.colors.text, foreground: theme.colors.canvas,
+      colors={{ foreground: theme.colors.text, background: theme.colors.surface,
+        primary: { background: theme.colors.text, foreground: theme.colors.canvas },
         destructive: theme.colors.danger, destructiveText: theme.statusText?.danger }}
       host={host}
       moreLabel={translate(SELECTION_MORE_TRANSLATION_KEY, 'More actions')}
@@ -424,7 +429,7 @@ function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactEl
         busy: action.busy,
         testID: action.testID,
         emphasis: action.emphasis ?? (action.tone === 'danger' ? 'destructive' : 'secondary'),
-        ...(action.icon ? { renderIcon: () => action.icon } : {}),
+        renderIcon: (color: string, size: number) => <PluginUiIconGlyph name={action.glyph} size={size} color={color} />,
         onPress: () => props.onAction(action.id, selectedKeys),
       }))}
       dismiss={props.dismissLabel

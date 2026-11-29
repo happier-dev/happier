@@ -1,9 +1,9 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
-import type { HappierSelectionActionBarAction } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
 
 import { Icon } from '@/components/ui/icons/Icon';
-import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
+import { SelectionActionBar, type SelectionActionBarAction } from '@/components/ui/selection/SelectionActionBar';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import type { KeyboardShortcutHandlers } from '@/keyboard/runtime';
 import { Modal } from '@/modal';
@@ -134,14 +134,15 @@ export function TranscriptSelectionToolbar(props: Readonly<{
     const outwardDisabled = selectedMessages.length === 0 || selectionUnavailable || busyAction != null;
     const additionalActions = props.additionalActions ?? [];
     const callerPrimary = additionalActions.some((action) => action.primary === true);
-    const barActions: HappierSelectionActionBarAction[] = [
+    const barActions: SelectionActionBarAction[] = [
         {
             id: 'copy',
             testID: 'transcript-selection-copy',
             label: t('transcript.selection.copy'),
             accessibilityLabel: t('transcript.selection.copyA11y', { count: state.count }),
             disabled: outwardDisabled,
-            renderIcon: (color) => <Icon name="copy" size={14} color={color} />,
+            shortcutCommandId: 'transcript.selection.copy',
+            renderIcon: (color, size) => <Icon name="copy" size={size} color={color} />,
             onPress: handleCopy,
         },
         ...(props.sendToSessionEnabled && props.onSendToSession ? [{
@@ -150,7 +151,8 @@ export function TranscriptSelectionToolbar(props: Readonly<{
             label: t('transcript.selection.send'),
             accessibilityLabel: t('transcript.selection.sendA11y', { count: state.count }),
             disabled: outwardDisabled,
-            renderIcon: (color: string) => <Icon name="arrow-right" size={14} color={color} />,
+            shortcutCommandId: 'transcript.selection.sendToSession' as const,
+            renderIcon: (color: string, size: number) => <Icon name="arrow-right" size={size} color={color} />,
             ...(callerPrimary ? { placement: 'menu' as const } : {}),
             onPress: handleSend,
         }] : []),
@@ -162,15 +164,9 @@ export function TranscriptSelectionToolbar(props: Readonly<{
             // The caller's primary (Ask Agent) is the one this selection was made for; the rest wait under ⋯.
             ...(action.primary ? { emphasis: 'primary' as const } : callerPrimary ? { placement: 'menu' as const } : {}),
             disabled: outwardDisabled,
-            ...(action.primary ? { renderIcon: (color: string) => <Icon name="sparkle" size={14} color={color} /> } : {}),
+            renderIcon: (color: string, size: number) => <Icon name="sparkle" size={size} color={color} />,
             onPress: () => handleAdditionalAction(action),
         })),
-        {
-            id: 'select-all',
-            testID: 'transcript-selection-select-all',
-            label: t('transcript.selection.selectAll'),
-            onPress: () => actions.selectAll(props.selectableMessagesInOrder.map((message) => message.id)),
-        },
     ];
     const status = copySucceeded
         ? t('transcript.selection.copySuccess')
@@ -183,10 +179,17 @@ export function TranscriptSelectionToolbar(props: Readonly<{
                 ? { width: '100%', maxWidth: props.maxWidth, alignSelf: 'center' }
                 : { width: '100%' }}
         >
-            <SelectionActionBar
+            <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.transcript}
                 visible={state.isSelectionMode}
                 testID="transcript-selection-toolbar"
                 label={t('transcript.selection.selectedCount', { count: state.count })}
+                count={state.count}
+                selectAll={{
+                    testID: 'transcript-selection-select-all',
+                    label: t('transcript.selection.selectAll'),
+                    shortcutCommandId: 'transcript.selection.selectAll',
+                    onPress: () => actions.selectAll(props.selectableMessagesInOrder.map((message) => message.id)),
+                }}
                 labelTestID="transcript-selection-toolbar-count"
                 status={status}
                 statusTestID={copySucceeded ? 'transcript-selection-copy-feedback' : 'transcript-selection-unavailable'}
@@ -194,6 +197,7 @@ export function TranscriptSelectionToolbar(props: Readonly<{
                 dismiss={{
                     testID: 'transcript-selection-cancel',
                     label: t('transcript.selection.exitA11y'),
+                    shortcutCommandId: 'transcript.selection.cancel',
                     onPress: actions.exit,
                 }}
             />

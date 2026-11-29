@@ -1,3 +1,4 @@
+import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -1159,14 +1160,17 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
       alertActionFailure(presentArtifactActionFailure(readArtifactActionFailure(error), t('artifacts.deleteError')));
     } finally { setRunning(false); }
   };
-  return <SelectionActionBar testID="storage:selection" placement="pinned" visible={selected.count > 0}
-    label={t('sessionsList.selectionSelectedCount', { count: selected.count })}
+  return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.accountStorage} testID="storage:selection" placement="pinned" visible={selected.count > 0}
+    label={t('sessionsList.selectionSelectedCount', { count: selected.count })} count={selected.count}
     actions={[
       { id: 'delete', label: t('artifacts.delete'), testID: 'storage:selection:delete', emphasis: 'destructive', disabled: running || !artifacts.length,
+        renderIcon: (color: string, size: number) => <Icon name="trash" size={size} color={color} />,
         busy: running, onPress: () => fireAndForget(run('delete'), { tag: 'StorageSelection.delete' }) },
       { id: 'trim', label: t('artifacts.browser.storageView.items.deleteOldVersions'), testID: 'storage:selection:trim', emphasis: 'destructive', disabled: running || !versions.length,
+        renderIcon: (color: string, size: number) => <Icon name="clock-counter-clockwise" size={size} color={color} />,
         onPress: () => fireAndForget(run('trim'), { tag: 'StorageSelection.trim' }) },
       { id: 'remove', label: t('artifacts.browser.storageView.discussion.removeFile'), testID: 'storage:selection:remove', emphasis: 'destructive', disabled: running || !files.length,
+        renderIcon: (color: string, size: number) => <Icon name="file-minus" size={size} color={color} />,
         onPress: () => fireAndForget(run('remove'), { tag: 'StorageSelection.remove' }) },
     ]} dismiss={{ label: t('common.cancel'), testID: 'storage:selection:dismiss', disabled: running, onPress: () => props.store.exit() }} />;
 }
