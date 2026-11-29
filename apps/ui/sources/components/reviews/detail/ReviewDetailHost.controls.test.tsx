@@ -13,6 +13,8 @@ import { deriveReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRe
 import { readReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 installSessionFilesViewBoundaries({ platformOS: 'web' });
 await prepareSessionFilesViewTestkit();
@@ -28,7 +30,7 @@ it('mounts semantic finding selection, filter, tab and open commands against the
     accountId: 'alice', state: 'open', reviewTriageStatus: 'accept', roundOrdinal: 1, findingIdentity: '5'.repeat(64),
     finding: { id: 'semantic-accepted-finding', title: 'Accepted finding', summary: 'Already accepted', severity: 'high', category: 'correctness' } });
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://semantic-review-controls.test', request: async url => {
-    if (new URL(String(url)).pathname === '/v1/reviews/comments') return Response.json({ items: [root, accepted].map(storePlainReviewCommentFixture), cursor: null });
+    if (new URL(String(url)).pathname === '/v1/reviews/comments') return Response.json({ items: [root, accepted].map(storePlainReviewCommentFixture), cursor: 'next-comments' });
     return Response.json({}, { status: 404 });
   } });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Semantic controls', isDecrypted: true,
@@ -56,11 +58,14 @@ it('mounts semantic finding selection, filter, tab and open commands against the
   };
   try {
     await vi.waitFor(() => expect(screen.findAllByType(ReviewFindingRow)).toHaveLength(2));
+    expect(screen.findHostByTestId('review-detail:filtered-within-loaded')).toBeNull();
     await invoke('Select canonical finding roots', { rowIds: [root.id] });
     expect(screen.findHostByTestId(`review-findings:select:${root.id}`)?.props.accessibilityState.checked).toBe(true);
     await invoke('Filter findings', { filter: 'accept' });
+    expect(screen.findHostByTestId('review-detail:filtered-within-loaded')).not.toBeNull();
     expect(screen.findAllByType(ReviewFindingRow).map(row => row.props.rowId)).toEqual([accepted.id]);
     await invoke('Filter findings', { filter: 'all' });
+    expect(screen.findHostByTestId('review-detail:filtered-within-loaded')).toBeNull();
     await invoke('Open a finding', { commentId: root.id });
     expect(screen.findAllByType(ReviewFindingRow).find(row => row.props.rowId === root.id)?.props.expanded).toBe(true);
     await invoke('Open a Review tab', { tab: 'activity' });
@@ -408,11 +413,12 @@ it.each(['http', 'transport'] as const)('edits the opened round’s requested pe
       requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } };
   const writes: unknown[] = [];
   let fail = true;
+  let detailReads = 0;
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://review-detail-controls.test', request: async (url, init) => {
     const path = new URL(String(url)).pathname;
-    if (path === '/v1/reviews/get') return Response.json({
+    if (path === '/v1/reviews/get') { detailReads += 1; return Response.json({
       review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
-        currentRoundOrdinal: 2, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } }, human });
+        currentRoundOrdinal: 2, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } }, human }); }
     if (path === `/v1/reviews/${reviewId}/reviewers`) {
       writes.push(JSON.parse(String(init?.body)));
       if (fail) {
@@ -450,6 +456,10 @@ it.each(['http', 'transport'] as const)('edits the opened round’s requested pe
     await screen.pressByTestIdAsync('review-people:save');
     expect(writes).toHaveLength(2);
     expect(screen.findByTestId('review-people')).toBeNull();
+    // The socket can deliver the committed change after the mutation HTTP reply.
+    await act(async () => { publishHomeAccountChange(fixture!.scope.serverId, [reviewId], { changeKinds: ['artifact'],
+      artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })], feedPageConsumed: true }); });
     await vi.waitFor(() => expect(screen.findByType(ReviewDetailView).props.rounds[1].groups.find((group: { id: string }) => group.id === 'people').participants[0].qualifier).toContain(t('reviewWalkthrough.detail.optional')));
+    expect(detailReads).toBe(2); // Initial detail + the producer's AccountChange, without a second consumer refresh.
   } finally { await screen.unmount(); }
 });

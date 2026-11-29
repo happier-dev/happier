@@ -16,6 +16,7 @@ export type ServerRetentionDomainMetadata = Readonly<{
  */
 export const SERVER_RETENTION_DOMAIN_METADATA: readonly ServerRetentionDomainMetadata[] = Object.freeze([
     { key: 'sessions', titleKey: 'server.retention.sessions' },
+    { key: 'reviews', titleKey: 'server.retention.reviews' },
     { key: 'sessionSidechainMessages', titleKey: 'server.retention.sidechainMessages' },
     { key: 'usageEvents', titleKey: 'server.retention.usageEvents' },
     { key: 'providerAccountUsageHistory', titleKey: 'server.retention.providerAccountUsageHistory', runsWhenDeletionOff: true },

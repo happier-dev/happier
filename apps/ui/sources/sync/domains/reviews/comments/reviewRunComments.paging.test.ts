@@ -90,8 +90,8 @@ describe('demanded run comment continuation', () => {
             expect(requests.at(-1)?.signal?.aborted).toBe(true);
             finishRetired(json({ items: [stored[2]], cursor: null }));
             await pending;
-            expect(loadedMatches()).toEqual([match]);
-            expect(comments.readReviewRunComments(target).comments.map(value => value.id)).toEqual(['earlier', 'match']);
+            // The last consumer retired: no closed window retains decrypted rows.
+            expect(comments.readReviewRunComments(target)).toBe(comments.EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT);
             expect(requests.map(request => request.cursor)).toEqual([null, 'next', 'next', null, 'retiring']);
         } finally { release(); }
     });

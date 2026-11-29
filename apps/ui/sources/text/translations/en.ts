@@ -11600,6 +11600,7 @@ const enServer = {
     sessionNotice: ({ count }: { count: number }) =>
       `This Home deletes inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })} of inactivity.`,
     sessions: 'Sessions',
+    reviews: 'Reviews',
     sidechainMessages: 'Subagent transcripts',
     usageEvents: 'Usage events',
     providerAccountUsageHistory: "Provider usage history",

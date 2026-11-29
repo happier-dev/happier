@@ -117,6 +117,19 @@ describe('ServerRetentionSection', () => {
         expect(screen.findByTestId('server-retention-summary')?.props.title).toBe('server.retention.detailsUnavailable');
     });
 
+    it('names enabled Review retention instead of reporting an unknown policy', async () => {
+        useServerRetentionPolicy.mockReturnValue(fullPolicy([
+            { id: 'reviews', policy: { mode: 'delete_older_than', days: 30 } },
+        ]));
+        const screen = await renderSection();
+
+        expect(screen.findByTestId('server-retention-row-reviews')?.props).toMatchObject({
+            title: 'server.retention.reviews',
+            subtitle: 'server.retention.deleteOlderThanDays',
+        });
+        expect(screen.findByTestId('server-retention-summary')).toBeNull();
+    });
+
     it('says so in one row when this Home keeps everything', async () => {
         useServerRetentionPolicy.mockReturnValue(fullPolicy([
             { id: 'sessionSidechainMessages', policy: { mode: 'delete_older_than', days: 7 } },

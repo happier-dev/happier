@@ -10,6 +10,7 @@ import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog
 import { presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { reviewStateLabel } from './list/reviewStateLabel';
 
 type ReviewRound = ReviewArtifactV1['rounds'][number];
 
@@ -49,17 +50,8 @@ export type ReviewRoundReviewerRead = Readonly<{
   findingsCount: number | null;
 }>;
 
-// Present the settled coverage unchanged, everywhere this reviewer is named.
-const OUTCOME_KEYS = {
-  running: 'reviewWalkthrough.collection.stateRunning',
-  completed: 'reviewWalkthrough.collection.stateCompleted',
-  partial: 'reviewWalkthrough.collection.statePartial',
-  failed: 'reviewWalkthrough.collection.stateFailed',
-  cancelled: 'reviewWalkthrough.collection.stateCancelled',
-} as const satisfies Record<ReviewRoundReviewerOutcome, string>;
-
 export function reviewRoundReviewerOutcomeLabel(outcome: ReviewRoundReviewerOutcome): string {
-  return t(OUTCOME_KEYS[outcome]);
+  return reviewStateLabel(outcome);
 }
 
 /** A failed reviewer's typed cause is its status; a partial result keeps its coverage label. */

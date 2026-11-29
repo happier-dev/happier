@@ -11,7 +11,7 @@ import { Modal } from '@/modal';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { sync } from '@/sync/sync';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readWidgetAreaLayoutDeleteProtectionV1 } from '@/sync/ops/actions/widgetAreaActionDeps';
@@ -30,8 +30,9 @@ import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 export function useArtifactOperations(artifact: DecryptedArtifact | null, onDeleted?: (artifactId: string) => void) {
     const commandBridge = useCurrentUiContextCommandBridge();
     const router = useRouter();
-    const scope = useActiveServerAccountScope();
-    const mounted = useMountedActionExecution(scope);
+    const activeScope = useActiveServerAccountScope();
+    const mounted = useMountedActionExecution(artifact?.sourceServerId ?? activeScope);
+    const scope = mounted.binding?.scope ?? null;
     const client = React.useMemo(() => scope ? createArtifactActionsClient(scope,
         createMountedArtifactActionExecute(mounted.execute)) : null, [scope, mounted.execute]);
     const [deleting, setDeleting] = React.useState(false);
@@ -51,18 +52,25 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     const name = artifact?.title || t('artifacts.untitled');
     /** `anchor`: the Share control (or ⋯) it came from; the sheet hangs from it on wide layouts. */
     const share = (anchor?: ShareSheetAnchor) => {
-        if (!artifact || !canShare) return;
+        if (!artifact || !canShare || !scope) return;
         showDocumentShareSheet({ artifactId: artifact.id, kind: typeof header.kind === 'string' ? header.kind : null,
-            kindLabel: artifactKindLabel(classifyArtifactViewKind(artifact)),
+            kindLabel: artifactKindLabel(classifyArtifactViewKind(artifact)), scope,
             name, linkPath: artifactViewRoute(artifact.id), ...(anchor ? { anchor } : {}) });
     };
     /** `acceptedVersions`: the versions accepted suggestions made, when the caller reads the Doc's threads. */
     const history = (acceptedVersions?: ReadonlySet<number>) => {
-        if (artifact && canRead) showArtifactHistorySheet({ artifactId: artifact.id, name, canRestore: canEdit, commandBridge,
+        if (artifact && canRead && client) showArtifactHistorySheet({ artifactId: artifact.id, name, canRestore: canEdit, commandBridge,
+            client, currentArtifact: artifact,
             ...(acceptedVersions ? { acceptedVersions } : {}) });
     };
+    const readRemovalArtifact = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> => {
+        if (!scope) return null;
+        const account = await captureLazyActionAccountContext(scope.serverId, mounted.getSignal(), undefined, scope);
+        try { return await account.fetchArtifact(target.id); }
+        finally { account.dispose(); }
+    };
     const prepareRemoval = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> =>
-        target.bodyVersion === undefined ? sync.fetchArtifactWithBody(target.id) : target;
+        target.bodyVersion === undefined ? readRemovalArtifact(target) : target;
     const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true): Promise<ActionExecuteResult | null> => {
         if (artifact.isDecrypted === false || !readArtifactAccessCapabilities(artifact.access).canManage || deleting) return null;
         const header = artifact.rawHeader ?? artifact.header ?? {};
@@ -75,7 +83,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             setDeleting(true);
             try {
                 // Header-only list rows resolve their body revision through the existing read owner.
-                current = artifact.bodyVersion === undefined || artifact.body === undefined ? await sync.fetchArtifactWithBody(artifact.id) : artifact;
+                current = artifact.bodyVersion === undefined || artifact.body === undefined ? await readRemovalArtifact(artifact) : artifact;
                 layout = current ? readWidgetSurfaceArtifactV1({ artifactId: artifact.id, header: current.rawHeader ?? current.header ?? {}, body: current.body ?? null }) : null;
                 if (layout && current?.access === 'owner' && layout.surface.accountId === scope?.accountId
                     && await readWidgetAreaLayoutDeleteProtectionV1(layout.surface)) {

@@ -9677,6 +9677,7 @@ export const zhHans: TranslationStructure = {
         deleteOlderThanDays: ({ count }: { count: number }) => `在 ${count} ${plural({ count, singular: '天', plural: '天' })}后删除数据。`,
         sessionNotice: ({ count }: { count: number }) => `此 Home 会在会话非活跃 ${count} ${plural({ count, singular: '天', plural: '天' })}后自动删除。`,
         sessions: "会话",
+        reviews: '审查',
         sidechainMessages: "子代理记录",
         usageEvents: "使用事件",
         providerAccountUsageHistory: "提供商使用历史",

@@ -182,11 +182,11 @@ export type ArtifactActionsClient = ReturnType<typeof createArtifactActionsClien
 
 /**
  * The Artifacts client for the active Account, or for `home` when the caller reads one Home's own record (a Discussion
- * on its Home); `null` while no Account is active.
+ * on its Home); explicit `null` keeps an unresolved Home unavailable instead of using the active Account.
  */
 export function useArtifactActionsClient(home?: ServerAccountScope | null): ArtifactActionsClient | null {
     const active = useActiveServerAccountScope();
-    const scope = home ?? active;
+    const scope = home === undefined ? active : home;
     const serverId = scope?.serverId ?? null;
     const accountId = scope?.accountId ?? null;
     return React.useMemo(
@@ -234,7 +234,7 @@ const NO_STORAGE_ITEMS: readonly StorageInventoryItemV1[] = Object.freeze([]);
  * server, not the retained local heads, accounts for storage and revision bytes.
  */
 export function useStorageInventoryRead(selection?: StorageInventorySelection): StorageInventoryRead {
-    const client = useArtifactActionsClient(selection?.home ?? null);
+    const client = useArtifactActionsClient(selection?.home);
     const follow = selection?.followStorageRevision !== false;
     const storageRevision = getStorage()((state) => (follow ? state.artifactsStorageRevision : 0));
     const [attempt, setAttempt] = React.useState(0);

@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { CodeView } from '@/components/ui/media/CodeView';
+import { Text } from '@/components/ui/text/Text';
 import type { PluginUiReviewContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { useAppShellPluginUiPageProjection, useAppShellPluginUiProjectionCurrentness, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { DetailsPaneSlotHost } from '@/components/appShell/panes/details/DetailsPaneSlot';
@@ -17,7 +20,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 type FindingContext = Extract<PluginUiReviewContextV1, { kind: 'finding' }>;
 type OptionsContext = Extract<PluginUiReviewContextV1, { kind: 'engineOptions' }>;
 
-/** Called only inside the opened, readable finding; its core text and decisions remain the fallback. */
+/** Called only inside the opened, readable finding; extension fallback preserves data without its plugin. */
 export function ReviewFindingPluginContent(props: Readonly<{
   reviewId: string; commentId: string; extensions: Readonly<Record<string, FindingContext['extension']>>; serverId: string;
 }>) {
@@ -101,13 +104,25 @@ function ReviewPluginSurfaceBinding(props: Readonly<{
     && runtime.accountLifetime?.isCurrent() === true, [runtime.accountLifetime, runtime.interactionEnabled]);
   const serverId = runtime.accountLifetime?.scope.serverId;
   if (!runtime.pluginUiProjection || !serverId
-    || !areServerProfileIdentifiersEquivalent(serverId, props.serverId)) return null;
+    || !areServerProfileIdentifiersEquivalent(serverId, props.serverId)) {
+    return review.kind === 'finding' ? <ReviewFindingExtensionFallback review={review} /> : null;
+  }
   const host = { serverId, machineId: runtime.machineId, platform: runtime.platform,
     pluginUiProjection: runtime.pluginUiProjection, projectionInteractionEnabled: runtime.interactionEnabled,
     isHostCurrent, reviewContext: review };
   const role = review.kind === 'finding' ? 'reviewFinding' : 'reviewEngineOptions';
   const pluginId = review.kind === 'finding' ? review.namespace : props.pluginId;
-  return <>{selectRenderablePluginInlineSurfacePlacementsForRole(runtime.pluginUiProjection, role)
-    .filter(placement => placement.binding.surface.pluginId === pluginId).map(placement =>
+  const placements = selectRenderablePluginInlineSurfacePlacementsForRole(runtime.pluginUiProjection, role)
+    .filter(placement => placement.binding.surface.pluginId === pluginId);
+  if (placements.length === 0 && review.kind === 'finding') return <ReviewFindingExtensionFallback review={review} />;
+  return <>{placements.map(placement =>
       <PluginInlineSurfaceHost key={placement.id} placement={placement} inlineMount={{ role, presentation: 'content' }} {...host} />)}</>;
+}
+
+function ReviewFindingExtensionFallback({ review }: Readonly<{ review: FindingContext }>) {
+  const code = React.useMemo(() => JSON.stringify(review.extension, null, 2), [review.extension]);
+  return <View testID={`review-finding-extension-fallback:${review.namespace}`}>
+    <Text variant="meta" selectable>{review.namespace}</Text>
+    <CodeView code={code} language="json" wrap />
+  </View>;
 }

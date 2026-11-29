@@ -19,6 +19,7 @@ import {
 } from '@/sync/domains/reviews/comments/reviewRunComments';
 
 import { ReviewCommentsSessionSurface } from './ReviewCommentsSessionSurface';
+import { ReviewCommentsList } from './ReviewCommentsList';
 
 // The native recycler is the physical layout boundary; list/card behavior stays real.
 vi.mock('@legendapp/list/react-native', async () => {
@@ -76,6 +77,47 @@ function deferred<T>() {
 const settleMenu = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
 
 describe('ReviewCommentsSessionSurface', () => {
+    it('explains filtering a partial window only while state filters narrow its loaded comments', async () => {
+        const execute = vi.fn(async (_action: ActionId, input: unknown) => ({
+            items: [comment()], cursor: (input as { cursor?: string }).cursor ? null : 'next',
+        }));
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />);
+        await flushHookEffects();
+        const notice = 'reviewWalkthrough.collection.filteredWithinLoaded';
+        expect(screen.getTextContent()).not.toContain(notice);
+        await screen.pressByTestIdAsync('review-comment-filter-state-proposed');
+        expect(screen.getTextContent()).toContain(notice);
+        expect(execute).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('comments-show-history');
+        expect(screen.getTextContent()).not.toContain(notice);
+        await screen.pressByTestIdAsync('comments-show-active');
+        expect(screen.getTextContent()).toContain(notice);
+        await screen.pressByTestIdAsync('comments-load-more');
+        expect(screen.getTextContent()).not.toContain(notice);
+    });
+
+    it('retains list inputs across unchanged host renders and updates them for a changed comment', async () => {
+        const original = comment();
+        const execute = vi.fn(async () => ({ items: [original], cursor: null }));
+        const surface = () => <ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />;
+        const screen = await renderScreen(surface());
+        await flushHookEffects();
+        const inputs = () => screen.root.findByType(ReviewCommentsList).props;
+        const active = inputs();
+        await screen.update(surface());
+        expect(inputs().comments).toBe(active.comments);
+        expect(inputs().cardActions).toBe(active.cardActions);
+        await screen.pressByTestIdAsync('comments-show-history');
+        const history = inputs();
+        await screen.update(surface());
+        expect(inputs().comments).toBe(history.comments);
+        expect(inputs().cardActions).toBe(history.cardActions);
+        await act(async () => recordReviewCommentWrites([{ ...original, state: 'resolved', serverRevision: 2 }], RUN.scope));
+        expect(screen.getTextContent()).toContain('body');
+        expect(inputs().comments).not.toBe(history.comments);
+        expect(execute).toHaveBeenCalledTimes(1);
+    });
+
     it('reaches comments after the first hundred only on explicit continuation and cancels retired scope demand', async () => {
         const pending = deferred<{ items: ReviewCommentV1[]; cursor: null }>();
         const onUnresolvedCountChange = vi.fn();

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useReviewList } from '@/components/reviews/useReviewList';
@@ -22,11 +23,12 @@ import { t } from '@/text';
 import { REVIEW_HABIT_WORKFLOW_ID } from './reviewHabit';
 import {
   isSessionReviewHabitOn,
+  isSessionReviewSuggestionTurn,
   resolveSessionReviewSuggestion,
 } from './sessionReviewSuggestionDecision';
 
 const REVIEW_HABIT_SETS = Object.freeze({ workflow: REVIEW_HABIT_WORKFLOW_ID });
-/** Coverage takes the newest completed Reviews of this Session; the latest one decides what is covered. */
+/** Coverage takes the greatest captured Session sequence in this page, whose order is updatedAt, not coverage. */
 const COVERING_REVIEWS_PAGE = 20;
 
 /**
@@ -62,11 +64,14 @@ function IdleSessionChanges(
     [props.serverId, props.sessionId],
   );
   const { sessionChangeSet } = useDerivedSessionChangeSet(address);
-  return sessionChangeSet && sessionChangeSet.files.length > 0 ? (
+  const latestTurn = useSessionSelector(props.sessionId, props.serverId, session =>
+    session?.sessionTurns?.turns.find(turn => turn.turnId === session.latestTurnId));
+  return sessionChangeSet && sessionChangeSet.files.length > 0 && isSessionReviewSuggestionTurn(latestTurn) ? (
     <ChangedSessionSuggestion
       sessionId={props.sessionId}
       serverId={props.serverId}
       changeSet={sessionChangeSet}
+      latestTurn={latestTurn}
     />
   ) : null;
 }
@@ -75,14 +80,13 @@ function ChangedSessionSuggestion(
   props: Readonly<{
     sessionId: string;
     serverId: string;
+    latestTurn: SessionTurnV1;
     changeSet: NonNullable<
       ReturnType<typeof useDerivedSessionChangeSet>['sessionChangeSet']
     >;
   }>,
 ) {
   const { sessionId, serverId } = props;
-  const latestTurnId = useSessionSelector(sessionId, serverId, session => session?.latestTurnId ?? null);
-  const turns = useSessionSelector(sessionId, serverId, session => session?.sessionTurns?.turns ?? null);
   const lifetime = useActiveServerAccountScopeLifetime();
   const sameHome =
     lifetime !== null &&
@@ -95,8 +99,9 @@ function ChangedSessionSuggestion(
     },
     { enabled: sameHome },
   );
+  const sessionHabitRequest = React.useMemo(() => ({ lifetimeSession: { sessionId } }), [sessionId]);
   const sessionHabit = useWorkflowTriggerSets(
-    sameHome ? { lifetimeSession: { sessionId } } : null,
+    sameHome ? sessionHabitRequest : null,
     sameHome ? lifetime : null,
   );
   const accountHabit = useWorkflowTriggerSets(
@@ -112,8 +117,8 @@ function ChangedSessionSuggestion(
         : resolveSessionReviewSuggestion({
             sessionId,
             thinking: false,
-            latestTurnId,
-            turns,
+            latestTurnId: props.latestTurn.turnId,
+            turns: [props.latestTurn],
             changeSet: props.changeSet,
             reviews: reviews.items,
             habitOn: isSessionReviewHabitOn(
@@ -125,8 +130,7 @@ function ChangedSessionSuggestion(
       sameHome,
       habitKnown,
       sessionId,
-      latestTurnId,
-      turns,
+      props.latestTurn,
       props.changeSet,
       reviews.items,
       sessionHabit.sets,

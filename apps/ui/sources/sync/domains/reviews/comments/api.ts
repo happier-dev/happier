@@ -187,7 +187,7 @@ export function createReviewCommentsHttpActionExecutor(
         };
         const context = { ...storage, material: storage.mode === 'plain' ? null : storage.material ?? null };
         if (actionId === 'reviews.comments.claimPublicationDispatch') {
-            const parsed = parseReviewCommentInput<ReviewCommentClaimPublicationDispatchRequestV1>(actionId, input);
+            const parsed = logicalInput as ReviewCommentClaimPublicationDispatchRequestV1;
             const transport = buildReviewCommentPublicationTransportRequestV1({ input: parsed, context, randomBytes });
             const output = await requestReviewCommentJson(
                 actionRequest,
@@ -199,7 +199,7 @@ export function createReviewCommentsHttpActionExecutor(
         if (actionId === 'reviews.comments.list' || actionId === 'reviews.comments.get' || storage.mode === 'e2ee') {
             return executeReviewCommentTransportV1({
                 actionId,
-                input: parseReviewCommentInput<Record<string, unknown>>(actionId, input),
+                input: logicalInput,
                 context,
                 actor: { kind: 'user', userId: storage.accountId },
                 randomBytes,
@@ -208,7 +208,7 @@ export function createReviewCommentsHttpActionExecutor(
         }
         switch (actionId) {
             case 'reviews.comments.create': {
-                const parsed = parseReviewCommentInput<ReviewCommentCreateRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentCreateRequestV1;
                 const sealed = await sealReviewCommentMutationInput({
                     actionId,
                     input: parsed,
@@ -218,7 +218,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.edit': {
-                const parsed = parseReviewCommentInput<ReviewCommentEditRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentEditRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -228,7 +228,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.transition': {
-                const parsed = parseReviewCommentInput<ReviewCommentTransitionRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentTransitionRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -238,7 +238,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.reply': {
-                const parsed = parseReviewCommentInput<ReviewCommentReplyRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentReplyRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -248,7 +248,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.redact': {
-                const parsed = parseReviewCommentInput<ReviewCommentRedactRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentRedactRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -258,7 +258,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.setDisposition': {
-                const parsed = parseReviewCommentInput<ReviewCommentSetDispositionRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentSetDispositionRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -268,7 +268,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.attachEvidence': {
-                const parsed = parseReviewCommentInput<ReviewCommentAttachEvidenceRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentAttachEvidenceRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -278,7 +278,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.bulkTransition': {
-                const parsed = parseReviewCommentInput<ReviewCommentBulkTransitionRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentBulkTransitionRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,

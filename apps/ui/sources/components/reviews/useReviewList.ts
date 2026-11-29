@@ -37,5 +37,6 @@ export function useReviewList(input: ReviewListRequestV1, options?: Readonly<{ e
     const loadMore = React.useCallback(async () => {
         if (enabled && target && isCurrent()) await loadMoreReviews(target, request);
     }, [enabled, isCurrent, request, target]);
-    return { ...snapshot, scope: target, refresh, loadMore };
+    return React.useMemo(() => ({ ...snapshot, scope: target, refresh, loadMore }),
+        [snapshot, target, refresh, loadMore]);
 }

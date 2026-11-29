@@ -7,6 +7,7 @@ import {
   type ArtifactAudience,
 } from '@/sync/domains/artifacts/artifactAudience';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 /**
@@ -17,10 +18,15 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
  */
 export function useArtifactAudience(
   current: ArtifactSharingResourceV1 | null,
+  sourceServerId?: string,
 ): ArtifactAudience | null {
-  const client = useArtifactActionsClient();
-  const homeId = useActiveServerAccountScope()?.serverId ?? null;
+  const active = useActiveServerAccountScope();
+  const homeId = sourceServerId ?? active?.serverId ?? null;
+  const { binding } = useServerCredentialAccountScopeBinding(homeId);
+  const scope = binding?.scope ?? null;
+  const client = useArtifactActionsClient(scope);
   const artifactId = current?.artifactId ?? null;
+  const audienceKey = scope && artifactId ? JSON.stringify([scope.serverId, scope.accountId, artifactId]) : null;
   const [wake, setWake] = React.useState(0);
   const [audience, setAudience] = React.useState<Readonly<{
     key: string;
@@ -50,7 +56,7 @@ export function useArtifactAudience(
   }, [homeId, artifactId]);
   React.useEffect(() => {
     const resource = currentRef.current;
-    if (!client || !resource || !artifactId) return;
+    if (!client || !resource || !artifactId || !audienceKey) return;
     const controller = new AbortController();
     void readArtifactAudience({
       current: resource,
@@ -64,11 +70,11 @@ export function useArtifactAudience(
       (value) => {
         // A failed refresh keeps the last audience it read.
         if (!controller.signal.aborted && value)
-          setAudience({ key: artifactId, value });
+          setAudience({ key: audienceKey, value });
       },
       () => {},
     );
     return () => controller.abort();
-  }, [client, artifactId, readKey, wake]);
-  return audience?.key === artifactId ? audience.value : null;
+  }, [client, artifactId, audienceKey, readKey, wake]);
+  return audience?.key === audienceKey ? audience.value : null;
 }

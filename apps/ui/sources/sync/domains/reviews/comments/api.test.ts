@@ -375,11 +375,12 @@ describe('review comments HTTP action executor', () => {
         serverFetchSpy.mockResolvedValueOnce(jsonResponse({ comment: durableComment }));
         const { createReviewCommentsHttpActionExecutor } = await import('./api');
 
+        const contextReads: string[] = [];
         const execute = createReviewCommentsHttpActionExecutor({
-            resolveEventStorageContext: async () => ({
-                accountId: 'account-1',
-                mode: 'plain',
-            }),
+            resolveEventStorageContext: async usage => {
+                contextReads.push(usage);
+                return { accountId: 'account-1', mode: 'plain' };
+            },
         });
         await expect(execute('reviews.comments.transition', {
             projectId: 'project-1',
@@ -426,6 +427,7 @@ describe('review comments HTTP action executor', () => {
                 },
             });
         expect(serverFetchSpy).toHaveBeenCalledTimes(1);
+        expect(contextReads).toEqual(['identity', 'fresh-authority']);
     });
 
     it('fails a token-only E2EE mutation before POST', async () => {

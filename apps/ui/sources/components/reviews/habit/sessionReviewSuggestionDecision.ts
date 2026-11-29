@@ -6,6 +6,11 @@ import { findAccountReviewHabit, REVIEW_HABIT_WORKFLOW_ID } from './reviewHabit'
 
 type CoverageInput = Parameters<typeof listUnreviewedSessionChangedFilesV1>[0];
 
+/** Only accepted changed-files facts from a completed latest turn demand a suggestion. */
+export function isSessionReviewSuggestionTurn(turn: SessionTurnV1 | null | undefined): turn is SessionTurnV1 {
+    return turn?.status === 'completed' && turn.automationLifecycleFacts?.changedFiles === true;
+}
+
 /**
  * The session-finished suggestion (lab `session-finished`, OQ1): "N changed files haven't been reviewed", shown while
  * the agent is idle after a completed turn that changed files, there are unreviewed changes, and no review habit is on. The
@@ -25,7 +30,7 @@ export function resolveSessionReviewSuggestion(input: Readonly<{
 }>): Readonly<{ unreviewedCount: number }> | null {
     if (input.thinking || input.habitOn || !input.changeSet || !input.reviews) return null;
     const latestTurn = input.turns?.find(turn => turn.turnId === input.latestTurnId);
-    if (latestTurn?.status !== 'completed' || latestTurn.automationLifecycleFacts?.changedFiles !== true) return null;
+    if (!isSessionReviewSuggestionTurn(latestTurn)) return null;
     const unreviewedCount = listUnreviewedSessionChangedFilesV1({
         sessionId: input.sessionId, changeSet: input.changeSet, reviews: input.reviews,
     }).length;

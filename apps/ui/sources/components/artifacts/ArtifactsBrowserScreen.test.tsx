@@ -402,6 +402,9 @@ describe('Artifacts browser row operations', () => {
         { mime: 'application/pdf', label: 'files.kind.pdf' },
         { mime: 'image/png', label: 'files.kind.image' },
     ])('shares the presented binary kind for $mime without loading its body', async ({ mime, label }) => {
+        const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://artifact-binary-share.test', accountId: 'owner' }],
+            route: () => undefined });
+        disposeHome = served.dispose;
         const artifact = artifactFixture('binary-share', { header: { title: 'Published file', mime }, body: undefined });
         const hook = await renderHook(() => useArtifactOperations(artifact, () => {}));
         try {
@@ -458,6 +461,9 @@ describe('Artifacts browser row operations', () => {
     });
 
     it('keeps Share available to the owner of a valid released template', async () => {
+        const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://artifact-template-share.test', accountId: 'owner' }],
+            route: () => undefined });
+        disposeHome = served.dispose;
         const released = BotTemplateArtifactV1Schema.parse({ v: 1, state: 'released', release: {
             v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '', content: { v: 1,
                 identity: { name: 'Garden', description: '', madeFromName: 'Garden Bot' },
@@ -477,6 +483,9 @@ describe('Artifacts browser row operations', () => {
     });
 
     it('keeps Share available to an owner of an unlisted dashboard', async () => {
+        const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://artifact-dashboard-share.test', accountId: 'owner' }],
+            route: () => undefined });
+        disposeHome = served.dispose;
         const artifact = artifactFixture('dashboard', { access: 'owner',
             header: { kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, title: 'Release' }, body: undefined });
         const hook = await renderHook(() => useArtifactOperations(artifact, () => {}));

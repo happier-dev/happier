@@ -182,14 +182,18 @@ export function recordReviewCommentWrites(comments: readonly ReviewCommentV1[], 
 }
 
 
-function setPending(entry: Entry, commentId: string, decision: ReviewTriageStatus | null): void {
-    writeChains.get(commentWriteKey(entry.target.scope, commentId))!.pending = decision ?? undefined;
+function setPending(entry: Entry, commentIds: readonly string[], decision: ReviewTriageStatus | null): void {
+    for (const id of commentIds) writeChains.get(commentWriteKey(entry.target.scope, id))!.pending = decision ?? undefined;
+    const selected = new Set(commentIds);
     for (const held of entries.values()) {
-        if (held !== entry && (!areServerAccountScopesEqual(held.target.scope, entry.target.scope)
-            || !held.snapshot.comments.some(comment => comment.id === commentId))) continue;
+        if (!areServerAccountScopesEqual(held.target.scope, entry.target.scope)) continue;
+        const ids = held === entry ? commentIds : held.snapshot.comments.filter(comment => selected.has(comment.id)).map(comment => comment.id);
+        if (ids.length === 0) continue;
         const pending = { ...held.snapshot.pending };
-        if (decision) pending[commentId] = decision;
-        else delete pending[commentId];
+        for (const id of ids) {
+            if (decision) pending[id] = decision;
+            else delete pending[id];
+        }
         publish(held, { ...held.snapshot, pending });
     }
 }
@@ -213,9 +217,9 @@ export function subscribeReviewRunComments(target: ReviewRunCommentsTarget, list
             entry.controller?.abort();
             entry.controller = null;
             entry.inFlight = null;
-            // No placement observes changes while this window is closed. Its next demand refreshes
-            // the retained rows rather than presenting a cached revision as current indefinitely.
-            publish(entry, { ...entry.snapshot, status: 'idle', loadingMore: false });
+            // Finite admitted writes retain their own entry until settlement; closed windows
+            // retain neither decrypted rows nor a cache slot. Reopening starts a current read.
+            if (entries.get(keyOf(target)) === entry) entries.delete(keyOf(target));
         }
     };
 }
@@ -264,13 +268,15 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
             const comments = cursor ? [...entry.snapshot.comments, ...page.items] : [...page.items];
             // Native run lists are selected by canonical appearances, including reused earlier-round comments.
             // Only legacy unbound runs need their historical per-reference adapter.
-            for (const commentId of new Set(params.reviewId ? [] : params.commentIds)) {
-                if (comments.some((comment) => comment.id === commentId)) continue;
-                const result = await execute('reviews.comments.get', { commentId, includeHistory: true }, { signal: controller.signal }) as ReviewCommentGetResponseV1;
-                if (controller.signal.aborted) return;
-                if (result.comment.sessionId !== params.sessionId) throw new Error('review_comment_reference_scope_mismatch');
-                comments.push(result.comment);
-            }
+            const heldIds = new Set(comments.map(comment => comment.id));
+            const references = await Promise.all([...new Set(params.reviewId ? [] : params.commentIds)]
+                .filter(commentId => !heldIds.has(commentId)).map(async commentId => {
+                    const result = await execute('reviews.comments.get', { commentId, includeHistory: true }, { signal: controller.signal }) as ReviewCommentGetResponseV1;
+                    if (result.comment.sessionId !== params.sessionId) throw new Error('review_comment_reference_scope_mismatch');
+                    return result.comment;
+                }));
+            if (controller.signal.aborted) return;
+            comments.push(...references);
             const latest = new Map(comments.map((comment) => [comment.id, comment]));
             for (const confirmed of entry.snapshot.comments) {
                 const returned = latest.get(confirmed.id);
@@ -327,7 +333,7 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
     const previous = writeChains.get(writeKey)?.write ?? Promise.resolve();
     const chain: CommentWriteChain = { write: previous, pending: params.decision };
     writeChains.set(writeKey, chain);
-    setPending(entry, params.commentId, params.decision);
+    setPending(entry, [params.commentId], params.decision);
     const write = previous.then(async () => {
         const comment = entry.snapshot.comments.find((item) => item.id === params.commentId);
         try {
@@ -346,11 +352,14 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
             upsert(entry, response.comment);
             recordReviewCommentWrites([response.comment], params.scope);
         } catch (error) {
-            await loadReviewRunComments({ ...entry.target, execute }).catch(() => undefined);
+            if (entries.has(keyOf(entry.target))) await loadReviewRunComments({ ...entry.target, execute }).catch(() => undefined);
             throw error;
         } finally {
             // A later decision for the same comment owns the pending value once it has been made.
-            if (writeChains.get(writeKey) === chain) setPending(entry, params.commentId, null);
+            if (writeChains.get(writeKey) === chain) {
+                setPending(entry, [params.commentId], null);
+                writeChains.delete(writeKey);
+            }
         }
     });
     // Failed writes settle this caller, while later decisions still enter the same queue.
@@ -373,9 +382,9 @@ export function decideReviewRunFindings(params: ReviewRunCommentsTarget & Readon
     const chains = ids.map(id => {
         const chain: CommentWriteChain = { write: Promise.resolve(), pending: params.decision };
         writeChains.set(commentWriteKey(params.scope, id), chain);
-        setPending(entry, id, params.decision);
         return chain;
     });
+    setPending(entry, ids, params.decision);
     const write = Promise.all(previous).then(async () => {
         const updated = new Set<string>();
         const groups = new Map<string, { request: ReturnType<typeof buildReviewTriageTransitionRequestV1>; ids: string[]; revisions: Record<string, number> }>();
@@ -398,7 +407,7 @@ export function decideReviewRunFindings(params: ReviewRunCommentsTarget & Readon
         let reload = false;
         let failure: ActionExecuteFailure | null = null;
         try {
-            for (const group of groups.values()) {
+            const failures = await Promise.all([...groups.values()].map(async group => {
                 const { commentId: _id, expectedServerRevision: _revision, ...request } = group.request;
                 try {
                     const result = await execute('reviews.comments.bulkTransition', { ...request,
@@ -407,19 +416,21 @@ export function decideReviewRunFindings(params: ReviewRunCommentsTarget & Readon
                     for (const comment of result.updated) updated.add(comment.id);
                 } catch (error) {
                     reload = true;
-                    failure ??= readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
+                    return readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
                 }
-            }
-            if (reload) await loadReviewRunComments({ ...entry.target, execute }).catch(() => undefined);
+                return null;
+            }));
+            failure = failures.find(item => item !== null) ?? null;
+            if (reload && entries.has(keyOf(entry.target))) await loadReviewRunComments({ ...entry.target, execute }).catch(() => undefined);
             return { updated: ids.filter(id => updated.has(id)), failed: ids.filter(id => !updated.has(id)),
                 ...(failure ? { failure } : {}) };
         } finally {
-            for (const [index, id] of ids.entries()) {
-                if (writeChains.get(commentWriteKey(params.scope, id)) === chains[index]) setPending(entry, id, null);
-            }
+            const settled = ids.filter((id, index) => writeChains.get(commentWriteKey(params.scope, id)) === chains[index]);
+            setPending(entry, settled, null);
+            for (const id of settled) writeChains.delete(commentWriteKey(params.scope, id));
         }
     });
-    for (const chain of chains) chain.write = write.then(() => undefined);
+    for (const chain of chains) chain.write = write.then(() => undefined, () => undefined);
     return write;
 }
 

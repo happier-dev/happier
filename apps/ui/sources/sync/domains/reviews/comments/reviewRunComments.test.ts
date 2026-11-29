@@ -78,6 +78,75 @@ async function serveTwoHomes() {
 }
 
 describe('review run comments (one cache, bound to its Home and Account)', () => {
+    it('releases closed windows while an admitted decision can finish into a reopened window', async () => {
+        const root = comment('account-b');
+        let finish!: () => void;
+        const held = new Promise<void>(resolve => { finish = resolve; });
+        const execute = createReviewCommentsHttpActionExecutor({
+            resolveEventStorageContext: async () => ({ accountId: 'account-b', mode: 'plain' }),
+            request: async (path) => {
+                if (path.endsWith('/transition')) {
+                    await held;
+                    return Response.json({ comment: { ...root, state: 'open', reviewTriageStatus: 'accept', serverRevision: 4 } });
+                }
+                return Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null });
+            },
+        });
+        const target = { scope: { serverId: 'retired-home', accountId: 'account-b' }, sessionId: 'sess_1', runId: 'run_1' };
+        const release = subscribeReviewRunComments(target, () => {});
+        await loadReviewRunComments({ ...target, execute });
+        const write = decideReviewRunFinding({ ...target, execute, commentId: root.id, decision: 'accept' });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        release();
+        try {
+            expect(readReviewRunComments(target)).toBe(commentWindows.EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT);
+            const stop = subscribeReviewRunComments(target, () => {});
+            try {
+                await loadReviewRunComments({ ...target, execute });
+                expect(readReviewRunComments(target).pending).toEqual({ [root.id]: 'accept' });
+                finish();
+                await write;
+                expect(readReviewRunComments(target)).toMatchObject({ comments: [{ serverRevision: 4 }], pending: {} });
+            } finally { stop(); }
+            expect(readReviewRunComments(target)).toBe(commentWindows.EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT);
+        } finally { finish(); await write; release(); }
+    });
+
+    it('publishes bulk pending once per window and starts independent transition groups together', async () => {
+        const roots = [comment('account-b', { id: 'proposed', threadId: 'proposed' }),
+            comment('account-b', { id: 'open', threadId: 'open', state: 'open' })];
+        let finish!: () => void;
+        const held = new Promise<void>(resolve => { finish = resolve; });
+        const requests: string[][] = [];
+        const execute = createReviewCommentsHttpActionExecutor({
+            resolveEventStorageContext: async () => ({ accountId: 'account-b', mode: 'plain' }),
+            request: async (path, init) => {
+                if (!path.endsWith('/bulkTransition')) return Response.json({ items: roots.map(storePlainReviewCommentFixture), cursor: null });
+                const input = JSON.parse(String(init?.body)) as { commentIds: string[] };
+                requests.push(input.commentIds);
+                await held;
+                return Response.json({ bulkActionId: `bulk-${input.commentIds[0]}`, updated: roots.filter(root => input.commentIds.includes(root.id)).map(root =>
+                    ({ ...root, state: 'dismissed', reviewTriageStatus: 'reject', serverRevision: 4 })), failed: [] });
+            },
+        });
+        const target = { scope: { serverId: 'bulk-pending-home', accountId: 'account-b' }, sessionId: 'sess_1', runId: 'run_1' };
+        const snapshots: commentWindows.ReviewRunCommentsSnapshot[] = [];
+        const release = subscribeReviewRunComments(target, () => { snapshots.push(readReviewRunComments(target)); });
+        await loadReviewRunComments({ ...target, execute });
+        snapshots.length = 0;
+        const write = commentWindows.decideReviewRunFindings({ ...target, execute, commentIds: roots.map(root => root.id), decision: 'reject' });
+        try {
+            expect.soft(snapshots.map(snapshot => snapshot.pending)).toEqual([{ proposed: 'reject', open: 'reject' }]);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect.soft(requests).toEqual([['proposed'], ['open']]);
+            finish();
+            expect(await write).toEqual({ updated: ['proposed', 'open'], failed: [] });
+            expect(readReviewRunComments(target).comments.map(root => root.reviewTriageStatus)).toEqual(['reject', 'reject']);
+            const completion = snapshots.filter(snapshot => Object.keys(snapshot.pending).length < 2);
+            expect(completion.map(snapshot => snapshot.pending)).toEqual([{}]);
+        } finally { finish(); await write; release(); }
+    });
+
     it('preserves a refused decision and permits retry on the same comment through the Action front door', async () => {
         let refuse = false;
         const served = await serveActionHomes({
@@ -303,6 +372,34 @@ describe('review run comments (one cache, bound to its Home and Account)', () =>
         await loadReviewRunComments(second);
         expect(readReviewRunComments(first).comments[0]?.serverRevision).toBe(5);
         expect(readReviewRunComments(second).comments[0]?.serverRevision).toBe(5);
+    });
+
+    it('hydrates independent legacy references together and preserves reference order', async () => {
+        const roots = ['first-reference', 'second-reference'].map(id => comment('account-b', { id, threadId: id }));
+        let finish!: () => void;
+        const held = new Promise<void>(resolve => { finish = resolve; });
+        const requests: string[] = [];
+        const execute = createReviewCommentsHttpActionExecutor({
+            resolveEventStorageContext: async () => ({ accountId: 'account-b', mode: 'plain' }),
+            request: async path => {
+                const id = new URL(path, 'https://home.test').pathname.split('/').at(-1);
+                if (id === 'comments') return Response.json({ items: [], cursor: null });
+                const root = roots.find(root => root.id === id);
+                if (!root) throw new Error('unexpected_reference');
+                requests.push(root.id);
+                await held;
+                return Response.json({ comment: storePlainReviewCommentFixture(root) });
+            },
+        });
+        const target = { scope: { serverId: 'parallel-references', accountId: 'account-b' }, sessionId: 'sess_1', runId: 'run_1' };
+        const load = loadReviewRunComments({ ...target, execute, commentIds: roots.map(root => root.id) });
+        try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect.soft(requests).toEqual(roots.map(root => root.id));
+            finish();
+            await load;
+            expect(readReviewRunComments(target).comments.map(root => root.id)).toEqual(roots.map(root => root.id));
+        } finally { finish(); await load; }
     });
 
     it('opens a canonical reference requested while the run list is already in flight', async () => {

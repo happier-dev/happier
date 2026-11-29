@@ -28,6 +28,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 
 export type ReviewFindingsListRow = Readonly<{
   rowId: string;
@@ -79,6 +80,7 @@ export function ReviewFindingsList(
      * Directly under the page's tabs it opens at the panel column's own gap, as the Changes control row does.
      */
     followsSection?: boolean;
+    hasMore?: boolean;
     testID?: string;
   }>,
 ): React.ReactElement | null {
@@ -161,6 +163,8 @@ export function ReviewFindingsList(
           label={t('sessionsList.selectionSelect')} onPress={props.selection.onStart} />
       </View> : null}
       </View>
+      {props.hasMore && active !== 'all' ? <SurfaceStateCard testID="review-detail:filtered-within-loaded"
+        kind="empty" size="line" title={t('reviewWalkthrough.collection.filteredWithinLoaded')} /> : null}
       {props.before ?? null}
       <CorePluginUiPresentationScope>
       {groups.map(([severity, rows]) => (

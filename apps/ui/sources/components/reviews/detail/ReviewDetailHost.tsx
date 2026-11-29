@@ -6,7 +6,6 @@ import {
   describeReviewRoundQualityV1,
   REVIEW_ARTIFACT_KIND_V1,
   type ReviewArtifactV1,
-  type ReviewRoundStateV1,
 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -71,6 +70,7 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useReviewNewRound } from './useReviewNewRound';
 import { projectReviewGlance } from './reviewGlance';
 import { reviewSubjectFact } from '../list/reviewSubjectLabel';
+import { reviewStateLabel } from '../list/reviewStateLabel';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -81,7 +81,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { useActiveServerAccountScopeLifetime, useWorkflowRun } from '@/sync/store/hooks';
+import { useWorkflowRun } from '@/sync/store/hooks';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useWorkflowInlineRunControls } from '@/components/workflows/run/useWorkflowInlineRunControls';
@@ -112,14 +112,6 @@ export function isReviewArtifact(
 ): boolean {
   return (artifact.rawHeader ?? artifact.header)?.kind === REVIEW_ARTIFACT_KIND_V1;
 }
-
-const ROUND_STATE_KEYS = {
-  running: 'reviewWalkthrough.collection.stateRunning',
-  completed: 'reviewWalkthrough.collection.stateCompleted',
-  partial: 'reviewWalkthrough.collection.statePartial',
-  failed: 'reviewWalkthrough.collection.stateFailed',
-  cancelled: 'reviewWalkthrough.collection.stateCancelled',
-} as const satisfies Record<ReviewRoundStateV1, string>;
 
 type ReviewRecordRound = ReviewArtifactV1['rounds'][number];
 
@@ -358,7 +350,7 @@ export function ReviewDetailHost(props: Readonly<{
   const audienceResource = React.useMemo(() => ({ artifactId: artifact.id, header: {}, ownerAccountId: artifact.ownerAccountId,
     access: artifact.access, ...(artifact.publicAudience ? { publicAudience: artifact.publicAudience } : {}) }),
   [artifact.access, artifact.id, artifact.ownerAccountId, artifact.publicAudience]);
-  const audience = useArtifactAudience(audienceResource);
+  const audience = useArtifactAudience(audienceResource, artifact.sourceServerId);
   const newRoundPeople = React.useMemo(() => {
     if (!human) return [];
     const people = projectPeople({ human, round: lastOrdinal, names, viewerAccountId: scope?.accountId ?? null });
@@ -495,16 +487,16 @@ export function ReviewDetailHost(props: Readonly<{
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
     if (!submitVerdict) return { ok: false as const, message: t('common.error') };
     const result = await submitVerdict(input.verdict, input.body);
-    if (result.ok) { setSubmitOpen(false); void detail.refresh(); return { ok: true as const }; }
+    if (result.ok) { setSubmitOpen(false); return { ok: true as const }; }
     return { ok: false as const, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
-  }, [detail, submitVerdict]);
+  }, [submitVerdict]);
   const setReviewers = humanActions.setReviewers;
   const savePeople = React.useCallback(async (reviewers: Parameters<NonNullable<typeof setReviewers>>[0]) => {
     if (!setReviewers) return { ok: false as const, message: t('common.error') };
     const result = await setReviewers(reviewers);
-    if (result.ok) { setPeopleOpen(false); void detail.refresh(); return { ok: true as const }; }
+    if (result.ok) { setPeopleOpen(false); return { ok: true as const }; }
     return { ok: false as const, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
-  }, [detail, setReviewers]);
+  }, [setReviewers]);
 
   if (!record) {
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
@@ -693,7 +685,7 @@ export function ReviewDetailHost(props: Readonly<{
           <MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} />
         </ItemGroup>)}
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findingsFollowOverview} />
-          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} followsSection={findingsFollowOverview}
+          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} followsSection={findingsFollowOverview} hasMore={comments.cursor != null}
               selection={canEdit ? { selectedRowIds: selectedFindingIds, onToggle: toggleSelection, disabled: bulkBusy,
                 active: selecting, onStart: startSelecting } : undefined}
               renderRow={renderFindingRow} />
@@ -756,6 +748,9 @@ export function ReviewDetailHost(props: Readonly<{
             activeTabId={selectedChangesReviewer === null ? 'all' : `reviewer:${selectedChangesReviewer}`}
             onSelectTab={id => { void viewCommands.invoke('review.detail.filter_reviewer', { engineId: id === 'all' ? null : id.slice('reviewer:'.length) }); }} />
         </View> : null}
+        {selectedChangesReviewer !== null && comments.cursor != null ? <SurfaceStateCard
+          testID="review-detail:changes-filtered-within-loaded" kind="empty" size="line"
+          title={t('reviewWalkthrough.collection.filteredWithinLoaded')} /> : null}
         <ReviewChangesHost reviewId={record.reviewId} roundOrdinal={selectedRound} scope={scope} capture={capture}
           comments={roundComments} view={changesView} onSelectView={setChangesView} onOpenComment={openComment} />
         </>
@@ -769,7 +764,7 @@ export function ReviewDetailHost(props: Readonly<{
       ) : null}
     </ReviewDetailView>
     {activeTab === 'findings' ? bulkBar : null}
-    {runningWorkflowRunId && canEdit ? <ReviewRunStop runId={runningWorkflowRunId} onAction={setStopAction} /> : null}
+    {runningWorkflowRunId && canEdit ? <ReviewRunStop runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction} /> : null}
     </View>
     )}</ReviewPagePluginContent>
   );
@@ -822,7 +817,7 @@ export function ReviewRoundRuns(props: Readonly<{
         title={
           props.round.state === 'running'
             ? t('reviewWalkthrough.detail.glanceRunning')
-            : t(ROUND_STATE_KEYS[props.round.state])
+            : reviewStateLabel(props.round.state)
         }
         {...(workflowHref ? { action: { label: t('reviewWalkthrough.detail.workflowRun'), testID: 'review-detail:runs:workflow',
           onPress: () => router.push(workflowHref as never) } } : {})}
@@ -902,9 +897,10 @@ export function ReviewRoundRuns(props: Readonly<{
  * A running Review's Stop: its Workflow run's own Stop through the inline run controls owner (as "Stop reviewing" on a
  * Session's run fold), lifted to the page as its primary. It reads the run once when the store doesn't hold it yet.
  */
-function ReviewRunStop(props: Readonly<{ runId: string; onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
-  const lifetime = useActiveServerAccountScopeLifetime();
-  const run = useWorkflowRun(props.runId)?.summary ?? null;
+function ReviewRunStop(props: Readonly<{ runId: string; sourceServerId: string | undefined;
+  onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
+  const { binding: lifetime } = useServerCredentialAccountScopeBinding(props.sourceServerId);
+  const run = useWorkflowRun(props.runId, { scope: lifetime?.scope ?? null, enabled: Boolean(lifetime) })?.summary ?? null;
   const known = run !== null;
   React.useEffect(() => {
     if (known || !lifetime) return;

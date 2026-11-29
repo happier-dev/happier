@@ -35,7 +35,7 @@ import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/dom
 import {
     recordReviewCommentWrites,
 } from '@/sync/domains/reviews/comments/reviewRunComments';
-import { selectReviewComments } from '@/sync/domains/reviews/comments/selectors';
+import { isReviewCommentHistoryItem, selectReviewComments } from '@/sync/domains/reviews/comments/selectors';
 import {
     applyReviewCommentList,
     createEmptyReviewCommentsState,
@@ -43,6 +43,7 @@ import {
 
 import { ReviewCommentsHeaderButton } from './ReviewCommentsHeaderButton';
 import { ReviewCommentsHistoryView } from './ReviewCommentsHistoryView';
+import type { ReviewCommentCardActions } from './ReviewCommentCard';
 import { resolveReviewCommentBodyPromptDefault, resolveReviewCommentSnapshot } from './content';
 import { resolveReviewCommentFileOpen } from './reviewCommentFileTarget';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
@@ -61,11 +62,6 @@ const ACTIVE_REVIEW_COMMENT_STATES: readonly ReviewCommentStateV1[] = [
     'open',
     'delegated',
     'pending_review',
-];
-
-const HISTORY_REVIEW_COMMENT_STATES: readonly ReviewCommentStateV1[] = [
-    'resolved',
-    'dismissed',
 ];
 
 const REVIEW_COMMENT_UI_MUTATION_PREFIX = 'review-comment-ui';
@@ -97,16 +93,6 @@ function createReviewCommentClientMutationId(operation: string): string {
 function trimPromptValue(value: string | null): string | null {
     const trimmed = value?.trim() ?? '';
     return trimmed.length > 0 ? trimmed : null;
-}
-
-function isReviewCommentHistoryItem(comment: ReviewCommentV1): boolean {
-    return HISTORY_REVIEW_COMMENT_STATES.includes(comment.state)
-        || comment.flags.redacted === true
-        || Boolean(comment.tombstone);
-}
-
-function isReviewCommentActiveItem(comment: ReviewCommentV1): boolean {
-    return !isReviewCommentHistoryItem(comment);
 }
 
 export function ReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceProps) {
@@ -173,23 +159,19 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         } catch { /* The shared owner retains rows and the failed page for explicit Retry. */ }
     }, [comments.loadMore, comments.refresh]);
 
-    const activeComments = selectReviewComments(commentsState, { states: ACTIVE_REVIEW_COMMENT_STATES })
-        .filter(isReviewCommentActiveItem);
+    const allComments = React.useMemo(() => selectReviewComments(commentsState), [commentsState]);
+    const activeComments = React.useMemo(() => allComments.filter(comment => !isReviewCommentHistoryItem(comment)), [allComments]);
     const activeCount = activeComments.length;
     const unresolvedCount = loaded && !commentsState.cursor ? activeCount : null;
     const onUnresolvedCountChange = props.onUnresolvedCountChange;
     React.useEffect(() => { onUnresolvedCountChange?.(unresolvedCount); }, [unresolvedCount, onUnresolvedCountChange]);
-    const filteredActiveComments = selectedActiveStates.length === 0
-        ? []
-        : selectReviewComments(commentsState, { states: selectedActiveStates }).filter(isReviewCommentActiveItem);
-    const historyComments = selectReviewComments(commentsState).filter(isReviewCommentHistoryItem);
+    const filteredActiveComments = React.useMemo(() => activeComments.filter(comment => selectedActiveStates.includes(comment.state)),
+        [activeComments, selectedActiveStates]);
     // One empty sentence per cause: nothing yet, nothing closed yet, or the filters hide what there is.
-    const activeLabels = activeCount > 0 && filteredActiveComments.length === 0
-        ? { ...labels, empty: t('files.reviewComments.durable.filteredEmpty') } : labels;
-    const historyLabels = activeCount > 0 ? { ...labels, empty: t('files.reviewComments.durable.historyEmpty') } : labels;
-    const panelComments = showHistory
-        ? historyComments
-        : filteredActiveComments;
+    const activeLabels = React.useMemo(() => activeCount > 0 && filteredActiveComments.length === 0
+        ? { ...labels, empty: t('files.reviewComments.durable.filteredEmpty') } : labels, [activeCount, filteredActiveComments.length, labels]);
+    const historyLabels = React.useMemo(() => activeCount > 0
+        ? { ...labels, empty: t('files.reviewComments.durable.historyEmpty') } : labels, [activeCount, labels]);
     const togglePanel = React.useCallback(() => {
         setPanelOpen((open) => !open);
     }, []);
@@ -357,7 +339,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
 
     const commentsById = React.useRef(commentsState.byId);
     commentsById.current = commentsState.byId;
-    const runMutation = async (operation: () => Promise<void>, commentId: string | null = null) => {
+    const runMutation = React.useCallback(async function runMutation(operation: () => Promise<void>, commentId: string | null = null) {
         setMutationFailure(null);
         try {
             await operation();
@@ -365,16 +347,16 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
             const failure = readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
             setMutationFailure({ commentId, failure, retry: () => void runMutation(operation, commentId) });
         }
-    };
+    }, []);
     /** A card's action runs on the comment as currently held, so a retry after a refresh uses its new revision. */
-    const runCommentMutation = (comment: ReviewCommentV1, operation: (current: ReviewCommentV1) => Promise<void>) => runMutation(
+    const runCommentMutation = React.useCallback((comment: ReviewCommentV1, operation: (current: ReviewCommentV1) => Promise<void>) => runMutation(
         () => operation(commentsById.current[comment.id] ?? comment),
         comment.id,
-    );
+    ), [runMutation]);
     const failureTestID = `${props.testID ?? 'review-comments'}-mutation-error`;
-    const failurePresentation = mutationFailure?.failure
-        ? presentActionExecutionFailure(mutationFailure.failure, t('errors.operationFailed')) : null;
-    const renderMutationFailure = () => mutationFailure ? (
+    const failurePresentation = React.useMemo(() => mutationFailure?.failure
+        ? presentActionExecutionFailure(mutationFailure.failure, t('errors.operationFailed')) : null, [mutationFailure, language]);
+    const renderMutationFailure = React.useCallback(() => mutationFailure ? (
         <View testID={failureTestID} accessibilityRole="alert">
             <SurfaceStateCard
                 size="line"
@@ -389,14 +371,33 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
                     testID: `${failureTestID}-refresh` }}
             />
         </View>
-    ) : null;
-    const renderCardNotice = (comment: ReviewCommentV1) => mutationFailure?.commentId === comment.id ? renderMutationFailure() : null;
-    const listFooter = commentsState.cursor ? <TextLinkButton
+    ) : null, [mutationFailure, failureTestID, failurePresentation, loadComments, language]);
+    const renderCardNotice = React.useCallback((comment: ReviewCommentV1) => mutationFailure?.commentId === comment.id ? renderMutationFailure() : null,
+        [mutationFailure?.commentId, renderMutationFailure]);
+    const historyCardActions = React.useMemo<ReviewCommentCardActions>(() => ({
+        onOpenFile, canOpenFile,
+        pendingDecision: (comment) => comments.pending[comment.id],
+        onDecide: (comment, decision) => runCommentMutation(comment, async current => {
+            if (!await comments.decide(current.id, decision)) throw new Error(t('runPage.review.couldNotSaveChoice'));
+        }),
+        onTransition: (input) => runCommentMutation(input.comment, (comment) => transitionComment({ ...input, comment })),
+        renderNotice: renderCardNotice,
+    }), [onOpenFile, canOpenFile, comments.pending, comments.decide, runCommentMutation, transitionComment, renderCardNotice, language]);
+    const activeCardActions = React.useMemo<ReviewCommentCardActions>(() => ({
+        ...historyCardActions,
+        onEdit: (comment) => runCommentMutation(comment, editComment),
+        onRedact: (comment) => runCommentMutation(comment, redactComment),
+        ...(props.sessionId ? { onDelegate: (comment: ReviewCommentV1) => runCommentMutation(comment, delegateComment) } : {}),
+    }), [historyCardActions, runCommentMutation, editComment, redactComment, props.sessionId, delegateComment]);
+    const onReply = React.useCallback((input: Readonly<{ parentCommentId: string }>) => runMutation(() => replyToComment(input), input.parentCommentId),
+        [runMutation, replyToComment]);
+    const onBulkTransition = React.useCallback((input: ReviewCommentBulkTransitionInput) => runMutation(() => bulkTransition(input)), [runMutation, bulkTransition]);
+    const listFooter = React.useMemo(() => commentsState.cursor ? <TextLinkButton
         testID={`${props.testID ?? 'review-comments'}-load-more`}
         label={t('common.more')}
         disabled={loading}
         onPress={() => loadComments(commentsState.cursor ?? undefined)}
-    /> : null;
+    /> : null, [commentsState.cursor, props.testID, loading, loadComments, language]);
 
     // A host that draws the disclosure in its own bar shows nothing here until the panel is opened.
     if (externalHeader && !panelOpen) return null;
@@ -450,46 +451,30 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
                     {!loaded && !loadFailed ? (
                         <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
                     ) : null}
+                    {loaded && commentsState.cursor && !showHistory && selectedActiveStates.length !== ACTIVE_REVIEW_COMMENT_STATES.length
+                        ? <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('reviewWalkthrough.collection.filteredWithinLoaded')}</Text>
+                        : null}
                     {!loaded ? null : showHistory ? (
                             <ReviewCommentsHistoryView
-                                comments={panelComments}
+                                comments={allComments}
                                 listFooter={listFooter}
                                 labels={historyLabels}
                                 serverId={props.scope?.serverId}
-                                cardActions={{
-                                    onOpenFile, canOpenFile,
-                                    pendingDecision: (comment) => comments.pending[comment.id],
-                                    onDecide: (comment, decision) => runCommentMutation(comment, async current => {
-                                        if (!await comments.decide(current.id, decision)) throw new Error(t('runPage.review.couldNotSaveChoice'));
-                                    }),
-                                    onTransition: (input) => runCommentMutation(input.comment, (comment) => transitionComment({ ...input, comment })),
-                                    renderNotice: renderCardNotice,
-                                }}
+                                cardActions={historyCardActions}
                                 testID={`${props.testID ?? 'review-comments'}-history`}
                             />
                     ) : (
                         <ReviewCommentsPanel
-                            comments={panelComments}
+                            comments={filteredActiveComments}
                             listFooter={listFooter}
                             labels={activeLabels}
                             selectedStates={selectedActiveStates}
                             stateOptions={ACTIVE_REVIEW_COMMENT_STATES}
                             onToggleState={toggleActiveStateFilter}
                             serverId={props.scope?.serverId}
-                            cardActions={{
-                                onOpenFile, canOpenFile,
-                                pendingDecision: (comment) => comments.pending[comment.id],
-                                onDecide: (comment, decision) => runCommentMutation(comment, async current => {
-                                    if (!await comments.decide(current.id, decision)) throw new Error(t('runPage.review.couldNotSaveChoice'));
-                                }),
-                                onEdit: (comment) => runCommentMutation(comment, editComment),
-                                onTransition: (input) => runCommentMutation(input.comment, (comment) => transitionComment({ ...input, comment })),
-                                onRedact: (comment) => runCommentMutation(comment, redactComment),
-                                ...(props.sessionId ? { onDelegate: (comment: ReviewCommentV1) => runCommentMutation(comment, delegateComment) } : {}),
-                                renderNotice: renderCardNotice,
-                            }}
-                            onReply={(input) => runMutation(() => replyToComment(input), input.parentCommentId)}
-                            onBulkTransition={(input) => runMutation(() => bulkTransition(input))}
+                            cardActions={activeCardActions}
+                            onReply={onReply}
+                            onBulkTransition={onBulkTransition}
                             bulkTransitionResult={bulkTransitionResult}
                             testID={`${props.testID ?? 'review-comments'}-panel`}
                         />

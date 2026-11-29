@@ -10309,6 +10309,7 @@ localTailscale: {
       deleteOlderThanDays: ({ count }: { count: number }) => `${count}日後にデータを削除します。`,
       sessionNotice: ({ count }: { count: number }) => `この Home は、${count}日間非アクティブなセッションを削除します。`,
       sessions: "セッション",
+      reviews: 'レビュー',
       sidechainMessages: "サブエージェントの記録",
       usageEvents: "使用状況イベント",
       providerAccountUsageHistory: "プロバイダーの使用履歴",

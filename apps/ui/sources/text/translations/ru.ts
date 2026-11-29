@@ -8268,6 +8268,7 @@ export const ru: TranslationStructure = {
         deleteOlderThanDays: ({ count }: { count: number }) => `Удаляет данные через ${count} ${plural({ count, one: 'день', few: 'дня', many: 'дней' })}.`,
         sessionNotice: ({ count }: { count: number }) => `Этот Home удаляет неактивные сессии после ${count} ${plural({ count, one: 'дня', few: 'дней', many: 'дней' })} бездействия.`,
         sessions: "Сессии",
+        reviews: 'Проверки',
         sidechainMessages: "Транскрипты субагентов",
         usageEvents: "События использования",
         providerAccountUsageHistory: "История использования провайдера",

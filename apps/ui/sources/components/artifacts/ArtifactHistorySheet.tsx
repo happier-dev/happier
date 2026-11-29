@@ -420,6 +420,8 @@ export function showArtifactHistorySheet(params: Readonly<{
     memoryReceipt?: MemoryReceipt;
     acceptedVersions?: ReadonlySet<number>;
     client?: ArtifactActionsClient;
+    /** The caller's retained row belongs to the captured client, including a non-focused Home. */
+    currentArtifact?: HistoryArtifact;
     /** Already admitted through this client's canonical Doc reader, including direct Discussion entry. */
     currentDoc?: CurrentDoc;
     commandBridge?: BaseModalConfig['commandBridge'];
@@ -432,7 +434,8 @@ export function showArtifactHistorySheet(params: Readonly<{
         id: doc.artifactId, title: typeof doc.header.title === 'string' ? doc.header.title : null,
         headerVersion: doc.revision.headerVersion, bodyVersion: doc.revision.bodyVersion, body: doc.body,
         updatedAt: doc.updatedAt, provenance: doc.provenance, seq: doc.seq, access: doc.access,
-    } : areServerAccountScopesEqual(state.profileScope, client.scope) ? state.artifacts[params.artifactId] : undefined;
+    } : params.currentArtifact?.id === params.artifactId ? params.currentArtifact
+        : areServerAccountScopesEqual(state.profileScope, client.scope) ? state.artifacts[params.artifactId] : undefined;
     Modal.show({
         commandBridge: params.commandBridge,
         component: ArtifactHistoryModal,

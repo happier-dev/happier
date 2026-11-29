@@ -30,7 +30,7 @@ it('filters captured excerpts by reviewer in the opened round without reading co
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://reviewer-filter.test', request: async url => {
     if (new URL(String(url)).pathname === '/v1/reviews/comments') {
       commentReads += 1;
-      return Response.json({ items: comments.map(storePlainReviewCommentFixture), cursor: null });
+      return Response.json({ items: comments.map(storePlainReviewCommentFixture), cursor: 'next-comments' });
     }
     return Response.json({}, { status: 404 });
   } });
@@ -51,7 +51,9 @@ it('filters captured excerpts by reviewer in the opened round without reading co
     expect(screen.findHostByTestId('review-changes:reviewer:step-opaque-engine')?.props.accessibilityLabel)
       .toBe(t('reviewWalkthrough.detail.reviewerRun', { count: 3 }));
     const readsBeforeSelection = commentReads;
+    expect(screen.findHostByTestId('review-detail:changes-filtered-within-loaded')).toBeNull();
     await screen.pressByTestIdAsync('review-changes:reviewer:claude');
+    expect(screen.findHostByTestId('review-detail:changes-filtered-within-loaded')).not.toBeNull();
     expect(screen.findHostByTestId('review-changes-excerpt:claude-finding')).not.toBeNull();
     expect(screen.findHostByTestId('review-changes-excerpt:codex-finding')).toBeNull();
     expect(screen.findHostByTestId('review-changes-excerpt:previous-finding')).toBeNull();
@@ -59,6 +61,7 @@ it('filters captured excerpts by reviewer in the opened round without reading co
     expect(screen.findHostByTestId('review-changes:reviewer:claude')?.props.accessibilityState.checked).toBe(true);
     expect(screen.findHostByTestId('review-changes-excerpt:codex-finding')).toBeNull();
     await screen.pressByTestIdAsync('review-changes:reviewer:all');
+    expect(screen.findHostByTestId('review-detail:changes-filtered-within-loaded')).toBeNull();
     expect(screen.findHostByTestId('review-changes-excerpt:codex-finding')).not.toBeNull();
     expect(commentReads).toBe(readsBeforeSelection);
     await screen.pressByTestIdAsync('review-changes:reviewer:codex');

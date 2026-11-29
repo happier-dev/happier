@@ -15,6 +15,11 @@ export type ReviewCommentFilters = Readonly<{
     filePath?: string;
 }>;
 
+export function isReviewCommentHistoryItem(comment: ReviewCommentV1): boolean {
+    return comment.state === 'resolved' || comment.state === 'dismissed'
+        || comment.flags.redacted === true || Boolean(comment.tombstone);
+}
+
 function commentFilePath(comment: ReviewCommentV1): string | null {
     return 'filePath' in comment.anchor ? comment.anchor.filePath : null;
 }

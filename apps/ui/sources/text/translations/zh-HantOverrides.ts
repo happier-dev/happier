@@ -8187,6 +8187,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             deleteOlderThanDays: ({ count }: { count: number }) => `在 ${count} ${plural({ count, singular: '天', plural: '天' })}後刪除資料。`,
             sessionNotice: ({ count }: { count: number }) => `此 Home 會在工作階段非活躍 ${count} ${plural({ count, singular: '天', plural: '天' })}後自動刪除。`,
             sessions: '工作階段',
+            reviews: '審查',
             sidechainMessages: '子代理記錄',
             usageEvents: '使用事件',
             providerAccountUsageHistory: "供應商使用歷史",

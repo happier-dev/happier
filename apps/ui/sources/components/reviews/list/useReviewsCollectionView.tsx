@@ -114,7 +114,8 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true) 
     [activeSpace, binding.filters],
   );
   // The default query stands until a saved space binds; a bound non-default space then asks once for its own rows.
-  const list = useReviewList(request);
+  const list = useReviewList(request, { enabled: focused });
+  const setMembership = useReviewSpaceMembership();
   const artifactIds = React.useMemo(() => list.items?.map(item => item.reviewId) ?? [], [list.items]);
   const openedTitles = useArtifactTitleProjections(list.scope, artifactIds, focused);
   // `undefined`: the sealed title hasn't opened yet; `null`: opened without one.
@@ -146,7 +147,7 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true) 
       reviewRowWords(item, titles.get(item.reviewId)).toLowerCase().includes(needle),
     );
   }, [list.items, needle, titles]);
-  return {
+  return React.useMemo(() => ({
     focused,
     list,
     items,
@@ -162,7 +163,10 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true) 
     spacesEnabled: binding.spacesEnabled,
     spacesReady: binding.spacesReady,
     spaceSettingsScope: binding.spaceSettingsScope,
-  };
+    setMembership,
+  }), [focused, list, items, titles, searchQuery, setSearchQuery, binding.filters, binding.setFilters,
+    binding.spaces, binding.selectedSpaceId, binding.selectedSpace, activeSpace, binding.spacesEnabled,
+    binding.spacesReady, binding.spaceSettingsScope, setMembership]);
 }
 
 export type ReviewsCollectionView = ReturnType<typeof useReviewsCollectionView>;

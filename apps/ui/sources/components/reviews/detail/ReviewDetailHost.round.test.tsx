@@ -250,3 +250,62 @@ it('lets a running Review be stopped through its run, lists its running reviewer
     expect(screen.findByTestId('review-detail:runs:empty')).toBeNull();
   } finally { await screen.unmount(); }
 });
+
+it.each([true, false])('stops a secondary Home Review through its source Account with a cached Run: %s', async cached => {
+  const reviewId = 'secondary-home-review';
+  const runId = '44444444-4444-4444-8444-444444444444';
+  const { createWorkflowRunSummaryFixture, createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture } =
+    await import('@/dev/testkit/fixtures/workflowRunFixtures');
+  const { WorkflowRunControlResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+  const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'alice', machineId: 'm1', origin: { kind: 'direct' } });
+  const stored = await createWorkflowRunListStorageFixture({ runs: [run], definition: createWorkflowDefinitionFixture({
+    blocks: [{ kind: 'wait', id: 'review-wait', document: { text: 'Review in progress', references: [], attachments: [] } }],
+  }) });
+  const sourceOperations: unknown[] = [];
+  const activeOperations: unknown[] = [];
+  const source = await createSessionFilesViewFixture({ serverUrl: 'https://stop-review-source.test', accountId: 'alice',
+    request: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+      if (path !== '/v3/automations/runs/workflow-storage') return Response.json({}, { status: 404 });
+      const input: unknown = JSON.parse(String(init?.body));
+      sourceOperations.push(input);
+      const operation = input && typeof input === 'object' && 'operation' in input ? input.operation : null;
+      if (operation === 'get') return Response.json({ run, acceptedEnvelope: stored.acceptedEnvelopesByRunId[runId],
+        checkpointEnvelope: null, resultEnvelope: null, keyCensus: stored.keyCensusByRunId[runId] });
+      if (operation === 'invocations.list') return Response.json({ invocations: [], parentRevision: run.revision,
+        keyCensus: stored.keyCensusByRunId[runId], progressEnvelopesByInvocationId: {} });
+      if (operation === 'run-key.census') return Response.json(stored.keyCensusByRunId[runId]);
+      if (operation === 'cancel') return Response.json(WorkflowRunControlResultV1Schema.parse({ run, intent: 'cancel_requested' }));
+      return Response.json({}, { status: 404 });
+    } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: source.scope.serverId, title: 'Secondary Home review', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Secondary Home review' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null,
+      reviewerIds: [], runs: [{ kind: 'workflow', runId }] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  source.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://stop-review-active.test', accountId: 'bob', request: async (url, init) => {
+    if (new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage') activeOperations.push(JSON.parse(String(init?.body)));
+    return Response.json({}, { status: 404 });
+  } });
+  const { getStorage } = await import('@/sync/domains/state/storage');
+  const { workflowRunRowFromSummary, workflowRunStoreKey } = await import('@/sync/store/domains/workflowRuns');
+  const sourceScope = { serverId: source.scope.serverId, accountId: 'alice' };
+  const activeScope = { serverId: fixture.scope.serverId, accountId: 'bob' };
+  // The same Run id on another Account must neither hide Stop nor receive the mutation.
+  const activeRun = createWorkflowRunSummaryFixture({ ...run, ownerAccountId: 'bob', state: 'succeeded', availability: { cancel: false } });
+  getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(activeRun)], activeScope);
+  if (cached) getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], sourceScope);
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:stop');
+    await vi.waitFor(() => expect(sourceOperations).toContainEqual({ operation: 'cancel', runId, expectedRevision: run.revision }));
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:stop')).toBeNull());
+    expect(activeOperations).toEqual([]);
+    expect(getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, activeScope)]?.summary).toEqual(activeRun);
+    expect(sourceOperations.some(input => input && typeof input === 'object' && 'operation' in input && input.operation === 'get')).toBe(!cached);
+  } finally { await screen.unmount(); await source.dispose(); }
+});
