@@ -36,6 +36,110 @@ Developer Preview support policy:
   package declares it, externalizes it in its build, and never ships a copy. A
   declarative or hosted-web plugin never installs it at all.
 
+## Bulk selection (0.3 development)
+
+Selection is opt-in in the unpublished 0.3 development source. Use one
+`useListMultiSelectionController({ scopeKey, rows: 'collection' })` for one
+logical collection, then pass it to `selection.multiple.store`. The mounted
+`List` or `Collection` supplies row order and eligibility, including unmounted
+rows; do not maintain another selected-IDs state.
+
+This complete List example assumes your plugin declares the `archive` Action
+and the translation keys shown below. The Action receives the selected keys,
+performs the effect, and returns its domain result. Translate that result in
+your domain owner when it needs more detail than the hook's execution state.
+
+```tsx
+import {
+  ActionFailure, List, Stack, useExecutePluginAction,
+  useListMultiSelectionController, usePluginTranslation,
+} from '@happier-dev/plugin-ui';
+
+type Entry = Readonly<{ id: string; title: string; canArchive: boolean }>;
+
+export function EntryList({ items, scopeKey, retainedKeys, onOpen }: {
+  items: readonly Entry[];
+  scopeKey: string;
+  retainedKeys?: readonly string[];
+  onOpen: (id: string) => void;
+}) {
+  const t = usePluginTranslation();
+  const selection = useListMultiSelectionController({ scopeKey, rows: 'collection' });
+  const archive = useExecutePluginAction({
+    pluginId: 'com.example.entries', localId: 'archive',
+  });
+  const busy = archive.execution.status === 'pending';
+
+  return <List
+    accessibilityLabel={t('entries.title', 'Entries')}
+    items={items}
+    keyForItem={(item: Entry) => item.id}
+    renderItem={(item: Entry) => <List.Item title={item.title} />}
+    selection={{
+      onSelectedKeyChange: onOpen,
+      multiple: {
+        store: selection,
+        isItemSelectable: (item: Entry) => item.canArchive,
+        retainedSelectionKeys: retainedKeys,
+      },
+    }}
+    footer={<Stack gap="small">
+      <List.SelectionActionBar
+        actions={[{
+          id: 'archive', label: t('entries.archive', 'Archive selected'),
+          emphasis: 'primary', busy,
+        }]}
+        status={busy ? t('entries.archiving', 'Archiving…') : null}
+        onAction={(_id, keys) => { void archive.execute({ keys: [...keys] }); }}
+      />
+      <ActionFailure execution={archive.execution} />
+    </Stack>}
+  />;
+}
+```
+
+Mount the surface through `defineUiSurface` as usual. Put
+`List.SelectionActionBar` in the List's `footer`, or in a Collection's
+`footer` with that Collection's store; it must render inside the same selection
+provider. It uses Happier's shared bar, count, overflow menu, and clear control.
+A precise-pointer list without an authored bar still shows the default count
+and clear control. Touch offers Select/Done. Keep one bar per store, even when
+several groups share the selection.
+
+`isItemSelectable` excludes placeholders, continuation rows, or other
+ineligible records from toggle, range, and select-all while leaving them
+readable. Built-in List search retains chosen rows hidden by that search.
+When an external owner narrows the dataset before handing it to the List,
+supply that owner's still-existing hidden keys through
+`retainedSelectionKeys`; this does not make a visible ineligible row eligible.
+Remove deleted keys from that retention set. Changing `scopeKey` clears the
+selection; ordinary rerenders preserve it. Use stable entity keys and a scope
+that identifies the records the actions may address.
+
+With row focus outside an editable field:
+
+| Input | Result |
+| --- | --- |
+| Arrow keys | Move focus through rows; horizontal direction follows the layout. |
+| Home / End | Focus the first / last row. |
+| PageUp / PageDown | Move focus by the measured viewport. |
+| X / Space | Toggle the focused eligible row. |
+| Shift+Arrow | Extend the range, skipping ineligible rows. |
+| Shift+Home / Shift+End | Extend the range to the first / last eligible row. |
+| Cmd+A (macOS) / Ctrl+A | Select all visible eligible rows. |
+| Escape | Clear a live selection; otherwise leave Escape to the surrounding surface. |
+| Cmd-click (macOS) / Ctrl-click | Toggle the clicked row. |
+| Shift-click | Extend the selection from its anchor. |
+
+The bar passes selected keys to `onAction`; it does not resolve targets,
+authorize work, confirm effects, or execute mutations. Route effects through
+your existing Action owner, as `useExecutePluginAction` does above. Forward
+its pending state to `busy`, its meaningful localized progress to `status`,
+and typed failures to `ActionFailure`. An optional `emphasis` marks one
+primary action; omitted emphasis keeps the existing tone-based presentation.
+Keep selection until the outcome owner decides to clear it; a refusal or
+uncertain outcome must not silently discard the person's chosen rows.
+
 ## Package surface
 
 Use the root export for framework components and hooks:
