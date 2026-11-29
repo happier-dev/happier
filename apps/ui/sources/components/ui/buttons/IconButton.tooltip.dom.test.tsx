@@ -98,7 +98,7 @@ it.each(['action', 'help'] as const)('keeps a focused %s tooltip outside a clipp
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
         expect(document.body.querySelector('[data-testid="review-action-tooltip"]')).toBeNull();
         expect(contentMounts).toBe(0);
-        await act(async () => { button.dispatchEvent(new MouseEvent(window.PointerEvent != null ? 'pointerenter' : 'mouseenter', { bubbles: true })); });
+        await act(async () => { button.dispatchEvent(new MouseEvent(kind === 'help' ? 'pointerover' : window.PointerEvent != null ? 'pointerenter' : 'mouseenter', { bubbles: true })); });
         await vi.waitFor(() => expect(document.body.querySelector('[data-testid="review-action-tooltip"]')).not.toBeNull());
         expect(document.activeElement).not.toBe(button);
     } finally {
