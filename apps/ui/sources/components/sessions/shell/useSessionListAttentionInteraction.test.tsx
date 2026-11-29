@@ -31,7 +31,8 @@ describe('mounted Session list attention interaction', () => {
             const older = useSessionListOlderRows(controller, { items, nowMs, readFacts: item => ({
                 settledAt: 1,
                 lastFocusedAt: item.sessionId.endsWith('recent') ? 2 : null,
-                active: false, needsYou: false, selected: selected === item.sessionId,
+                active: item.sessionId === 'first', needsYou: item.sessionId === 'second',
+                selected: selected === item.sessionId,
             }) });
             return { controller, ids: older?.get('project')?.rows.map(row => row.sessionId) ?? [] };
         }, { initialProps: { nowMs: day + 1, selected: null } });

@@ -1,7 +1,11 @@
-import { createSessionFixture, createToolCallMessageFixture, renderHook } from '@/dev/testkit';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Message } from '@happier-dev/session-core/messages';
+import { act } from 'react-test-renderer';
+import { createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture, renderHook as renderTestHook, standardCleanup } from '@/dev/testkit';
+import { useChangedFilesData } from '@/hooks/session/files/useChangedFilesData';
+import { storage } from '@/sync/domains/state/storageStore';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+import { useDerivedSessionChangeSet } from './useDerivedSessionChangeSet';
 
 const message = createToolCallMessageFixture({
     id: 'tool-call-1',
@@ -117,23 +121,35 @@ const laterProviderEvidence = createTurnEvidenceMessage({
     unifiedDiff: 'diff --git a/src/app.ts b/src/app.ts\n@@ provider @@\n',
 });
 
-let transcriptMessages: unknown[] = [message];
+let transcriptMessages: Message[] = [message];
 let session = createSessionFixture({ id: 'session_1', serverId: 'home-b' });
+let previousState: ReturnType<typeof storage.getState>;
 
-vi.mock('@/sync/domains/state/storage', async () => {
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({
-        useSession: () => session,
-        useSessionMessages: () => ({
-            messages: transcriptMessages,
-        }),
+function publishFixture() {
+    storage.setState({
+        sessions: { ...previousState.sessions, [session.id]: session },
+        sessionMessages: { ...previousState.sessionMessages, [session.id]: createSessionMessagesFixture({
+            messageIdsOldestFirst: transcriptMessages.map(row => row.id),
+            messagesById: Object.fromEntries(transcriptMessages.map(row => [row.id, row])),
+            isLoaded: true,
+        }) },
     });
-});
+}
+
+async function renderHook<T>(callback: () => T) {
+    publishFixture();
+    return renderTestHook(callback);
+}
 
 describe('useDerivedSessionChangeSet', () => {
     beforeEach(() => {
+        previousState = storage.getState();
         transcriptMessages = [message];
         session = createSessionFixture({ id: 'session_1', serverId: 'home-b' });
+    });
+    afterEach(async () => {
+        await standardCleanup();
+        storage.setState(previousState);
     });
 
     it('joins turn requesters only through the canonical initiating-message anchor', async () => {
@@ -141,11 +157,10 @@ describe('useDerivedSessionChangeSet', () => {
         transcriptMessages = [{ kind: 'user-text', id: 'u', seq: 7, localId: null, createdAt: 1, text: 'Fix', accountActor: actor }, message];
         session = { ...session, hasOtherNamedCollaborator: true, sessionTurns: { v: 1, sessionId: 'session_1', updatedAt: 1,
             turns: [{ turnId: 'turn_1', status: 'completed', startedAt: 1, updatedAt: 2, transcriptAnchors: { startUserMessageSeq: 7 } }] } };
-        const { useDerivedSessionChangeSet } = await import('./useDerivedSessionChangeSet');
         const hook = await renderHook(() => useDerivedSessionChangeSet({ serverId: 'home-b', sessionId: 'session_1' }));
         expect(hook.getCurrent().turnRequestersById.get('turn_1')).toEqual(actor);
         session = { ...session, serverId: 'other-home' };
-        await hook.rerender();
+        await act(async () => { publishFixture(); });
         expect(hook.getCurrent().turnRequestersById.size).toBe(0);
     });
 
@@ -160,7 +175,6 @@ describe('useDerivedSessionChangeSet', () => {
             oldText: intermediateText, newText: finalText,
             unifiedDiff: `diff --git a/src/app.ts b/src/app.ts\n@@ -1 +1 @@\n-${intermediateText}+${finalText}`,
         })];
-        const { useDerivedSessionChangeSet } = await import('./useDerivedSessionChangeSet');
         const { getCurrent } = await renderHook(() => useDerivedSessionChangeSet({ serverId: 'home-b', sessionId: 'session_1' }));
         const diff = getCurrent().providerDiffByPath?.get('src/app.ts');
         if (expected) expect(diff).toContain(expected);
@@ -174,7 +188,6 @@ describe('useDerivedSessionChangeSet', () => {
             source: 'provider_native', confidence: 'exact', oldText: 'b\n', newText: 'c\n',
             unifiedDiff: 'diff --git a/src/app.ts b/src/app.ts\n@@ -1 +1 @@\n-b\n+c\n',
         })];
-        const { useDerivedSessionChangeSet } = await import('./useDerivedSessionChangeSet');
         const { getCurrent } = await renderHook(() => useDerivedSessionChangeSet({ serverId: 'home-b', sessionId: 'session_1' }, '/repo'));
         expect([...getCurrent().providerDiffByPath!.keys()]).toEqual(['src/app.ts']);
         expect(getCurrent().providerDiffByPath?.get('src/app.ts')).toContain('-a\n+c');
@@ -182,9 +195,7 @@ describe('useDerivedSessionChangeSet', () => {
 
     it('clears latest-turn files when the canonical latest turn has no published file evidence', async () => {
         session = { ...session, latestTurnId: 'turn_1', latestTurnStatus: 'completed' };
-        const { useDerivedSessionChangeSet } = await import('./useDerivedSessionChangeSet');
-        const { useChangedFilesData } = await import('@/hooks/session/files/useChangedFilesData');
-        const { getCurrent, rerender } = await renderHook(() => {
+        const { getCurrent } = await renderHook(() => {
             const derived = useDerivedSessionChangeSet({ serverId: 'home-b', sessionId: 'session_1' });
             const files = useChangedFilesData({
                 sessionId: 'session_1',
@@ -203,7 +214,7 @@ describe('useDerivedSessionChangeSet', () => {
         // Both a no-change turn and an unavailable checkpoint intentionally publish no Diff row.
         // The independently published Session lifecycle still advances to their exact turn id.
         session = { ...session, latestTurnId: 'turn_2', latestTurnStatus: 'completed' };
-        await rerender();
+        await act(async () => { publishFixture(); });
 
         expect(getCurrent().derived.latestTurnChangeSet).toBeNull();
         expect(getCurrent().derived.latestTurnScopedChangeSet).toBeNull();
@@ -222,8 +233,6 @@ describe('useDerivedSessionChangeSet', () => {
             [laterProviderEvidence, canonicalPatchEvidence],
         ]) {
             transcriptMessages = ordered;
-            vi.resetModules();
-            const { useDerivedSessionChangeSet } = await import('./useDerivedSessionChangeSet');
             const { getCurrent } = await renderHook(() => useDerivedSessionChangeSet({
                 serverId: 'home-b',
                 sessionId: 'session_1',
@@ -252,8 +261,6 @@ describe('useDerivedSessionChangeSet', () => {
             },
         });
         transcriptMessages = [laterTurnPublishedFirst, message];
-        vi.resetModules();
-        const { useDerivedSessionChangeSet } = await import('./useDerivedSessionChangeSet');
         const { getCurrent } = await renderHook(() => useDerivedSessionChangeSet({
             serverId: 'home-b',
             sessionId: 'session_1',
@@ -263,8 +270,6 @@ describe('useDerivedSessionChangeSet', () => {
     });
 
     it('derives a session change set and provider diffs from canonical Diff messages', async () => {
-        vi.resetModules();
-        const { useDerivedSessionChangeSet } = await import('./useDerivedSessionChangeSet');
         const { getCurrent } = await renderHook(() => useDerivedSessionChangeSet({
             serverId: 'home-b',
             sessionId: 'session_1',
@@ -290,7 +295,6 @@ describe('useDerivedSessionChangeSet', () => {
             createTurnEvidenceMessage({ id: 'turn-2-diff', createdAt: 20, source: 'provider_native', confidence: 'exact', turnId: 'turn_2', filePath: 'src/second.ts', unifiedDiff: 'diff --git a/src/second.ts b/src/second.ts\n@@ second @@\n' }),
         ];
         session = { ...session, latestTurnId: 'turn_2', latestTurnStatus: 'completed' };
-        const { useDerivedSessionChangeSet } = await import('./useDerivedSessionChangeSet');
         const presented = (await renderHook(() => useDerivedSessionChangeSet(
             { serverId: 'home-b', sessionId: 'session_1' }, null, { presentedTurnId: 'turn_1' },
         ))).getCurrent();
@@ -310,8 +314,6 @@ describe('useDerivedSessionChangeSet', () => {
     });
 
     it('fails closed when the retained bare-id transcript belongs to another Home', async () => {
-        vi.resetModules();
-        const { useDerivedSessionChangeSet } = await import('./useDerivedSessionChangeSet');
         const { getCurrent } = await renderHook(() => useDerivedSessionChangeSet({
             serverId: 'home-a',
             sessionId: 'session_1',

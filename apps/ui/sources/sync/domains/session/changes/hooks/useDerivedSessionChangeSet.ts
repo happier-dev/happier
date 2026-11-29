@@ -1,10 +1,11 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
 import { compareTurnChangeSetChronology } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
 import type { SessionChangeSet, TurnChangeSet } from '@happier-dev/protocol/sessions/changes/types';
 import type { TranscriptAccountActor } from '@happier-dev/session-core/messages';
 
-import { useSession, useSessionMessages } from '@/sync/domains/state/storage';
+import { useSessionMessages, useSessionSelector } from '@/sync/domains/state/storage';
 import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import {
     areSessionAddressesEqual,
@@ -63,20 +64,27 @@ export function useDerivedSessionChangeSet(
         [address?.serverId, address?.sessionId],
     );
     const sessionId = requestedAddress?.sessionId ?? '';
-    const session = useSession(sessionId);
+    const session = useSessionSelector(sessionId, undefined, useShallow(row => row && ({
+        serverId: row.serverId,
+        latestTurnId: row.latestTurnId,
+        turns: row.sessionTurns?.turns,
+        metadata: readSessionOwnerMetadataView(row),
+    })));
     // Change sets read tool and user rows only; streamed agent text never changes them.
     const { messages: storedMessages } = useSessionMessages(sessionId, {
         enabled: requestedAddress !== null,
         textUpdates: false,
     });
 
+    const storedServerId = session?.serverId;
+    const hasStoredSession = session !== null;
     const messages = React.useMemo(() => readStoredSessionMessagesForAddress(
         {
-            sessions: sessionId ? { [sessionId]: session } : {},
+            sessions: sessionId && hasStoredSession ? { [sessionId]: { serverId: storedServerId } } : {},
             sessionMessages: sessionId ? { [sessionId]: { messages: storedMessages } } : {},
         },
         requestedAddress,
-    ), [requestedAddress, session, sessionId, storedMessages]);
+    ), [requestedAddress, hasStoredSession, storedServerId, sessionId, storedMessages]);
 
     const exactSession = React.useMemo(() => {
         if (!requestedAddress || !session) return null;
@@ -89,8 +97,8 @@ export function useDerivedSessionChangeSet(
     }, [messages]);
 
     const turnRequestersById = React.useMemo(() => deriveTurnRequesters(
-        exactSession?.sessionTurns?.turns ?? [], messages,
-    ), [exactSession?.sessionTurns, messages]);
+        exactSession?.turns ?? [], messages,
+    ), [exactSession?.turns, messages]);
 
     const latestTurnChangeSet = React.useMemo(() => {
         if (presentedTurnId) return turnChangeSets.find((turn) => turn.turnId === presentedTurnId) ?? null;
@@ -111,13 +119,11 @@ export function useDerivedSessionChangeSet(
         return deriveSessionChangeSet({
             sessionId,
             repoRootPath,
-            metadata: exactSession ? readSessionOwnerMetadataView(exactSession) : null,
+            metadata: exactSession?.metadata,
             turnChangeSets,
         });
     }, [
         exactSession?.metadata,
-        exactSession?.metadataLayoutVersion,
-        exactSession?.ownerMetadataView,
         sessionId,
         repoRootPath,
         turnChangeSets,
