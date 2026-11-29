@@ -3,10 +3,13 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
+import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 
 import { createDeferred, createMachineFixture, createRenderCommitCounter, createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { selectSessionReportSubtree } from './reportSubtree';
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -52,7 +55,7 @@ const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/ma
 // Keep the Work producer, launcher, selectors, pane and header publication real.
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { storage } = await import('@/sync/domains/state/storage');
-const syncRuntime = await import('@/sync/sync');
+const { isSessionListRowVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -493,6 +496,123 @@ describe('phone Work List → Map', () => {
 });
 
 describe('Work pane after a child was archived', () => {
+    it('keeps live child content demanded by a visible expanded Map when Work is covered', async () => {
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-map-demand.test', serverIdentityId: 'srv_work_map_demand', accountId: 'account',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        const lead = createSessionFixture({ id: 'lead', serverId });
+        const child = createSessionFixture({ id: 'mapped-child', serverId, manager: { sessionId: lead.id }, ...workingTurn() });
+        storage.setState({ sessions: { lead, [child.id]: child }, sessionListRowsByServerId: {} });
+        const work = (mapPresented: boolean) => <WorkHost serverId={serverId} presentationTarget workPresented={false}>
+            <PluginSurfaceFocusEligibilityProvider active={mapPresented}>
+                <SessionWorkMapDetailsView sessionId={lead.id} serverId={serverId} scopeId={createSessionPaneScopeId(lead.id, serverId)} />
+            </PluginSurfaceFocusEligibilityProvider>
+        </WorkHost>;
+        const screen = await renderScreen(work(true), {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            expect(screen.findHostByTestId('session-work-map-details-node-session:mapped-child')).not.toBeNull();
+            expect(isSessionListRowVisible(child.id, serverId, 'session')).toBe(true);
+            await screen.update(work(false));
+            expect(isSessionListRowVisible(child.id, serverId, 'session')).toBe(false);
+        } finally {
+            await screen.unmount();
+            storage.setState(initial, true);
+            await connection.dispose();
+        }
+    }, 180_000);
+
+    it.each(['phone', 'desktop'] as const)('stops a multi-page archive visit while covered on %s', async device => {
+        deviceDimensions.width = device === 'phone' ? 390 : 1400;
+        const firstPage = createDeferred<void>();
+        const cursors: Array<string | null> = [];
+        const requests: string[] = [];
+        const page2 = encodeV2SessionListCursorV1('page-2');
+        const page3 = encodeV2SessionListCursorV1('page-3');
+        let firstSignal: AbortSignal | null | undefined;
+        const emptyPage = { sessions: [], hasNext: false, nextCursor: null,
+            attentionHasNext: false, attentionNextCursor: null };
+        const features = createRootLayoutFeaturesResponse({
+            features: { sessions: { enabled: true, filteredListing: { enabled: true } },
+                encryption: { plaintextStorage: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_work_archive_pages' } },
+        });
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-archive-pages.test', serverIdentityId: 'srv_work_archive_pages', accountId: 'account',
+            configureSocket: configureConnectedServerSocketBoundary,
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                requests.push(path);
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
+                if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
+                if (path === '/v2/sessions' || path === '/v1/sessions') return Response.json(emptyPage);
+                if (path === '/v2/sessions/query') {
+                    const query = SessionListQueryV1Schema.parse(JSON.parse(String(init?.body)));
+                    if (query.storage === 'archived' && query.underSessionId === 'lead') {
+                        const cursor = query.cursor ?? null;
+                        cursors.push(cursor);
+                        if (cursors.length === 1) {
+                            firstSignal = init?.signal;
+                            await firstPage.promise;
+                        }
+                        const nextCursor = cursor === null ? page2 : cursor === page2 ? page3 : null;
+                        return Response.json({ ...emptyPage, hasNext: nextCursor !== null, nextCursor });
+                    }
+                    return Response.json(emptyPage);
+                }
+                return Response.json({}, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const serverId = resolveServerProfileScopeIdForIdentifier(connection.home.id);
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const draftScope = getActiveServerAccountScope();
+        if (!draftScope) throw new Error('Expected the restored Account draft scope');
+        await ensureSessionDraftRepositoryHydrated(draftScope);
+        storage.setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId }) }, sessionListRowsByServerId: {},
+            sessionMessages: { lead: createSessionMessagesFixture({ isLoaded: true }) } });
+        const work = (presented: boolean) => <WorkHost serverId={serverId} presentationTarget workPresented={presented} />;
+        const screen = await renderScreen(work(true), {
+            wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
+        });
+        try {
+            await waitForHomeGovernance(() => expect(storage.getState().socketStatus).toBe('connected'));
+            await waitForHomeGovernance(() => expect(cursors, requests.join(', ')).toEqual([null]));
+            await screen.update(work(false));
+            await act(async () => firstPage.resolve());
+            await waitForHomeGovernance(() => expect(firstSignal?.aborted).toBe(true));
+            expect(cursors).toEqual([null]);
+            await screen.update(work(true));
+            await waitForHomeGovernance(() => expect(cursors).toEqual([null, null, page2, page3]));
+            await screen.update(work(false));
+            expect(cursors).toHaveLength(4);
+        } finally {
+            firstPage.resolve();
+            await screen.unmount();
+            storage.setState(initial, true);
+            await connection.dispose();
+        }
+    }, 180_000);
+
     it('says the archived child exists instead of inviting a first start, and offers it back', async () => {
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://work-archived-child.test', serverIdentityId: 'srv_work_archived_child', accountId: 'account',
@@ -510,10 +630,10 @@ describe('Work pane after a child was archived', () => {
         if (!draftScope) throw new Error('Expected the restored Account draft scope');
         await ensureSessionDraftRepositoryHydrated(draftScope);
         const lead = createSessionFixture({ id: 'lead', serverId });
-        const hydrateRows = vi.spyOn(syncRuntime.sync, 'hydrateSessionListRows').mockResolvedValue(undefined);
         // The empty invitation is only said once the Session's transcript has loaded.
         storage.setState({ sessions: { lead }, sessionListRowsByServerId: {}, sessionMessages: { lead: createSessionMessagesFixture({ isLoaded: true }) } });
-        const screen = await renderScreen(<WorkHost serverId={serverId} />, {
+        const work = (presented: boolean) => <WorkHost serverId={serverId} presentationTarget workPresented={presented} />;
+        const screen = await renderScreen(work(true), {
             wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
         });
         try {
@@ -522,19 +642,29 @@ describe('Work pane after a child was archived', () => {
             expect(screen.findHostByTestId('session-work-state-archived')).toBeNull();
 
             const archivedChild = createSessionFixture({ id: 'old-child', serverId, manager: { sessionId: lead.id }, archivedAt: 1_000 });
-            await act(async () => storage.setState({ sessions: { lead, 'old-child': archivedChild } }));
+            const archived = [archivedChild, ...Array.from({ length: 5 }, (_, index) => createSessionFixture({
+                id: `old-child-${index}`, serverId, manager: { sessionId: lead.id }, archivedAt: 1_000,
+            }))];
+            await act(async () => storage.setState({ sessions: { lead, ...Object.fromEntries(archived.map(child => [child.id, child])) } }));
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-work-state-archived')).not.toBeNull());
             expect(screen.findHostByTestId('session-work-empty')).toBeNull();
             expect(screen.findHostByTestId('session-work-unarchive:old-child')).not.toBeNull();
             // The archived row names itself from its own content: the pane demands it like the sidebar does.
-            expect(hydrateRows).toHaveBeenCalledWith([{ serverId, sessionId: 'old-child' }]);
+            const demandCount = () => archived.filter(child => isSessionListRowVisible(child.id, serverId, 'session')).length;
+            expect(demandCount()).toBe(3);
+            await screen.pressByTestIdAsync('session-work-state-archived-more');
+            expect(demandCount()).toBe(6);
+            await screen.update(work(false));
+            expect(demandCount()).toBe(0);
+            await screen.update(work(true));
+            expect(demandCount()).toBe(6);
+            expect(screen.findHostByTestId('session-work-state-archived-more')).toBeNull();
             // Nothing live to switch between, so no List | Map (the desktop header follows the same rule).
             expect(screen.findHostByTestId('session-work-view:list')).toBeNull();
             // The header line counts it, where it used to say nothing was started.
             expect(screen.getTextContent()).toContain('sessionWork.subtitle.archived');
             expect(screen.getTextContent()).not.toContain('sessionWork.subtitle.nothingStarted');
         } finally {
-            hydrateRows.mockRestore();
             await screen.unmount();
             storage.setState(initial, true);
             resetSessionDraftRepositoryForTests();

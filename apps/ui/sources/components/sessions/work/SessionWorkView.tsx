@@ -62,12 +62,12 @@ import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionLineage } from './sessionLineage';
 import { createSessionWorkMapDetailsTab, isSessionWorkMapDetailsResource } from './SessionWorkMapDetailsView';
 import { WorkItemRow, WorkViewportContext, useWorkScrollViewport } from './WorkItemRow';
-import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import { WorkNeedsYouCard } from './WorkNeedsYouCard';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
-import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useSessionArchivedReports } from './useSessionArchivedReports';
+import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import { WorkRowUnarchive } from './WorkRowUnarchive';
 import { readSessionWorkflowStepRunId, SessionStepWork } from './SessionStepWork';
 import { describeWorkPaneLine } from './workPaneLine';
@@ -312,17 +312,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // A workflow step's checks are the workflow's (lab `session-F`): no List | Map, ⤢ or "+".
     const stepRunId = readSessionWorkflowStepRunId(session);
     // What this Session led and archived is read here, where it is shown; a closed strip never asks.
-    const archivedReports = useSessionArchivedReports({ sessionId: props.sessionId, serverId: sessionServerId, enabled: stepRunId === null });
+    const demandWork = presented && stepRunId === null;
+    const archivedReports = useSessionArchivedReports({ sessionId: props.sessionId, serverId: sessionServerId, enabled: demandWork });
     const archivedCount = projection?.archivedSessions.length ?? 0;
-    // A Session shown here names itself from its own content, like in the sidebar: the pane demands it, so an
-    // archived row reads its real title, Agent mark and facts instead of waiting for another surface.
-    const shownSessionAddresses = React.useMemo(() => {
-        if (!sessionServerId || !projection) return NO_SESSION_ADDRESSES;
-        return [...projection.sessions, ...projection.archivedSessions].flatMap((item) => (
-            item.open.kind === 'session' ? [{ serverId: sessionServerId, sessionId: item.open.sessionId }] : []
-        ));
-    }, [projection, sessionServerId]);
-    useSessionContentDemand(shownSessionAddresses, { tag: 'sessionWork.hydrateShownSessions', hydrate: 'unsettled', active: stepRunId === null });
+    // Live Sessions can appear in the list or map. Archived row content follows the list's disclosure.
+    useWorkReportContentDemand(projection?.sessions, sessionServerId, demandWork);
     const summary = projection?.summary ?? null;
     // The digest is a coordinator's (C1 R12): the same derived fact as the list's row mark, never a role or stored flag.
     const isCoordinator = deriveSessionCoordinatorV1({
@@ -637,6 +631,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                                 section={section}
                                 disclosure={section.key === 'recent' ? recentDisclosure : undefined}
                                 items={stateGroups[section.key]}
+                                loadArchivedRowContent={section.key === 'archived'}
                                 // Workflow runs are still arriving and nothing else is shown: Working keeps
                                 // its place instead of claiming nothing is going.
                                 loading={section.key === 'working' && holdWorkingPlace}
@@ -787,11 +782,19 @@ function segmentWorkItems(
     return segments;
 }
 
+/** Only rows exposed by the archive disclosure use names and facts from Session content. */
+function ArchivedWorkRowDemand({ items, serverId }: Readonly<{ items: readonly WorkItem[]; serverId: string | null }>) {
+    const presented = useLayoutPresentationActive();
+    useWorkReportContentDemand(items, serverId, presented);
+    return null;
+}
+
 /** Exported for the dev specimen, which mounts a state section with fixture rows. */
 export const WorkStateSection = React.memo(function WorkStateSection(props: Readonly<{
     section: WorkStateSectionSpec;
     items: readonly WorkItem[];
     loading: boolean;
+    loadArchivedRowContent?: boolean;
     titleTailStartByKey: ReadonlyMap<string, number>;
     roster: WorkRoster;
     disclosure?: Readonly<{ expanded: boolean; showAll: () => void }>;
@@ -817,6 +820,7 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
             countMode={section.countMode}
             loading={props.loading}
         >
+            {props.loadArchivedRowContent ? <ArchivedWorkRowDemand items={visibleItems} serverId={roster.serverId} /> : null}
             {segments.map((segment) => (
                 segment.kind === 'item' ? (
                     // A worker Session that needs the person is one card: what it asks, answered in place (lab W1).
@@ -874,5 +878,4 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
 
 const EMPTY_SUBAGENTS: readonly SessionSubagent[] = Object.freeze([]);
 const EMPTY_LINE: ReturnType<typeof describeWorkPaneLine> = [];
-const NO_SESSION_ADDRESSES: readonly SessionAddress[] = [];
 const EMPTY_ROWS: ReturnType<typeof readSessionAgentActivityRows> = Object.freeze([]);
