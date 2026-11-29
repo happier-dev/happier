@@ -57,6 +57,24 @@ async (kit, requests) => {
   expect(requests[0]?.variables).toEqual({ environmentId: coordinates.environmentId, serviceId: coordinates.serviceId, commitSha: reviewedSha });
 }));
 
+it.each([
+  ['Not Authorized', null, 'provider_request_failed', 'railway_graphql_access_denied'],
+  ['Commit not found', null, 'provider_request_failed', 'railway_commit_not_found'],
+  ['Unexpected database error', null, 'outcome_unknown', 'railway_graphql_unavailable'],
+  ['Not Authorized', { serviceInstanceDeploy: 'partial-deploy' }, 'outcome_unknown', 'railway_graphql_unavailable'],
+])('settles one Railway Deploy response for %s with data %j', (message, data, code, errorCode) => withVendor(() => ({
+  data,
+  errors: [{ message, extensions: { code: 'INTERNAL_SERVER_ERROR' } }],
+}), async (kit, requests) => {
+  await expect(kit.invokeAction('deploy', deploy)).rejects.toMatchObject({
+    code,
+    data: { retryable: false, failureCause: {
+      phase: 'deployment.railway.send', errorCode, nativeErrorCode: 'INTERNAL_SERVER_ERROR', httpStatus: 200,
+    } },
+  });
+  expect(requests).toHaveLength(1);
+}));
+
 it('preserves uncertainty when the exact deployment response exceeds the host limit', () => withVendor(() => {
   throw new PluginError({ code: 'plugin_fetch_response_too_large' });
 }, async (kit, requests) => {

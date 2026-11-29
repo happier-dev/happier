@@ -46,8 +46,10 @@ export function projectRailwayFailure(
   const conflict = graphqlCode === 'ALREADY_EXISTS' || graphqlCode === 'CONFLICT';
   const accessDenied = native?.code === 'credential_unavailable' || status === 401 || status === 403
     || graphqlCode === 'FORBIDDEN' || graphqlCode === 'UNAUTHENTICATED';
+  const providerRefusal = native?.code === 'railway_graphql_access_denied' || native?.code === 'railway_commit_not_found';
   const refusal = effect === 'scope-create' && planLimit ? 'railway_plan_limit'
     : effect === 'scope-create' && (conflict || status === 409) ? 'railway_name_taken'
+    : providerRefusal ? 'provider_request_failed'
     : accessDenied ? 'deployment_access_denied'
     : status === 404 ? 'deployment_unavailable'
     : conflict ? 'deployment_conflict'

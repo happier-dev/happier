@@ -18,17 +18,24 @@ export function railwayErrorCode(error: unknown): string {
   return 'railway_unavailable';
 }
 
-// Railway's HTTP 200 error may be a service error or a refusal. Preserve the documented category without vendor prose.
-function readGraphqlErrorCode(errors: unknown): string | undefined {
-  if (!Array.isArray(errors)) return;
-  for (const error of errors) {
-    if (error === null || typeof error !== 'object' || !('extensions' in error)) continue;
-    const extensions: unknown = error.extensions;
+// Railway documents these GraphQL responses as refusals. An error alongside
+// data or other errors cannot establish that the request had no effect.
+function readGraphqlFailure(errors: unknown, status: number, hasData: boolean): NativeError {
+  const entries: readonly unknown[] = Array.isArray(errors) ? errors : [];
+  let code = 'railway_graphql_unavailable';
+  for (const error of entries) {
+    if (error === null || typeof error !== 'object') continue;
+    if (!hasData && entries.length === 1 && 'message' in error) {
+      if (error.message === 'Not Authorized') code = 'railway_graphql_access_denied';
+      if (error.message === 'Commit not found') code = 'railway_commit_not_found';
+    }
+    const extensions = 'extensions' in error ? error.extensions : undefined;
     if (extensions && typeof extensions === 'object' && 'code' in extensions && typeof extensions.code === 'string'
       && /^(?:INTERNAL_SERVER_ERROR|PROJECT_LIMIT_REACHED|ENVIRONMENT_LIMIT_REACHED|ALREADY_EXISTS|CONFLICT|FORBIDDEN|UNAUTHENTICATED)$/.test(extensions.code)) {
-      return extensions.code;
+      return new NativeError(code, status, extensions.code);
     }
   }
+  return new NativeError(code, status);
 }
 
 /** The request adapter carries the invocation's admitted Connected Account. */
@@ -48,7 +55,7 @@ export function createRailwayGraphqlClient(request: typeof fetch, signal?: Abort
       if (!body || typeof body !== 'object') throw new NativeError('railway_invalid_response');
       // HTTP 200 does not establish GraphQL success. Never forward vendor error prose.
       if ('errors' in body && (!Array.isArray(body.errors) || body.errors.length > 0)) {
-        throw new NativeError('railway_graphql_unavailable', response.status, readGraphqlErrorCode(body.errors));
+        throw readGraphqlFailure(body.errors, response.status, 'data' in body && body.data !== null);
       }
       if (!('data' in body) || !body.data || typeof body.data !== 'object' || Array.isArray(body.data)) {
         throw new NativeError('railway_invalid_response');
