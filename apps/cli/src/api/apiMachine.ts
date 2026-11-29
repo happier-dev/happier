@@ -1583,18 +1583,26 @@ export class ApiMachineClient {
                     || socket.connected !== true
                 ) return false;
             }
-            await this.withOperationProtocolCapabilitiesPublication(socket, async publish => {
-                if (this.advertisedOperationProtocolCapabilitiesGeneration === transportGeneration) return;
-                const capabilities = await timeWebLatencyPhase('machine.startup.resolveCapabilities',
-                    () => this.resolveCurrentMachineOperationProtocolCapabilitiesForPublication());
-                if (capabilities === null) return;
-                // A rejected publication leaves the server's projection unknown, so it is
-                // deliberately not recorded as advertised and is allowed to reject this
-                // whole publication: without the running mark, the next registration
-                // acknowledgement re-enters here and publishes the capabilities again.
-                await timeWebLatencyPhase('machine.startup.publishCapabilities', () => publish(capabilities));
-                this.advertisedOperationProtocolCapabilitiesGeneration = transportGeneration;
-            });
+            await Promise.all([
+                this.withOperationProtocolCapabilitiesPublication(socket, async publish => {
+                    if (this.advertisedOperationProtocolCapabilitiesGeneration === transportGeneration) return;
+                    const capabilities = await timeWebLatencyPhase('machine.startup.resolveCapabilities',
+                        () => this.resolveCurrentMachineOperationProtocolCapabilitiesForPublication());
+                    if (capabilities === null) return;
+                    // A rejected publication leaves the server's projection unknown, so it is
+                    // deliberately not recorded as advertised and is allowed to reject this
+                    // whole publication: without the running mark, the next registration
+                    // acknowledgement re-enters here and publishes the capabilities again.
+                    await timeWebLatencyPhase('machine.startup.publishCapabilities', () => publish(capabilities));
+                    this.advertisedOperationProtocolCapabilitiesGeneration = transportGeneration;
+                }),
+                timeWebLatencyPhase('machine.startup.publishRunning', () => this.updateDaemonState((state) => ({
+                    ...projectMachineDaemonRunningState(state, this.ownershipMetadata.runtimeId, this.getAgentIsolationSnapshot().enabled),
+                    ...(this.ownershipMetadata.cliVersion !== undefined ? { cliVersion: this.ownershipMetadata.cliVersion } : {}),
+                    contributionRegistryProjectionRevision: state?.contributionRegistryProjectionRevision ?? 0,
+                    ...(this.lifecycleDependencies.controlPort !== undefined ? { httpPort: this.lifecycleDependencies.controlPort } : {}),
+                }))),
+            ]);
             if (
                 this.socket !== socket
                 || this.activeTransportGeneration !== transportGeneration
@@ -1602,12 +1610,6 @@ export class ApiMachineClient {
             ) {
                 return false;
             }
-            await timeWebLatencyPhase('machine.startup.publishRunning', () => this.updateDaemonState((state) => ({
-                ...projectMachineDaemonRunningState(state, this.ownershipMetadata.runtimeId, this.getAgentIsolationSnapshot().enabled),
-                ...(this.ownershipMetadata.cliVersion !== undefined ? { cliVersion: this.ownershipMetadata.cliVersion } : {}),
-                contributionRegistryProjectionRevision: state?.contributionRegistryProjectionRevision ?? 0,
-                ...(this.lifecycleDependencies.controlPort !== undefined ? { httpPort: this.lifecycleDependencies.controlPort } : {}),
-            })));
             const recoveredSetup = this.actionOperationRuntime.store.hasRecoveredSetupRestarts();
             const groupsRefreshed = recoveredSetup && this.rpcHandlerManager.hasHandler(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)
                 ? await readRefreshedUserServiceGroups().catch(() => false) : false;
@@ -1752,7 +1754,10 @@ export class ApiMachineClient {
                 && this.isActiveTransportGeneration(transportGeneration)
                 && configuration.activeServerId === machineRuntimeServerId
                 && isDeepStrictEqual(await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null), credential);
-            return await isCurrent() ? { credential, accountId, isCurrent, transportGeneration } : null;
+            const stillCurrent = !signal.aborted && !this.projectionSchedulingClosed
+                && this.isActiveTransportGeneration(transportGeneration)
+                && configuration.activeServerId === machineRuntimeServerId;
+            return stillCurrent ? { credential, accountId, isCurrent, transportGeneration } : null;
         };
         this.prepareMachineRecipientEnvelopes = async (machineIds, signal) => {
             if (machineIds.length === 0) return;
@@ -7316,16 +7321,24 @@ export class ApiMachineClient {
         serverHttpBaseUrl: string;
     }): Promise<void> {
         input.signal.throwIfAborted();
-        await refreshDemandedActiveProfileCatalog(input);
-        await refreshDemandedActiveApprovalProfileCatalog(input);
-        await this.refreshDemandedPromptLibraryCatalog({ signal: input.signal, initializeMachineInstallDemand: true });
-        await refreshDemandedActiveProviderConnectionsCatalog(input);
-        await refreshDemandedActiveMcpServerCatalog(input);
-        await refreshDemandedActiveAcpCatalog(input);
-        await refreshDemandedActiveConnectedAccountCatalogs(input);
-        await refreshDemandedActiveConnectedMetadataCatalog(input);
-        await refreshDemandedActiveNotificationChannelCatalog(input);
+        const results = await Promise.allSettled([
+            refreshDemandedActiveProfileCatalog(input),
+            refreshDemandedActiveApprovalProfileCatalog(input),
+            this.refreshDemandedPromptLibraryCatalog({ signal: input.signal, initializeMachineInstallDemand: true }),
+            refreshDemandedActiveProviderConnectionsCatalog(input),
+            refreshDemandedActiveMcpServerCatalog(input),
+            refreshDemandedActiveAcpCatalog(input),
+            refreshDemandedActiveConnectedAccountCatalogs(input),
+            refreshDemandedActiveConnectedMetadataCatalog(input),
+            refreshDemandedActiveNotificationChannelCatalog(input),
+        ]);
         input.signal.throwIfAborted();
+        const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+        if (rejected) {
+            logger.debug('[API MACHINE] Demanded account catalog refresh failed for one or more catalogs', {
+                error: rejected.reason instanceof Error ? rejected.reason.message : String(rejected.reason),
+            });
+        }
     }
 
     private async syncChangesOnConnect(

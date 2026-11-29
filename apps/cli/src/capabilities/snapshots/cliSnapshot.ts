@@ -635,8 +635,31 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
     const fresh = data.bypassCache === true || verifyVersion;
     const resolveCommand = (command: string) => resolveExecutableCommand(command, { env: resolutionEnvironment, cwd });
 
+    const tmuxResolvedPath = !data.requestedTools || data.requestedTools.includes('tmux')
+        ? resolveExecutableCommand('tmux', { env: environment, cwd }) : null;
+    const tmux: DetectTmuxEntry = (() => {
+        if (!tmuxResolvedPath) return { available: false };
+        return { available: true, resolvedPath: tmuxResolvedPath };
+    })();
+
+    const windowsTerminalResolvedPath = !data.requestedTools || data.requestedTools.includes('windowsTerminal')
+        ? resolveExecutableCommand('wt.exe', { env: environment, cwd }) : null;
+    const windowsTerminal: DetectWindowsTerminalEntry = (() => {
+        if (!windowsTerminalResolvedPath) return { available: false };
+        return { available: true, resolvedPath: windowsTerminalResolvedPath };
+    })();
+
     try {
-    const observations = await Promise.allSettled(
+    const tmuxVersionPromise = tmux.available && tmuxResolvedPath
+        ? cliVersionCache.read({ name: 'tool:tmux', resolvedPath: tmuxResolvedPath, fresh, resolveCommand,
+            probeKey: buildCliSnapshotEnvironmentKey({ requestedCliNames: [] }, environment, cwd),
+            probe: async () => {
+                const observed = await detectTmuxVersion({ resolvedPath: tmuxResolvedPath, env: environment, cwd });
+                return { version: observed, successful: observed !== null };
+            } }).catch(() => null)
+        : Promise.resolve(null);
+    const [observations, tmuxVersion] = await Promise.all([
+        Promise.allSettled(
         names.map(async (name) => {
             const factoryObservation = nativeFactories.get(name)!;
             const factory = factoryObservation.status === 'fulfilled' ? factoryObservation.value : null;
@@ -739,32 +762,12 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
 
             return [name, entry] as const;
         }),
-    );
+    ),
+        tmuxVersionPromise,
+    ]);
 
-    const tmuxResolvedPath = !data.requestedTools || data.requestedTools.includes('tmux')
-        ? resolveExecutableCommand('tmux', { env: environment, cwd }) : null;
-    const tmux: DetectTmuxEntry = (() => {
-        if (!tmuxResolvedPath) return { available: false };
-        return { available: true, resolvedPath: tmuxResolvedPath };
-    })();
-
-    const windowsTerminalResolvedPath = !data.requestedTools || data.requestedTools.includes('windowsTerminal')
-        ? resolveExecutableCommand('wt.exe', { env: environment, cwd }) : null;
-    const windowsTerminal: DetectWindowsTerminalEntry = (() => {
-        if (!windowsTerminalResolvedPath) return { available: false };
-        return { available: true, resolvedPath: windowsTerminalResolvedPath };
-    })();
-
-    if (tmux.available && tmuxResolvedPath) {
-        const version = await cliVersionCache.read({ name: 'tool:tmux', resolvedPath: tmuxResolvedPath, fresh, resolveCommand,
-            probeKey: buildCliSnapshotEnvironmentKey({ requestedCliNames: [] }, environment, cwd),
-            probe: async () => {
-                const observed = await detectTmuxVersion({ resolvedPath: tmuxResolvedPath, env: environment, cwd });
-                return { version: observed, successful: observed !== null };
-            } });
-        if (typeof version === 'string') {
-            tmux.version = version;
-        }
+    if (typeof tmuxVersion === 'string') {
+        tmux.version = tmuxVersion;
     }
 
     // A catalog Agent may have no native CLI, or its own probe may fail. That

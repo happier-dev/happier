@@ -47,7 +47,9 @@ export async function prepareMachineAccessKeyEnvelopes(
     const authorityHeaders = params.requestHeaders
       ? await params.requestHeaders(request)
       : params.credentials?.token ? { Authorization: `Bearer ${params.credentials.token}` } : {};
-    await assertCurrent();
+    if (params.requestHeaders) {
+      await assertCurrent();
+    }
     return { headers: { 'Content-Type': 'application/json', ...authorityHeaders },
       timeout: configuration.sessionControlHttpTimeoutMs, signal: params.signal, validateStatus: () => true };
   };
@@ -134,16 +136,19 @@ export async function prepareMachineAccessKeyEnvelopes(
         });
         if (context.encryptionMode === 'e2ee' && context.encryptionVariant === 'dataKey') key = context.encryptionKey;
       }
-      await assertCurrent();
+      if (params.resolveTransferableMachineDataKey) {
+        await assertCurrent();
+      }
       return key;
     },
     decodeStoredContent: async (key, content) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey' }).decodeStored(content),
     isScopeCurrent: () => current && !params.signal?.aborted,
     randomBytes: getRandomBytes,
     mapRecipients: async (items, prepare) => {
+      await assertCurrent();
       const prepared = [];
       for (const item of items) {
-        await assertCurrent();
+        if (params.signal?.aborted || !current) throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
         prepared.push(prepare(item));
         await setImmediate();
       }

@@ -150,7 +150,11 @@ export async function withUserScopedRpcSocket<R>(
     }
   }
   const connection = createUserScopedSocketConnection(connectionOptions);
-  const connect = () => awaitUserScopedRpcConnect(connection.transport.connect(), params.signal);
+  const connected = params.signal?.aborted
+    ? Promise.reject(params.signal.reason)
+    : connection.transport.connect();
+  void connected.catch(() => {});
+  const connect = () => awaitUserScopedRpcConnect(connected, params.signal);
   try {
     return await runWithNotSentRpcDisposition(() => run(connection.socket, connect, params.signal));
   } finally {

@@ -125,11 +125,11 @@ export async function prepareMachineRecipeProgramV1(input: Readonly<{
     const resolved = checksById.get(check.id);
     return resolved ? [resolved] : [];
   });
-  const nativeFacts: MachineSetupStepObservationV1[] = [];
-  for (const step of steps) {
+  input.signal?.throwIfAborted();
+  const nativeFacts: MachineSetupStepObservationV1[] = await Promise.all(steps.map(async step => {
     input.signal?.throwIfAborted();
-    nativeFacts.push(await input.backend.observe(step));
-  }
+    return await input.backend.observe(step);
+  }));
   input.signal?.throwIfAborted();
   return createMachineSetupEffectPlan({ basis: input.basis ?? { kind: 'setup', machineId: input.machineId,
     desiredRevision: input.desiredRevision, ...(input.selection === undefined ? {} : { selection: input.selection }) }, steps, nativeFacts,

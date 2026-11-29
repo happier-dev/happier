@@ -195,12 +195,14 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     return result.success ? { ok: true, result: result.data }
       : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
   }
+  const profilePromise = runWithServerHttpBaseUrl(params.serverUrl,
+    () => fetchAccountProfile({ token: params.credentials.token, projection: 'self', ...(signal ? { signal } : {}) }));
+  void profilePromise.catch(() => {});
   const target = await resolveMachineRpcContentCodec({ credentials: params.credentials, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW,
     serverUrl: params.serverUrl, timeoutMs: DEFAULT_MACHINE_RPC_TIMEOUT_MS, requireCurrentMachine: true,
     requiredMachineKind: 'persistent', ...(signal ? { signal } : {}) });
   if (!target.access) return null;
-  const profile = await runWithServerHttpBaseUrl(params.serverUrl,
-    () => fetchAccountProfile({ token: params.credentials.token, projection: 'self', ...(signal ? { signal } : {}) }));
+  const profile = await profilePromise;
   if (target.access.custodian.accountId === profile.id) return null;
   // Raw public V2 input carries no authenticated source Session/permission witness.
   // A nonhuman caller must retain its original authority through the existing

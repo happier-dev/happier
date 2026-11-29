@@ -1490,8 +1490,6 @@ export class ApiClient {
         typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
           ? Math.floor(opts.timeoutMs)
           : 60_000;
-      const currentMode = await this.getAccountEncryptionMode({ usage: 'fresh-authority', throwOnTransportError: true });
-      if (currentMode !== accountMode) throw new MachineContentKeyUnavailableError(opts.machineId);
       const response = await axios.post(
         machinesUrl,
         {

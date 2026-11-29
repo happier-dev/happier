@@ -157,29 +157,36 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
     }
   }
   if (recipes) {
-    for (const { item, sourceIndex, itemIndex, retained, execute } of proposed) {
-      if (!execute) continue;
-      const resolved = resolveMachineSetupRecipeProgramV1(item, recipes);
-      if (!resolved.ok) continue;
-      const { recipe } = resolved.program;
+    const executable = proposed.flatMap(entry => {
+      if (!entry.execute) return [];
+      const resolved = resolveMachineSetupRecipeProgramV1(entry.item, recipes!);
+      return resolved.ok ? [{ ...entry, recipe: resolved.program.recipe }] : [];
+    });
+    const prepared = await Promise.all(executable.map(async ({ item, sourceIndex, itemIndex, retained, recipe }) => {
       try {
         const plan = await prepareMachineRecipeProgramV1({ machineId: input.machineId,
           ...(params.installationId ? { installationId: params.installationId } : {}),
           ...(params.onCredentialSelection ? { onCredentialSelection: params.onCredentialSelection } : {}),
           desiredRevision: current.policy.revision, selection: item.selection, recipe, program: 'steps',
           backend, readTargetFacts, ...(params.signal ? { signal: params.signal } : {}) });
-        if (!plan) return fail('machine_recipe_unavailable');
-        recipePlans.push({ sourceIndex, itemIndex, plan });
+        if (!plan) return { ok: false as const, refusal: fail('machine_recipe_unavailable') };
+        return { ok: true as const, entry: { sourceIndex, itemIndex, plan } };
       } catch (error) {
-        if (params.signal?.aborted) return fail('cancelled');
-        if (error instanceof MachineRecipeTargetFactUnavailableErrorV1) return fail(error.code);
+        if (params.signal?.aborted) return { ok: false as const, refusal: fail('cancelled') };
+        if (error instanceof MachineRecipeTargetFactUnavailableErrorV1) return { ok: false as const, refusal: fail(error.code) };
         if (error && typeof error === 'object' && 'code' in error && error.code === 'invalid_machine_recipe_inputs') {
-          if (retained) continue;
-          return fail(error.code);
+          if (retained) return { ok: true as const, entry: null };
+          return { ok: false as const, refusal: fail(error.code) };
         }
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'plugin_exec_termination_incomplete') return fail(error.code);
-        return fail('machine_recipe_native_unavailable');
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'plugin_exec_termination_incomplete') {
+          return { ok: false as const, refusal: fail(error.code) };
+        }
+        return { ok: false as const, refusal: fail('machine_recipe_native_unavailable') };
       }
+    }));
+    for (const outcome of prepared) {
+      if (!outcome.ok) return outcome.refusal;
+      if (outcome.entry) recipePlans.push(outcome.entry);
     }
   }
   let removals: Awaited<ReturnType<typeof prepareMachineSetupRemovalsV1>> | undefined;

@@ -103,11 +103,20 @@ export async function prepareDaemonMachineReachabilityReviewedChildren(options: 
       { actionId: invocation.actionId, input: invocation.input }, ingress);
     if (!matches()) throw new RpcError('Current Machine admission is required', RPC_ERROR_CODES.FORBIDDEN);
     const request = MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1[invocation.actionId].safeParse(invocation.input);
-    const homeRelay = request.success ? await captureHomeRelay(options, request.data, ingress.signal) : undefined;
-    if (homeRelay === null) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-    const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+    const leasePromise = acquireAuthoritativePluginRuntimeRegistryLease();
+    const metadataPromise = readMachineReachabilityMetadata(options.captureMetadataPort());
+    const homeRelayPromise = request.success ? captureHomeRelay(options, request.data, ingress.signal) : Promise.resolve(undefined);
+    const [lease, homeRelayResult, stateResult] = await Promise.all([
+      leasePromise,
+      homeRelayPromise.then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })),
+      metadataPromise.then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })),
+    ]);
     try {
-      const state = await readMachineReachabilityMetadata(options.captureMetadataPort());
+      if (!homeRelayResult.ok) throw homeRelayResult.error;
+      const homeRelay = homeRelayResult.value;
+      if (homeRelay === null) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      if (!stateResult.ok) throw stateResult.error;
+      const state = stateResult.value;
       const ingress = state.posture?.defaultServiceIngress;
       return await prepareReachabilityReviewedChildrenForHost({ ...invocation,
         runtimeRegistry: lease.registry,
@@ -137,8 +146,18 @@ export async function executeDaemonMachineReachabilityAction(options: MetadataRo
       actionRequestId: invocation.context.actionRequestId ?? projected.actionRequestId ?? ingress.transportRequestId };
     if (!context.actionRequestId) throw new RpcError('Current Action correlation is required', RPC_ERROR_CODES.FORBIDDEN);
     const execute = async (context: RpcActionExecutorContext, taskContext: InteractiveSystemTaskContext): Promise<unknown> => {
-      const runtime = actionId === 'machines.reachability.configure' && !homeRelay ? await client.resolveMachineSetupRuntime(ingress) : null;
-      const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+      const runtimePromise = actionId === 'machines.reachability.configure' && !homeRelay
+        ? client.resolveMachineSetupRuntime(ingress).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
+        : Promise.resolve({ ok: true as const, value: null });
+      const [lease, runtimeResult] = await Promise.all([
+        acquireAuthoritativePluginRuntimeRegistryLease(),
+        runtimePromise,
+      ]);
+      if (!runtimeResult.ok) {
+        await lease.release();
+        throw runtimeResult.error;
+      }
+      const runtime = runtimeResult.value;
       const signal = context.signal ?? ingress.signal;
       const isCurrent = async () => matches() && (!runtime || !!runtime.isCurrent && await runtime.isCurrent());
       // The first P10 stage admits this finite original Action. Cleanup and
@@ -199,8 +218,8 @@ export async function executeDaemonMachineReachabilityAction(options: MetadataRo
         },
       };
       const result = actionId === 'machines.reachability.inspect'
-        ? await inspectMachineReachability(MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1['machines.reachability.inspect'].parse(raw), deps)
-        : await executeMachineReachabilityTransition(MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1['machines.reachability.configure'].parse(raw), deps);
+        ? await inspectMachineReachability(request as ReturnType<typeof MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1['machines.reachability.inspect']['parse']>, deps)
+        : await executeMachineReachabilityTransition(request as ReturnType<typeof MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1['machines.reachability.configure']['parse']>, deps);
         const failure = ActionExecuteFailureSchema.safeParse(result);
         if (failure.success) {
           // A provider or setup refusal settles the Action; keep its typed code in the daemon log too.

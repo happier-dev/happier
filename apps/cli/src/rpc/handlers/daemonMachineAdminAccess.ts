@@ -32,8 +32,8 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
 }>): void {
   for (const actionId of MACHINE_ADMIN_ACCESS_ACTION_IDS) {
     rpc.registerHandler(actionId, async (raw, ingress) => {
-      const run = async (context?: RpcHandlerContext) => {
-      const request = MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS[actionId].parse(raw);
+      const run = async (context?: RpcHandlerContext, preParsedRequest?: ReturnType<typeof MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS[typeof actionId]['parse']>) => {
+      const request = preParsedRequest ?? MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS[actionId].parse(raw);
       const target = options.target();
       if (!context || context.signal.aborted || !target
         || (actionId === 'machines.setup.adminAccess.set' && context.machineAdmission?.role !== 'manage')
@@ -41,7 +41,7 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
         throw new RpcError('Current Machine admission is required', RPC_ERROR_CODES.FORBIDDEN);
       }
       if (actionId === 'machines.setup.adminAccess.set') {
-        const mutation = MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS[actionId].parse(raw);
+        const mutation = request as ReturnType<typeof MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS['machines.setup.adminAccess.set']['parse']>;
         const port = options.captureMetadataPort();
         const captured: { previousPolicy: MachineAdminAccessV1 | null } = { previousPolicy: null };
         const result = await mutateMachineAdminAccessV1({ expectedMetadataVersion: mutation.expectedMetadataVersion,
@@ -165,15 +165,19 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
       const context = buildActionExecutorContextForRpc({ ...ingress, actionId, serverId: request.serverId,
         localActionContext: { ...ingress.localActionContext,
           actionRequestId: ingress.localActionContext?.actionRequestId ?? ingress.transportRequestId } });
+      let validatedResult: unknown;
       const result = await options.runActionOperation({ actionId, input: request, context,
         execute: async current => {
           const operation: RpcActionExecutorContext = current;
-          return { ok: true, result: await run({ ...ingress, signal: operation.signal
+          validatedResult = await run({ ...ingress, signal: operation.signal
             ? AbortSignal.any([ingress.signal, operation.signal]) : ingress.signal,
-            localActionContext: { ...ingress.localActionContext, ...operation } }) };
+            localActionContext: { ...ingress.localActionContext, ...operation } }, request);
+          return { ok: true, result: validatedResult };
         } });
       if (!result.ok) throw new RpcError(result.error, result.errorCode);
-      return MachineAdminAccessMutationResultV1Schema.parse(result.result);
+      return validatedResult !== undefined && result.result === validatedResult
+        ? validatedResult
+        : MachineAdminAccessMutationResultV1Schema.parse(result.result);
     });
   }
 }

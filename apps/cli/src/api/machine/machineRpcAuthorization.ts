@@ -144,6 +144,71 @@ import {
   readManagedInstallationPurposeV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
+export type TrustedMachineRpcStructKind =
+  | 'machineAdmission'
+  | 'workspaceSyncSourceRouting'
+  | 'workspaceSyncSourceExecution'
+  | 'workspaceSyncTargetRouting'
+  | 'workspaceSyncSourceWriterTargetRouting'
+  | 'workspaceSyncSeedRouting'
+  | 'callerInputAuthorization';
+
+const trustedMachineRpcStructs = new WeakMap<object, Set<TrustedMachineRpcStructKind>>();
+
+/**
+ * Mark an object validated at the RPC trust boundary so downstream authorization
+ * and Home-verification hops consume the frozen parsed struct without re-parsing.
+ * Any raw or spread-mutated object creates a new reference and still runs Zod.
+ */
+export function markTrustedMachineRpcStruct<T extends object>(
+  value: T,
+  kind: TrustedMachineRpcStructKind,
+): Readonly<T> {
+  const frozen = Object.freeze(value);
+  let kinds = trustedMachineRpcStructs.get(frozen);
+  if (!kinds) {
+    kinds = new Set<TrustedMachineRpcStructKind>();
+    trustedMachineRpcStructs.set(frozen, kinds);
+  }
+  kinds.add(kind);
+  return frozen;
+}
+
+function isTrustedMachineRpcStruct(
+  value: unknown,
+  kind: TrustedMachineRpcStructKind,
+): value is object {
+  return value !== null && typeof value === 'object'
+    && trustedMachineRpcStructs.get(value)?.has(kind) === true;
+}
+
+function safeParseTrustedMachineRpcStruct<T extends object>(
+  value: unknown,
+  kind: TrustedMachineRpcStructKind,
+  schema: { safeParse(input: unknown): { success: true; data: T } | { success: false; error: unknown } },
+): { success: true; data: T } | { success: false; error: unknown } {
+  if (isTrustedMachineRpcStruct(value, kind)) {
+    return { success: true, data: value as T };
+  }
+  const parsed = schema.safeParse(value);
+  if (parsed.success) {
+    markTrustedMachineRpcStruct(parsed.data, kind);
+  }
+  return parsed;
+}
+
+function parseTrustedMachineRpcStruct<T extends object>(
+  value: unknown,
+  kind: TrustedMachineRpcStructKind,
+  schema: { parse(input: unknown): T },
+): T {
+  if (isTrustedMachineRpcStruct(value, kind)) {
+    return value as T;
+  }
+  const parsed = schema.parse(value);
+  return markTrustedMachineRpcStruct(parsed, kind) as T;
+}
+
 const finiteProjectMethods: readonly string[] = Object.values(
   PROJECT_FINITE_ACTION_RPC_METHODS_V1,
 );
@@ -748,8 +813,10 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
   // validation exits which never reached the Home HTTP boundary.
   const refuseInput = () => onFailure ? failed('input_validation') : null;
   try {
-    const context = SocketRpcMachineAdmissionContextV1Schema.parse(
+    const context = parseTrustedMachineRpcStruct(
       input.context,
+      'machineAdmission',
+      SocketRpcMachineAdmissionContextV1Schema,
     );
     const purpose =
       input.purpose === undefined
@@ -778,20 +845,26 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
     const sourceRouting =
       input.workspaceSyncSourceRouting === undefined
         ? undefined
-        : WorkspaceSyncSourceRoutingV1Schema.parse(
+        : parseTrustedMachineRpcStruct(
             input.workspaceSyncSourceRouting,
+            'workspaceSyncSourceRouting',
+            WorkspaceSyncSourceRoutingV1Schema,
           );
     const sourceExecution =
       input.workspaceSyncSourceExecution === undefined
         ? undefined
-        : WorkspaceSyncSourceExecutionV1Schema.parse(
+        : parseTrustedMachineRpcStruct(
             input.workspaceSyncSourceExecution,
+            'workspaceSyncSourceExecution',
+            WorkspaceSyncSourceExecutionV1Schema,
           );
     const originalRoot =
       input.callerInputAuthorization === undefined
         ? undefined
-        : ExternalActionExecutionAuthorizationV1Schema.parse(
+        : parseTrustedMachineRpcStruct(
             input.callerInputAuthorization,
+            'callerInputAuthorization',
+            ExternalActionExecutionAuthorizationV1Schema,
           );
     const deploymentRouting =
       sourceExecution?.externalActionExecution.deploymentChildRouting;
@@ -1449,8 +1522,10 @@ export async function authorizeMachineRpcRequest(
     const dispatch = ExternalActionDaemonDispatchRequestSchema.safeParse(
       request.params,
     );
-    const admission = SocketRpcMachineAdmissionContextV1Schema.safeParse(
+    const admission = safeParseTrustedMachineRpcStruct(
       request.machineAdmission,
+      'machineAdmission',
+      SocketRpcMachineAdmissionContextV1Schema,
     );
     if (
       !machine ||
@@ -1575,11 +1650,15 @@ export async function authorizeMachineRpcRequest(
   let writerTargetRouting: WorkspaceSyncSourceWriterTargetRoutingV1 | undefined;
   let seedRouting: WorkspaceSyncSeedRoutingV1 | undefined;
   if (request.workspaceSyncSeedRouting !== undefined) {
-    const seed = WorkspaceSyncSeedRoutingV1Schema.safeParse(
+    const seed = safeParseTrustedMachineRpcStruct(
       request.workspaceSyncSeedRouting,
+      'workspaceSyncSeedRouting',
+      WorkspaceSyncSeedRoutingV1Schema,
     );
-    const execution = WorkspaceSyncSourceExecutionV1Schema.safeParse(
+    const execution = safeParseTrustedMachineRpcStruct(
       request.workspaceSyncSourceExecution,
+      'workspaceSyncSourceExecution',
+      WorkspaceSyncSourceExecutionV1Schema,
     );
     const body = WorkspaceSyncSeedExportPrepareV1Schema.safeParse(
       request.params,
@@ -1613,8 +1692,10 @@ export async function authorizeMachineRpcRequest(
     seedRouting = seed.data;
   }
   if (request.workspaceSyncSourceWriterTargetRouting !== undefined) {
-    const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.safeParse(
+    const routing = safeParseTrustedMachineRpcStruct(
       request.workspaceSyncSourceWriterTargetRouting,
+      'workspaceSyncSourceWriterTargetRouting',
+      WorkspaceSyncSourceWriterTargetRoutingV1Schema,
     );
     const signedHandoffRelease = routing.success
       && isSignedWorkspaceSyncHandoffReleaseV1(routing.data, request.callerInputAuthorization);
@@ -1660,11 +1741,15 @@ export async function authorizeMachineRpcRequest(
   )
     return forbidden();
   if (isProjectSource || isFiniteSource) {
-    const routing = WorkspaceSyncSourceRoutingV1Schema.safeParse(
+    const routing = safeParseTrustedMachineRpcStruct(
       request.workspaceSyncSourceRouting,
+      'workspaceSyncSourceRouting',
+      WorkspaceSyncSourceRoutingV1Schema,
     );
-    const execution = WorkspaceSyncSourceExecutionV1Schema.safeParse(
+    const execution = safeParseTrustedMachineRpcStruct(
       request.workspaceSyncSourceExecution,
+      'workspaceSyncSourceExecution',
+      WorkspaceSyncSourceExecutionV1Schema,
     );
     if (
       !machine ||
@@ -1706,8 +1791,10 @@ export async function authorizeMachineRpcRequest(
     isSourcePhase ||
     request.workspaceSyncSourceRouting !== undefined
   ) {
-    const routing = WorkspaceSyncSourceRoutingV1Schema.safeParse(
+    const routing = safeParseTrustedMachineRpcStruct(
       request.workspaceSyncSourceRouting,
+      'workspaceSyncSourceRouting',
+      WorkspaceSyncSourceRoutingV1Schema,
     );
     const phase = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.safeParse(
       request.params,
@@ -1736,8 +1823,10 @@ export async function authorizeMachineRpcRequest(
     sourceRouting = routing.data;
   }
   if (request.workspaceSyncTargetRouting !== undefined) {
-    const routing = WorkspaceSyncTargetRoutingV1Schema.safeParse(
+    const routing = safeParseTrustedMachineRpcStruct(
       request.workspaceSyncTargetRouting,
+      'workspaceSyncTargetRouting',
+      WorkspaceSyncTargetRoutingV1Schema,
     );
     if (
       !machine ||
@@ -1848,8 +1937,10 @@ export async function authorizeMachineRpcRequest(
     }
   }
   if (request.machineAdmission !== undefined && !authorized.localSessionAuthorization) {
-    const admission = SocketRpcMachineAdmissionContextV1Schema.safeParse(
+    const admission = safeParseTrustedMachineRpcStruct(
       request.machineAdmission,
+      'machineAdmission',
+      SocketRpcMachineAdmissionContextV1Schema,
     );
     if (!admission.success || !machine) return forbidden();
     const context = admission.data;

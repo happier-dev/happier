@@ -63,7 +63,7 @@ import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machi
 import { doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterTargetRootMatchRouting,
     doesWorkspaceSyncTargetRoutingMatchWriterTarget, doesWorkspaceSyncProjectSourceRequestMatchRouting,
     doesWorkspaceSyncSeedRootMatchRouting, doesWorkspaceSyncFinitePrepareRequestMatchRouting,
-    doesWorkspaceSyncTargetPrepareMatchAdmittedAction } from '@/api/machine/machineRpcAuthorization';
+    doesWorkspaceSyncTargetPrepareMatchAdmittedAction, markTrustedMachineRpcStruct } from '@/api/machine/machineRpcAuthorization';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
@@ -1073,16 +1073,16 @@ export class RpcHandlerManager {
                     params: decryptedParams,
                     authorization: request.authorization,
                     transportResponseEnvelopeVersion: request.transportResponseEnvelopeVersion,
-                    ...(machineAdmission?.success ? { machineAdmission: Object.freeze(machineAdmission.data) } : {}),
+                    ...(machineAdmission?.success ? { machineAdmission: markTrustedMachineRpcStruct(machineAdmission.data, 'machineAdmission') } : {}),
                     ...(source === 'authenticated_home_socket' && request.receivingMachineAdmission
                         ? { receivingMachineAdmission: request.receivingMachineAdmission } : {}),
-                    ...(workspaceSyncSourceRouting?.success ? { workspaceSyncSourceRouting: Object.freeze(workspaceSyncSourceRouting.data) } : {}),
-                    ...(workspaceSyncSourceExecution?.success ? { workspaceSyncSourceExecution: Object.freeze(workspaceSyncSourceExecution.data) } : {}),
-                    ...(workspaceSyncTargetRouting?.success ? { workspaceSyncTargetRouting: Object.freeze(workspaceSyncTargetRouting.data) } : {}),
-                    ...(workspaceSyncSourceWriterTargetRouting?.success ? { workspaceSyncSourceWriterTargetRouting: Object.freeze(workspaceSyncSourceWriterTargetRouting.data) } : {}),
-                    ...(workspaceSyncSeedRouting?.success ? { workspaceSyncSeedRouting: Object.freeze(workspaceSyncSeedRouting.data) } : {}),
+                    ...(workspaceSyncSourceRouting?.success ? { workspaceSyncSourceRouting: markTrustedMachineRpcStruct(workspaceSyncSourceRouting.data, 'workspaceSyncSourceRouting') } : {}),
+                    ...(workspaceSyncSourceExecution?.success ? { workspaceSyncSourceExecution: markTrustedMachineRpcStruct(workspaceSyncSourceExecution.data, 'workspaceSyncSourceExecution') } : {}),
+                    ...(workspaceSyncTargetRouting?.success ? { workspaceSyncTargetRouting: markTrustedMachineRpcStruct(workspaceSyncTargetRouting.data, 'workspaceSyncTargetRouting') } : {}),
+                    ...(workspaceSyncSourceWriterTargetRouting?.success ? { workspaceSyncSourceWriterTargetRouting: markTrustedMachineRpcStruct(workspaceSyncSourceWriterTargetRouting.data, 'workspaceSyncSourceWriterTargetRouting') } : {}),
+                    ...(workspaceSyncSeedRouting?.success ? { workspaceSyncSeedRouting: markTrustedMachineRpcStruct(workspaceSyncSeedRouting.data, 'workspaceSyncSeedRouting') } : {}),
                     ...((serviceMoveChild || deploymentArchiveChild || sessionInputAuthorizationMatchesRequest || sourceInputAuthorizationMatchesRequest || writerTargetInputAuthorizationMatchesRequest || seedInputAuthorizationMatchesRequest || workflowRoleInputAuthorizationMatchesRequest) && parsedInputAuthorization?.success
-                        ? { callerInputAuthorization: parsedInputAuthorization.data } : {}),
+                        ? { callerInputAuthorization: markTrustedMachineRpcStruct(parsedInputAuthorization.data, 'callerInputAuthorization') } : {}),
                     signal: controller.signal,
             });
             let workspaceSyncPrivateExecution: RpcHandlerContext['workspaceSyncPrivateExecution'];
@@ -1122,7 +1122,7 @@ export class RpcHandlerManager {
             // Session handlers validate the relay's actor themselves and need
             // not install a manager admission callback. Attribute its parsed
             // stamp without treating the presence of authorization as denial.
-            const sessionAuthorization = parseSocketRpcAuthorizationContext(request.authorization);
+            const sessionAuthorization = sessionDecisionAuthorization;
             diagnostic.callerClass = machineAdmission?.success
                 ? machineAdmission.data.actorAccountId === machineAdmission.data.custodianAccountId ? 'machine_custodian' : 'machine_guest'
                 : isServerOriginRequest ? 'server_origin'

@@ -129,40 +129,48 @@ export async function observeMachineReachability(input: Readonly<{
     accessProviderRefsEqualV1(selection.provider, builtinTailscaleMembershipSelection.provider))
     ? undefined : builtinTailscaleMembershipSelection;
   if (nativeDiscovery) demanded.push(nativeDiscovery);
-  const observed = await Promise.all(demanded.map(async selection => {
-    const implicit = selection === nativeDiscovery;
-    const selected = input.providers.resolve(selection);
-    const networkRequired = !implicit && (input.state.selections.some(candidate => sameStrictJsonValue(candidate, selection))
-      || !!additional && sameStrictJsonValue(additional, selection)
-      || selected.ok && selected.definition.capabilities.includes('privateNetwork'));
-    if (!selected.ok) return { selection, networkRequired, state: 'unavailable' as const, code: selected.errorCode };
-    const membership = additional && sameStrictJsonValue(additional, selection) ? input.membership : undefined;
-    const outcome = await input.providers.invoke(selected.selection, 'inspect', membership ? { membershipIntent: membership.intent } : {});
-    if (!outcome.ok) {
-      if (outcome.errorCode === 'plugin_exec_termination_incomplete') throw new PluginError({
-        code: outcome.errorCode, message: 'Native process termination is incomplete', retryable: false,
-        failureCause: outcome.failureCause,
-      });
-      if (input.additionalSelection && sameStrictJsonValue(input.additionalSelection, selection)) throw createActionExecuteFailureError(outcome);
-      return { selection, networkRequired, state: 'unavailable' as const, code: outcome.errorCode };
-    }
-    if (outcome.result.kind === 'refused' && input.additionalSelection
-      && sameStrictJsonValue(input.additionalSelection, selection)) throw new SelectedProfileRefusal(outcome.result.code);
-    if (outcome.result.kind !== 'confirmed') return { selection, networkRequired, state: 'unknown' as const, code: outcome.result.code };
-    const network = outcome.result.facts.privateNetwork;
-    if (network && !accessProviderRefsEqualV1(network.provider, selected.selection.provider)) {
-      return { selection, networkRequired, state: 'unknown' as const, code: 'invalid_action_output' };
-    }
-    if (membership && outcome.result.facts.membership) membership.observe(outcome.result.facts.membership);
-    return { selection, networkRequired, state: outcome.result.facts.state,
-      ...(network && (!implicit || network.state === 'ready') ? { network } : {}) };
-  }));
+  const ingressSelection = input.state.posture?.defaultServiceIngress;
+  const ingressSelected = ingressSelection?.kind === 'provider'
+    ? input.providers.resolve(ingressSelection.selection, 'domainRoute')
+    : undefined;
+  const [observed, nativeIngress] = await Promise.all([
+    Promise.all(demanded.map(async selection => {
+      const implicit = selection === nativeDiscovery;
+      const selected = input.providers.resolve(selection);
+      const networkRequired = !implicit && (input.state.selections.some(candidate => sameStrictJsonValue(candidate, selection))
+        || !!additional && sameStrictJsonValue(additional, selection)
+        || selected.ok && selected.definition.capabilities.includes('privateNetwork'));
+      if (!selected.ok) return { selection, networkRequired, state: 'unavailable' as const, code: selected.errorCode };
+      const membership = additional && sameStrictJsonValue(additional, selection) ? input.membership : undefined;
+      const outcome = await input.providers.invoke(selected.selection, 'inspect', membership ? { membershipIntent: membership.intent } : {});
+      if (!outcome.ok) {
+        if (outcome.errorCode === 'plugin_exec_termination_incomplete') throw new PluginError({
+          code: outcome.errorCode, message: 'Native process termination is incomplete', retryable: false,
+          failureCause: outcome.failureCause,
+        });
+        if (input.additionalSelection && sameStrictJsonValue(input.additionalSelection, selection)) throw createActionExecuteFailureError(outcome);
+        return { selection, networkRequired, state: 'unavailable' as const, code: outcome.errorCode };
+      }
+      if (outcome.result.kind === 'refused' && input.additionalSelection
+        && sameStrictJsonValue(input.additionalSelection, selection)) throw new SelectedProfileRefusal(outcome.result.code);
+      if (outcome.result.kind !== 'confirmed') return { selection, networkRequired, state: 'unknown' as const, code: outcome.result.code };
+      const network = outcome.result.facts.privateNetwork;
+      if (network && !accessProviderRefsEqualV1(network.provider, selected.selection.provider)) {
+        return { selection, networkRequired, state: 'unknown' as const, code: 'invalid_action_output' };
+      }
+      if (membership && outcome.result.facts.membership) membership.observe(outcome.result.facts.membership);
+      return { selection, networkRequired, state: outcome.result.facts.state,
+        ...(network && (!implicit || network.state === 'ready') ? { network } : {}) };
+    })),
+    ingressSelected?.ok
+      ? input.providers.invoke(ingressSelected.selection, 'inspect', { target: 'domainRoute' })
+      : Promise.resolve(undefined),
+  ]);
   if (!await input.isCurrent()) return refuse('approval_stale');
   const ingress: MachineReachabilityObservationV1['ingress'] = [];
-  const ingressSelection = input.state.posture?.defaultServiceIngress;
-  if (ingressSelection?.kind === 'provider') {
-    const selected = input.providers.resolve(ingressSelection.selection, 'domainRoute');
-    const native = selected.ok ? await input.providers.invoke(selected.selection, 'inspect', { target: 'domainRoute' }) : undefined;
+  if (ingressSelected) {
+    const selected = ingressSelected;
+    const native = nativeIngress;
     if (native && !native.ok && native.errorCode === 'plugin_exec_termination_incomplete') throw new PluginError({
       code: native.errorCode, message: 'Native process termination is incomplete', retryable: false,
       failureCause: readActionFailureEnvelope(native)?.failureCause,
