@@ -133,6 +133,13 @@ export function preparePkgrollPackageManifest(value, options = {}) {
 
 function prepareRuntimeGenerationManifest(manifest, outputDir) {
   const prepared = preparePkgrollPackageManifest(manifest, { outputDir });
+  // Only the build manifest externalizes the separately acquired memory runtime.
+  // The published manifest keeps it dev-only so npm never runs ONNX's installer.
+  const transformersVersion = prepared.devDependencies?.['@huggingface/transformers'];
+  if (transformersVersion) {
+    prepared.optionalDependencies = { ...prepared.optionalDependencies, '@huggingface/transformers': transformersVersion };
+    delete prepared.devDependencies['@huggingface/transformers'];
+  }
   const bundled = new Set(
     (Array.isArray(manifest?.bundledDependencies) ? manifest.bundledDependencies : [])
       .map((name) => String(name))
