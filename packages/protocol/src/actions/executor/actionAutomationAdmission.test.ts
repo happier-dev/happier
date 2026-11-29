@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as canonicalDigest from '../../crypto/canonicalDigest.js';
 import '../actionSpecs.js';
 import { createActionAutomationHttpPortV1, createActionAutomationPortV1 } from './actionAutomationAdmission.js';
 import { createWorkflowActorConsentPortV1 } from './workflowTriggerActions.js';
@@ -567,4 +568,186 @@ it.each([true, false])('admits shared Action checks for the actor through Workfl
     evidence: { outcome: 'failed' } });
   expect(reads).toBe(0);
   expect(workflowContentReads).toBe(1);
+});
+
+it('keeps Action selection work proportional to matching subjects across many unrelated scopes', async () => {
+  const actionId = 'machines.command.run';
+  const targetSubject = { kind: 'machine' as const, serverId: 'home', machineId: 'machine-match' };
+  const rows: Record<string, unknown>[] = [];
+  let unrelatedReadsAfterIndex = 0;
+  let countReads = false;
+  const instrumentUnrelatedRow = <T extends Record<string, unknown>>(row: T): T => {
+    const tracked: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(row)) {
+      if (key === 'subjectKey' || key === 'phase' || key === 'reachesOthers' || key === 'workflowId') {
+        Object.defineProperty(tracked, key, {
+          enumerable: true,
+          get() {
+            if (countReads) unrelatedReadsAfterIndex += 1;
+            return value;
+          },
+        });
+      } else {
+        tracked[key] = value;
+      }
+    }
+    return tracked as T;
+  };
+
+  for (let index = 0; index < 200; index += 1) {
+    const unrelatedMachine = { kind: 'machine' as const, serverId: 'home', machineId: `machine-${index}` };
+    const unrelatedEnv = { kind: 'environment' as const, serverId: 'home', environmentId: `env-${index}` };
+    rows.push(instrumentUnrelatedRow({
+      automationId: `own-machine-${index}`, triggerId: `own-machine-trig-${index}`, triggerRevision: 1,
+      workflowId: `wf-own-${index}`, workflowRevision: 1, ownerAccountId: 'actor',
+      actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse',
+      subjectKind: unrelatedMachine.kind, subjectKey: automationSubjectKeyV1(unrelatedMachine),
+    }));
+    rows.push(instrumentUnrelatedRow({
+      automationId: `own-env-${index}`, triggerId: `own-env-trig-${index}`, triggerRevision: 1,
+      workflowId: `wf-env-${index}`, workflowRevision: 1, ownerAccountId: 'actor',
+      actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse',
+      subjectKind: unrelatedEnv.kind, subjectKey: automationSubjectKeyV1(unrelatedEnv),
+    }));
+    rows.push(instrumentUnrelatedRow({
+      automationId: `shared-machine-${index}`, triggerId: `shared-machine-trig-${index}`, triggerRevision: 1,
+      workflowId: 'shared-wf-1', workflowRevision: 1, ownerAccountId: 'author', reachesOthers: true,
+      actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse',
+      subjectKind: unrelatedMachine.kind, subjectKey: automationSubjectKeyV1(unrelatedMachine, 'shared-wf-1'),
+    }));
+    rows.push(instrumentUnrelatedRow({
+      automationId: `shared-env-${index}`, triggerId: `shared-env-trig-${index}`, triggerRevision: 1,
+      workflowId: 'shared-wf-env', workflowRevision: 1, ownerAccountId: 'author', reachesOthers: true,
+      actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse',
+      subjectKind: unrelatedEnv.kind, subjectKey: automationSubjectKeyV1(unrelatedEnv, 'shared-wf-env'),
+    }));
+  }
+
+  const ownMatch = {
+    automationId: 'own-match', triggerId: 'own-match-trig', triggerRevision: 1,
+    workflowId: 'wf-match', workflowRevision: 1, ownerAccountId: 'actor',
+    actionIds: [actionId], phase: 'before' as const, mode: 'wait' as const, onFailure: 'refuse' as const,
+    subjectKind: targetSubject.kind, subjectKey: automationSubjectKeyV1(targetSubject),
+  };
+  const ownUnscoped = {
+    automationId: 'own-unscoped', triggerId: 'own-unscoped-trig', triggerRevision: 1,
+    workflowId: 'wf-unscoped', workflowRevision: 1, ownerAccountId: 'actor',
+    actionIds: [actionId], phase: 'after' as const,
+  };
+  const sharedMatch = {
+    automationId: 'shared-match', triggerId: 'shared-match-trig', triggerRevision: 1,
+    workflowId: 'shared-wf-1', workflowRevision: 1, ownerAccountId: 'author', reachesOthers: true,
+    actionIds: [actionId], phase: 'before' as const, mode: 'wait' as const, onFailure: 'refuse' as const,
+    subjectKind: targetSubject.kind, subjectKey: automationSubjectKeyV1(targetSubject, 'shared-wf-1'),
+  };
+  const sharedWithoutReach = {
+    automationId: 'shared-no-reach', triggerId: 'shared-no-reach-trig', triggerRevision: 1,
+    workflowId: 'shared-wf-1', workflowRevision: 1, ownerAccountId: 'author', reachesOthers: false,
+    actionIds: [actionId], phase: 'before' as const, mode: 'wait' as const, onFailure: 'refuse' as const,
+    subjectKind: targetSubject.kind, subjectKey: automationSubjectKeyV1(targetSubject, 'shared-wf-1'),
+  };
+
+  const port = createActionAutomationPortV1({ accountId: 'actor', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} });
+  // Prime index via seed, then apply rows directly so instrumentation measures post-index select/hasAfterActions work.
+  expect(await port.select({ actionId, input: {}, context: {} })).toMatchObject({ status: 'ready', before: [], after: [] });
+  for (const row of [...rows, ownMatch, ownUnscoped, sharedMatch, sharedWithoutReach]) {
+    port.apply({ automationId: String(row.automationId), rows: [row as never] });
+  }
+
+  const digestSpy = vi.spyOn(canonicalDigest, 'computeCanonicalDomainSeparatedDigest');
+  countReads = true;
+  try {
+    const selection = await port.select({
+      actionId,
+      input: {},
+      subjects: [{ role: 'operand', subject: targetSubject }],
+      context: { defaultSessionMachineId: targetSubject.machineId },
+    });
+    expect(selection.before.map(row => row.automationId).sort()).toEqual(['own-match', 'shared-match']);
+    expect(selection.after.map(row => row.automationId)).toEqual(['own-unscoped']);
+    expect(await port.hasAfterActions?.([actionId])).toBe(true);
+    expect(unrelatedReadsAfterIndex).toBe(0);
+    // 1 local digest for targetSubject + 1 shared digest for shared-wf-1 (unrelated envs & 800 rows are untouched).
+    expect(digestSpy.mock.calls.length).toBeLessThanOrEqual(4);
+  } finally {
+    countReads = false;
+    digestSpy.mockRestore();
+  }
+});
+
+it('keeps selected refresh work proportional to matching automations and affected Account only', async () => {
+  const actionId = 'machines.command.run';
+  let unrelatedWorkflowIdReads = 0;
+  let measureReads = false;
+  const mkRow = (automationId: string, workflowId: string, tracked = false) => {
+    const row = {
+      automationId, triggerId: `${automationId}-trig`, triggerRevision: 1,
+      workflowId, workflowRevision: 1, ownerAccountId: 'actor',
+      actionIds: [actionId], phase: 'after' as const,
+    };
+    if (!tracked) return row;
+    const wrapped = { ...row };
+    Object.defineProperty(wrapped, 'workflowId', {
+      enumerable: true,
+      get() {
+        if (measureReads) unrelatedWorkflowIdReads += 1;
+        return workflowId;
+      },
+    });
+    return wrapped;
+  };
+
+  let refreshCount = 0;
+  let returnedRows: unknown[] = [];
+  const port = createActionAutomationPortV1({
+    accountId: 'actor',
+    seed: async () => ({ v: 1, rows: [] }),
+    refresh: async selection => {
+      refreshCount += 1;
+      expect(selection).toEqual({ automationIds: ['target-auto'], workflowDefinitionIds: ['target-wf'] });
+      return { v: 1, rows: returnedRows };
+    },
+    settle: async () => {},
+  });
+  const otherRefreshes: string[] = [];
+  const otherPorts = Array.from({ length: 12 }, (_, index) => createActionAutomationPortV1({
+    accountId: `other-${index}`,
+    seed: async () => ({ v: 1, rows: [mkRow(`other-auto-${index}`, 'target-wf')] }),
+    refresh: async () => {
+      otherRefreshes.push(`other-${index}`);
+      return { v: 1, rows: [] };
+    },
+    settle: async () => {},
+  }));
+
+  await port.select({ actionId, input: {}, context: {} });
+  for (const other of otherPorts) await other.select({ actionId, input: {}, context: {} });
+
+  for (let index = 0; index < 200; index += 1) {
+    port.apply({ automationId: `unrelated-${index}`, rows: [mkRow(`unrelated-${index}`, `unrelated-wf-${index}`, true)] });
+  }
+  const targetAuto = mkRow('target-auto', 'wf-direct');
+  const targetWfAuto = mkRow('target-wf-auto', 'target-wf');
+  port.apply({ automationId: targetAuto.automationId, rows: [targetAuto] });
+  port.apply({ automationId: targetWfAuto.automationId, rows: [targetWfAuto] });
+
+  returnedRows = [{ ...targetAuto, triggerRevision: 2 }];
+  measureReads = true;
+  try {
+    await port.refreshChanges([
+      { kind: 'automation', entityId: 'target-auto' },
+      { kind: 'artifact', entityId: 'target-wf', hint: { artifactKinds: ['automation-workflow-definition'] } },
+    ]);
+  } finally {
+    measureReads = false;
+  }
+
+  expect(refreshCount).toBe(1);
+  expect(otherRefreshes).toEqual([]);
+  expect(unrelatedWorkflowIdReads).toBe(0);
+  const afterRefresh = await port.select({ actionId, input: {}, context: {} });
+  const matchingIds = afterRefresh.after.map(row => `${row.automationId}:${row.triggerRevision}`);
+  expect(matchingIds).toContain('target-auto:2');
+  expect(matchingIds).not.toContain('target-wf-auto:1');
+  expect(matchingIds.filter(id => id.startsWith('unrelated-'))).toHaveLength(200);
 });

@@ -1,5 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { automationSubjectKeyV1, automationSubjectKeyMatchesV1,
+import { automationSubjectKeyV1, automationSubjectSharedKeyV1,
   type AutomationSubjectV1, type AutomationSubjectContextV1 } from '../../automations/automationSubjectV1.js';
 import type { ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
 import type { ActionExecuteFailure, ActionExecutorContext } from './types.js';
@@ -180,8 +180,12 @@ export const notEvaluatedActionAutomationPortV1: NotEvaluatedActionAutomationPor
   async settle() {},
 });
 
-/** The Session binder, approval-scope owner and profile binding supply all identities. */
-export function projectActionAutomationSubjectsV1(args: ActionAutomationSelectArgsV1): readonly AutomationSubjectContextV1[] {
+type MatchableLocalSubject = Readonly<{ kind: AutomationSubjectV1['kind']; key: string; subject: AutomationSubjectV1 }>;
+
+function projectActionAutomationSubjectsWithKeysV1(args: ActionAutomationSelectArgsV1): Readonly<{
+  subjects: readonly AutomationSubjectContextV1[];
+  matchableLocalSubjects: readonly MatchableLocalSubject[];
+}> {
   const subjects: AutomationSubjectContextV1[] = [...(args.subjects ?? [])];
   for (const target of args.context.sessionTargetsV1?.targets ?? []) {
     subjects.push({ role: 'operand', subject: { kind: 'session', serverId: target.serverId, sessionId: target.sessionId } });
@@ -208,12 +212,66 @@ export function projectActionAutomationSubjectsV1(args: ActionAutomationSelectAr
     kind: 'approvalProfile', serverId, profileId: profile.resolution.requestedId,
   } });
   const unique = new Map<string, AutomationSubjectContextV1>();
-  for (const context of subjects) unique.set(`${context.role}:${automationSubjectKeyV1(context.subject)}`, context);
-  return Object.freeze([...unique.values()]);
+  const matchableByKey = new Map<string, MatchableLocalSubject>();
+  for (const context of subjects) {
+    const localKey = automationSubjectKeyV1(context.subject);
+    unique.set(`${context.role}:${localKey}`, context);
+    if ((context.subject.kind !== 'approvalProfile' || context.role === 'context') && !matchableByKey.has(localKey)) {
+      matchableByKey.set(localKey, { kind: context.subject.kind, key: localKey, subject: context.subject });
+    }
+  }
+  return {
+    subjects: Object.freeze([...unique.values()]),
+    matchableLocalSubjects: [...matchableByKey.values()],
+  };
+}
+
+/** The Session binder, approval-scope owner and profile binding supply all identities. */
+export function projectActionAutomationSubjectsV1(args: ActionAutomationSelectArgsV1): readonly AutomationSubjectContextV1[] {
+  return projectActionAutomationSubjectsWithKeysV1(args).subjects;
 }
 
 type ReadHomeFeatures = (signal?: AbortSignal, onWait?: () => void) => Promise<Pick<FeaturesResponse, 'features'> | null>;
 type IndexAvailability = Readonly<{ status: 'disabled' | 'ready' } | { status: 'unavailable'; reason: string }>;
+type SharedSubjectKindBucket = {
+  workflowIds: Map<string, number>;
+  bySharedKey: Map<string, Set<ActionAutomationTriggerReferenceV1>>;
+};
+type ActionBucket = {
+  unscopedOwn: Set<ActionAutomationTriggerReferenceV1>;
+  ownBySubjectKey: Map<string, Set<ActionAutomationTriggerReferenceV1>>;
+  sharedByKind: Map<string, SharedSubjectKindBucket>;
+  afterTotal: number;
+  beforeSelectableTotal: number;
+  beforeTriggerIds: Map<string, number>;
+  afterOwnSelectableTotal: number;
+  afterSharedSelectableTotal: number;
+  totalRows: number;
+};
+
+function addMapSetEntry<K, V>(map: Map<K, Set<V>>, key: K, value: V): void {
+  let set = map.get(key);
+  if (!set) { set = new Set(); map.set(key, set); }
+  set.add(value);
+}
+
+function deleteMapSetEntry<K, V>(map: Map<K, Set<V>>, key: K, value: V): void {
+  const set = map.get(key);
+  if (!set) return;
+  set.delete(value);
+  if (set.size === 0) map.delete(key);
+}
+
+function incrementMapCount<K>(map: Map<K, number>, key: K): void {
+  map.set(key, (map.get(key) ?? 0) + 1);
+}
+
+function decrementMapCount<K>(map: Map<K, number>, key: K): void {
+  const count = map.get(key);
+  if (count === undefined) return;
+  if (count <= 1) map.delete(key);
+  else map.set(key, count - 1);
+}
 
 /** One Account index; existing transport recovery selects changed scopes or invalidates an unknown snapshot. */
 export function createActionAutomationPortV1(options: Readonly<{
@@ -228,8 +286,9 @@ export function createActionAutomationPortV1(options: Readonly<{
 }>): ActionAutomationPortV1 & Readonly<{ dispose(): void; reconnect(): void; invalidate(): void; apply(change: ActionAutomationIndexChangeV1): void;
   refreshChanges(changes: readonly Pick<ChangeEntry, 'kind' | 'entityId' | 'hint'>[]): Promise<void>;
   retainConsent(row: ActionAutomationTriggerReferenceV1): void }> {
-  const buckets = new Map<string, Set<ActionAutomationTriggerReferenceV1>>();
+  const buckets = new Map<string, ActionBucket>();
   const rowsByAutomation = new Map<string, readonly ActionAutomationIndexRowV1[]>();
+  const automationsByWorkflowId = new Map<string, Set<string>>();
   const consents = new Map<string, Map<string, ActionAutomationIndexRowV1>>();
   const changedWhileSeeding = new Set<string>();
   let loading: Promise<string | undefined> | undefined;
@@ -251,30 +310,94 @@ export function createActionAutomationPortV1(options: Readonly<{
     if (!references) { references = new Map(); consents.set(source, references); }
     references.set(consentKey(row), row);
   };
+  const getOrCreateBucket = (actionId: string): ActionBucket => {
+    let bucket = buckets.get(actionId);
+    if (!bucket) {
+      bucket = {
+        unscopedOwn: new Set(),
+        ownBySubjectKey: new Map(),
+        sharedByKind: new Map(),
+        afterTotal: 0,
+        beforeSelectableTotal: 0,
+        beforeTriggerIds: new Map(),
+        afterOwnSelectableTotal: 0,
+        afterSharedSelectableTotal: 0,
+        totalRows: 0,
+      };
+      buckets.set(actionId, bucket);
+    }
+    return bucket;
+  };
+  const indexTriggerRow = (row: ActionAutomationTriggerReferenceV1) => {
+    const own = row.ownerAccountId === options.accountId;
+    const reachableShared = !own && row.reachesOthers === true && row.subjectKey !== undefined && row.subjectKind !== undefined;
+    for (const actionId of row.actionIds) {
+      const bucket = getOrCreateBucket(actionId);
+      bucket.totalRows += 1;
+      if (row.phase === 'after') bucket.afterTotal += 1;
+      if (own || reachableShared) {
+        if (row.phase === 'before') {
+          bucket.beforeSelectableTotal += 1;
+          incrementMapCount(bucket.beforeTriggerIds, row.triggerId);
+        } else if (own) bucket.afterOwnSelectableTotal += 1;
+        else bucket.afterSharedSelectableTotal += 1;
+      }
+      if (own) {
+        if (row.subjectKey === undefined) bucket.unscopedOwn.add(row);
+        else addMapSetEntry(bucket.ownBySubjectKey, row.subjectKey, row);
+      } else if (reachableShared) {
+        let kindBucket = bucket.sharedByKind.get(row.subjectKind!);
+        if (!kindBucket) { kindBucket = { workflowIds: new Map(), bySharedKey: new Map() }; bucket.sharedByKind.set(row.subjectKind!, kindBucket); }
+        incrementMapCount(kindBucket.workflowIds, row.workflowId);
+        addMapSetEntry(kindBucket.bySharedKey, row.subjectKey!, row);
+      }
+    }
+  };
+  const unindexTriggerRow = (row: ActionAutomationTriggerReferenceV1) => {
+    const own = row.ownerAccountId === options.accountId;
+    const reachableShared = !own && row.reachesOthers === true && row.subjectKey !== undefined && row.subjectKind !== undefined;
+    for (const actionId of row.actionIds) {
+      const bucket = buckets.get(actionId);
+      if (!bucket) continue;
+      bucket.totalRows -= 1;
+      if (row.phase === 'after') bucket.afterTotal -= 1;
+      if (own || reachableShared) {
+        if (row.phase === 'before') {
+          bucket.beforeSelectableTotal -= 1;
+          decrementMapCount(bucket.beforeTriggerIds, row.triggerId);
+        } else if (own) bucket.afterOwnSelectableTotal -= 1;
+        else bucket.afterSharedSelectableTotal -= 1;
+      }
+      if (own) {
+        if (row.subjectKey === undefined) bucket.unscopedOwn.delete(row);
+        else deleteMapSetEntry(bucket.ownBySubjectKey, row.subjectKey, row);
+      } else if (reachableShared) {
+        const kindBucket = bucket.sharedByKind.get(row.subjectKind!);
+        if (kindBucket) {
+          decrementMapCount(kindBucket.workflowIds, row.workflowId);
+          deleteMapSetEntry(kindBucket.bySharedKey, row.subjectKey!, row);
+          if (kindBucket.bySharedKey.size === 0) bucket.sharedByKind.delete(row.subjectKind!);
+        }
+      }
+      if (bucket.totalRows <= 0) buckets.delete(actionId);
+    }
+  };
   const apply = (change: ActionAutomationIndexChangeV1) => {
     for (const row of rowsByAutomation.get(change.automationId) ?? []) {
+      deleteMapSetEntry(automationsByWorkflowId, row.workflowId, change.automationId);
       if (row.consentFor) {
         const source = consentKey(row.consentFor);
         const references = consents.get(source);
         references?.delete(consentKey(row));
         if (references?.size === 0) consents.delete(source);
-      }
-      else if ('actionIds' in row) for (const actionId of row.actionIds) {
-        const bucket = buckets.get(actionId);
-        bucket?.delete(row);
-        if (bucket?.size === 0) buckets.delete(actionId);
-      }
+      } else if ('actionIds' in row) unindexTriggerRow(row);
     }
     if (change.rows.length === 0) rowsByAutomation.delete(change.automationId);
     else rowsByAutomation.set(change.automationId, change.rows);
     for (const row of change.rows) {
+      addMapSetEntry(automationsByWorkflowId, row.workflowId, change.automationId);
       if (row.consentFor) { retainConsentReference(row); continue; }
-      if (!('actionIds' in row)) continue;
-      for (const actionId of row.actionIds) {
-        let bucket = buckets.get(actionId);
-        if (!bucket) { bucket = new Set(); buckets.set(actionId, bucket); }
-        bucket.add(row);
-      }
+      if ('actionIds' in row) indexTriggerRow(row);
     }
   };
   let unsubscribe: (() => void) | undefined;
@@ -288,13 +411,17 @@ export function createActionAutomationPortV1(options: Readonly<{
         group.push(row); grouped.set(row.automationId, group);
       }
       if (selection) {
-        const automationIds = new Set(selection.automationIds);
-        const workflowIds = new Set(selection.workflowDefinitionIds);
-        for (const [automationId, rows] of rowsByAutomation) {
-          if (!changedWhileSeeding.has(automationId)
-            && (automationIds.has(automationId) || rows.some(row => workflowIds.has(row.workflowId)))) {
-            apply({ automationId, rows: [] });
+        const selectedAutomations = new Set<string>();
+        for (const automationId of selection.automationIds) {
+          if (rowsByAutomation.has(automationId)) selectedAutomations.add(automationId);
+        }
+        for (const workflowId of selection.workflowDefinitionIds) {
+          for (const automationId of automationsByWorkflowId.get(workflowId) ?? []) {
+            selectedAutomations.add(automationId);
           }
+        }
+        for (const automationId of selectedAutomations) {
+          if (!changedWhileSeeding.has(automationId)) apply({ automationId, rows: [] });
         }
       }
       for (const [automationId, rows] of grouped) if (!changedWhileSeeding.has(automationId)) apply({ automationId, rows });
@@ -320,7 +447,7 @@ export function createActionAutomationPortV1(options: Readonly<{
     loading = undefined;
     state = 'unloaded';
     failureReason = 'automation_index_unavailable';
-    buckets.clear(); rowsByAutomation.clear(); consents.clear(); changedWhileSeeding.clear();
+    buckets.clear(); rowsByAutomation.clear(); automationsByWorkflowId.clear(); consents.clear(); changedWhileSeeding.clear();
   };
   const readHomeFeatures = options.readHomeFeatures;
   const indexEnabled = readHomeFeatures && (async (signal?: AbortSignal, onWait?: () => void) => {
@@ -369,7 +496,7 @@ export function createActionAutomationPortV1(options: Readonly<{
       const availability = await ensureLoaded();
       if (availability.status === 'unavailable') throw new Error(availability.reason);
       return availability.status === 'ready'
-        && actionIds.some(actionId => [...(buckets.get(actionId) ?? [])].some(row => row.phase === 'after'));
+        && actionIds.some(actionId => (buckets.get(actionId)?.afterTotal ?? 0) > 0);
     },
     async select(args) {
       const signal = args.signal ?? args.context.signal;
@@ -384,27 +511,52 @@ export function createActionAutomationPortV1(options: Readonly<{
       const cause = args.context.workflowAutomationCause;
       const producingBeforeTriggerId = cause?.kind === 'trigger' && cause.triggerKind === 'action' && cause.evidence.phase === 'before'
         ? cause.triggerId : undefined;
-      const candidates: ActionAutomationTriggerReferenceV1[] = [];
-      for (const row of buckets.get(args.actionId) ?? []) {
-        // C4 suppresses the producing Before trigger before it can deadlock in a nested Ask.
-        if (row.phase === 'before' && (args.includeBefore === false || row.triggerId === producingBeforeTriggerId)) continue;
-        if (row.phase === 'after' && args.includeAfter === 'shared' && row.ownerAccountId === options.accountId) continue;
-        candidates.push(row);
+      const bucket = buckets.get(args.actionId);
+      const includeBefore = args.includeBefore !== false;
+      const hasBefore = includeBefore && bucket !== undefined
+        && bucket.beforeSelectableTotal > (producingBeforeTriggerId ? (bucket.beforeTriggerIds.get(producingBeforeTriggerId) ?? 0) : 0);
+      const hasAfter = bucket !== undefined && (args.includeAfter === 'shared'
+        ? bucket.afterSharedSelectableTotal > 0
+        : (bucket.afterOwnSelectableTotal + bucket.afterSharedSelectableTotal) > 0);
+      if (!bucket || (!hasBefore && !hasAfter)) {
+        return Object.freeze({ status: 'ready', subjects: projectActionAutomationSubjectsV1(args),
+          before: Object.freeze(before), after: Object.freeze(after), notices: Object.freeze(notices) });
       }
       let additionalSubjects: readonly AutomationSubjectContextV1[] = [];
-      if (args.loadSubjectFacts && candidates.length) {
+      if (args.loadSubjectFacts) {
         additionalSubjects = await args.loadSubjectFacts();
         signal?.throwIfAborted();
       }
-      const subjects = projectActionAutomationSubjectsV1({ ...args, subjects: [...(args.subjects ?? []), ...additionalSubjects] });
+      const { subjects, matchableLocalSubjects } = projectActionAutomationSubjectsWithKeysV1({
+        ...args,
+        subjects: [...(args.subjects ?? []), ...additionalSubjects],
+      });
       const machineId = readActionAutomationExecutionMachineV1(args.context);
       const sharedRequester = isSharedRequesterActionV1(args.context);
-      for (const row of candidates) {
+      const candidates: Array<Readonly<{ row: ActionAutomationTriggerReferenceV1; matchedSubject?: AutomationSubjectV1 }>> = [];
+      const acceptsPhase = (row: ActionAutomationTriggerReferenceV1, own: boolean) => row.phase === 'before'
+        ? includeBefore && row.triggerId !== producingBeforeTriggerId
+        : args.includeAfter !== 'shared' || !own;
+      if (includeBefore || args.includeAfter !== 'shared') {
+        for (const row of bucket.unscopedOwn) {
+          if (acceptsPhase(row, true)) candidates.push({ row });
+        }
+      }
+      for (const { kind, key, subject } of matchableLocalSubjects) {
+        for (const row of bucket.ownBySubjectKey.get(key) ?? []) {
+          if (acceptsPhase(row, true)) candidates.push({ row, matchedSubject: subject });
+        }
+        const kindBucket = bucket.sharedByKind.get(kind);
+        if (!kindBucket) continue;
+        for (const workflowId of kindBucket.workflowIds.keys()) {
+          const sharedKey = automationSubjectSharedKeyV1(key, workflowId);
+          for (const row of kindBucket.bySharedKey.get(sharedKey) ?? []) {
+            if (acceptsPhase(row, false)) candidates.push({ row, matchedSubject: subject });
+          }
+        }
+      }
+      for (const { row, matchedSubject } of candidates) {
         const own = row.ownerAccountId === options.accountId;
-        const subjectKey = row.subjectKey;
-        const matchedSubject = subjectKey ? subjects.find(context =>
-          automationSubjectKeyMatchesV1(subjectKey, [context], own ? undefined : row.workflowId))?.subject : undefined;
-        if (own ? row.subjectKey !== undefined && !matchedSubject : !row.reachesOthers || !matchedSubject) continue;
         const skip = (reason: string) => notices.push({ code: 'action_automation_skipped', reason,
           automationId: row.automationId, triggerId: row.triggerId, workflowId: row.workflowId });
         // R17 (02-action-triggers.md:70): a shared check runs on the invocation Machine and is
@@ -474,7 +626,15 @@ export function createActionAutomationPortV1(options: Readonly<{
       if (!row.consentFor) return;
       retainConsentReference(row);
       const existing = rowsByAutomation.get(row.automationId) ?? [];
-      rowsByAutomation.set(row.automationId, [...existing.filter(item => item.triggerId !== row.triggerId), row]);
+      const nextRows = [...existing.filter(item => item.triggerId !== row.triggerId), row];
+      for (const old of existing) {
+        if (old.triggerId === row.triggerId && old.workflowId !== row.workflowId
+          && !nextRows.some(item => item.workflowId === old.workflowId)) {
+          deleteMapSetEntry(automationsByWorkflowId, old.workflowId, row.automationId);
+        }
+      }
+      addMapSetEntry(automationsByWorkflowId, row.workflowId, row.automationId);
+      rowsByAutomation.set(row.automationId, nextRows);
     },
     reconnect() {
       // The existing transport owns this boundary. A failure from a seed already
@@ -486,7 +646,7 @@ export function createActionAutomationPortV1(options: Readonly<{
       } else if (state === 'unavailable') loading = undefined;
     },
     invalidate,
-    dispose() { unsubscribe?.(); buckets.clear(); rowsByAutomation.clear(); consents.clear(); },
+    dispose() { unsubscribe?.(); buckets.clear(); rowsByAutomation.clear(); automationsByWorkflowId.clear(); consents.clear(); },
   };
 }
 

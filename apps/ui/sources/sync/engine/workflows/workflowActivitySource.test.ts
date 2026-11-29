@@ -505,3 +505,117 @@ it('opens retained Machine history without per-Machine requests and publishes a 
     expect(historyRequests).toHaveLength(0);
     expect(writes.mock.calls.filter(([key]) => key === listeningKey)).toHaveLength(0);
 });
+
+it('updates, removes, and inserts retained Run membership without re-sorting unrelated retained rows', async () => {
+    const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    await upsertAndActivateServer({ serverUrl: 'https://workflow-activity-membership-cost.test' });
+    const baseMs = Date.parse('2026-01-01T00:00:00.000Z');
+    const retainedCount = 240;
+    const retained = Array.from({ length: retainedCount }, (_, index) => {
+        const createdAt = new Date(baseMs + (retainedCount - index) * 1000).toISOString();
+        return createWorkflowRunSummaryFixture({
+            id: `retained-${String(index).padStart(3, '0')}`,
+            ownerAccountId: 'membership-cost-account',
+            createdAt,
+            updatedAt: createdAt,
+        });
+    });
+    boundary = await installWorkflowActionHttpBoundary({
+        accountId: () => 'membership-cost-account',
+        fixtureResponse: async (actionId, input) => {
+            if (actionId !== 'workflow.run.list' || input.projection !== 'activity') {
+                throw new Error(`Unexpected activity read: ${actionId}`);
+            }
+            return { ok: true, result: { runs: retained, metadataByRunId: {}, projection: 'activity', nextCursor: 'older' } };
+        },
+    });
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    await restoreConnectionToActiveServer(boundary.credentials);
+    boundary.prime();
+    const { sync } = await import('@/sync/sync');
+    expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { getWorkflowActivitySource } = await import('./workflowActivitySource');
+    const scope = getActiveServerAccountScope()!;
+    const source = getWorkflowActivitySource()!;
+    const pages: WorkflowRunListResultV1[] = [];
+    const release = source.acquire({ onLive() {}, onRetained: page => pages.push(page) });
+    releases.push(release);
+    await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 });
+    expect(pages[0]?.runs).toHaveLength(retainedCount);
+
+    const unrelatedTimestamps = new Set(retained.map(run => run.createdAt));
+
+    // 1. Update 1 retained row without changing createdAt -> zero Date.parse calls across all 240 retained rows.
+    const updatedTarget = { ...retained[100]!, revision: 2, state: 'running' as const };
+    storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(updatedTarget, null)], scope);
+    let parseDate = vi.spyOn(Date, 'parse');
+    try {
+        publishHomeAccountChange(scope.serverId, [`workflow-run:${updatedTarget.id}`], { workflowRunsMaterialized: true });
+        const unrelatedUpdateParses = parseDate.mock.calls.filter(([value]) => unrelatedTimestamps.has(String(value)));
+        expect(unrelatedUpdateParses).toHaveLength(0);
+    } finally {
+        parseDate.mockRestore();
+    }
+    expect(pages).toHaveLength(2);
+    expect(pages[1]?.runs[100]?.revision).toBe(2);
+    expect(pages[1]?.runs[0]).toBe(pages[0]?.runs[0]);
+    expect(pages[1]?.runs[239]).toBe(pages[0]?.runs[239]);
+
+    // 2. Remove 1 retained row -> zero Date.parse calls across all remaining retained rows.
+    const removedTarget = retained[50]!;
+    storage.getState().removeWorkflowRun(removedTarget.id, scope);
+    parseDate = vi.spyOn(Date, 'parse');
+    try {
+        publishHomeAccountChange(scope.serverId, [`workflow-run:${removedTarget.id}`], { workflowRunsMaterialized: true });
+        const unrelatedRemoveParses = parseDate.mock.calls.filter(([value]) => unrelatedTimestamps.has(String(value)));
+        expect(unrelatedRemoveParses).toHaveLength(0);
+    } finally {
+        parseDate.mockRestore();
+    }
+    expect(pages).toHaveLength(3);
+    expect(pages[2]?.runs).toHaveLength(retainedCount - 1);
+    expect(pages[2]?.runs.some(run => run.id === removedTarget.id)).toBe(false);
+    expect(pages[2]?.runs[0]).toBe(pages[0]?.runs[0]);
+
+    // 3. Insert 1 new Run within the retained span and 1 tie-break Run -> O(log N) comparisons, exact order preserved.
+    const middleCreatedAt = new Date(baseMs + 120 * 1000 + 500).toISOString();
+    const insertedMiddle = createWorkflowRunSummaryFixture({
+        id: 'arrived-middle',
+        ownerAccountId: 'membership-cost-account',
+        createdAt: middleCreatedAt,
+        updatedAt: middleCreatedAt,
+    });
+    const tiedAnchor = retained[10]!;
+    const insertedTie = createWorkflowRunSummaryFixture({
+        id: `${tiedAnchor.id}-z`,
+        ownerAccountId: 'membership-cost-account',
+        createdAt: tiedAnchor.createdAt,
+        updatedAt: tiedAnchor.createdAt,
+    });
+    storage.getState().upsertWorkflowRuns([
+        workflowRunRowFromSummary(insertedMiddle, null),
+        workflowRunRowFromSummary(insertedTie, null),
+    ], scope);
+    parseDate = vi.spyOn(Date, 'parse');
+    try {
+        publishHomeAccountChange(
+            scope.serverId,
+            [`workflow-run:${insertedMiddle.id}`, `workflow-run:${insertedTie.id}`],
+            { workflowRunsMaterialized: true },
+        );
+        const unrelatedInsertParses = parseDate.mock.calls.filter(([value]) => unrelatedTimestamps.has(String(value)));
+        // Binary search on 239 items visits at most ~8 pivots per insert instead of ~3000+ O(N log N) full-sort parses.
+        expect(unrelatedInsertParses.length).toBeLessThanOrEqual(32);
+    } finally {
+        parseDate.mockRestore();
+    }
+    expect(pages).toHaveLength(4);
+    const finalIds = pages[3]!.runs.map(run => run.id);
+    expect(finalIds).toHaveLength(retainedCount + 1);
+    expect(finalIds.indexOf(insertedTie.id)).toBe(finalIds.indexOf(tiedAnchor.id) - 1);
+    expect(finalIds.indexOf(insertedMiddle.id)).toBe(finalIds.indexOf('retained-120') - 1);
+});

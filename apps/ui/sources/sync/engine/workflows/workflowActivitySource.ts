@@ -20,11 +20,44 @@ import { createSessionListPresentationSource, readSessionListPresentationPending
 
 const sources = new WeakMap<ServerAccountScopeLifetime, WorkflowActivitySource>();
 
+type RunListPosition = Readonly<{ id: string; createdAt: number }>;
+
+function readRunPosition(run: WorkflowRunSummaryV1): RunListPosition {
+    return { id: run.id, createdAt: Date.parse(run.createdAt) };
+}
+
+function compareRunPositions(left: RunListPosition, right: RunListPosition): number {
+    return isBeyondWorkflowRunListSpan(left, right) ? 1
+        : isBeyondWorkflowRunListSpan(right, left) ? -1 : 0;
+}
+
 function compareRuns(left: WorkflowRunSummaryV1, right: WorkflowRunSummaryV1): number {
-    const leftPosition = { id: left.id, createdAt: Date.parse(left.createdAt) };
-    const rightPosition = { id: right.id, createdAt: Date.parse(right.createdAt) };
-    return isBeyondWorkflowRunListSpan(leftPosition, rightPosition) ? 1
-        : isBeyondWorkflowRunListSpan(rightPosition, leftPosition) ? -1 : 0;
+    return compareRunPositions(readRunPosition(left), readRunPosition(right));
+}
+
+function insertRunSorted(runs: WorkflowRunSummaryV1[], inserted: WorkflowRunSummaryV1): void {
+    const insertedPosition = readRunPosition(inserted);
+    let start = 0;
+    let end = runs.length;
+    while (start < end) {
+        const middle = (start + end) >>> 1;
+        if (compareRunPositions(insertedPosition, readRunPosition(runs[middle]!)) < 0) end = middle;
+        else start = middle + 1;
+    }
+    runs.splice(start, 0, inserted);
+}
+
+function updateSortedRuns(
+    existingRuns: readonly WorkflowRunSummaryV1[],
+    removedIds: ReadonlySet<string>,
+    replacedSameOrder: ReadonlyMap<string, WorkflowRunSummaryV1>,
+    insertedRuns: readonly WorkflowRunSummaryV1[],
+): WorkflowRunSummaryV1[] {
+    const nextRuns = removedIds.size === 0 && replacedSameOrder.size === 0
+        ? [...existingRuns]
+        : existingRuns.flatMap(run => removedIds.has(run.id) ? [] : [replacedSameOrder.get(run.id) ?? run]);
+    for (const run of insertedRuns) insertRunSorted(nextRuns, run);
+    return nextRuns;
 }
 
 function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySource {
@@ -77,14 +110,31 @@ function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySou
     };
     const mergePage = (retained: WorkflowRunListResultV1, recovered = false) => {
         const changedRuns: WorkflowRunSummaryV1[] = [];
+        const removedIds = new Set<string>();
+        const replacedSameOrder = new Map<string, WorkflowRunSummaryV1>();
+        const insertedRuns: WorkflowRunSummaryV1[] = [];
+        const initialById = page ? new Map<string, WorkflowRunSummaryV1 | undefined>() : undefined;
         for (const run of retained.runs) {
             const previous = retainedRuns.get(run.id);
+            if (initialById && !initialById.has(run.id)) initialById.set(run.id, previous);
             const member = retainDeep(previous, run);
             if (member === previous) continue;
             retainedRuns.set(run.id, member);
             changedRuns.push(member);
+            if (initialById) {
+                const baseline = initialById.get(run.id);
+                if (baseline && baseline.createdAt === member.createdAt) replacedSameOrder.set(run.id, member);
+                else {
+                    if (baseline) removedIds.add(run.id);
+                    const existingInsertIndex = insertedRuns.findIndex(item => item.id === run.id);
+                    if (existingInsertIndex >= 0) insertedRuns[existingInsertIndex] = member;
+                    else insertedRuns.push(member);
+                }
+            }
         }
-        const runs = page && changedRuns.length === 0 ? page.runs : [...retainedRuns.values()].sort(compareRuns);
+        const runs = !page ? [...retainedRuns.values()].sort(compareRuns)
+            : changedRuns.length === 0 ? page.runs
+            : updateSortedRuns(page.runs, removedIds, replacedSameOrder, insertedRuns);
         publishPage(retainDeep(page, { ...retained, runs }), changedRuns, recovered);
     };
     const close = () => {
@@ -212,25 +262,42 @@ function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySou
                 return;
             }
             const changedRuns: WorkflowRunSummaryV1[] = [];
+            const removedIds = new Set<string>();
+            const replacedSameOrder = new Map<string, WorkflowRunSummaryV1>();
+            const insertedRuns: WorkflowRunSummaryV1[] = [];
             let memberRemoved = false;
             const frontier = page?.runs.at(-1);
+            let frontierPosition: RunListPosition | undefined;
+            const seenRunIds = new Set<string>();
             for (const entityId of event.entityIds ?? []) {
                 const id = readWorkflowRunAccountChangeRunId(entityId);
-                if (!id) continue;
+                if (!id || seenRunIds.has(id)) continue;
+                seenRunIds.add(id);
                 const row = storage.getState().workflowRunsById[workflowRunStoreKey(id, lifetime.scope)]?.summary;
                 if (!row) {
                     runs.delete(id);
-                    if (retainedRuns.delete(id)) memberRemoved = true;
+                    if (retainedRuns.delete(id)) {
+                        memberRemoved = true;
+                        removedIds.add(id);
+                    }
                     continue;
                 }
                 const previousMember = retainedRuns.get(id);
                 if (page && (previousMember || !page.nextCursor || !frontier
-                    || !isBeyondWorkflowRunListSpan({ id, createdAt: Date.parse(row.createdAt) },
-                        { id: frontier.id, createdAt: Date.parse(frontier.createdAt) }))) {
+                    || !isBeyondWorkflowRunListSpan(
+                        { id, createdAt: Date.parse(row.createdAt) },
+                        frontierPosition ??= readRunPosition(frontier),
+                    ))) {
                     const member = retainDeep(previousMember, projectWorkflowRunMembershipV1(row));
                     if (member !== previousMember) {
                         retainedRuns.set(id, member);
                         changedRuns.push(member);
+                        if (previousMember && previousMember.createdAt === member.createdAt) {
+                            replacedSameOrder.set(id, member);
+                        } else {
+                            if (previousMember) removedIds.add(id);
+                            insertedRuns.push(member);
+                        }
                     }
                 }
                 const previous = runs.get(id);
@@ -243,7 +310,7 @@ function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySou
                 if (attention && attention.occurredAt >= listeningSince) batch.push(attention);
             }
             if (page && (changedRuns.length > 0 || memberRemoved)) {
-                publishPage({ ...page, runs: [...retainedRuns.values()].sort(compareRuns) }, changedRuns);
+                publishPage({ ...page, runs: updateSortedRuns(page.runs, removedIds, replacedSameOrder, insertedRuns) }, changedRuns);
             }
             publish(batch);
         }, { serverIds: [serverId], includeCatchUpPending: true }));
