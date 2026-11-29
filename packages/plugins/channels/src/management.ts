@@ -4243,9 +4243,10 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
       const toDelete = bindings.filter(candidate => selectedRelations.has(relationKey(candidate.binding)));
       // Revocation is the canonical unlink fact. Its incumbent bounded wake
       // owns physical cleanup; no new finalizer or provider write is added.
-      await Promise.all(toDelete.map(candidate =>
-        deleteConversationBindingForInvocation({ bindingId: candidate.binding.id, expectedRevision: candidate.row.revision }, context),
-      ));
+      // Enabled bindings CAS-update the shared connection row, so deletes stay sequential.
+      for (const candidate of toDelete) {
+        await deleteConversationBindingForInvocation({ bindingId: candidate.binding.id, expectedRevision: candidate.row.revision }, context);
+      }
       return { kind: 'removed' };
     }
     const session = await readSession();
@@ -4256,14 +4257,11 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
     }
     return readSessionPullRequestLinks(request.sessionId, context);
   }
-  const [selectedResult, sessionResult, statusResult] = await Promise.allSettled([
+  const [selectedResult, sessionResult] = await Promise.allSettled([
     readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal }),
     // The canonical Action reader retains the invoking caller's Session scope;
     // Account collection access by itself does not authorize this Session.
     readSession(),
-    context.services.actions.execute('session.status.get', {
-      sessionId, includeAcceptedWorkspace: true,
-    }, { signal: context.signal }),
   ]);
   const needsUrlParse = 'pullRequestUrl' in parsed || 'pullRequestUrls' in parsed;
   if (needsUrlParse && selectedResult.status === 'rejected') throw selectedResult.reason;
@@ -4283,10 +4281,11 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
   };
   if (sessionResult.status === 'rejected') throw sessionResult.reason;
   verifySession(sessionResult.value);
-  if (statusResult.status === 'rejected') throw statusResult.reason;
-  const status = statusResult.value;
   if (selectedResult.status === 'rejected') throw selectedResult.reason;
   const selected = selectedResult.value;
+  const status = await context.services.actions.execute('session.status.get', {
+    sessionId, includeAcceptedWorkspace: true,
+  }, { signal: context.signal });
   const providerSelection = selected.selection;
   const provider = providerFromSelectedContribution(selected.contribution);
   const native = selected.contribution.descriptor.pullRequests!;

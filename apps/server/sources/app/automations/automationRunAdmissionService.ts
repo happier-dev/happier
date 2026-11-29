@@ -718,8 +718,6 @@ export async function admitAutomationRunsTx(params: Readonly<{
     knownAbsentOccurrences?: boolean;
     /** Scoped triggers already row-locked in this transaction by the caller. */
     alreadyLockedScopedTriggerIds?: ReadonlySet<string>;
-    /** Caller already acquired workflow publication locks for all automationIds in this tx. */
-    publicationLocksHeld?: boolean;
 }>): Promise<readonly AutomationRunAdmissionResult[]> {
     if (params.admissions.length === 0) return [];
     const parsedAdmissions = params.admissions.map((request) => ({
@@ -743,24 +741,17 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const sourceSessionId = getSessionReviewProjectionIdForRun(encodeAutomationRunCause(cause));
         return sourceSessionId === null ? [] : [sourceSessionId];
     });
-    if (
-        !params.publicationLocksHeld
-        || machineIds.length > 0
-        || sessionIds.length > 0
-        || supersededTriggerIds.length > 0
-    ) {
-        await acquireWorkflowPublicationLocksInTx(params.tx, { accountId: params.accountId,
-            automationIds: [...new Set(params.admissions.map(request => request.automationId))],
-            machineIds,
-            sessionIds,
-            ...(supersededTriggerIds.length ? { runWhere: automationPortableQueryChunks({
-                values: [...new Set(supersededTriggerIds)], bindingsPerValue: 1, fixedBindings: 3,
-            }).map(ids => ({
-                accountId: params.accountId, triggerId: { in: [...ids] }, state: 'queued',
-                automation: { scopeSessionId: { not: null } },
-            })) } : {}),
-        });
-    }
+    await acquireWorkflowPublicationLocksInTx(params.tx, { accountId: params.accountId,
+        automationIds: [...new Set(params.admissions.map(request => request.automationId))],
+        machineIds,
+        sessionIds,
+        ...(supersededTriggerIds.length ? { runWhere: automationPortableQueryChunks({
+            values: [...new Set(supersededTriggerIds)], bindingsPerValue: 1, fixedBindings: 3,
+        }).map(ids => ({
+            accountId: params.accountId, triggerId: { in: [...ids] }, state: 'queued',
+            automation: { scopeSessionId: { not: null } },
+        })) } : {}),
+    });
     // The same trigger row also serializes claims. Lock before mutable reads
     // so concurrent admissions observe the incumbent pending reservation.
     const scopedLockCandidates = [...new Set(parsedAdmissions.flatMap(({ request, cause }) => {
@@ -1043,14 +1034,12 @@ export async function admitAutomationRunTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
-    publicationLocksHeld?: boolean;
 }> & AutomationRunAdmissionRequest): Promise<AutomationRunAdmissionResult> {
     const [result] = await admitAutomationRunsTx({
         tx: params.tx,
         accountId: params.accountId,
         admissions: [params],
         ...(params.recipeFeaturePolicy ? { recipeFeaturePolicy: params.recipeFeaturePolicy } : {}),
-        ...(params.publicationLocksHeld ? { publicationLocksHeld: true } : {}),
     });
     if (!result) throw new Error("Automation admission produced no result");
     return result;

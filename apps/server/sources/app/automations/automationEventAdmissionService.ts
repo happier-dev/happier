@@ -778,7 +778,6 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             accountId: params.accountId,
             preloadedTriggers,
             knownAbsentOccurrences: true,
-            publicationLocksHeld: true,
             admissions: candidates.map((candidate) => ({
                 automationId: candidate.automationId,
                 now,
@@ -1255,7 +1254,6 @@ export async function admitAutomationEventV1(params: Readonly<{
             accountId: params.accountId,
             preloadedTriggers,
             knownAbsentOccurrences: true,
-            publicationLocksHeld: true,
             admissions: candidates.map((candidate) => ({
                 automationId: candidate.automationId,
                 now,

@@ -516,7 +516,111 @@ describe('registered Session PR URL attach', () => {
     } finally { await core.dispose(); await completion.dispose(); await peer.dispose(); await provider.dispose(); }
   });
 
-  it('dispatches independent PR attach reads concurrently and preserves caller Session authorization refusal', async () => {
+  it('unlinks multiple enabled notifying PR links sharing one connection without connection revision conflict', async () => {
+    const credential = { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: '99' };
+    const http = createPluginHttpFixture({ request: async (request) => {
+      const path = new URL(request.url).pathname;
+      const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
+        : path === '/user' ? { id: 99, login: 'native-user' }
+        : path === '/repos/acme/widgets/issues/comments' ? []
+        : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
+        : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
+        : undefined;
+      if (body === undefined) throw new Error(`Unexpected GitHub read ${path}`);
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(body)) };
+    } });
+    const provider = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
+      resolveCurrentPluginMaterializationRef: () => ({ pluginId: GITHUB_PLUGIN.manifest.id,
+        machineId: 'machine-1', materializationId: 'github-native-provider' }),
+      services: { http: { ...http, async openWebSocket() { throw new Error('PR attach must not open a socket'); } }, connectedAccounts: {
+        getBinding: async () => { throw new Error('An explicit account must never fall back to the selected account'); },
+        materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-token' } }),
+      } as unknown as PluginServices['connectedAccounts'] },
+    });
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const deliveries = new MemoryCollection<Record<string, JsonValue>>();
+    await state.put({ id: CHANNEL_STATE_FIXED_ROW_ID.connectionIdentityKey,
+      [CHANNEL_STATE_FIELD.recordKind]: CHANNEL_STATE_RECORD_KIND.connectionIdentityKey, v: 1,
+      payload: { connectionIdentityKey: 'A'.repeat(43) } }, { expectedRevision: 'absent' });
+    const execute = vi.fn(async (actionId: string, input: JsonValue) => {
+      const sessionId = input !== null && typeof input === 'object' && 'sessionId' in input ? input.sessionId : undefined;
+      if (actionId === 'session.transcript.get') {
+        return { ok: true, projection: 'externalShareableV1', sessionId, items: [], scannedThroughSeq: 0, hasMore: false };
+      }
+      if (actionId === 'session.targets.resolve') return { coverage: 'complete', addresses: [{ serverId: 'srv_plugin_testkit', sessionId: 'session-1' }], error: null };
+      if (actionId === 'plugins.settings.list') return { ok: true, kind: 'plugins.settings.list', data: {
+        scope: { kind: 'account' }, target: { kind: 'account' }, revision: '1', fields: [],
+      } };
+      if (actionId === 'session.status.get') {
+        return { session: { id: sessionId }, acceptedWorkspace: {
+          checkout: { serverId: 'srv_plugin_testkit', workspaceId: 'workspace-1', machineId: 'machine-1', rootPath: '/accepted/repo' },
+          repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' },
+        } };
+      }
+      throw new Error(`Unexpected host Action ${actionId}`);
+    });
+    const core = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: CHANNELS_PLUGIN,
+      targetedContributionContributors: [provider],
+      resolveCurrentPluginMaterializationRef: () => ({ pluginId: PLUGIN_MANIFEST.id,
+        machineId: 'machine-1', materializationId: 'channels-native-core' }),
+      services: {
+        logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+        storage: { account: { collection(definition: { id: string }) {
+          if (definition.id === CHANNEL_DELIVERIES_COLLECTION.id) return deliveries;
+          if (definition.id !== CHANNEL_STATE_COLLECTION.id) throw new Error('Unexpected Collection');
+          return state;
+        } } } as unknown as PluginServices['storage'],
+        settings: { forScope: () => ({
+          snapshot: async () => ({ scope: { kind: 'account' as const }, revision: '1', values: {} }),
+          get: async <T extends JsonValue>() => 3 as T,
+          describe: () => [],
+          watch: () => ({ dispose() {} }),
+          set: async () => { throw new Error('Watch must not mutate Settings'); },
+          reset: async () => { throw new Error('Watch must not mutate Settings'); },
+        }) },
+        actions: { execute } as unknown as PluginServices['actions'],
+      },
+    });
+    const services = { targetedContributions: channelsOperationOnlyTargetedContributionsFixture(core, CHANNELS_PROVIDER_POINT_REF, [GITHUB_PLUGIN.manifest]) };
+    try {
+      const bulk = SessionPullRequestBindingResultV1Schema.parse(await core.invokeAction('session-pull-request-binding-v1', {
+        kind: 'attach', sessionId: 'session-1', credentialRef: credential,
+        pullRequests: [{ repository: 'acme/widgets', number: 21 }, { repository: 'acme/widgets', number: 22 }],
+      }, { surface: 'mcp', services }));
+      expect(bulk).toMatchObject({ kind: 'links', pullRequestLinks: [{ number: 21 }, { number: 22 }] });
+      const relations = SessionPullRequestBindingResultV1Schema.parse(await core.invokeAction('session-pull-request-binding-v1', {
+        kind: 'readRelations', sessionId: 'session-1', credentialRef: credential,
+      }, { surface: 'plugin', services }));
+      if (relations.kind !== 'relations') throw new Error('Expected retained PR relations');
+      expect(relations.links).toHaveLength(2);
+      for (const relation of relations.links) {
+        const row = await state.get(relation.bindingId);
+        if (!row) throw new Error('Missing attached binding');
+        await core.invokeAction('session-pull-request-watch-v1', {
+          kind: 'configure', sessionId: 'session-1', bindingId: relation.bindingId, expectedRevision: row.revision,
+          policy: { mode: 'notify', archiveAfterMerge: false },
+        }, { surface: 'ui' });
+        const enabledRow = await state.get(relation.bindingId);
+        if (!enabledRow || typeof enabledRow.value.payload !== 'object' || enabledRow.value.payload === null || !('endpoint' in enabledRow.value.payload)) {
+          throw new Error('Missing enabled PR binding');
+        }
+        expect(enabledRow.value.payload).toMatchObject({ enabled: true });
+        const endpoint = enabledRow.value.payload.endpoint;
+        if (typeof endpoint !== 'object' || endpoint === null || Array.isArray(endpoint)) throw new Error('Missing PR endpoint');
+        const stateName = relation.pullRequest.number === 21 ? 'merged' : 'closed';
+        await state.put({ ...enabledRow.value, payload: { ...enabledRow.value.payload, endpoint: { ...endpoint,
+          pullRequestState: { state: stateName, observedAt: 50 } } } }, { expectedRevision: enabledRow.revision });
+      }
+      expect(await core.invokeAction('session-pull-request-binding-v1', {
+        kind: 'unlink', sessionId: 'session-1', states: ['merged', 'closed'],
+      }, { surface: 'mcp', services })).toEqual({ kind: 'removed' });
+      expect(await core.invokeAction('session-pull-request-binding-v1', {
+        kind: 'list', sessionId: 'session-1',
+      }, { surface: 'mcp', services })).toEqual({ kind: 'links', sessionId: 'session-1', pullRequestLinks: [] });
+    } finally { await core.dispose(); await provider.dispose(); }
+  });
+
+  it('dispatches provider and transcript reads concurrently and defers session.status.get until after Session verification', async () => {
     let inFlight = 0;
     let maxConcurrent = 0;
     const seen: string[] = [];
@@ -582,8 +686,8 @@ describe('registered Session PR URL attach', () => {
     }, context)).rejects.toMatchObject({ code: 'session_forbidden' });
 
     expect(seen).toContain('session.transcript.get');
-    expect(seen).toContain('session.status.get');
     expect(seen).toContain('targetedContributions.readCurrent');
-    expect(maxConcurrent).toBe(3);
+    expect(seen).not.toContain('session.status.get');
+    expect(maxConcurrent).toBe(2);
   });
 });
