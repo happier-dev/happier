@@ -4,7 +4,7 @@ import { PostgresWireTracker, type WireCoverage, type WireObservation } from './
 
 export type PostgresProxyOptions = {
     listenHost: '127.0.0.1' | '::1'; listenPort: number; upstream: { host: string; port: number };
-    onObservation: (observation: WireObservation, database?: string) => void; onCoverage?: (coverage: WireCoverage) => void;
+    onObservations: (observations: readonly WireObservation[], database?: string) => void; onCoverage?: (coverage: WireCoverage) => void;
 };
 export type PostgresProxy = { host: '127.0.0.1' | '::1'; port: number; setRecording(enabled: boolean): void; stop(): Promise<void> };
 
@@ -15,7 +15,7 @@ export async function startPostgresProxy(options: PostgresProxyOptions): Promise
     const server = createServer({ allowHalfOpen: true }, client => {
         const upstream = createConnection({ ...options.upstream, allowHalfOpen: true });
         sockets.add(client); sockets.add(upstream);
-        const tracker = recording ? new PostgresWireTracker({ connectionId: randomUUID(), onObservation: options.onObservation, onCoverage: options.onCoverage }) : undefined;
+        const tracker = recording ? new PostgresWireTracker({ connectionId: randomUUID(), onObservations: options.onObservations, onCoverage: options.onCoverage }) : undefined;
         if (tracker) trackers.add(tracker);
         upstream.pipe(client);
         upstream.on('data', bytes => tracker?.backend(bytes));

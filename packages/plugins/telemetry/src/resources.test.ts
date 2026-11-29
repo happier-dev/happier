@@ -1,3 +1,4 @@
+import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { definePlugin, PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
@@ -396,7 +397,7 @@ describe('capture demanded Resource through real public Actions', () => {
             async readAction(ref, input, invocation) {
                 // The genuine public Action executor remains beneath this host transport adapter.
                 expect(ref.pluginId).toBe(plugin.manifest.id);
-                expect(ref.localId).toBe(database.databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1));
+                expect(ref.localId).toBe(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1));
                 // Remote refusal is a transport boundary; testkit surface selection does not authorize requests.
                 if (transportRefused) return refusal;
                 try { return { ok: true, result: await host.invokeAction(ref.localId, input, { signal: invocation?.signal, surface: 'plugin' }) }; }
@@ -408,21 +409,30 @@ describe('capture demanded Resource through real public Actions', () => {
         };
         const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
         if (!resource?.createProducer) throw new Error('Public Resource registration missing');
+        const selection = { id: 'older', worktree: partition, kind: 'query', source: 'wire', at: 1,
+            shape: 'select ?', detail: { value: 'before' } } as const;
+        const selectedQueries = Array.from({ length: 9_999 }, (_, index) => ({
+            id: `selected-${index}`, worktree: partition, kind: 'query' as const, source: 'wire' as const,
+            at: index + 2, shape: 'select ?', detail: { value: 'unopened' },
+        }));
+        const neighborQueries = Array.from({ length: 1_000 }, (_, index) => ({
+            ...selection, worktree: captureSourcePartition({ ...source, workspaceId: `neighbor-${index}` }, 'account'),
+        }));
+        await runtime.store.write([selection, ...selectedQueries, ...neighborQueries]);
         const producer = await resource.createProducer(options);
         let invalidations = 0;
         const observation = await producer.observe(() => { invalidations++; }, options);
         try {
-            await runtime.store.write([
-                { id: 'latest', worktree: partition, kind: 'query', source: 'wire', at: 10, shape: 'select ?' },
-                { id: 'older', worktree: partition, kind: 'query', source: 'wire', at: 1, shape: 'select ?', detail: { value: 'before' } },
-            ]);
             expect(invalidations).toBe(0);
             expect(JSON.parse(String(await producer.read(options)))).toEqual({ view: 'query', result: { ok: true, source, detail: { value: 'before' } } });
-            await runtime.store.write([{ id: 'older', worktree: partition, kind: 'query', source: 'wire', at: 1, shape: 'select ?', detail: { value: 'after' } }]);
+            const changed = { ...selection, detail: { value: 'after' } };
+            await runtime.store.write([changed]);
             expect(invalidations).toBe(1);
             const after = database.DatabaseCaptureResourceSnapshotV1ProtocolSchema.parse(JSON.parse(String(await producer.read(options))));
             expect(after).toEqual({ view: 'query', result: { ok: true, source, detail: { value: 'after' } } });
-            await runtime.store.write([{ id: 'unrelated', worktree: 'other', kind: 'query', source: 'wire', at: 20 }]);
+            await runtime.store.write([changed]);
+            expect(invalidations).toBe(1);
+            await runtime.store.write([{ ...neighborQueries[0]!, detail: { value: 'neighbor changed' } }]);
             expect(invalidations).toBe(1);
             // A typed remote refusal closes this subscription. Source ACL proof awaits ACCESS.
             transportRefused = true;
@@ -436,6 +446,7 @@ describe('capture demanded Resource through real public Actions', () => {
             await observation.dispose();
             await producer.dispose();
             await runtime.clear(partition);
+            await runtime.store.write([selection]);
             expect(invalidations).toBe(1);
         } finally {
             consumer.abort(); await observation.dispose(); await producer.dispose(); await host.dispose();

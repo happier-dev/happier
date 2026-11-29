@@ -17,12 +17,12 @@ export type WireTransactionObservation = {
 };
 export type WireObservation = WireExecutionObservation | WireTransactionObservation;
 export type WireCoverage = { reason: 'ssl' | 'cancel' | 'unsupported-startup' | 'unknown-message' | 'malformed-frame' | 'unsupported-statement' | 'copy' | 'observer-failed'; connectionId: string };
-export type WireTrackerOptions = { connectionId: string; onObservation: (observation: WireObservation, database?: string) => void; onCoverage?: (coverage: WireCoverage) => void };
+export type WireTrackerOptions = { connectionId: string; onObservations: (observations: readonly WireObservation[], database?: string) => void; onCoverage?: (coverage: WireCoverage) => void };
 
 type Statement = { rawSql: string; typeOids: number[] };
 type Portal = { statement: Statement; parameters: WireParameter[] };
 type OperationInput =
-    | { kind: 'query'; rawSql: string; statementRanges?: ReturnType<typeof postgresqlStatementRanges> }
+    | { kind: 'query'; rawSql: string; statementRanges?: ReturnType<typeof postgresqlStatementRanges>; failed?: true }
     | { kind: 'parse'; name: string; statement: Statement }
     | { kind: 'bind'; name: string; statementName: string; parameters: WireParameter[] }
     | { kind: 'execute'; name: string }
@@ -46,6 +46,7 @@ export class PostgresWireTracker {
     private executionSequence = 0;
     private transactionSequence = 0;
     private database: string | undefined;
+    private observations: WireObservation[] | undefined;
 
     constructor(private readonly options: WireTrackerOptions) {
         this.client = new PostgresFrames(true, tag => 'QPBECD'.includes(tag), (tag, body) => this.clientFrame(tag, body), (code, body) => {
@@ -78,6 +79,7 @@ export class PostgresWireTracker {
         if (this.stopped) return;
         try { frames.feed(bytes); } catch { this.unsupported('malformed-frame'); }
         if (this.cursor > 0) { this.operations.splice(0, this.cursor); this.cursor = 0; }
+        this.flushObservations();
     }
     private enqueue(operation: OperationInput): void {
         this.operations.push({ ...operation, startedAt: Date.now(), monotonicStart: performance.now(), rows: 0, statementIndex: 0 });
@@ -143,7 +145,10 @@ export class PostgresWireTracker {
             case 'E': {
                 if (!operation) break;
                 this.complete(operation, 'error', undefined, this.error(body));
-                if (operation.kind !== 'query') {
+                if (operation.kind === 'query') {
+                    // Keep the batch queued for ReadyForQuery, even though ErrorResponse ends execution.
+                    operation.failed = true;
+                } else {
                     this.cursor++;
                     while (this.cursor < this.operations.length && this.operations[this.cursor]?.kind !== 'sync') this.cursor++;
                     this.recovering = true;
@@ -176,7 +181,7 @@ export class PostgresWireTracker {
     }
     private complete(operation: Operation, outcome: WireExecutionObservation['outcome'], commandTag?: string, error?: WireError): void {
         const portal = this.statement(operation);
-        if (!portal || operation.unsupported) return;
+        if (!portal || operation.unsupported || (operation.kind === 'query' && operation.failed)) return;
         if (commandTag === 'BEGIN') {
             if (this.transaction?.outcome) this.finishTransaction(this.transaction.outcome);
             if (!this.transaction) this.beginTransaction(operation.startedAt, operation.monotonicStart);
@@ -218,7 +223,13 @@ export class PostgresWireTracker {
         this.transaction = { id: `${this.options.connectionId}:t${++this.transactionSequence}`, executionIds: [], startedAt, monotonicStart };
     }
     private emit(observation: WireObservation): void {
-        try { this.options.onObservation(observation, this.database); } catch { this.coverage('observer-failed'); }
+        (this.observations ??= []).push(observation);
+    }
+    private flushObservations(): void {
+        const observations = this.observations;
+        if (!observations) return;
+        this.observations = undefined;
+        try { this.options.onObservations(observations, this.database); } catch { this.coverage('observer-failed'); }
     }
     private coverage(reason: WireCoverage['reason']): void { try { this.options.onCoverage?.({ reason, connectionId: this.options.connectionId }); } catch { /* Observation failures cannot affect relay. */ } }
     private unsupported(reason: WireCoverage['reason']): void { this.coverage(reason); this.close(); }
@@ -227,6 +238,7 @@ export class PostgresWireTracker {
         const operation = this.operations[this.cursor];
         if (operation && (operation.kind === 'execute' || operation.kind === 'query')) this.complete(operation, 'incomplete');
         this.finishTransaction('incomplete'); this.disable();
+        this.flushObservations();
     }
     disable(): void { this.stopped = true; this.client.disable(); this.server.disable(); this.operations = []; this.statements.clear(); this.portals.clear(); this.transaction = undefined; }
 }

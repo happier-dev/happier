@@ -62,8 +62,8 @@ describe('local capture background lifecycle', () => {
    held = fixture.holdNextCommit();
    runtime.ingest.offer([{ id: 'third', worktree: 'other', kind: 'log', source: 'otlp', at: 3 }]);
    await held.entered;
-   runtime.observeWire({ kind: 'transaction', id: 'removed-before-flush', connectionId: 'wire',
-    startedAt: 3, durationMs: 1, outcome: 'commit', executionIds: [] },
+   runtime.observeWire([{ kind: 'transaction', id: 'removed-before-flush', connectionId: 'wire',
+    startedAt: 3, durationMs: 1, outcome: 'commit', executionIds: [] }],
    { partition: 'first', physicalRootIdentity: '/physical/first' });
    expect(runtime.ingest.coverage('first')).toEqual({ lostObservations: 1, reason: 'store_busy' });
    const removed = runtime.removeWorktree('/physical/first');

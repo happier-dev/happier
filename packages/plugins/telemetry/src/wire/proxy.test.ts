@@ -87,6 +87,26 @@ describe('loopback Postgres proxy', () => {
             expect(await runtime.store.list(list)).toHaveLength(4);
             expect(await runtime.store.list(listSelected)).toEqual(attributed);
             expect(await runtime.store.list(listOther)).toEqual([]);
+
+            const transactionStep = async (sql: string, result: Buffer) => {
+                const query = frame('Q', `${sql}\0`);
+                client.write(query);
+                expect(await readBytes(database, query.length)).toEqual(query);
+                database.write(result);
+                expect(await readBytes(client, result.length)).toEqual(result);
+                await runtime.ingest.settled();
+            };
+            await transactionStep('BEGIN', Buffer.concat([frame('C', 'BEGIN\0'), frame('Z', 'T')]));
+            await transactionStep('SELECT 1 / 0', Buffer.concat([frame('E', 'VERROR\0C22012\0Mdivision by zero\0\0'), frame('Z', 'E')]));
+            await transactionStep('ROLLBACK', Buffer.concat([frame('C', 'ROLLBACK\0'), ready]));
+            const [rollback] = await runtime.store.list({ ...list, kind: 'transaction' });
+            const statements = (await runtime.store.list(list)).filter(row => row.transactionId === rollback?.id);
+            expect(rollback).toMatchObject({ outcome: 'rollback' });
+            expect(statements).toEqual(expect.arrayContaining([
+                expect.objectContaining({ shape: 'rollback', outcome: 'success' }),
+                expect.objectContaining({ shape: 'select ? / ?', outcome: 'error' }),
+            ]));
+            expect(runtime.ingest.coverage(context.partition).lostObservations).toBe(0);
         } finally {
             client.destroy();
             database.destroy();
@@ -111,7 +131,7 @@ describe('loopback Postgres proxy', () => {
         const address = upstream.address();
         if (!address || typeof address === 'string') throw new Error('missing upstream address');
         const proxy = await startPostgresProxy({ listenHost: '127.0.0.1', listenPort: 0,
-            upstream: { host: '127.0.0.1', port: address.port }, onObservation: observation => runtime.observeWire(observation, context) });
+            upstream: { host: '127.0.0.1', port: address.port }, onObservations: observations => runtime.observeWire(observations, context) });
         const connection = once(upstream, 'connection');
         const client = createConnection(proxy.port, proxy.host);
         const [database] = await connection as [Socket];
@@ -186,7 +206,7 @@ describe('loopback Postgres proxy', () => {
         upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
         const address = upstream.address(); if (!address || typeof address === 'string') throw new Error('missing upstream address');
         const observations: WireObservation[] = [];
-        const proxy = await startPostgresProxy({ listenHost: '127.0.0.1', listenPort: 0, upstream: { host: '127.0.0.1', port: address.port }, onObservation: observation => observations.push(observation) });
+        const proxy = await startPostgresProxy({ listenHost: '127.0.0.1', listenPort: 0, upstream: { host: '127.0.0.1', port: address.port }, onObservations: items => observations.push(...items) });
         const client = createConnection(proxy.port, proxy.host);
         const bytes = Buffer.alloc(16); bytes.writeInt32BE(16); bytes.writeInt32BE(80877102, 4); bytes.writeInt32BE(12345, 8); bytes.writeInt32BE(67890, 12);
         try {
@@ -207,7 +227,7 @@ describe('loopback Postgres proxy', () => {
         const observations: WireObservation[] = [];
         let release: (() => void) | undefined;
         const held = new Promise<void>(resolve => { release = resolve; });
-        const proxy = await startPostgresProxy({ listenHost: '127.0.0.1', listenPort: 0, upstream: { host: '127.0.0.1', port: address.port }, onObservation: observation => { observations.push(observation); return held; } });
+        const proxy = await startPostgresProxy({ listenHost: '127.0.0.1', listenPort: 0, upstream: { host: '127.0.0.1', port: address.port }, onObservations: items => { observations.push(...items); return held; } });
         const client = createConnection(proxy.port, proxy.host); await once(client, 'connect');
         if (!upstreamSocket) await once(upstream, 'connection');
         const database = upstreamSocket; if (!database) throw new Error('missing upstream socket');

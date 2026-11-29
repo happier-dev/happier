@@ -34,9 +34,9 @@ async function acquireProxy(runtime:CaptureRuntime,context:LocalPartition,offer:
  if(!pending){
   const attribution: ProxySlot['attribution'] = { binding };
   pending=startPostgresProxy({listenHost:'127.0.0.1',listenPort:offer.assignedPort,upstream:offer.upstream,
-   onObservation: (observation, observedDatabase) => {
+   onObservations: (observations, observedDatabase) => {
     const selected = attribution.binding;
-    runtime.observeWire(observation, context, selected && observedDatabase === selected.database ? selected.memberKey : undefined);
+    runtime.observeWire(observations, context, selected && observedDatabase === selected.database ? selected.memberKey : undefined);
    },
    onCoverage:coverage=>{ if(coverage.reason !== 'cancel') runtime.recordCoverage(partition,coverage.reason,context.physicalRootIdentity); },
   }).then(proxy=>({proxy,users:new Set<symbol>(),recorders:new Set<symbol>(),attribution}));

@@ -88,32 +88,34 @@ export function createCaptureRuntime(input: {
   recordCoverage(partition: string, reason: string, physicalRootIdentity?: string) {
    ingest.recordLoss(partition, reason, 1, physicalRootIdentity);
   },
-  observeWire(observation: WireObservation, { partition, physicalRootIdentity }: CapturePartition, databaseMemberKey?: string) {
-   if (observation.kind === 'transaction') {
-    ingest.offer([{ id: observation.id, worktree: partition, kind: 'transaction', source: 'wire', connectionId: observation.connectionId,
+  observeWire(observations: readonly WireObservation[], { partition, physicalRootIdentity }: CapturePartition, databaseMemberKey?: string) {
+   const events = observations.map((observation): CaptureEvent => {
+    if (observation.kind === 'transaction') {
+     return { id: observation.id, worktree: partition, kind: 'transaction', source: 'wire', connectionId: observation.connectionId,
+      physicalRootIdentity,
+      at: observation.startedAt, durationMs: observation.durationMs, outcome: observation.outcome,
+      detail: { executionIds: observation.executionIds } };
+    }
+    const parameters = Object.fromEntries(observation.parameters.map(value => [String(value.ordinal), { ...value }]));
+    const tagged: { identity?: SqlCommenterExecutionIdentity | null } | undefined =
+     observation.rawSql.includes(DATABASE_EXECUTION_ID_ATTRIBUTE) ? {} : undefined;
+    const normalized = observation.sqlUnavailable ? { shape: null, fingerprint: null, maskedSql: null, maskedParameters: null, statementKind: 'unknown' as const, parameterIdentity: undefined }
+     : input.normalizeStatement(observation.rawSql, parameters, tagged && (comment => {
+      const candidate = readSqlCommenterExecutionIdentity(comment);
+      if (candidate) tagged.identity = tagged.identity === undefined ? candidate : null;
+     }));
+    return { id: observation.id, worktree: partition, kind: 'query', source: 'wire', at: observation.startedAt,
      physicalRootIdentity,
-     at: observation.startedAt, durationMs: observation.durationMs, outcome: observation.outcome,
-     detail: { executionIds: observation.executionIds } }]);
-    return;
-   }
-   const parameters = Object.fromEntries(observation.parameters.map(value => [String(value.ordinal), { ...value }]));
-   const tagged: { identity?: SqlCommenterExecutionIdentity | null } | undefined =
-    observation.rawSql.includes(DATABASE_EXECUTION_ID_ATTRIBUTE) ? {} : undefined;
-   const normalized = observation.sqlUnavailable ? { shape: null, fingerprint: null, maskedSql: null, maskedParameters: null, statementKind: 'unknown' as const, parameterIdentity: undefined }
-    : input.normalizeStatement(observation.rawSql, parameters, tagged && (comment => {
-     const candidate = readSqlCommenterExecutionIdentity(comment);
-     if (candidate) tagged.identity = tagged.identity === undefined ? candidate : null;
-    }));
-   ingest.offer([{ id: observation.id, worktree: partition, kind: 'query', source: 'wire', at: observation.startedAt,
-    physicalRootIdentity,
-    shape: normalized.shape, durationMs: observation.durationMs, outcome: observation.outcome,
-    ...(databaseMemberKey !== undefined && normalized.shape ? { databaseMemberKey } : {}),
-    statementKind: normalized.statementKind, parameterIdentity: normalized.parameterIdentity,
-    ...(normalized.shape && tagged?.identity), transactionId: observation.transactionId, connectionId: observation.connectionId,
-    detail: { sql: normalized.maskedSql, parameters: normalized.maskedParameters ?? null,
-     transactionId: observation.transactionId, rowCount: observation.rowCount,
-     error: observation.error ? maskPostgresqlObservationError(observation.error) : null },
-   }]);
+     shape: normalized.shape, durationMs: observation.durationMs, outcome: observation.outcome,
+     ...(databaseMemberKey !== undefined && normalized.shape ? { databaseMemberKey } : {}),
+     statementKind: normalized.statementKind, parameterIdentity: normalized.parameterIdentity,
+     ...(normalized.shape && tagged?.identity), transactionId: observation.transactionId, connectionId: observation.connectionId,
+     detail: { sql: normalized.maskedSql, parameters: normalized.maskedParameters ?? null,
+      transactionId: observation.transactionId, rowCount: observation.rowCount,
+      error: observation.error ? maskPostgresqlObservationError(observation.error) : null },
+    };
+   });
+   ingest.offer(events);
   },
   /** P6 uses the same receiver/parser and supplies its token-hash admission. */
   async acquireReceiver(options: { port: number; host?: '127.0.0.1' | '0.0.0.0'; context: CapturePartition;

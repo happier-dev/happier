@@ -350,9 +350,9 @@ describe('capture runtime through real HTTP and SQLite', () => {
             const projection = publisher({ source: worktreeSource, sourceScope: worktreeSourceScope, partition, traceIds: [traceId],
                 selectSubjects: trace => selectWorktreeFindingSubjects(trace, worktreeFindingSubjects),
             });
-            f.runtime.observeWire({ id: 'wire-transaction', kind: 'transaction', connectionId: 'wire', startedAt: 2,
+            f.runtime.observeWire([{ id: 'wire-transaction', kind: 'transaction', connectionId: 'wire', startedAt: 2,
                 durationMs: 1, outcome: 'commit', executionIds: [],
-            }, { partition });
+            }], { partition });
             await projection;
             await f.runtime.ingest.settled();
             expect(await f.runtime.store.list({ worktree: partition, kind: 'transaction', limit: 10 }))
@@ -407,10 +407,10 @@ describe('capture runtime through real HTTP and SQLite', () => {
         const f = await fixture();
         const first = await f.runtime.acquireReceiver({ port: 0, context: { partition } });
         const otherPartition = 'another-account/machine/project/worktree';
-        const observeTransaction = (worktree: string) => f.runtime.observeWire({
+        const observeTransaction = (worktree: string) => f.runtime.observeWire([{
             id: 'wire-transaction', kind: 'transaction', connectionId: 'wire', startedAt: 1,
             durationMs: 1, outcome: 'commit', executionIds: [],
-        }, { partition: worktree });
+        }], { partition: worktree });
         const held = f.holdNextCommit();
         try {
             const tracesPending = post(first.endpoint, 'traces', traceRequest());

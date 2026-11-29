@@ -14,7 +14,7 @@ function int16(value: number): Buffer { const data = Buffer.alloc(2); data.write
 function int32(value: number): Buffer { const data = Buffer.alloc(4); data.writeInt32BE(value); return data; }
 function ready(status = 'I'): Buffer { return frame('Z', status); }
 function connected(observations: WireObservation[], coverage: string[] = []): PostgresWireTracker {
-    const tracker = new PostgresWireTracker({ connectionId: 'connection', onObservation: item => observations.push(item), onCoverage: item => coverage.push(item.reason) });
+    const tracker = new PostgresWireTracker({ connectionId: 'connection', onObservations: items => observations.push(...items), onCoverage: item => coverage.push(item.reason) });
     tracker.frontend(startup()); tracker.backend(ready()); return tracker;
 }
 
@@ -61,6 +61,24 @@ describe('PostgresWireTracker', () => {
         expect(observations.filter(item => item.kind === 'execution')).toHaveLength(4);
     });
 
+    it('records a fatal simple-query error once when PostgreSQL closes without ReadyForQuery', () => {
+        const observations: WireObservation[] = [];
+        const tracker = connected(observations);
+        tracker.frontend(frame('Q', 'BEGIN\0'));
+        tracker.backend(Buffer.concat([frame('C', 'BEGIN\0'), ready('T')]));
+        tracker.frontend(frame('Q', 'SELECT pg_sleep(12)\0'));
+        tracker.backend(frame('E', 'VFATAL\0C57P01\0Mterminating connection\0\0'));
+        tracker.close();
+
+        const executions = observations.filter(item => item.kind === 'execution');
+        expect(executions).toMatchObject([
+            { rawSql: 'BEGIN', outcome: 'success' },
+            { rawSql: 'SELECT pg_sleep(12)', outcome: 'error', error: { code: '57P01', severity: 'FATAL' } },
+        ]);
+        expect(observations.at(-1)).toMatchObject({ kind: 'transaction', outcome: 'incomplete',
+            executionIds: executions.map(item => item.id) });
+    });
+
     it('keeps binary parameters typed and suspended portals as distinct executions; disconnect settles incomplete transaction', () => {
         const observations: WireObservation[] = []; const tracker = connected(observations);
         tracker.frontend(frame('Q', 'BEGIN\0')); tracker.backend(Buffer.concat([frame('C', 'BEGIN\0'), ready('T')]));
@@ -103,7 +121,7 @@ describe('PostgresWireTracker', () => {
 
     it('forwards unsupported SSL/unknown startup as unrecorded and resumes after COPY framing', () => {
         const observations: WireObservation[] = []; const coverage: string[] = [];
-        const ssl = new PostgresWireTracker({ connectionId: 'ssl', onObservation: item => observations.push(item), onCoverage: item => coverage.push(item.reason) });
+        const ssl = new PostgresWireTracker({ connectionId: 'ssl', onObservations: items => observations.push(...items), onCoverage: item => coverage.push(item.reason) });
         const request = startup(); request.writeInt32BE(80877103, 4); ssl.frontend(request); ssl.backend(Buffer.from('S')); ssl.frontend(Buffer.from('encrypted bytes'));
         expect(coverage).toEqual(['ssl']); expect(observations).toEqual([]);
         const tracker = connected(observations, coverage);
