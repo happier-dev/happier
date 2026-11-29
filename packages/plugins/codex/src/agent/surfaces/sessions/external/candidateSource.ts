@@ -195,16 +195,19 @@ async function listThreadsForArchiveStateWithClient(params: Readonly<{
   processEnv: NodeJS.ProcessEnv;
   archived: boolean;
   cursor: string | null;
-  loadedThreadIds: ReadonlySet<string>;
+  loadedThreadIds: ReadonlySet<string> | Promise<ReadonlySet<string>>;
 }> & CodexExternalSessionInvocationBounds): Promise<CodexAppServerCandidatePage> {
   const pageSize = readThreadListPageSize(params.processEnv);
   throwIfCodexExternalSessionInvocationStopped(params);
-  const result = await params.client.request('thread/list', {
-    limit: pageSize,
-    sortKey: 'updated_at',
-    archived: params.archived,
-    ...(params.cursor ? { cursor: params.cursor } : {}),
-  }) as ThreadListResult;
+  const [result, loadedThreadIds] = await Promise.all([
+    params.client.request('thread/list', {
+      limit: pageSize,
+      sortKey: 'updated_at',
+      archived: params.archived,
+      ...(params.cursor ? { cursor: params.cursor } : {}),
+    }) as Promise<ThreadListResult>,
+    params.loadedThreadIds,
+  ]);
   throwIfCodexExternalSessionInvocationStopped(params);
   const nextCursor = readNextCursor(result?.nextCursor);
   const candidates = asThreadArray(result?.data)
@@ -212,7 +215,7 @@ async function listThreadsForArchiveStateWithClient(params: Readonly<{
       thread,
       params.archived,
       params.processEnv,
-      params.loadedThreadIds,
+      loadedThreadIds,
     ))
     .sort(compareCodexAppServerCandidates);
   return Object.freeze({
@@ -230,7 +233,7 @@ async function listCodexExternalSessionCandidatePagesWithClient(params: Readonly
   processEnv: NodeJS.ProcessEnv;
   active: CodexExternalSessionNativeCandidateCursorState;
   archived: CodexExternalSessionNativeCandidateCursorState;
-  loadedThreadIds?: ReadonlySet<string>;
+  loadedThreadIds?: ReadonlySet<string> | Promise<ReadonlySet<string>>;
 }> & CodexExternalSessionInvocationBounds): Promise<CodexAppServerCandidatePages> {
   throwIfCodexExternalSessionInvocationStopped(params);
   const [active, archived] = await Promise.all([
@@ -335,7 +338,9 @@ async function listCodexSessionCandidatesViaAppServerWithBudget(params: Readonly
         signal,
         transport: { kind: 'daemonProxy' },
       });
-      const loadedThreadIds = readLoadedThreadIds(await client.request('thread/loaded/list'));
+      const loadedThreadIds = params.active.done && params.archived.done
+        ? new Set<string>()
+        : client.request('thread/loaded/list').then(readLoadedThreadIds);
       return await listCodexExternalSessionCandidatePagesWithClient({
         client,
         processEnv,
@@ -399,14 +404,18 @@ async function buildRolloutCandidate(params: Readonly<{
   source: CodexRolloutCandidateEntry['source'];
 }> & CodexExternalSessionInvocationBounds): Promise<CodexExternalSessionCandidate> {
   throwIfCodexExternalSessionInvocationStopped(params);
-  const [latestMeta, earliestMeta, { title, thread }] = await Promise.all([
+  const sameFile = params.group.latestFilePath === params.group.earliestFilePath;
+  const [latestMeta, earliestMetaOrUndefined, { title, thread }] = await Promise.all([
     readCodexSessionMetaFromRollout(params.group.latestFilePath, params),
-    readCodexSessionMetaFromRollout(params.group.earliestFilePath, params),
+    sameFile
+      ? Promise.resolve(undefined)
+      : readCodexSessionMetaFromRollout(params.group.earliestFilePath, params),
     readCodexRolloutHead(
       params.group.earliestFilePath,
       params,
     ),
   ]);
+  const earliestMeta = sameFile ? latestMeta : earliestMetaOrUndefined;
   throwIfCodexExternalSessionInvocationStopped(params);
   const canonicalRemoteSessionId = [
     latestMeta?.id,

@@ -1,6 +1,11 @@
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_DELIVERIES_INDEX_ID, CHANNEL_STATE_COLLECTION, CHANNEL_STATE_INDEX_ID, CHANNEL_STATE_RECORD_KIND } from './collections.js';
-import { conversationSessionBindingSelection, readConversationSessionBindingDeliveryTargets } from './accountLocalBindingPolicy.js';
+import {
+  conversationSessionBindingSelection,
+  readConversationBindingManagementRows,
+  readConversationSessionBindingDeliveryTargets,
+  type ConversationBindingManagementRow,
+} from './accountLocalBindingPolicy.js';
 import { readSessionPullRequestBindingRows, sessionPullRequestBindingSelection } from './sessionPullRequestBindings.js';
 import { createChannelsCollectionAccess } from './collectionUpdateRequired.js';
 
@@ -10,6 +15,7 @@ export async function observeConversationSessionCollections(invalidate: () => vo
   sessionId: string;
   signal: AbortSignal;
   scope: 'outward' | 'conversations' | 'pullRequestWatch';
+  onBindingsObserved?: (bindings: readonly ConversationBindingManagementRow[]) => void;
 }>) {
   const access = createChannelsCollectionAccess(input.accountStorage);
   const state = access.storage.collection(CHANNEL_STATE_COLLECTION);
@@ -27,10 +33,17 @@ export async function observeConversationSessionCollections(invalidate: () => vo
       while (pending && !disposed && !input.signal.aborted) {
         pending = false;
         const selection = { collection: state, sessionId: input.sessionId, signal: input.signal };
-        const targets = input.scope === 'pullRequestWatch'
-          ? (await readSessionPullRequestBindingRows(selection))
-            .map(({ binding }) => ({ bindingId: binding.id, connectionId: binding.connectionId }))
-          : await readConversationSessionBindingDeliveryTargets(selection);
+        let observedBindings: readonly ConversationBindingManagementRow[] | undefined;
+        let targets: readonly Readonly<{ bindingId: string; connectionId: string }>[];
+        if (input.scope === 'pullRequestWatch') {
+          targets = (await readSessionPullRequestBindingRows(selection))
+            .map(({ binding }) => ({ bindingId: binding.id, connectionId: binding.connectionId }));
+        } else if (input.scope === 'conversations' && input.onBindingsObserved !== undefined) {
+          observedBindings = (await readConversationBindingManagementRows(selection)).bindings;
+          targets = observedBindings.map(({ bindingId, connectionId }) => ({ bindingId, connectionId }));
+        } else {
+          targets = await readConversationSessionBindingDeliveryTargets(selection);
+        }
         if (disposed || input.signal.aborted) break;
         const wanted = new Map<string, () => { dispose(): void }>();
         for (const target of targets) {
@@ -57,6 +70,9 @@ export async function observeConversationSessionCollections(invalidate: () => vo
         for (const [key, observe] of wanted) {
           if (dependencies.has(key)) continue;
           dependencies.set(key, observe());
+        }
+        if (observedBindings !== undefined && !pending && !disposed && !input.signal.aborted) {
+          input.onBindingsObserved?.(observedBindings);
         }
       }
     } catch {

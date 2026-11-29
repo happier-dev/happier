@@ -5,6 +5,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
+const appServerMockState = vi.hoisted((): {
+  requestHandler: ((method: string, params?: unknown) => Promise<unknown>) | null;
+} => ({
+  requestHandler: null,
+}));
+
 // The Codex native app-server is a spawned provider process reached over JSON-RPC:
 // a genuine system boundary. Its default `thread/list` returns interactive
 // sources only, so it contributes no internal threads here; rollout discovery,
@@ -15,7 +21,11 @@ vi.mock('../../../runtime/appServer/client.js', async (importOriginal) => {
     ...actual,
     createCodexNativeAppServerClient: async () => ({
       launchFeatures: { realtimeConversationAdvertised: false },
-      request: async () => ({ data: [], nextCursor: null }),
+      request: async (method: string, params?: unknown) => (
+        appServerMockState.requestHandler
+          ? await appServerMockState.requestHandler(method, params)
+          : { data: [], nextCursor: null }
+      ),
       notify: async () => {},
       registerRequestHandler: () => () => {},
       registerNotificationHandler: () => () => {},
@@ -186,6 +196,73 @@ describe('Codex candidate listing internal threads', () => {
         parentRemoteSessionId: PARENT_ID,
       });
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('dispatches thread/loaded/list concurrently with thread/list active and archived RPCs', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-loaded-parallel-'));
+    try {
+      const codexHome = await writeCorpus(root);
+      let loadedResolved = false;
+      let releaseLoaded!: () => void;
+      const loadedGate = new Promise<void>((resolve) => { releaseLoaded = resolve; });
+      let threadListCallsBeforeLoadedResolved = 0;
+      const releaseThreadLists: Array<() => void> = [];
+
+      const appServerOnlyId = '66666666-6666-6666-6666-666666666666';
+      appServerMockState.requestHandler = async (method: string, params?: unknown) => {
+        if (method === 'thread/loaded/list') {
+          await loadedGate;
+          loadedResolved = true;
+          return { data: [appServerOnlyId] };
+        }
+        if (method === 'thread/list') {
+          if (!loadedResolved) threadListCallsBeforeLoadedResolved += 1;
+          await new Promise<void>((resolve) => { releaseThreadLists.push(resolve); });
+          const archived = (params as { archived?: boolean } | undefined)?.archived === true;
+          return {
+            data: archived
+              ? []
+              : [{
+                  id: appServerOnlyId,
+                  cwd: '/repo',
+                  createdAt: 1_758_880_800,
+                  updatedAt: 1_758_888_000,
+                  preview: 'active loaded thread',
+                }],
+            nextCursor: null,
+          };
+        }
+        return { data: [], nextCursor: null };
+      };
+
+      const listPromise = listCodexSessionCandidates({
+        source: { kind: 'codexHome', home: 'user' },
+        activeServerDir: join(root, 'active-server'),
+        env: { CODEX_HOME: codexHome } as NodeJS.ProcessEnv,
+        exec: {
+          systemTools: { resolve: async () => ({ executable: { kind: 'path', path: '/usr/bin/codex' } }) },
+        } as unknown as ExecService,
+        searchTerm: '/repo',
+        limit: 10,
+      });
+
+      // Wait briefly for the app-server client to dispatch its initial RPC wave.
+      for (let i = 0; i < 20 && releaseThreadLists.length < 2; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      expect(threadListCallsBeforeLoadedResolved).toBe(2);
+      releaseLoaded();
+      for (const release of releaseThreadLists) release();
+
+      const result = await listPromise;
+      const matched = result.candidates.find((c) => c.remoteSessionId === appServerOnlyId);
+      expect(matched).toBeDefined();
+      expect(JSON.stringify(matched?.details)).toContain('daemonProxy');
+    } finally {
+      appServerMockState.requestHandler = null;
       await rm(root, { recursive: true, force: true });
     }
   }, 60_000);

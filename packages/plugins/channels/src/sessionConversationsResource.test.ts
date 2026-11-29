@@ -746,4 +746,45 @@ describe('Channels Session conversations Resource', () => {
       for (const obs of observations) await obs.dispose();
     }
   });
+
+  it('reuses the observer initial binding query on first read and refreshes on a real binding change', async () => {
+    const state = createWatchableCollection();
+    const deliveries = createWatchableCollection();
+    const storage = accountStorageFor(state, deliveries);
+    const stateQuerySpy = vi.spyOn(state, 'query');
+    const makeOptions = () => createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session' as const, sessionId: 'session-empty' },
+      accountStorage: storage,
+    });
+
+    const invalidations: number[] = [];
+    const observation = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.observe!(
+      () => { invalidations.push(Date.now()); },
+      makeOptions(),
+    );
+    try {
+      const initial = JSON.parse(resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(makeOptions()))) as {
+        bindings: readonly unknown[];
+      };
+      expect(initial.bindings).toEqual([]);
+      // Observe + first read must share the single session-binding query instead of querying twice.
+      expect(stateQuerySpy).toHaveBeenCalledTimes(1);
+
+      // A genuine binding arrival invalidates the observer and is visible on the next read.
+      await state.put(createCurrentConversationConnectionFixture({
+        connectionId: 'connection-1',
+        authority: CONNECTION_AUTHORITY,
+      }), { expectedRevision: 'absent' });
+      await state.put(sessionBindingRecord('binding-new', 'session-empty'), { expectedRevision: 'absent' });
+      expect(invalidations.length).toBeGreaterThanOrEqual(1);
+
+      const afterArrival = JSON.parse(resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(makeOptions()))) as {
+        bindings: readonly Readonly<{ bindingId: string }>[];
+      };
+      expect(afterArrival.bindings.map((binding) => binding.bindingId)).toEqual(['binding-new']);
+    } finally {
+      await observation.dispose();
+    }
+  });
 });

@@ -69,6 +69,7 @@ type SharedSessionConversationsProducer = {
   generation: number;
   observerPromise?: Promise<{ dispose(): void }>;
   observerController?: AbortController;
+  observedBindings?: Readonly<{ generation: number; bindings: readonly ConversationBindingManagementRow[] }>;
   cached?: Readonly<{ includeLastDeliveries: boolean; snapshot: ChannelsSessionConversationsSnapshot }>;
   inFlight?: InFlightSessionRead;
 };
@@ -134,29 +135,34 @@ async function fetchChannelsSessionConversationsSnapshot(
   sessionId: string,
   signal: AbortSignal,
   includeLastDeliveries: boolean,
+  preloadedBindings?: readonly ConversationBindingManagementRow[],
 ): Promise<ChannelsSessionConversationsSnapshot> {
   const collection = accountStorage.collection(CHANNEL_STATE_COLLECTION);
   let bindings: readonly ConversationBindingManagementRow[];
-  try {
-    bindings = (await readConversationBindingManagementRows({
-      collection,
-      signal,
-      sessionId,
-    })).bindings;
-  } catch (cause) {
-    if (isPluginError(cause) && cause.code === 'channels_binding_management_row_invalid') {
-      throw new PluginError({
-        code: 'channels_session_conversations_resource_binding_row_invalid',
-        message: 'The Channels Session conversations Resource received an invalid binding row.',
-      }, { cause });
+  if (preloadedBindings !== undefined) {
+    bindings = preloadedBindings;
+  } else {
+    try {
+      bindings = (await readConversationBindingManagementRows({
+        collection,
+        signal,
+        sessionId,
+      })).bindings;
+    } catch (cause) {
+      if (isPluginError(cause) && cause.code === 'channels_binding_management_row_invalid') {
+        throw new PluginError({
+          code: 'channels_session_conversations_resource_binding_row_invalid',
+          message: 'The Channels Session conversations Resource received an invalid binding row.',
+        }, { cause });
+      }
+      if (isPluginError(cause) && cause.code === 'channels_binding_management_page_invalid') {
+        throw new PluginError({
+          code: 'channels_session_conversations_resource_binding_page_invalid',
+          message: 'The Channels Session conversations Resource exceeded the canonical binding bound.',
+        }, { cause });
+      }
+      throw cause;
     }
-    if (isPluginError(cause) && cause.code === 'channels_binding_management_page_invalid') {
-      throw new PluginError({
-        code: 'channels_session_conversations_resource_binding_page_invalid',
-        message: 'The Channels Session conversations Resource exceeded the canonical binding bound.',
-      }, { cause });
-    }
-    throw cause;
   }
   if (bindings.length === 0) return { bindings, attention: [], externalConversations: [] };
 
@@ -259,11 +265,16 @@ async function readSharedChannelsSessionConversations(
   const readSignal = producer.listeners.size > 0 && producer.observerController !== undefined
     ? producer.observerController.signal
     : options.signal;
+  const preloadedBindings = producer.listeners.size > 0
+    && producer.observedBindings?.generation === readGeneration
+    ? producer.observedBindings.bindings
+    : undefined;
   const readPromise = fetchChannelsSessionConversationsSnapshot(
     accountStorage,
     sessionId,
     readSignal,
     includeLastDeliveries,
+    preloadedBindings,
   ).then((snapshot) => {
     if (producer.listeners.size > 0 && producer.generation === readGeneration) {
       if (producer.cached === undefined || includeLastDeliveries || !producer.cached.includeLastDeliveries) {
@@ -359,6 +370,7 @@ function observeChannelsSessionBindings(
     producer.listeners.delete(listener);
     if (producer.listeners.size === 0) {
       producer.cached = undefined;
+      producer.observedBindings = undefined;
       producer.generation += 1;
       const controller = producer.observerController;
       const pendingObserver = producer.observerPromise;
@@ -378,6 +390,7 @@ function observeChannelsSessionBindings(
     const onCollectionChanged = () => {
       producer.generation += 1;
       producer.cached = undefined;
+      producer.observedBindings = undefined;
       for (const notify of [...producer.listeners]) notify();
     };
     producer.observerPromise = observeConversationSessionCollections(onCollectionChanged, {
@@ -385,6 +398,9 @@ function observeChannelsSessionBindings(
       sessionId,
       signal: controller.signal,
       scope: 'conversations',
+      onBindingsObserved: (bindings) => {
+        producer.observedBindings = { generation: producer.generation, bindings };
+      },
     });
   }
   return producer.observerPromise.then(() => ({ dispose: cleanup }));
