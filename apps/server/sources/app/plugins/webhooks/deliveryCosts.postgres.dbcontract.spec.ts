@@ -9,6 +9,7 @@ import { recordDriverStatements } from "@/testkit/driverStatements";
 import { authenticateCurrentPluginMaterializationCallerV1 } from "../availability/callerMaterialization";
 import { createPluginAvailabilityOperations } from "../availability/operations";
 
+import { claimPluginWebhookDeliveryV1 } from "./claimStore";
 import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
 import { PLUGIN_WEBHOOK_ENDPOINT_PAYLOAD_BYTES_V1 } from "./policy";
 import { readPluginWebhookAccountStatusV1 } from "./statusStore";
@@ -172,6 +173,47 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             expect(quotaReads).toHaveLength(1);
         } finally {
             await db.pluginWebhookDelivery.delete({ where: { id: first.deliveryId } });
+        }
+    });
+
+    it("checks the due head once before admitting its lease", async () => {
+        await db.accountPluginIntent.create({ data: {
+            accountId, pluginId: PLUGIN_ID, desiredVersion: VERSION, enabled: true,
+            offlineUiHosting: "disabled", writableCollections: [],
+        } });
+        const endpoint = await createEndpoint();
+        const verifier = "github_hmac_sha256_v1";
+        await db.pluginWebhookRoute.update({ where: { id: endpoint.routeId }, data: { verifierKind: verifier } });
+        const stored = createPluginWebhookStoredEnvelopeV1({
+            account: { publicKey: null, encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null },
+            content: {
+                v: 1, receivedAtMs: NOW.getTime(), contentType: null,
+                headers: [{ name: "x-github-event", value: "issues" }], rawBodyBytes: 0, rawBodyBase64: "",
+                verified: { verifier, providerDeliveryId: "claim-fixture", eventType: "issues", credentialVersionId: "credential" },
+            },
+        });
+        if (!stored.ok) throw new Error("Expected a plaintext test envelope");
+        const delivery = await db.pluginWebhookDelivery.create({ data: {
+            endpointId: endpoint.id, accountId, routeId: endpoint.routeId,
+            deliveryIdentityDigest: randomBytes(32).toString("hex"), verifierKind: verifier,
+            targetMachineId: machineId, targetMachineInstallationId: INSTALLATION_ID,
+            targetMaterializationId: "materialization", targetPluginId: PLUGIN_ID, targetPluginVersion: VERSION,
+            endpointRevision: endpoint.revision, endpointWebhookContributionId: "receive",
+            endpointHandlerActionId: "handle", endpointSourceInstanceId: endpoint.id,
+            payloadKind: "plain", payload: stored.envelope, payloadBytes: BigInt(stored.payloadBytes),
+            wireVersion: 1, payloadVersion: 1, state: "queued", nextAttemptAt: NOW,
+            metadataDeleteAt: new Date(NOW.getTime() + 60_000), receivedAt: NOW,
+        } });
+        try {
+            statements.length = 0;
+            await expect(claimPluginWebhookDeliveryV1({
+                accountId, machine: { machineId, machineInstallationId: INSTALLATION_ID }, now: NOW,
+            })).resolves.toMatchObject({ kind: "delivery", deliveryId: delivery.id });
+            const reads = statements.filter(sql => /^\s*SELECT\b/i.test(sql)
+                && /\bFROM\s+"(?:public"\.)?"?PluginMachineMaterialization"/i.test(sql));
+            expect(reads).toHaveLength(1);
+        } finally {
+            await db.pluginWebhookDelivery.delete({ where: { id: delivery.id } });
         }
     });
 

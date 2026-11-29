@@ -185,30 +185,6 @@ type EligibleClaimPathV1 = Readonly<{
     routingKind: string;
 }>;
 
-function eligibleClaimPathKeyV1(path: EligibleClaimPathV1): string {
-    return JSON.stringify([
-        path.materializationId,
-        path.pluginId,
-        path.version,
-        path.webhookContributionId,
-        path.handlerActionId,
-        path.verifierKind,
-        path.routingKind,
-    ]);
-}
-
-function candidateClaimPathKeyV1(candidate: ClaimCandidateRowV1): string {
-    return eligibleClaimPathKeyV1({
-        materializationId: candidate.targetMaterializationId,
-        pluginId: candidate.targetPluginId,
-        version: candidate.targetPluginVersion,
-        webhookContributionId: candidate.endpointWebhookContributionId,
-        handlerActionId: candidate.endpointHandlerActionId,
-        verifierKind: candidate.verifierKind,
-        routingKind: candidate.endpoint.routingKind,
-    });
-}
-
 async function resolveEligibleClaimPathsTxV1(params: Readonly<{
     tx: Tx;
     accountId: string;
@@ -396,31 +372,6 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
         ?? ((length: number) => Uint8Array.from(nodeRandomBytes(length)));
 
     return await inTx(async (tx) => {
-        // Availability classifies the installation's current materializations
-        // once with fixed query work. The ordered stale head receives its typed
-        // transition, but selection of the eligible row does not walk stale
-        // targets one by one, so none can starve work behind it and the number
-        // of claim queries/writes remains fixed independently of that count.
-        const eligibleTargets = (await resolveCurrentClaimablePluginMachineMaterializationsTx({
-            tx,
-            accountId: params.accountId,
-            serverIdentityId,
-            machineId: params.machine.machineId,
-            machineInstallationId: params.machine.machineInstallationId,
-            requiredMachineOperationCapability: "pluginWebhookClaim",
-        })).map((materialization) => ({
-            materializationId: materialization.materializationId,
-            pluginId: materialization.pluginId,
-            version: materialization.version,
-            machineId: materialization.machineId,
-            machineInstallationId: params.machine.machineInstallationId,
-        }));
-        const eligiblePaths = await resolveEligibleClaimPathsTxV1({
-            tx,
-            accountId: params.accountId,
-            targets: eligibleTargets,
-        });
-        const eligiblePathKeys = new Set(eligiblePaths.map(eligibleClaimPathKeyV1));
         // A lapsed lease of this installation is recovered here, at its claimant's next
         // claim, by the same transition the hourly retention pass applies to leases
         // whose installation never returns. Each recovery changes the row's state, so
@@ -474,25 +425,37 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
             });
             return true;
         };
-        let selected = head;
-        if (!eligiblePathKeys.has(candidateClaimPathKeyV1(head.candidate))) {
-            if (!(await deferUnavailableCandidate(head.candidate))) return none(250);
-            const eligible = await readDueHead(eligiblePaths);
-            if (eligible === null) return await nothingDue();
-            selected = eligible;
-        }
-        const hasCurrentPreEffectAuthority = async (
+        const hasCurrentClaimAuthority = async (
             selection: Readonly<{ candidate: ClaimCandidateRowV1; selectedTarget: ClaimTargetV1 }>,
-        ) => await hasCurrentPluginWebhookPreEffectAuthorityTxV1({
-            tx,
-            accountId: params.accountId,
-            current: selection.candidate,
-            target: selection.selectedTarget,
-            serverIdentityId,
-        });
-        if (!(await hasCurrentPreEffectAuthority(selected))) {
-            if (!(await deferUnavailableCandidate(selected.candidate))) return none(250);
-            return none(5_000);
+        ) => selection.candidate.verifierKind === selection.candidate.endpoint.route.verifierKind
+            && await hasCurrentPluginWebhookPreEffectAuthorityTxV1({
+                tx,
+                accountId: params.accountId,
+                current: selection.candidate,
+                target: selection.selectedTarget,
+                serverIdentityId,
+            });
+        let selected = head;
+        if (!(await hasCurrentClaimAuthority(head))) {
+            if (!(await deferUnavailableCandidate(head.candidate))) return none(250);
+            // Classify the installation only to find work behind an unavailable head.
+            // The batch keeps stale targets from starving eligible deliveries.
+            const targets = await resolveCurrentClaimablePluginMachineMaterializationsTx({
+                tx,
+                accountId: params.accountId,
+                serverIdentityId,
+                machineId: params.machine.machineId,
+                machineInstallationId: params.machine.machineInstallationId,
+                requiredMachineOperationCapability: "pluginWebhookClaim",
+            });
+            const eligible = await readDueHead(await resolveEligibleClaimPathsTxV1({ tx, accountId: params.accountId, targets }));
+            if (eligible === null) return await nothingDue();
+            // Fallback selection can observe newer rows under Read Committed.
+            if (!(await hasCurrentClaimAuthority(eligible))) {
+                if (!(await deferUnavailableCandidate(eligible.candidate))) return none(250);
+                return none(5_000);
+            }
+            selected = eligible;
         }
         const candidate = selected.candidate;
         const target = selected.selectedTarget;
