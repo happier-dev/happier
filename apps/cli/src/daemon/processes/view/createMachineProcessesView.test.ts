@@ -184,8 +184,11 @@ it('projects no process rows while an unchanged watch parks and projects each ch
     // This fixture has one owner. A projected answer resolves that owner once
     // and a parked watch has no attribution work until it has an answer.
     let requesterReads = 0;
+    const readRequesterIdentities = vi.fn(async (_subjects: ReadonlySet<string>) =>
+        new Map<string, { accountId: string; displayName: string }>());
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false,
+        readRequesterIdentities,
         requesterForOwner: () => { requesterReads++; return { accountId: 'a' }; } });
     const requester = { accountId: 'a', custodianAccountId: 'a' };
     const request = { machineId: 'm', scope: 'happier' as const, view: 'tree' as const };
@@ -211,6 +214,7 @@ it('projects no process rows while an unchanged watch parks and projects each ch
         cancellation.abort();
         expect(await pending).toEqual({ changed: false });
         expect(requesterReads).toBe(0);
+        expect(readRequesterIdentities).toHaveBeenCalledTimes(0);
     } finally {
         cancellation.abort(); await pending;
         view.dispose(); pass.dispose(); await sampler.stop();

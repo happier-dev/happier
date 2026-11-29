@@ -31,10 +31,12 @@ export type ProcessOwnershipRead = Awaited<ReturnType<ReturnType<typeof createPr
 export type ProcessesProjectionInput = Readonly<{
     machineId: string; scope: 'happier' | 'all'; view: 'tree' | 'owners'; detailToken?: string; sessionId?: string; query?: string;
 }>;
+export type ProcessRequesterDisplayIdentities = ReadonlyMap<string, Readonly<{ accountId: string; displayName: string }>>;
+export type ReadProcessRequesterIdentities = (subjects: ReadonlySet<string>) => Promise<ProcessRequesterDisplayIdentities>;
 export type ProcessesProjectionOptions = Readonly<{
     platform: 'linux' | 'darwin' | 'win32'; selfPid?: number; bootTimeMs?: number; allProcessesVisible: boolean;
     requesterForOwner(owner: ProcessOwnerRef, roots: ProcessOwnerRootSource): ProcessRequesterIdentity | null;
-    requesterIdentities?: ReadonlyMap<string, Readonly<{ accountId: string; displayName: string }>>;
+    requesterIdentities?: ProcessRequesterDisplayIdentities;
     readableEnvironments?: ReadonlySet<string>;
     onRequesterEvidenceUnavailable?(failure: ProcessRequesterEvidenceFailure): void;
     confirmed: readonly LeftBehindItem[]; metrics?: ReadonlyMap<number, ProcessMetrics>;
@@ -74,7 +76,13 @@ export function resolveMachineProcessesUnavailableReason(read: ProcessOwnershipR
 
 /** Privacy is enforced on canonical ownership, before commands or histories enter any wire projection. */
 export function projectMachineProcesses(read: ProcessOwnershipRead, request: ProcessesProjectionInput,
-    requester: ProcessRequester, options: ProcessesProjectionOptions): MachineProcessesAnswerV1 {
+    requester: ProcessRequester, options: ProcessesProjectionOptions): MachineProcessesAnswerV1;
+export function projectMachineProcesses(read: ProcessOwnershipRead, request: ProcessesProjectionInput,
+    requester: ProcessRequester, options: ProcessesProjectionOptions, readRequesterIdentities: ReadProcessRequesterIdentities | undefined
+): MachineProcessesAnswerV1 | Promise<MachineProcessesAnswerV1>;
+export function projectMachineProcesses(read: ProcessOwnershipRead, request: ProcessesProjectionInput,
+    requester: ProcessRequester, options: ProcessesProjectionOptions, readRequesterIdentities?: ReadProcessRequesterIdentities
+): MachineProcessesAnswerV1 | Promise<MachineProcessesAnswerV1> {
     const zero = processTotals([]);
     const base = { v: 1 as const, machineId: request.machineId, capturedAtMs: options.capturedAtMs
         ?? (read.status === 'ok' ? read.snapshot.capturedAtMs : Date.now()),
@@ -122,6 +130,87 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
     const othersWork = new Set<string>();
     let unverifiableCount = 0;
     const history: Record<string, ProcessMetricSample[]> = {};
+    let displayIdentities = options.requesterIdentities;
+    const append = (row: ProcessCensusRow, resolved: (ProcessOwnershipRead & { status: 'ok' })['rows'][number],
+        ref: string, level: typeof resolved.level, facts: { memoryBytes: number | null; cpuPercent?: number },
+        ownerKey: string, environmentOwner: boolean, identity: ProcessRequesterIdentity | null,
+        ownerRef: ProcessOwnerRef) => {
+        const displayIdentity = identity?.displayName ? { accountId: identity.accountId, displayName: identity.displayName }
+            : identity ? displayIdentities?.get(identity.accountId) : undefined;
+        if (!environmentOwner && custodian && (!identity || identity.accountId !== requester.custodianAccountId && !displayIdentity)) {
+            options.onRequesterEvidenceUnavailable?.({ owner: ownerRef,
+                reason: identity ? 'display_identity_unavailable' : 'requester_unavailable' });
+            if (!request.sessionId) unverifiableCount++;
+            return;
+        }
+        const command = row.argv ? redactProcessCommand(row.argv) : row.commandLine ? redactProcessCommand(row.commandLine) : undefined;
+        const ownerRole = serviceOwnerRole(ownerRef);
+        const ownerDisplayName = ownerRole ? serviceOwnerDisplayName(ownerRef, readLanguageServerDefinitions()) : undefined;
+        const ancestors = ancestorsOf(index, row.pid);
+        const outsideNativeOwner = ownerRef.kind === 'container' ? ancestors.findIndex(ancestor => {
+            const claim = ownership.get(ancestor.pid);
+            return !claim?.owner || processOwnerKey(claim.owner) !== ownerKey || !equalProcessStart(claim.start, ancestor.start);
+        }) : -1;
+        const classification: LocalServiceProcessClassification = ownerRole
+            ? { role: ownerRole, ...(ownerDisplayName ? { displayName: ownerDisplayName } : {}), signals: [] }
+            : classifyProcessRole({ command: command ?? row.name, cwd: row.cwd,
+            ...options.roleCatalog, ancestors: (outsideNativeOwner < 0 ? ancestors : ancestors.slice(0, outsideNativeOwner))
+                .map(ancestor => ({ command: ancestor.argv ? redactProcessCommand(ancestor.argv) : redactProcessCommand(ancestor.commandLine ?? ancestor.name) })) });
+        const parent = row.ppid === null ? undefined : index.byPid.get(row.ppid);
+        const parentOwner = parent ? ownership.get(parent.pid) : undefined;
+        const ports = portsByPid.get(row.pid)?.filter(port => port.startTimeMs === undefined || port.startTimeMs === row.start.startTimeMs)
+            .map(({ port, inventoryEntryId }) => ({ port, inventoryEntryId }));
+        const processRow: ProcessRowV1 = { rowId: ref, ref, name: row.name || 'unknown', pid: row.pid,
+            startedAtMs: options.platform === 'linux' ? options.bootTimeMs! + row.start.startTimeMs : row.start.startTimeMs,
+            ...facts, memoryKind: row.memory?.kind ?? null, level: level === 'not_happier' ? 'unknown' : level,
+            ...(parent && parentOwner?.owner && processOwnerKey(parentOwner.owner) === ownerKey ? { parentRowId: processRef(parent.pid, parent.start) } : { parentRowId: ownerKey }),
+            ...(command === undefined ? {} : { command }), ...(row.cwd ? { cwd: row.cwd } : {}), ...(classification.role ? { role: classification.role } : {}),
+            ...(classification.displayName ? { displayName: classification.displayName } : {}),
+            ...(classification.browserEngine ? { browserEngine: classification.browserEngine, browserHelper: classification.browserHelper } : {}),
+            ...(classification.driverLabel ? { driverLabel: classification.driverLabel } : {}),
+            ...(ports?.length ? { ports } : {}), ...(request.detailToken === ref ? { evidence: [...resolved.evidence], chain: [...resolved.chain],
+                ...(options.principalName ? { principalName: options.principalName(row) } : {}) } : {}) };
+        if (level === 'left_behind') {
+            if (!matches(processRow, request.query)) return;
+            const item = confirmed.get(ref);
+            if (!item || !resolved.ownerEnded) return;
+            leftBehind.push({ ...processRow, level: 'left_behind', owner: ownerRef, confirmedAtMs: item.confirmedAtMs });
+        } else if (level === 'proven' || level === 'likely' || level === 'unknown') {
+            let owner = owners.get(ownerKey);
+            if (!owner) {
+                const roots = (byOwner.get(ownerKey) ?? []).filter(root => {
+                    const native = index.byPid.get(root.pid);
+                    return root.live && native && equalProcessStart(root.start, native.start);
+                });
+                const root = roots.find(root => {
+                    const claim = ownership.get(root.pid);
+                    return claim?.owner && processOwnerKey(claim.owner) === ownerKey
+                        && equalProcessStart(root.start, claim.start)
+                        && (claim.level === 'proven' || claim.level === 'likely');
+                });
+                const rootClaim = root ? ownership.get(root.pid) : undefined;
+                owner = { rowId: ownerKey, owner: ownerRef,
+                    state: roots.some(root => root.state === 'stopping') ? 'stopping' : 'running',
+                    // Sessions use the executor's next-message resume path, not a service launch callback.
+                    canStartAgain: roots.some(root => root.owner.kind === 'session' || !!root.startAgain),
+                    ...(ownerRef.kind !== 'container' && root && rootClaim && (rootClaim.level === 'proven' || rootClaim.level === 'likely')
+                        ? { root: { ref: processRef(root.pid, rootClaim.start), level: rootClaim.level } } : {}),
+                    members: [], totals: zero,
+                    ...(displayIdentity && displayIdentity.accountId !== requester.custodianAccountId ? { requester: displayIdentity } : {}) };
+                const ceiling = roots.find(root => root.owner.kind === 'session');
+                const limit = ceiling && options.readCeiling?.(ceiling);
+                if (limit) owner.ceiling = limit;
+            }
+            owner.members.push(processRow);
+            owners.set(ownerKey, owner);
+        }
+        if (request.detailToken === ref) {
+            const samples = options.history?.(ref);
+            if (samples) history[ref] = [...samples];
+        }
+    };
+    let subjects: Set<string> | undefined;
+    let pending: Parameters<typeof append>[] | undefined;
     for (const row of index.byPid.values()) {
         const resolved = ownership.get(row.pid);
         if (!resolved || !equalProcessStart(resolved.start, row.start)) continue;
@@ -152,116 +241,59 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
         const identity = environmentOwner ? null : rootSource.requesterFor(resolved.owner, ownerKey);
         if (!environmentOwner && !custodian && identity?.accountId !== requester.accountId) { othersWork.add(ownerKey); continue; }
         if (request.sessionId && !belongsToSession(resolved.owner, request.sessionId)) continue;
-        const displayIdentity = identity?.displayName ? { accountId: identity.accountId, displayName: identity.displayName }
-            : identity ? options.requesterIdentities?.get(identity.accountId) : undefined;
-        if (!environmentOwner && custodian && (!identity || identity.accountId !== requester.custodianAccountId && !displayIdentity)) {
-            options.onRequesterEvidenceUnavailable?.({ owner: resolved.owner,
-                reason: identity ? 'display_identity_unavailable' : 'requester_unavailable' });
-            if (!request.sessionId) unverifiableCount++;
-            continue;
+        if (readRequesterIdentities && custodian && identity && identity.accountId !== requester.custodianAccountId
+            && !identity.displayName && !displayIdentities?.has(identity.accountId)) {
+            (subjects ??= new Set()).add(identity.accountId);
         }
-        const command = row.argv ? redactProcessCommand(row.argv) : row.commandLine ? redactProcessCommand(row.commandLine) : undefined;
-        const ownerRole = serviceOwnerRole(resolved.owner);
-        const ownerDisplayName = ownerRole ? serviceOwnerDisplayName(resolved.owner, readLanguageServerDefinitions()) : undefined;
-        const ancestors = ancestorsOf(index, row.pid);
-        const outsideNativeOwner = resolved.owner.kind === 'container' ? ancestors.findIndex(ancestor => {
-            const claim = ownership.get(ancestor.pid);
-            return !claim?.owner || processOwnerKey(claim.owner) !== ownerKey || !equalProcessStart(claim.start, ancestor.start);
-        }) : -1;
-        const classification: LocalServiceProcessClassification = ownerRole
-            ? { role: ownerRole, ...(ownerDisplayName ? { displayName: ownerDisplayName } : {}), signals: [] }
-            : classifyProcessRole({ command: command ?? row.name, cwd: row.cwd,
-            ...options.roleCatalog, ancestors: (outsideNativeOwner < 0 ? ancestors : ancestors.slice(0, outsideNativeOwner))
-                .map(ancestor => ({ command: ancestor.argv ? redactProcessCommand(ancestor.argv) : redactProcessCommand(ancestor.commandLine ?? ancestor.name) })) });
-        const parent = row.ppid === null ? undefined : index.byPid.get(row.ppid);
-        const parentOwner = parent ? ownership.get(parent.pid) : undefined;
-        const ports = portsByPid.get(row.pid)?.filter(port => port.startTimeMs === undefined || port.startTimeMs === row.start.startTimeMs)
-            .map(({ port, inventoryEntryId }) => ({ port, inventoryEntryId }));
-        const processRow: ProcessRowV1 = { rowId: ref, ref, name: row.name || 'unknown', pid: row.pid,
-            startedAtMs: options.platform === 'linux' ? options.bootTimeMs! + row.start.startTimeMs : row.start.startTimeMs,
-            ...facts, memoryKind: row.memory?.kind ?? null, level: level === 'not_happier' ? 'unknown' : level,
-            ...(parent && parentOwner?.owner && processOwnerKey(parentOwner.owner) === ownerKey ? { parentRowId: processRef(parent.pid, parent.start) } : { parentRowId: ownerKey }),
-            ...(command === undefined ? {} : { command }), ...(row.cwd ? { cwd: row.cwd } : {}), ...(classification.role ? { role: classification.role } : {}),
-            ...(classification.displayName ? { displayName: classification.displayName } : {}),
-            ...(classification.browserEngine ? { browserEngine: classification.browserEngine, browserHelper: classification.browserHelper } : {}),
-            ...(classification.driverLabel ? { driverLabel: classification.driverLabel } : {}),
-            ...(ports?.length ? { ports } : {}), ...(request.detailToken === ref ? { evidence: [...resolved.evidence], chain: [...resolved.chain],
-                ...(options.principalName ? { principalName: options.principalName(row) } : {}) } : {}) };
-        if (level === 'left_behind') {
-            if (!matches(processRow, request.query)) continue;
-            const item = confirmed.get(ref);
-            if (!item || !resolved.ownerEnded) continue;
-            leftBehind.push({ ...processRow, level: 'left_behind', owner: resolved.owner, confirmedAtMs: item.confirmedAtMs });
-        } else if (level === 'proven' || level === 'likely' || level === 'unknown') {
-            let owner = owners.get(ownerKey);
-            if (!owner) {
-                const roots = (byOwner.get(ownerKey) ?? []).filter(root => {
-                    const native = index.byPid.get(root.pid);
-                    return root.live && native && equalProcessStart(root.start, native.start);
-                });
-                const root = roots.find(root => {
-                    const claim = ownership.get(root.pid);
-                    return claim?.owner && processOwnerKey(claim.owner) === ownerKey
-                        && equalProcessStart(root.start, claim.start)
-                        && (claim.level === 'proven' || claim.level === 'likely');
-                });
-                const rootClaim = root ? ownership.get(root.pid) : undefined;
-                owner = { rowId: ownerKey, owner: resolved.owner,
-                    state: roots.some(root => root.state === 'stopping') ? 'stopping' : 'running',
-                    // Sessions use the executor's next-message resume path, not a service launch callback.
-                    canStartAgain: roots.some(root => root.owner.kind === 'session' || !!root.startAgain),
-                    ...(resolved.owner.kind !== 'container' && root && rootClaim && (rootClaim.level === 'proven' || rootClaim.level === 'likely')
-                        ? { root: { ref: processRef(root.pid, rootClaim.start), level: rootClaim.level } } : {}),
-                    members: [], totals: zero,
-                    ...(displayIdentity && displayIdentity.accountId !== requester.custodianAccountId ? { requester: displayIdentity } : {}) };
-                const ceiling = roots.find(root => root.owner.kind === 'session');
-                const limit = ceiling && options.readCeiling?.(ceiling);
-                if (limit) owner.ceiling = limit;
+        // Keep group and member order across the asynchronous disclosure. The
+        // ordinary path appends directly and never allocates the deferred queue.
+        if (subjects) (pending ??= []).push([row, resolved, ref, level, facts, ownerKey, environmentOwner, identity, resolved.owner]);
+        else append(row, resolved, ref, level, facts, ownerKey, environmentOwner, identity, resolved.owner);
+    }
+    const finish = (): MachineProcessesAnswerV1 => {
+        const ownerRows = [...owners.values()].map(owner => {
+            const members = new Map(owner.members.map(row => [row.pid, row]));
+            const browserMembers = new Map<number, ProcessRowV1[]>();
+            for (const row of owner.members) {
+                if (!row.browserEngine) continue;
+                const main = row.browserHelper ? ancestorsOf(index, row.pid).map(ancestor => members.get(ancestor.pid))
+                    .find(ancestor => ancestor !== undefined && ancestor.browserEngine === row.browserEngine && !ancestor.browserHelper) : row;
+                if (!main) continue;
+                const group = browserMembers.get(main.pid) ?? [];
+                group.push(row); browserMembers.set(main.pid, group);
+                if (row !== main) row.parentRowId = main.rowId;
             }
-            owner.members.push(processRow);
-            owners.set(ownerKey, owner);
+            const selected = new Set(owner.members.filter(row => matches(row, request.query)).map(row => row.ref));
+            for (const [pid, group] of browserMembers) if (group.some(row => selected.has(row.ref))) selected.add(members.get(pid)!.ref);
+            const visible = owner.members.filter(row => selected.has(row.ref));
+            for (const [pid, group] of browserMembers) {
+                const main = members.get(pid)!;
+                const shown = [main, ...group.filter(row => row !== main && selected.has(row.ref))];
+                main.browserGroup = { memberRefs: shown.map(row => row.ref), totals: processTotals(shown) };
+            }
+            return { ...owner, members: visible, totals: processTotals(visible) };
+        }).filter(owner => owner.members.length);
+        // Owner observations were aggregated at capture time, before membership can change.
+        // No process detail or recipient-hidden owner history enters the wire answer.
+        if (options.history) for (const owner of ownerRows) {
+            const samples = options.history(owner.rowId);
+            if (samples) history[owner.rowId] = [...samples];
         }
-        if (request.detailToken === ref) {
-            const samples = options.history?.(ref);
-            if (samples) history[ref] = [...samples];
-        }
-    }
-    const ownerRows = [...owners.values()].map(owner => {
-        const members = new Map(owner.members.map(row => [row.pid, row]));
-        const browserMembers = new Map<number, ProcessRowV1[]>();
-        for (const row of owner.members) {
-            if (!row.browserEngine) continue;
-            const main = row.browserHelper ? ancestorsOf(index, row.pid).map(ancestor => members.get(ancestor.pid))
-                .find(ancestor => ancestor !== undefined && ancestor.browserEngine === row.browserEngine && !ancestor.browserHelper) : row;
-            if (!main) continue;
-            const group = browserMembers.get(main.pid) ?? [];
-            group.push(row); browserMembers.set(main.pid, group);
-            if (row !== main) row.parentRowId = main.rowId;
-        }
-        const selected = new Set(owner.members.filter(row => matches(row, request.query)).map(row => row.ref));
-        for (const [pid, group] of browserMembers) if (group.some(row => selected.has(row.ref))) selected.add(members.get(pid)!.ref);
-        const visible = owner.members.filter(row => selected.has(row.ref));
-        for (const [pid, group] of browserMembers) {
-            const main = members.get(pid)!;
-            const shown = [main, ...group.filter(row => row !== main && selected.has(row.ref))];
-            main.browserGroup = { memberRefs: shown.map(row => row.ref), totals: processTotals(shown) };
-        }
-        return { ...owner, members: visible, totals: processTotals(visible) };
-    }).filter(owner => owner.members.length);
-    // Owner observations were aggregated at capture time, before membership can change.
-    // No process detail or recipient-hidden owner history enters the wire answer.
-    if (options.history) for (const owner of ownerRows) {
-        const samples = options.history(owner.rowId);
-        if (samples) history[owner.rowId] = [...samples];
-    }
-    return { ...base, state: 'live', owners: ownerRows.map(owner => request.view === 'owners' ? { ...owner, members: [] } : owner), leftBehind,
-        ...(custodian && request.scope === 'all' ? { notHappier: [...notHappier.values()] } : {}),
-        ...(custodian && foreign.length ? { otherPrincipals: (() => {
-            const { processCount: _count, ...totals } = processTotals(foreign);
-            return { count: foreign.length, ...totals, names: [...foreignNames] };
-        })() } : {}),
-        ...(!custodian ? { othersWork: { count: othersWork.size } } : {}),
-        ...(custodian && !request.sessionId ? { unverifiableCount } : {}),
-        totals: { happier: processTotals(ownerRows.flatMap(owner => owner.members)), leftBehind: processTotals(leftBehind) },
-        ...(Object.keys(history).length ? { history } : {}) };
+        return { ...base, state: 'live', owners: ownerRows.map(owner => request.view === 'owners' ? { ...owner, members: [] } : owner), leftBehind,
+            ...(custodian && request.scope === 'all' ? { notHappier: [...notHappier.values()] } : {}),
+            ...(custodian && foreign.length ? { otherPrincipals: (() => {
+                const { processCount: _count, ...totals } = processTotals(foreign);
+                return { count: foreign.length, ...totals, names: [...foreignNames] };
+            })() } : {}),
+            ...(!custodian ? { othersWork: { count: othersWork.size } } : {}),
+            ...(custodian && !request.sessionId ? { unverifiableCount } : {}),
+            totals: { happier: processTotals(ownerRows.flatMap(owner => owner.members)), leftBehind: processTotals(leftBehind) },
+            ...(Object.keys(history).length ? { history } : {}) };
+    };
+    if (!readRequesterIdentities || !subjects) return finish();
+    return readRequesterIdentities(subjects).catch(() => undefined).then(identities => {
+        if (identities) displayIdentities = identities;
+        for (const row of pending ?? []) append(...row);
+        return finish();
+    });
 }

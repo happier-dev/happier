@@ -130,6 +130,7 @@ async function mount(
     online?: boolean | null;
     waitForRows?: boolean;
     askBeforeKill?: boolean;
+    denyProcessGet?: boolean;
     askBeforeStop?: boolean;
     askBeforePortStop?: boolean;
     sharedPort?: number;
@@ -151,7 +152,7 @@ async function mount(
         v: {
           actionsSettingsV1: {
             v: 1,
-            actions: {},
+            actions: options.denyProcessGet ? { 'machines.processes.get': { enabled: false } } : {},
             approvalWaivedSurfaces: {
               ...(options.askBeforeStop ? {} : { 'machines.processes.stop': ['ui'] }),
               ...(options.askBeforeKill ? {} : { 'machines.processes.kill': ['ui'] }),
@@ -735,10 +736,11 @@ describe('MachineProcessesTab', () => {
     });
   });
 
-  it('checks a process it cannot prove again before it can be killed, and says what it found', async () => {
+  it.each([false, true])('checks a process before killing and honors Get policy (denied=%s)', async denyProcessGet => {
     const kills: unknown[] = [];
     const { screen } = await mount({
       askBeforeKill: true,
+      denyProcessGet,
       reply: (rpc) => {
         if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_GET) {
                 return { row: { ...createProcessesAnswer().owners[0]!.members.find(row => row.ref === 'vite')!, evidence: [
@@ -785,9 +787,15 @@ describe('MachineProcessesTab', () => {
         textOf(screen.findByTestId('machine-processes-kill-ask-first-note')),
       ).toContain('Checked again just now: same process, started');
     });
-    expect(screen.getTextContent()).toContain(
-      'Same group as the session, and its port opened while it ran',
-    );
+    const evidence = 'Same group as the session, and its port opened while it ran';
+    const reviewReads = transport.rpc.mock.calls
+      .map(([rpc]) => rpc.method)
+      .filter(method => method === RPC_METHODS.MACHINES_PROCESSES_CHECK || method === RPC_METHODS.MACHINES_PROCESSES_GET);
+    expect(reviewReads).toEqual(denyProcessGet
+      ? [RPC_METHODS.MACHINES_PROCESSES_CHECK]
+      : [RPC_METHODS.MACHINES_PROCESSES_CHECK, RPC_METHODS.MACHINES_PROCESSES_GET]);
+    if (denyProcessGet) expect(screen.getTextContent()).not.toContain(evidence);
+    else expect(screen.getTextContent()).toContain(evidence);
     await act(async () => {
       screen.pressByTestId('machine-processes-kill-ask-first-confirm');
     });
