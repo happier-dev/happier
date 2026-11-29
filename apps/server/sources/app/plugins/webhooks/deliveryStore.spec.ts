@@ -3,6 +3,7 @@ import { createAccountCursorRawQueryTransactionModel, createPrismaTransactionBou
 import { inTxPostgresControlStatementMock } from "@/app/api/testkit/dbMocks";
 
 import {
+    serializeStoredPluginWebhookDeliveryContentV1,
     type PluginWebhookDeliveryContentV1,
 } from "@happier-dev/protocol";
 
@@ -131,17 +132,26 @@ describe("plugin webhook delivery store exact-target admission", () => {
     it("uses the authenticated server origin and freezes only the server-scoped materialization tuple", async () => {
         const wake = vi.fn();
         const stored = plainStoredEnvelope();
-        await expect(admitPluginWebhookDeliveryV1({
-            endpointId: "endpoint-1",
-            expectedEndpointRevision: 2,
-            routeId: "route-1",
-            verifierKind: "github_hmac_sha256_v1",
-            credentialVersionId: "credential-1",
-            deliveryIdentityDigest: "a".repeat(64),
-            stored,
-            now: new Date("2026-08-10T00:00:00.000Z"),
-            onCommittedWake: wake,
-        })).resolves.toEqual({ kind: "admitted", deliveryId: "delivery-1" });
+        const encodedEnvelope = new TextDecoder().decode(serializeStoredPluginWebhookDeliveryContentV1(stored.envelope));
+        const parse = vi.spyOn(JSON, "parse");
+        let envelopeParseCount: number;
+        try {
+            await expect(admitPluginWebhookDeliveryV1({
+                endpointId: "endpoint-1",
+                expectedEndpointRevision: 2,
+                routeId: "route-1",
+                verifierKind: "github_hmac_sha256_v1",
+                credentialVersionId: "credential-1",
+                deliveryIdentityDigest: "a".repeat(64),
+                stored,
+                now: new Date("2026-08-10T00:00:00.000Z"),
+                onCommittedWake: wake,
+            })).resolves.toEqual({ kind: "admitted", deliveryId: "delivery-1" });
+            envelopeParseCount = parse.mock.calls.filter(([input]) => input === encodedEnvelope).length;
+        } finally {
+            parse.mockRestore();
+        }
+        expect(envelopeParseCount).toBe(0);
 
         expect(mocks.resolveTarget).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
@@ -163,8 +173,8 @@ describe("plugin webhook delivery store exact-target admission", () => {
                 endpointWebhookContributionId: "github-events",
                 endpointHandlerActionId: "handle-webhook",
                 endpointSourceInstanceId: "source-1",
-                payload: JSON.parse(new TextDecoder().decode(stored.canonicalEnvelopeBytes)),
-                payloadBytes: BigInt(stored.canonicalEnvelopeBytes.byteLength),
+                payload: stored.envelope,
+                payloadBytes: BigInt(Buffer.byteLength(encodedEnvelope)),
                 metadataDeleteAt: new Date("2026-08-17T00:00:00.000Z"),
             }),
         }));

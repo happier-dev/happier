@@ -481,12 +481,9 @@ describe("plugin webhook durable delivery admission", () => {
             attemptCount: 0,
             replayCount: 0,
             metadataDeleteAt: new Date("2026-08-17T00:00:00.000Z"),
-            payload: JSON.parse(new TextDecoder().decode(admission.stored.canonicalEnvelopeBytes)),
-            payloadBytes: BigInt(admission.stored.canonicalEnvelopeBytes.byteLength),
+            payload: admission.stored.envelope,
+            payloadBytes: BigInt(admission.stored.payloadBytes),
         });
-        expect(JSON.stringify(row.payload)).toBe(
-            new TextDecoder().decode(admission.stored.canonicalEnvelopeBytes),
-        );
         await expect(readWebhookChange()).resolves.toEqual({
             cursor: expect.any(Number),
             hint: { pluginDomain: "webhook", pluginId: "acme.github" },

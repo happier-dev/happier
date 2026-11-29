@@ -58,12 +58,9 @@ describe("createPluginWebhookStoredEnvelopeV1", () => {
             encryption: { mode: "plain", contentKeyFingerprint: null },
         });
         if (!result.ok) return;
-        const envelope = JSON.parse(new TextDecoder().decode(result.canonicalEnvelopeBytes));
-        expect(result.canonicalEnvelopeBytes).toEqual(
-            serializeStoredPluginWebhookDeliveryContentV1(envelope),
-        );
+        const { envelope } = result;
         expect(envelope).toEqual({ t: "plain", v: content });
-        expect(result.canonicalEnvelopeBytes.byteLength).toBeGreaterThan(0);
+        expect(result.payloadBytes).toBe(serializeStoredPluginWebhookDeliveryContentV1(envelope).byteLength);
     });
 
     it("seals canonical content to the verified Account content key in E2EE mode", () => {
@@ -71,9 +68,10 @@ describe("createPluginWebhookStoredEnvelopeV1", () => {
         const result = createPluginWebhookStoredEnvelopeV1({ account: account.row, content });
         expect(result.ok).toBe(true);
         if (!result.ok) return;
-        const envelope = JSON.parse(new TextDecoder().decode(result.canonicalEnvelopeBytes));
+        const { envelope } = result;
         expect(envelope.t).toBe("encrypted");
         if (envelope.t !== "encrypted") return;
+        expect(result.payloadBytes).toBe(serializeStoredPluginWebhookDeliveryContentV1(envelope).byteLength);
         expect(result.encryption).toMatchObject({
             mode: "e2ee",
             contentKeyFingerprint: expect.stringMatching(/^content-public-key-sha256:[0-9a-f]{64}$/u),

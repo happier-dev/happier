@@ -3,7 +3,7 @@ import type { ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import type { PluginWebhookDeliveryMovePendingResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { PLUGIN_WEBHOOK_MAX_STORED_ENVELOPE_BYTES_V1, StoredPluginWebhookDeliveryContentV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { PLUGIN_WEBHOOK_MAX_STORED_ENVELOPE_BYTES_V1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
 import { ensureAutomationEventCatalogStateTx } from "@/app/automations/automationEnabledTransition";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
@@ -35,26 +35,6 @@ function resolveWebhookDeliveryTransactionDeadlineAtMsV1(
         throw new TypeError("Plugin webhook ingress deadline must be a safe integer timestamp");
     }
     return deadlineAtMs - WEBHOOK_INGRESS_TRANSACTION_SETTLEMENT_RESERVE_MS_V1;
-}
-
-function toPrismaJson(value: unknown): Prisma.InputJsonValue {
-    return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
-}
-
-function readCanonicalStoredEnvelopeV1(bytes: Uint8Array): Readonly<{
-    envelope: ReturnType<typeof StoredPluginWebhookDeliveryContentV1Schema.parse>;
-    payload: Prisma.InputJsonValue;
-}> {
-    let value: unknown;
-    try {
-        value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-    } catch {
-        throw new TypeError("Plugin webhook delivery canonical stored-envelope bytes must be UTF-8 JSON");
-    }
-    return {
-        envelope: StoredPluginWebhookDeliveryContentV1Schema.parse(value),
-        payload: toPrismaJson(value),
-    };
 }
 
 function decodeMoveCursorV1(cursor: string | undefined): string | null {
@@ -302,9 +282,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     | Readonly<{ kind: "admitted" | "duplicate"; deliveryId: string }>
     | Readonly<{ kind: "endpointUnavailable" | "accountEncryptionChanged" | "targetUnavailable" | "quotaExceeded" }>
 > {
-    const storedEnvelope = readCanonicalStoredEnvelopeV1(params.stored.canonicalEnvelopeBytes);
-    const envelope = storedEnvelope.envelope;
-    const payloadBytes = params.stored.canonicalEnvelopeBytes.byteLength;
+    const { envelope, payloadBytes } = params.stored;
     if (
         !Number.isSafeInteger(payloadBytes)
         || payloadBytes <= 0
@@ -538,7 +516,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 endpointHandlerActionId: endpoint.handlerActionId,
                 endpointSourceInstanceId: endpoint.sourceInstanceId,
                 payloadKind: envelope.t,
-                payload: storedEnvelope.payload,
+                payload: envelope,
                 payloadBytes: BigInt(payloadBytes),
                 wireVersion: 1,
                 payloadVersion: 1,

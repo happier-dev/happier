@@ -1,6 +1,7 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 
-import { StoredPluginWebhookDeliveryContentV1Schema, serializePluginWebhookDeliveryContentV1, serializeStoredPluginWebhookDeliveryContentV1, type PluginWebhookDeliveryContentV1, type StoredPluginWebhookDeliveryContentV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { StoredPluginWebhookDeliveryContentV1Schema, serializePluginWebhookDeliveryContentV1, type PluginWebhookDeliveryContentV1, type StoredPluginWebhookDeliveryContentV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { type ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -13,7 +14,8 @@ import {
 
 export type PluginWebhookStoredEnvelopeReadyV1 = Readonly<{
     ok: true;
-    canonicalEnvelopeBytes: Uint8Array;
+    envelope: StoredPluginWebhookDeliveryContentV1;
+    payloadBytes: number;
     encryption: Readonly<{
         mode: "plain" | "e2ee";
         contentKeyFingerprint: ContentPublicKeyFingerprint | null;
@@ -109,10 +111,11 @@ export function createPluginWebhookStoredEnvelopeV1(params: {
         envelope = { t: "encrypted", c: encodeBase64(sealed, "base64") };
     }
 
-    const canonicalEnvelopeBytes = serializeStoredPluginWebhookDeliveryContentV1(envelope);
+    const validated = StoredPluginWebhookDeliveryContentV1Schema.parse(envelope);
     return {
         ok: true,
-        canonicalEnvelopeBytes,
+        envelope: validated,
+        payloadBytes: Buffer.byteLength(createCanonicalJsonSigningInput(validated), "utf8"),
         encryption: {
             mode: currentness.currentness.encryptionMode,
             contentKeyFingerprint: currentness.currentness.contentPublicKeyFingerprint,

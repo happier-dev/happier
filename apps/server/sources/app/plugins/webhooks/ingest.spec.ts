@@ -21,10 +21,11 @@ describe("plugin webhook durable ingress owner", () => {
         await expect(ingestPluginWebhookV1({ opaqueRouteId: 'opaque-1', rawBody: BODY, headers, dependencies: deps }))
             .resolves.toMatchObject({ kind: 'accepted' });
         const stored = vi.mocked(deps.admitDelivery).mock.calls[0]![0].stored;
-        const envelope = JSON.parse(new TextDecoder().decode(stored.canonicalEnvelopeBytes));
+        const { envelope } = stored;
+        if (envelope.t !== "plain") throw new Error("Expected plaintext fixture");
         expect(envelope.v.headers).toEqual([{ name: 'x-event-key', value: 'pullrequest:created' }]);
         expect(envelope.v.verified).toMatchObject({ verifier: 'bitbucket_hmac_sha256_v1', providerDeliveryId: 'delivery-bitbucket', eventType: 'pullrequest:created' });
-        expect(new TextDecoder().decode(stored.canonicalEnvelopeBytes)).not.toContain('secret');
+        expect(JSON.stringify(stored.envelope)).not.toContain('secret');
         for (const invalid of [undefined, ['signature'], 'sha256=wrong']) {
             await expect(ingestPluginWebhookV1({ opaqueRouteId: 'opaque-1', rawBody: BODY,
                 headers: { ...headers, 'x-hub-signature': invalid }, dependencies: deps }))
@@ -44,10 +45,11 @@ describe("plugin webhook durable ingress owner", () => {
         await expect(ingestPluginWebhookV1({ opaqueRouteId: 'opaque-1', rawBody: BODY, headers, dependencies: deps }))
             .resolves.toMatchObject({ kind: 'accepted' });
         const stored = vi.mocked(deps.admitDelivery).mock.calls[0]![0].stored;
-        const envelope = JSON.parse(new TextDecoder().decode(stored.canonicalEnvelopeBytes));
+        const { envelope } = stored;
+        if (envelope.t !== "plain") throw new Error("Expected plaintext fixture");
         expect(envelope.v.headers).toEqual([{ name: 'x-gitlab-event', value: 'Push Hook' }]);
         expect(envelope.v.verified).toMatchObject({ verifier: 'gitlab_token_v1', providerDeliveryId: 'delivery-gitlab', eventType: 'Push Hook' });
-        expect(new TextDecoder().decode(stored.canonicalEnvelopeBytes)).not.toContain('secret');
+        expect(JSON.stringify(stored.envelope)).not.toContain('secret');
         for (const invalid of [undefined, ['secret'], ['secret', 'secret'], 'wrong']) {
             await expect(ingestPluginWebhookV1({ opaqueRouteId: 'opaque-1', rawBody: BODY,
                 headers: { ...headers, 'x-gitlab-token': invalid }, dependencies: deps }))
@@ -216,13 +218,13 @@ describe("plugin webhook durable ingress owner", () => {
             verifierKind: "github_hmac_sha256_v1",
             deliveryIdentityDigest: expect.stringMatching(/^[0-9a-f]{64}$/u),
             stored: expect.objectContaining({
-                canonicalEnvelopeBytes: expect.any(Uint8Array),
+                payloadBytes: expect.any(Number),
             }),
             deadlineAtMs,
         }));
         const stored = vi.mocked(deps.admitDelivery).mock.calls[0]?.[0]?.stored;
         expect(stored).toBeDefined();
-        expect(JSON.parse(new TextDecoder().decode(stored!.canonicalEnvelopeBytes))).toEqual({
+        expect(stored!.envelope).toEqual({
             t: "plain",
             v: expect.objectContaining({
                 rawBodyBase64: Buffer.from(BODY).toString("base64"),
@@ -394,7 +396,7 @@ describe("plugin webhook durable ingress owner — Sentry verifier", () => {
             credentialVersionId: "credential-sentry",
         }));
         const stored = vi.mocked(deps.admitDelivery).mock.calls[0]?.[0]?.stored;
-        expect(JSON.parse(new TextDecoder().decode(stored!.canonicalEnvelopeBytes))).toEqual({
+        expect(stored!.envelope).toEqual({
             t: "plain",
             v: {
                 v: 1,
