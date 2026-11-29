@@ -25,13 +25,19 @@ async function changeTraffic(input: CloudflareRoleInput<DeploymentTargetRollback
     const reply = await request(context, accountId, `${scriptRoot}/versions?deployable=true`, 'observe');
     if ('code' in reply) return reply;
     if (!isObject(reply.value) || !Array.isArray(reply.value.items)) return failure('provider_response_invalid', 'observe');
+    const versionIds: string[] = [];
     for (const version of reply.value.items) {
       if (!isObject(version) || typeof version.id !== 'string' || !version.id) return failure('provider_response_invalid', 'observe');
-      const matches = await workerVersionHasBuild(accountId, version.id, priorId, context);
+      versionIds.push(version.id);
+    }
+    const matchesList = await Promise.all(versionIds.map(id => workerVersionHasBuild(accountId, id, priorId, context)));
+    for (let index = 0; index < versionIds.length; index += 1) {
+      const id = versionIds[index]!;
+      const matches = matchesList[index]!;
       if (typeof matches !== 'boolean') return matches;
       if (matches) {
-        if (versionId && versionId !== version.id) return failure('deployment_conflict', 'admission');
-        versionId = version.id;
+        if (versionId && versionId !== id) return failure('deployment_conflict', 'admission');
+        versionId = id;
       }
     }
     if (!versionId) return failure('deployment_unavailable', 'admission');

@@ -38,10 +38,16 @@ async function pages(input: CloudflareRoleInput<DeploymentTargetDomainInputV1>, 
   const projectName = input.preparedNative?.projectName;
   if (!projectName) refuse('deployment_content_unavailable');
   const root = `/pages/projects/${encodeURIComponent(projectName)}`;
-  const project = await native(context, input, root);
+  const path = `${root}/domains/${encodeURIComponent(input.domain.hostname)}`;
+  let project: unknown;
+  let value: unknown;
+  if (operation === 'read' || operation === 'verify') {
+    [project, value] = await Promise.all([native(context, input, root), native(context, input, path)]);
+  } else {
+    project = await native(context, input, root);
+  }
   if (!isObject(project) || project.id !== input.providerIdentity.providerResourceId || project.name !== projectName
     || typeof project.subdomain !== 'string' || !project.subdomain) refuse('provider_response_invalid');
-  const path = `${root}/domains/${encodeURIComponent(input.domain.hostname)}`;
   if (operation === 'remove') {
     await settleDeploymentTargetDomainRemovalV1({
       remove: () => native(context, input, path, ['write', 'DELETE']),
@@ -52,9 +58,9 @@ async function pages(input: CloudflareRoleInput<DeploymentTargetDomainInputV1>, 
     });
     return removed(input);
   }
-  const value = operation === 'add'
-    ? await native(context, input, `${root}/domains`, ['write', 'POST'], { name: input.domain.hostname })
-    : await native(context, input, path);
+  if (operation === 'add') {
+    value = await native(context, input, `${root}/domains`, ['write', 'POST'], { name: input.domain.hostname });
+  }
   if (!isObject(value) || value.name !== input.domain.hostname || typeof value.status !== 'string') refuse('provider_response_invalid');
   const dns: DeploymentTargetDomainResultV1['dns'] = [{ type: 'CNAME', name: input.domain.hostname, value: project.subdomain }];
   if (isObject(value.validation_data) && value.validation_data.method === 'txt'

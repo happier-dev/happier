@@ -91,16 +91,19 @@ export function useDeploymentStepLog(
     first.kind === 'read' && first.value.kind === 'page'
       ? first.value.page
       : null;
+  const pageSourceRevision = page?.sourceRevision ?? null;
+  const latestReference = React.useRef(reference);
+  latestReference.current = reference;
   const follow = React.useMemo<FollowReference | null>(
     () =>
-      page && reference && input.followable
+      pageSourceRevision !== null && key !== null && latestReference.current && input.followable
         ? {
             hostRead: 'deployments.logs',
-            input: { ...reference, serverId, tail: true },
-            sourceRevision: page.sourceRevision,
+            input: { ...latestReference.current, serverId, tail: true },
+            sourceRevision: pageSourceRevision,
           }
         : null,
-    [page, reference, serverId, input.followable],
+    [key, pageSourceRevision, serverId, input.followable],
   );
   const logs = useNativeLogViewer({
     ...input,

@@ -197,3 +197,87 @@ it('retains the canonical cancel phase when the native cancel response is lost',
   expect(await entry.cancelWorker(observed, h.context)).toEqual({ v: 1, code: 'outcome_unknown', phase: 'cancel', retryable: false });
   expect(h.request).toHaveBeenCalledTimes(1);
 });
+
+it('overlaps per-version build lookups when observing split-traffic Worker serving state', async () => {
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+  let buildLookupsStarted = 0;
+  let startedWhileHeld = 0;
+  const h = fixture([]);
+  h.request.mockImplementation(async (req: { url: string }) => {
+    const url = new URL(req.url);
+    if (url.pathname.endsWith('/builds/build-1')) {
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: build })) };
+    }
+    if (url.pathname.endsWith('/deployments')) {
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: { deployments: [{ id: 'traffic-1', versions: [
+        { version_id: 'version-a', percentage: 34 }, { version_id: 'version-b', percentage: 33 }, { version_id: 'version-c', percentage: 33 },
+      ] }] } })) };
+    }
+    if (url.pathname.endsWith('/builds/builds')) {
+      buildLookupsStarted += 1;
+      if (url.searchParams.get('version_ids') === 'version-a') {
+        await firstGate;
+      }
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: { builds: { k: build } } })) };
+    }
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: { enabled: false } })) };
+  });
+  const pending = entry.observeWorker(observed, h.context);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  startedWhileHeld = buildLookupsStarted;
+  releaseFirst();
+  expect(await pending).toMatchObject({ state: 'succeeded' });
+  expect(startedWhileHeld).toBe(3);
+});
+
+it('overlaps per-version build lookups when promoting a Git-built Worker across deployable versions', async () => {
+  const { createPluginHttpFixture, createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+  const pluginEntry = await import('../index.js');
+  const { activateAccount } = await import('../accountRuntime.js');
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+  let buildLookupsStarted = 0;
+  const http = createPluginHttpFixture({ async request(req) {
+    const url = new URL(req.url);
+    if (url.pathname.endsWith('/versions')) {
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: {
+        items: [{ id: 'ver-1' }, { id: 'ver-2' }, { id: 'ver-3' }],
+      } })) };
+    }
+    if (url.pathname.endsWith('/builds/builds')) {
+      buildLookupsStarted += 1;
+      const vid = url.searchParams.get('version_ids');
+      if (vid === 'ver-1') await firstGate;
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: {
+        builds: vid === 'ver-2' ? { k: { build_uuid: 'build-target' } } : {},
+      } })) };
+    }
+    if (url.pathname.endsWith('/deployments') && req.method === 'POST') {
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: {
+        id: 'dep-1', strategy: 'percentage', versions: [{ version_id: 'ver-2', percentage: 100 }],
+      } })) };
+    }
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result: { enabled: false } })) };
+  } });
+  const kit = await createPluginTestkit({ manifest: pluginEntry.manifest, module: { ...pluginEntry, activateAccount }, services: { http } });
+  const account = { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'fixture' };
+  try {
+    const pending = kit.invokeAction('workers-promote', {
+      v: 1, serverId: 'home', environmentId: 'env', expectedRevision: 1,
+      targetLinkId: 'link', expectedTargetLinkRevision: 1,
+      deploymentId: 'receipt', expectedDeploymentRevision: 1, actionOperationId: 'operation',
+      credentialRef: account,
+      credentialPrincipal: { kind: 'account', accountId: 'owner', purpose: {
+        consumer: { pluginId: pluginEntry.manifest.id, localId: 'workers-promote' }, purpose: 'deploy.manage' }, target: { kind: 'account', account } },
+      providerIdentity: { providerAccountId: 'a'.repeat(32), providerResourceId: 'worker-tag', providerEnvironment: 'script:app' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'app' } },
+      priorDeployment: { environmentId: 'env', deploymentId: 'dep-0', expectedRevision: 1, providerDeploymentId: 'build-target' },
+    });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const startedWhileHeld = buildLookupsStarted;
+    releaseFirst();
+    await expect(pending).resolves.toMatchObject({ state: 'succeeded', providerDeploymentId: 'version:ver-2' });
+    expect(startedWhileHeld).toBe(3);
+  } finally { await kit.dispose(); }
+});

@@ -64,6 +64,7 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
     // offline/transport failures. Reuse that decision for the separate first page.
     const resourceAuthorityLost = followed !== null && isPluginUiResourceReadAuthorityLost({ ...followed, value: undefined });
     const authorityWithdrawal = resourceAuthorityLost ? RESOURCE_AUTHORITY_WITHDRAWN : null;
+    const continues = reference?.input.cursor !== undefined;
     const projection = React.useMemo((): MachineServiceLogProjection | null => {
         const continuation = followed?.value;
         if (authorityWithdrawal) {
@@ -84,9 +85,9 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
             followed: continuation?.kind === 'unavailable' ? followed?.lastGoodPage : continuation,
             baseline: previous?.index,
             // A follow reference with a cursor continues the first page; a tail reference replaces it.
-            continues: reference?.input.cursor !== undefined,
+            continues,
         }) : null;
-    }, [sourceKey, accountLifetime, firstState, followed?.value, followed?.lastGoodPage, authorityWithdrawal, reference, resourceFirst]);
+    }, [sourceKey, accountLifetime, firstState, followed?.value, followed?.lastGoodPage, authorityWithdrawal, continues, resourceFirst]);
     const index = projection?.kind === 'index' || projection?.kind === 'sourceChanged' ? projection.index : null;
     const followUnavailable = followed?.value?.kind === 'unavailable' ? followed.value.reason : null;
     const stale = firstState.kind === 'reading' && index !== null || projection?.kind === 'sourceChanged'

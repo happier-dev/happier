@@ -83,10 +83,9 @@ async function serving(input: WorkerObservation, buildId: string, context: Worke
   if ('code' in active || active.length === 0) return false;
   // One native version per documented query. Map keys are unspecified: consume
   // associated values, without inventing a unique build→version relationship.
-  for (const { versionId } of active) {
-    if (await workerVersionHasBuild(input.providerIdentity.providerAccountId, versionId, buildId, context) !== true) return false;
-  }
-  return true;
+  const results = await Promise.all(active.map(({ versionId }) =>
+    workerVersionHasBuild(input.providerIdentity.providerAccountId, versionId, buildId, context)));
+  return results.every(match => match === true);
 }
 
 /** The API map's keys are unspecified; a single-version query proves this association. */

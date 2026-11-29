@@ -223,4 +223,51 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
     if (!single) expect(screen.getTextContent()).toContain('Build');
     expect(screen.findByTestId('logs.toolbar')).toBeNull();
   });
+
+  it('does not re-index step logs on receipt ticks when the log reference values and bytes are unchanged', async () => {
+    const logIndexModule = await import('@/components/machines/services/machineServiceLogIndex');
+    const buildSpy = vi.spyOn(logIndexModule, 'buildMachineServiceLogIndex');
+    const serverId = await homes.addHome({ name: 'Tick logs', serverUrl: 'https://deploy-tick-logs.test',
+      accountId: 'alice', serverIdentityId: `srv_${'d'.repeat(32)}`, currentAccount: true });
+    const receipt = createDeploymentReceiptDetailV1();
+    receipt.content.steps = [];
+    const baseRef = { kind: 'build' as const, environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
+      targetLinkId: receipt.deployment.targetLinkId };
+    const baseFacts = projectDeploymentReceiptFactsV1(receipt);
+    const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentStepLogs>['readLogs']>>(async input => ({
+      ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+        sourceRevision: 'page-1', text: 'line 1\nline 2\n', truncated: false, nextCursor: null,
+      } },
+    }));
+    const makeElement = (tick: number) => (
+      <DeploymentStepLogs
+        testID="tick-logs"
+        title="Deploy"
+        machineName="—"
+        machineNames={{}}
+        machineId={undefined}
+        steps={[]}
+        facts={{ ...baseFacts, placement: 'platform', logs: [{ scope: 'operation', reference: { ...baseRef }, excerpt: `tick-${tick}` }] }}
+        running={true}
+        followLog={true}
+        serverId={serverId}
+        readLogs={readLogs}
+        fileStem="deploy"
+      />
+    );
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      screen = await renderScreen(makeElement(0));
+      await vi.waitFor(() => expect(screen!.findByTestId('tick-logs.log.lines')).not.toBeNull());
+      const callsAfterLoad = buildSpy.mock.calls.length;
+      await screen.update(makeElement(1));
+      await screen.update(makeElement(2));
+      await screen.update(makeElement(3));
+      expect(buildSpy.mock.calls.length - callsAfterLoad).toBe(0);
+    } finally {
+      buildSpy.mockRestore();
+      await screen?.unmount();
+      await homes.reset();
+    }
+  });
 });

@@ -137,3 +137,39 @@ it.each<{ action: string; providerEnvironment: JsonValue }>([
   try { await expect(kit.invokeAction(action, { ...input, providerEnvironment }))
     .rejects.toMatchObject({ code: 'unsupported_action' }); } finally { await kit.dispose(); }
 });
+
+it.each(['pages-domains-read', 'pages-domains-verify'] as const)('overlaps project and domain GETs on %s', async action => {
+  let releaseProject!: () => void;
+  const projectGate = new Promise<void>(resolve => { releaseProject = resolve; });
+  let started = 0;
+  let concurrentPeak = 0;
+  let inFlight = 0;
+  const http = createPluginHttpFixture({ async request(request) {
+    started += 1;
+    inFlight += 1;
+    concurrentPeak = Math.max(concurrentPeak, inFlight);
+    const path = new URL(request.url).pathname;
+    try {
+      if (path.endsWith('/my-project')) {
+        await projectGate;
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
+          result: { id: 'project-exact', name: 'my-project', subdomain: 'my-project.pages.dev' } })) };
+      }
+      releaseProject();
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
+        result: { name: 'app.example.test', status: 'active' } })) };
+    } finally {
+      inFlight -= 1;
+    }
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry, activateAccount }, services: { http } });
+  try {
+    const pending = kit.invokeAction(action, input);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const startedWhileHeld = started;
+    releaseProject();
+    await expect(pending).resolves.toMatchObject({ hostname: input.domain.hostname, state: 'active' });
+    expect(startedWhileHeld).toBe(2);
+    expect(concurrentPeak).toBe(2);
+  } finally { await kit.dispose(); }
+});
