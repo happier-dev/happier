@@ -8,8 +8,8 @@ import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 
 export type ReadConnectedAccountBrokerModelProjection = RuntimeProviderModelManagementServices['readSourceModelCatalogs'];
 
-/** The wrapper receives the exact projection already used by policy, not an
- * independently fetched model list. Current-only admission never refreshes it. */
+/** Materialize the authorized endpoint's catalog observation or read the
+ * current projection when a caller has no observation to carry. */
 export async function readConnectedAccountBrokerModelCatalog(input: Readonly<{
   request: TeamCredentialBrokerSourceOpenInput & { source: Extract<TeamCredentialBrokerSourceOpenInput['source'], { kind: 'connected_account' | 'connected_pool' }> };
   purpose: QualifiedConnectedAccountPurposeV1;
@@ -17,7 +17,7 @@ export async function readConnectedAccountBrokerModelCatalog(input: Readonly<{
   signal: AbortSignal;
 }>): Promise<Readonly<{ sourceRevision: string; modelCatalogs?: readonly ManagedProviderSourceModelCatalog[] }> | null> {
   const { request } = input;
-  const admitted = await input.projectModels({
+  const admitted = request.sourceCatalog ? { status: 'success' as const, catalogs: [request.sourceCatalog] } : await input.projectModels({
     machineId: request.brokerMachineId, source: request.source, application: request.application,
     refreshPolicy: 'current_only',
   }, input.signal);

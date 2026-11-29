@@ -260,7 +260,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
   };
 
   return Object.freeze({
-    async acquireSource({ source, resourceId, brokerMachineId, operation, expectedResourceRevision, application, modelId, sourceRevision, admittedSourceMember }) {
+    async acquireSource({ source, resourceId, brokerMachineId, operation, expectedResourceRevision, application, modelId, sourceRevision, sourceCatalog, admittedSourceMember }) {
       if (retired) return null;
       // Home checks this admitted job's activity at each request. The model
       // remains a request fact evaluated against its admitted policy; the
@@ -291,6 +291,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
             application: input.application,
             modelId,
             sourceRevision,
+            ...(sourceCatalog ? { sourceCatalog } : {}),
             ...(input.brokerAdmissionFingerprint ? { brokerAdmissionFingerprint: input.brokerAdmissionFingerprint } : {}),
             ...(admittedSourceMember ? { admittedSourceMember } : {}),
             signal: lifetimeController.signal,
@@ -317,6 +318,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
               application: input.application,
               modelId,
               sourceRevision,
+              ...(sourceCatalog ? { sourceCatalog } : {}),
               ...(input.brokerAdmissionFingerprint ? { brokerAdmissionFingerprint: input.brokerAdmissionFingerprint } : {}),
               ...(admittedSourceMember ? { admittedSourceMember } : {}),
               signal: lifetimeController.signal,
@@ -358,6 +360,7 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
           application: input.application,
           modelId,
           sourceRevision,
+          ...(sourceCatalog ? { sourceCatalog } : {}),
           ...(input.brokerAdmissionFingerprint ? { brokerAdmissionFingerprint: input.brokerAdmissionFingerprint } : {}),
           ...(admittedSourceMember ? { admittedSourceMember } : {}),
           signal: lifetimeController.signal,

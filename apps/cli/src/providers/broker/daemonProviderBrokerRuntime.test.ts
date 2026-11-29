@@ -2261,6 +2261,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       expect(target.catalogAuthorizations()).toBe(1);
       expect(target.resourceReads()).toBe(0);
       expect(target.homeAdmissions()).toBe(0);
+      expect(target.catalogReads() + target.sourceProjectionReads()).toBe(1);
     });
 
     it('lists only admitted Codex models in the Responses envelope after source publication changes', async () => {

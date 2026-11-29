@@ -1,7 +1,7 @@
 import type { ProviderBrokerModelRouteGrantPayloadV1, ProviderBrokerRequestPolicyProjectionV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
 import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from '@/providers/modelManagement/sourceCatalog';
-import { resolveTeamCredentialBrokerSourceCatalog } from './resourceTestCandidate';
+import { resolveTeamCredentialBrokerSourceCatalogObservation } from './resourceTestCandidate';
 import { teamCredentialBrokerResourceAcceptsMachine } from './teamCredentialBrokerSourceOwner';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 
@@ -20,15 +20,18 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
     if (!teamCredentialBrokerResourceAcceptsMachine(resource, input.machineId) || resource.teamId !== input.authority.teamId) return null;
     observation = { resourceRevision: resource.revision, source: resource.source, policy: resource.requestPolicy };
   }
-  const catalog = await resolveTeamCredentialBrokerSourceCatalog({
+  const read = await resolveTeamCredentialBrokerSourceCatalogObservation({
     machineId: input.machineId, teamId: input.authority.teamId, resourceId: input.authority.resourceId,
     expectedResourceRevision: observation.resourceRevision, source: observation.source,
     application: input.authority.application, readSourceModelCatalogs: input.readSourceModelCatalogs, signal: input.signal,
   }).catch(preserveBrokerSourceHealthFailure);
-  return catalog ? {
+  if (!read) return null;
+  const { resolver: catalog, sourceCatalog } = read;
+  return {
     ...observation, sourceRevision: catalog.sourceRevision, application: input.authority.application,
+    ...(input.authorizedResource && observation.source.kind !== 'provider_connection' ? { sourceCatalog } : {}),
     modelCatalog: { models: catalog.rows.map(row => ({ id: row.descriptor.id,
       ...(row.descriptor.name === undefined ? {} : { name: row.descriptor.name }) })),
       resolveCanonicalModelId: catalog.resolveCanonicalModelId },
-  } : null;
+  };
 }

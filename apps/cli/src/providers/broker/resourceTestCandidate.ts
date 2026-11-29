@@ -4,7 +4,7 @@ import type { TeamCredentialResourceTestApplicationRequestV1, TeamCredentialSour
 import type { TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from '@/providers/modelManagement/sourceCatalog';
+import type { ProviderSourceModelCatalog, ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from '@/providers/modelManagement/sourceCatalog';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import {
   createTeamCredentialModelCatalogResolver,
@@ -104,6 +104,12 @@ export async function resolveTeamCredentialResourceSourceCatalogs(input: Readonl
   readSourceModelCatalogs(request: ProviderSourceModelCatalogRequest, signal?: AbortSignal): Promise<ProviderSourceModelCatalogResult>;
   signal?: AbortSignal;
 }>): Promise<readonly TeamCredentialModelCatalogResolver[]> {
+  return (await readTeamCredentialResourceSourceCatalogs(input)).map(({ resolver }) => resolver);
+}
+
+async function readTeamCredentialResourceSourceCatalogs(
+  input: Parameters<typeof resolveTeamCredentialResourceSourceCatalogs>[0],
+): Promise<readonly Readonly<{ resolver: TeamCredentialModelCatalogResolver; sourceCatalog: ProviderSourceModelCatalog }>[]> {
   input.signal?.throwIfAborted();
   const source = await input.readSourceModelCatalogs({ machineId: input.machineId, source: input.source,
     application: input.application, refreshPolicy: input.refreshPolicy }, input.signal);
@@ -119,15 +125,21 @@ export async function resolveTeamCredentialResourceSourceCatalogs(input: Readonl
         compatibility: { ...row.compatibility, confirmed: false }, availability: 'available' as const,
       })),
     });
-    return resolver ? [resolver] : [];
+    return resolver ? [{ resolver, sourceCatalog: catalog }] : [];
   });
 }
 
 /** Exact application consumers require one unambiguous source catalog. */
 export async function resolveTeamCredentialBrokerSourceCatalog(
   input: Parameters<typeof resolveTeamCredentialResourceSourceCatalogs>[0],
+): Promise<TeamCredentialModelCatalogResolver | null> {
+  return (await resolveTeamCredentialBrokerSourceCatalogObservation(input))?.resolver ?? null;
+}
+
+export async function resolveTeamCredentialBrokerSourceCatalogObservation(
+  input: Parameters<typeof resolveTeamCredentialResourceSourceCatalogs>[0],
 ) {
-  const catalogs = await resolveTeamCredentialResourceSourceCatalogs(input);
+  const catalogs = await readTeamCredentialResourceSourceCatalogs(input);
   return catalogs.length === 1 ? catalogs[0]! : null;
 }
 

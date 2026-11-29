@@ -2,6 +2,7 @@ import type { ProviderBrokerSourceOpenFailureReasonV1, ProviderBrokerSourceAppli
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderBrokerRequestPolicySnapshot } from './providerBrokerRequestHandler';
 import { projectProviderConnectionBrokerApplication } from './providerConnectionBrokerApplication';
+import type { ProviderSourceModelCatalog } from '@/providers/modelManagement/sourceCatalog';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
@@ -113,6 +114,8 @@ type ExactSourceOpenInput<TSource extends TeamCredentialSourceBindingV1> = Reado
   application: ProviderBrokerSourceApplicationBindingV1;
   modelId?: string;
   sourceRevision?: string;
+  /** The local catalog observed while resolving an authorized private endpoint request. */
+  sourceCatalog?: ProviderSourceModelCatalog;
   /** Signed job identity, stable across grant renewal and stream reconnects. */
   brokerAdmissionFingerprint?: string;
   /** The member the Home admitted this request against. A Pool open
@@ -366,6 +369,7 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
         }),
         ...(rawInput.modelId !== undefined ? { modelId: rawInput.modelId } : {}),
         ...(rawInput.sourceRevision !== undefined ? { sourceRevision: rawInput.sourceRevision } : {}),
+        ...(rawInput.sourceCatalog ? { sourceCatalog: rawInput.sourceCatalog } : {}),
         ...(rawInput.admittedSourceMember ? { admittedSourceMember: rawInput.admittedSourceMember } : {}),
         signal: rawInput.signal,
       });

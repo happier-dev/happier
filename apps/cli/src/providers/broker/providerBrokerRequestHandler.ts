@@ -11,6 +11,7 @@ import type {
     UsageObservationTokens,
 } from '@happier-dev/protocol';
 import type { ProviderBrokerRouteGrantExpectedBindingV1 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
+import type { ProviderSourceModelCatalog } from '@/providers/modelManagement/sourceCatalog';
 import { evaluateTeamCredentialRequestPolicyV1, sanitizeProviderBrokerRequestV1, type TeamCredentialRequestPolicyFailureCodeV1 } from './requestPolicyV1';
 import type {
     TeamCredentialProviderBrokerApplicationCarrierRequestV1,
@@ -118,6 +119,7 @@ export type ProviderBrokerApplicationStreamLifetime = Readonly<{
         application: ProviderBrokerApplicationBindingV1;
         modelId: string;
         sourceRevision: string;
+        sourceCatalog?: ProviderSourceModelCatalog;
         /** The member the Home admitted this request against. */
         admittedSourceMember?: TeamCredentialSourceMemberV1;
     }>): Promise<Readonly<{ access: ManagedProviderEndpointHttpAccess; sourceMemberKey: string }>
@@ -299,7 +301,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
         authority: ProviderBrokerModelRouteGrantPayloadV1;
         request: ManagedServiceRequest;
         authorizedResource?: ProviderBrokerRequestPolicyProjectionV1;
-    }>) => Promise<ProviderBrokerRequestPolicySnapshot | null>;
+    }>) => Promise<(ProviderBrokerRequestPolicySnapshot & Readonly<{ sourceCatalog?: ProviderSourceModelCatalog }>) | null>;
     /**
      * Checks Home job activity for private metadata-only catalog reads. This is
      * deliberately separate from effect admission so listing models cannot
@@ -608,12 +610,17 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             if (!admittedPolicy && !authorizedResource) return { ok: false, reasonCode: 'resource_unavailable' };
             request.signal?.throwIfAborted();
         }
-        const policySnapshot = admittedPolicy ?? await runProviderBrokerApplicationPhase('request_policy', requestId, () =>
-            input.resolveRequestPolicy({
+        const freshPolicy = admittedPolicy ? null : await runProviderBrokerApplicationPhase('request_policy', requestId, async () => {
+            const resolved = await input.resolveRequestPolicy({
                 authority: authority.payload,
                 request,
                 ...(authorizedResource ? { authorizedResource } : {}),
-            }), phaseDiagnostic);
+            });
+            if (!resolved) return null;
+            const { sourceCatalog, ...snapshot } = resolved;
+            return { snapshot, sourceCatalog };
+        }, phaseDiagnostic);
+        const policySnapshot = admittedPolicy ?? freshPolicy?.snapshot;
         if (!policySnapshot) return { ok: false, reasonCode: 'resource_unavailable' };
         // The admitted policy is retained across streams of the same signed
         // job. Home alone decides its activity against the resource revision;
@@ -663,6 +670,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                     expectedResourceRevision: policySnapshot.resourceRevision,
                     application: authority.payload.application,
                     modelId, sourceRevision: policySnapshot.sourceRevision,
+                    ...(freshPolicy?.sourceCatalog ? { sourceCatalog: freshPolicy.sourceCatalog } : {}),
                 }), phaseDiagnostic);
             if (!selected) return { ok: false, reasonCode: 'resource_unavailable' };
             if ('reasonCode' in selected) return selected;
