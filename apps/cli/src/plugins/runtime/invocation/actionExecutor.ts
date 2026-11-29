@@ -423,7 +423,7 @@ export function createTargetActionExecutor(deps: Readonly<{
               code: 'plugin_action_selection_unavailable',
             });
           }
-          const boundAction = bindResolvedPolicy(binding.action);
+          const boundAction = binding.action;
           action = boundAction;
           if (!isCurrentServiceBinding(boundAction, binding.serviceBinding)) {
             return Object.freeze({
@@ -445,7 +445,7 @@ export function createTargetActionExecutor(deps: Readonly<{
           ? {
             requestCurrentIntent: async (request) => {
               const intent = await (args.requestCurrentIntent ?? deps.requestCurrentIntent)!({
-                action: request.action.action,
+                action: bindResolvedPolicy(request.action.action),
                 fingerprint: request.fingerprint,
                 surface: request.surface,
                 invocationSurface: request.invocationSurface,

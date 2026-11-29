@@ -60,6 +60,31 @@ function createExecutor(
 }
 
 describe('target action executor', () => {
+  it('hashes policy provenance only when requesting current intent', async () => {
+    const declaration = { inputSchema: { type: 'object' } };
+    const enumerateDeclaration = vi.fn(Reflect.ownKeys);
+    const observedDeclaration = new Proxy(declaration, { ownKeys: enumerateDeclaration });
+    const requestCurrentIntent = vi.fn<NonNullable<Parameters<typeof createExecutor>[0]['requestCurrentIntent']>>(
+      async ({ fingerprint }) => ({ status: 'approved', fingerprint }),
+    );
+    const run = (action: ResolvedTargetAction) => createExecutor({
+      resolve: () => ({ ...action, declaration: observedDeclaration }),
+      requestCurrentIntent,
+      invoke: async () => ({ status: 'executed', value: 'ran' }),
+    }).execute({ pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli' });
+
+    await expect(run(resolved())).resolves.toMatchObject({ status: 'executed', value: 'ran' });
+    expect(requestCurrentIntent).not.toHaveBeenCalled();
+    expect(enumerateDeclaration).not.toHaveBeenCalled();
+
+    const effect = { ...resolved('writesRemote'), confirmation: { title: 'Run effect' } } as const;
+    await expect(run(effect)).resolves.toMatchObject({ status: 'executed', value: 'ran' });
+    expect(requestCurrentIntent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      action: expect.objectContaining({ policyFingerprint: fingerprintTargetActionPolicy({ ...effect, declaration }) }),
+    }));
+    expect(enumerateDeclaration).toHaveBeenCalledTimes(1);
+  });
+
   it('redacts registered values from successful agent results without secret-use declarations', async () => {
     const raw = 'registered-value-"quoted"\nsecond-line';
     const scope = { pluginId: 'acme.alpha', occurrenceId: '7', correlationId: 'success-redaction' };

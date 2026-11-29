@@ -67,7 +67,6 @@ import {
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import {
     createTargetActionExecutor,
-    fingerprintTargetActionPolicy,
     projectTargetActionFailure,
     type TargetActionExecutionResult,
     type ResolvedTargetAction,
@@ -1332,7 +1331,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     // A failed host settings re-read cannot authorize a plugin Action.
                     approvalRequiredByActionSettings = true;
                 }
-                const action = {
+                return Object.freeze({
                     qualifiedId: `${registration.pluginId}/actions/${registration.localId}`,
                     pluginId: registration.pluginId, localId: registration.localId,
                     occurrenceId: registration.occurrenceId, dangerLevel: registration.definition.dangerLevel,
@@ -1361,8 +1360,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     pluginVersion: registration.pluginVersion,
                     ...(registration.definition.inputSchema === undefined ? {} : { inputSchema: registration.definition.inputSchema }),
                     declaration: registration.definition,
-                };
-                return Object.freeze({ ...action, policyFingerprint: fingerprintTargetActionPolicy(action) });
+                    // The executor fingerprints the held policy when it requests current intent.
+                    policyFingerprint: '',
+                });
             };
             const executor = createTargetActionExecutor({
                 rawDiagnosticConfidentiality,
