@@ -1678,6 +1678,26 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await screen.unmount();
     });
 
+    it('leaves approval requester Sessions to the rows that show them instead of demanding the whole backlog', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const { isSessionListRowVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'cli', sessionId: 'backlog-requester' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' }, summary: 'Change name',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                sessionId: 'backlog-requester', serverId, actionId: 'account.name.set', requestId: 'backlog-approval' } });
+        const artifact: DecryptedArtifact = { id: 'backlog-approval', isDecrypted: true, title: request.summary,
+            header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        seedArtifacts({ [artifact.id]: artifact });
+        const screen = await renderModel();
+        const approval = model!.items.find(item => item.source.kind === 'approval');
+        // The model names the row and tells it which Session that is; only a mounted row demands its content.
+        expect({ session: approval?.source.session, demanded: isSessionListRowVisible('backlog-requester', serverId) })
+            .toEqual({ session: { serverId, sessionId: 'backlog-requester' }, demanded: false });
+        await screen.unmount();
+    });
+
     it('hides its current device notice, loads devices once, and signs out the other device after confirmation', async () => {
         listRuns.mockResolvedValue(page([]));
         const own = { id: 'minting-device', kind: 'account', method: 'email_password', label: 'This browser', createdAt: 1,

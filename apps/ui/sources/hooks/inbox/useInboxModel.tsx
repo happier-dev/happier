@@ -53,7 +53,6 @@ import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/App
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
-import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 
 
@@ -272,8 +271,8 @@ function useCreateInboxModel(
         const sessionId = entry.source.sessionId;
         return serverId && sessionId ? [{ serverId, sessionId, artifactId: entry.artifact.id }] : [];
     }), [openApprovalEntries, profilesGeneration]);
-    // An approval names its source Session from encrypted content: the Inbox demands it like a visible list row.
-    useSessionContentDemand(approvalSourceAddresses, { tag: 'inbox.hydrateApprovalSources', hydrate: 'unsettled' });
+    // An approval names its source Session from encrypted content. Only the row that shows it demands that
+    // content (InboxItemRow, ApprovalInboxCard); the whole backlog is never hydrated for a list.
     const approvalSourceTitles = useSessionDisplayNameProjections(approvalSourceAddresses, readableSessionDisplayTitle);
     const approvalSourceDisplayNames = React.useMemo(() => new Map(approvalSourceAddresses.map((address, index) =>
         [address.artifactId, isRecordingVisible(address) ? approvalSourceTitles[index] ?? null : null] as const)),

@@ -7,6 +7,7 @@ import { installApprovalCommonModuleMocks } from '../../approvals/approvalsTestH
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,6 +18,9 @@ vi.mock('@/components/approvals/actionApprovalReview', async (importOriginal) =>
   const actual = await importOriginal<typeof import('@/components/approvals/actionApprovalReview')>();
   return { ...actual, readActionApprovalReview: vi.fn(actual.readActionApprovalReview) };
 });
+
+// The mounted row demands its requester Session through the real Sync owner.
+await loadSyncSingletonForTests();
 
 const initialState = storage.getState();
 let serverId = '';
@@ -62,4 +66,21 @@ it('derives a mounted row\'s review once per approval version, not on every pare
   counts.versionChange = reviews.mock.calls.length;
   // One review of the row's request (verb, irreversibility) plus the strict quick-decision admission.
   expect(counts).toEqual({ mount: 2, parentRender: 0, versionChange: 2 });
+}, 240_000);
+
+it('demands its requester Session while it shows, so the Inbox never hydrates its whole backlog', async () => {
+  const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+  const { isSessionListRowVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+  const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+    createdBy: { surface: 'cli', sessionId: 'requester-session' }, actionId: 'account.name.set', actionArgs: { name: 'Captain' },
+    summary: 'Change name', executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli',
+      caller: { kind: 'host' }, serverId, actionId: 'account.name.set', requestId: 'request-b' } });
+  const artifact = { id: 'artifact-2', title: 'Change name', headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true,
+    bodyVersion: 1, header: { ...buildApprovalRequestArtifactHeaderV1(request), sessionId: 'requester-session' },
+    body: JSON.stringify(request) } satisfies DecryptedArtifact;
+  expect(isSessionListRowVisible('requester-session', serverId)).toBe(false);
+  const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} decideBelow onPress={() => {}} />);
+  expect(isSessionListRowVisible('requester-session', serverId)).toBe(true);
+  await screen.unmount();
+  expect(isSessionListRowVisible('requester-session', serverId)).toBe(false);
 }, 240_000);

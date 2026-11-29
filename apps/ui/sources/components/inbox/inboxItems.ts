@@ -27,7 +27,8 @@ import { readExecutionRunAgentActivityStatus, resolveAgentActivityStatusPresenta
 import { describeWorkerUpdateHeadline, resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { admittedInboxDiscussionOccurrences, inboxItemView, type InboxDiscussionSource, type InboxItemView, type InboxItemType } from './inboxItemProjection';
 import type { InboxPluginSessionRow } from './inboxItemProjection';
-import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
@@ -151,7 +152,9 @@ export type InboxItem = Readonly<{
     phase?: 'attention' | 'live';
     /** The owning record, never a mirrored Inbox lifecycle. */
     source: Readonly<{ kind: string; id: string; serverId: string; displayName?: string | null; pluginId?: string; onceDelivery?: PersonalFollowOnceOccurrenceV1;
-        onceDeliveries?: readonly PersonalRunFollowOnceOccurrenceV1[] }>;
+        onceDeliveries?: readonly PersonalRunFollowOnceOccurrenceV1[];
+        /** The Session the row names this item from; the mounted row demands its content. */
+        session?: SessionAddress }>;
     /** Account byline or producing Session name; never inferred from the source owner. */
     author?: Readonly<{ name: string; isSelf?: boolean; avatar?: ReturnType<typeof resolveAccountActorPresentation>['avatar'] }> | null;
     excerpt?: string | null;
@@ -206,6 +209,11 @@ export type InboxItemsInput = Readonly<{
 
 
 /** One transient row projection over live owners and private Account notice Artifacts. */
+function readApprovalRequesterSession(source: Readonly<Record<string, unknown>>): Readonly<{ session?: SessionAddress }> {
+    const session = normalizeSessionAddress(resolveApprovalHomeServerId(source), typeof source.sessionId === 'string' ? source.sessionId : null);
+    return session ? { session } : {};
+}
+
 export function buildInboxItems(input: InboxItemsInput, previous: readonly InboxItem[] = []): readonly InboxItem[] {
     const rows: InboxItem[] = [];
     for (const entry of input.machineDeletionEntries ?? []) {
@@ -314,7 +322,8 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             rows.push({ key: item.key, producer: 'live', type: 'approval', view: 'needs_you', title: item.artifact.title ?? '',
                 context: null, createdAt: item.artifact.createdAt, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus),
                 source: { kind: 'approval', id: item.artifact.id, serverId: focus.serverId,
-                    displayName: input.approvalSourceDisplayNames?.get(item.artifact.id) ?? null } });
+                    displayName: input.approvalSourceDisplayNames?.get(item.artifact.id) ?? null,
+                    ...readApprovalRequesterSession(item.approval.source) } });
         } else {
             const serverId = item.session.serverId;
             if (!serverId) continue;

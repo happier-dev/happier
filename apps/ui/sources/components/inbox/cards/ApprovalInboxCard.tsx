@@ -21,6 +21,8 @@ import {
   resolveApprovalHomeSentenceName,
 } from '@/components/approvals/approvalRequesterLabels';
 import { readApprovalSessionName, useApprovalSessionReading } from '@/components/approvals/useApprovalSessionReading';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndpointLabels';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
@@ -36,6 +38,8 @@ import {
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useApprovalRequesterViewer } from '@/components/approvals/ApprovalRequesterConfirmationSection';
+
+const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
 
 /**
  * The row is itself a target: its answer pills keep to their own gaps and never reach up or down into the
@@ -132,6 +136,12 @@ export const ApprovalInboxCard = React.memo(
         : '';
     // This device's profile for the Home that asked (the request may record another device's id).
     const serverId = resolveApprovalHomeServerId(props.artifact.header);
+    // The requester Session is demanded like a visible list row while this card shows, so it is named, not "locked".
+    const requesterSessions = React.useMemo(() => {
+      const address = normalizeSessionAddress(serverId || null, sessionId || null);
+      return address ? [address] : NO_SESSION_ADDRESSES;
+    }, [serverId, sessionId]);
+    useSessionContentDemand(requesterSessions, { tag: 'inbox.hydrateApprovalRequester', hydrate: 'unsettled' });
     const legacySession = useSession(serverId ? '' : sessionId);
     // The same exact-Home reading as the approval's title and page: its `resolving` state is the one source
     // of "the Home's list has not answered yet".

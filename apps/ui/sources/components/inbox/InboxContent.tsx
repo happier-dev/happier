@@ -23,6 +23,8 @@ import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/r
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { VirtualizedList, type VirtualizedListRef } from '@/components/ui/lists/virtualized';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { FloatingOverlayScrollProps } from '@/components/ui/overlays/FloatingOverlay';
 import { PopoverScrollSourceProvider } from '@/components/ui/popover/PopoverScrollSource';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -102,6 +104,8 @@ const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
  * A row for an item no work owner draws (a stored notice, a Discussion message): the same Work row
  * anatomy as every other Inbox row (lab P4: one row for everything), opening the item's own page.
  */
+const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
+
 const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     item: InboxItem; selected: boolean; narrow: boolean; showDivider?: boolean;
     navigate: (route: string) => void; onSelectItem?: (focus: InboxItemFocus) => void;
@@ -120,6 +124,10 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     const { theme } = useUnistyles();
     const { item, navigate, onSelectItem, markOpened, dismissNotice } = props;
     const noticeEntry = props.noticeEntry;
+    // The Session this row names its source from is demanded like a visible list row, only while the row shows.
+    const sourceSession = item.source.session;
+    const demandedSessions = React.useMemo(() => sourceSession ? [sourceSession] : NO_SESSION_ADDRESSES, [sourceSession]);
+    useSessionContentDemand(demandedSessions, { tag: 'inbox.hydrateItemSource', hydrate: 'unsettled' });
     // Lab P4 row: where it comes from, the title, what it says, and who. The excerpt is the detail
     // when the item carries one; a Discussion row without it says what happened.
     const fact = item.excerpt
