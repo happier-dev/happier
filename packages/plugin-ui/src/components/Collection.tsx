@@ -1315,6 +1315,7 @@ const catalogTitleFactsBeneathStyle: HappierPortableStyle = { flexDirection: 'ro
 /** Line 2 leads with the status word whole; the description beside it yields. */
 const catalogStatusStyle: HappierPortableStyle = { flexShrink: 0 };
 const flexCellStyle: HappierPortableStyle = { flex: 1, minWidth: 0 };
+const rowTextColumnStyle: HappierPortableStyle = { justifyContent: 'center' };
 const orderHeaderCellStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 3 };
 const glyphWithBadgeStyle: HappierPortableStyle = { position: 'relative' };
 const glyphBadgeRingStyle: HappierPortableStyle = {
@@ -1869,7 +1870,9 @@ function ListCells<Item>(props: Readonly<{
       )}
       <View
         pointerEvents={layer?.content}
-        style={[flexCellStyle, { gap: page ? 2 : catalog ? CATALOG_ROW.rowGap : LIST_LINE_GAP }]}
+        // The name and its lines stand on the row's centre with its mark and columns: a second line that has nothing to
+        // show this time (a byline fact still without its value) never lifts the name above the cells (DR4 D1).
+        style={[flexCellStyle, rowTextColumnStyle, { gap: page ? 2 : catalog ? CATALOG_ROW.rowGap : LIST_LINE_GAP }]}
         {...(meta === null ? {} : { onLayout: (event: HappierLayoutChangeEvent) => { placeMeta({ row: event.nativeEvent.layout.width }); } })}
       >
         {singleLine ? (
