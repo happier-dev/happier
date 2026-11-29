@@ -567,6 +567,20 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(screen.findByTestId('provider-connection-picker-visibility')).not.toBeNull();
     });
 
+    it('does not attach the Models editor catalog subscription on Detail open', async () => {
+        installDetailCatalog();
+        const catalog = await import('@/sync/store/settings/providerCatalogSnapshot');
+        const subscribe = vi.spyOn(catalog, 'subscribeProviderCatalogSnapshots');
+        try {
+            const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+            await act(async () => {});
+            expect(subscribe).toHaveBeenCalledTimes(3);
+            await screen.unmount();
+        } finally {
+            subscribe.mockRestore();
+        }
+    });
+
     it('shows an Account-enabled, untested connection as unverified in the header without a machine', async () => {
         const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_on',
             source: { kind: 'custom', template: buildCustomProviderTemplate({

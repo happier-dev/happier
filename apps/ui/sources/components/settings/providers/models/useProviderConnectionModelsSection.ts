@@ -10,7 +10,7 @@ import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
 
 import type { TextInput } from '@/components/ui/text/Text';
 import { useProviderConnectionModels } from '@/providers/hooks/useProviderConnectionModels';
-import { useProviderCatalogCounts } from '@/providers/hooks/useProviderCatalogCounts';
+import { useProviderConnectionCatalogCount } from '@/providers/hooks/useProviderCatalogCounts';
 import { useProviderModelLoadAction } from '@/providers/hooks/useProviderModelLoadAction';
 import { useProviderModelGenerationSettings } from '@/providers/hooks/useProviderModelGenerationSettings';
 import { useRetireProviderStateOnAccountChange } from '@/providers/hooks/accountLifetimeRetirement';
@@ -42,8 +42,7 @@ type OperationError = Readonly<{
 /**
  * Everything the connection's Models section needs: the catalog, visibility writes (settled
  * in issue order), bulk actions, model loading, catalog refresh and the manual-model draft. The
- * connection detail hosts it; the draft joins the detail's unsaved-changes guard through
- * `manualDraft`.
+ * Models screen hosts it and integrates its draft with the unsaved-changes guard.
  */
 export function useProviderConnectionModelsSection(input: Readonly<{
     declarationContext: ProviderDeclarationContext;
@@ -52,8 +51,6 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         & Partial<Pick<DaemonProviderConnectionViewV1, 'runtime'>>) | null;
     enabled: boolean;
     active?: boolean;
-    /** A collapsed summary can retain counts without acquiring the full catalog. */
-    catalogActive?: boolean;
     machineId: string | null;
     serverId: string | null;
     initiatingLifetime?: ServerAccountScopeLifetime | null;
@@ -65,9 +62,11 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const { connectionId, connection, enabled, machineId, serverId, resolveCurrentTarget } = input;
     const { mutateProviderModelSettings, probeProviderConnection, pendingApproval, accountScope: { resolution } } = useProviderActionClient(serverId, input.initiatingLifetime);
     const addressedScope = input.initiatingLifetime !== null && resolution.kind === 'bound' ? resolution.scope : null;
-    const catalog = useProviderConnectionModels({ enabled, active: input.active !== false && input.catalogActive !== false, machineId, serverId, connectionId });
-    const accountCatalogCount = useProviderCatalogCounts(serverId, input.declarationContext,
-        { enabled: enabled && input.active !== false })?.[connectionId] ?? null;
+    const catalog = useProviderConnectionModels({ enabled, active: input.active, machineId, serverId, connectionId });
+    const catalogCount = useProviderConnectionCatalogCount({
+        serverId, declarationContext: input.declarationContext, connectionId, enabled: enabled && input.active !== false,
+        models: catalog.models, retainedModelCount: connection?.runtime?.modelCount,
+    });
     const [showHidden, setShowHidden] = React.useState(false);
     const [editorOpen, setEditorOpen] = React.useState(input.startAdding === true);
     const [manualModelText, setManualModelText] = React.useState('');
@@ -138,16 +137,9 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const accountStillCurrent = React.useCallback(
         () => accountLifetime?.isCurrent() ?? true, [accountLifetime]);
 
-    const catalogUnobserved = catalog.snapshot !== null && catalog.models.length === 0
-        && (catalog.snapshot.sourceCatalogs
-            ? catalog.snapshot.sourceCatalogs.length === 0 || catalog.snapshot.sourceCatalogs.some(source => !source.catalogObserved)
-            : catalog.snapshot.catalogObserved === false);
-    const catalogModels = React.useMemo(() => catalog.snapshot === null || catalogUnobserved ? null
-        : catalog.models.map(model => model.descriptor ?? { id: model.id, name: model.name ?? model.id }),
-    [catalog.models, catalog.snapshot, catalogUnobserved]);
-    const unobservedCatalogError = React.useMemo(() => catalogUnobserved
+    const unobservedCatalogError = React.useMemo(() => catalog.catalogUnobserved
         ? createProviderErrorV1('provider_catalog_unavailable', { connectionId, ...(machineId ? { machineId } : {}) }) : null,
-    [catalogUnobserved, connectionId, machineId]);
+    [catalog.catalogUnobserved, connectionId, machineId]);
 
     const groups = React.useMemo<readonly ProviderModelManagerGroup[]>(() => connection ? [{
         connectionId,
@@ -184,15 +176,6 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         connection !== null,
         connectionId,
     ]);
-
-    // The Account projection cannot count a Machine's discovered membership.
-    // Its canonical retained count remains usable even while the list is absent.
-    const retainedModelCount = connection?.runtime?.modelCount;
-    const catalogCount = React.useMemo(() => catalog.models.length === 0
-        ? retainedModelCount == null ? accountCatalogCount : { shown: retainedModelCount, total: retainedModelCount } : {
-        shown: catalog.models.filter((model) => model.visibility !== 'hidden_all_agents').length,
-        total: catalog.models.length,
-    }, [accountCatalogCount, catalog.models, retainedModelCount]);
 
     const showError = React.useCallback((
         error: ProviderErrorV1,
@@ -516,10 +499,6 @@ export function useProviderConnectionModelsSection(input: Readonly<{
 
     return {
         groups,
-        catalogSnapshot: catalog.snapshot,
-        catalogModels,
-        catalogLoading: catalog.loading,
-        catalogError: catalog.error,
         pendingApproval: generationSettings.pendingApproval ?? pendingApproval ?? catalog.pendingApproval ?? modelLoad.pendingApproval,
         initialLoading: catalog.loading,
         modelCount: catalog.models.length,

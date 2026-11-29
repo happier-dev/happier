@@ -148,8 +148,6 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     const { theme } = useUnistyles();
     const { model, selection, present, labelsByKey } = props;
     // Only declared Agent usage places a service under Agent sign-in; unknown accounts stay visible with tools.
-    const agentSheets = model.sheets.filter((sheet) => sheet.section === 'agents');
-    const pooled = agentSheets.flatMap((sheet) => sheet.pools.map((pool) => ({ sheet, pool })));
     const accountCount = model.sheets.reduce((total, sheet) => total + sheet.accounts.length, 0);
 
     const draftTitles = useCollectionDraftTitle();
@@ -182,163 +180,361 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     // Services are open by default (owner 10-31); a person folds one in place. The open account's service and
     // a service being drafted into stay open.
     const [toggled, setToggled] = React.useState<ReadonlySet<string>>(() => new Set());
-    const selectedServiceKey = 'serviceKey' in selection ? selection.serviceKey : null;
-    const draftServiceKey = selection.kind === 'accountDraft' || selection.kind === 'poolDraft' ? selection.serviceKey : null;
-    const isExpanded = (sheet: ConnectedServicesIndexSheet) => {
-        if (sheet.serviceKey === draftServiceKey) return true;
-        if (narrowed) return true;
-        if (sheet.serviceKey === selectedServiceKey && selection.kind === 'account') return true;
-        return !toggled.has(sheet.serviceKey);
-    };
-    const toggle = (serviceKey: string) => setToggled((current) => {
-        if (serviceKey === draftServiceKey) return current;
-        const next = new Set(current);
-        if (next.has(serviceKey)) next.delete(serviceKey); else next.add(serviceKey);
-        return next;
-    });
+    const filterActive = columnFilter.active;
+    const {
+        gateways, gatewaysLoading, gatewaysUnavailable, onAddAccount, onAddGateway, onOpenAccount, onOpenGateway,
+        onOpenIndex, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, renderAccountMeta,
+        renderAddGateway, renderNewPool, renderNewSecret, secrets, settled,
+    } = props;
+    const rows = React.useMemo(() => {
+        const agentSheets = model.sheets.filter((sheet) => sheet.section === 'agents');
+        const pooled = agentSheets.flatMap((sheet) => sheet.pools.map((pool) => ({ sheet, pool })));
+        const selectedServiceKey = 'serviceKey' in selection ? selection.serviceKey : null;
+        const draftServiceKey = selection.kind === 'accountDraft' || selection.kind === 'poolDraft' ? selection.serviceKey : null;
+        const isExpanded = (sheet: ConnectedServicesIndexSheet) => {
+            if (sheet.serviceKey === draftServiceKey) return true;
+            if (narrowed) return true;
+            if (sheet.serviceKey === selectedServiceKey && selection.kind === 'account') return true;
+            return !toggled.has(sheet.serviceKey);
+        };
+        const toggle = (serviceKey: string) => setToggled((current) => {
+            if (serviceKey === draftServiceKey) return current;
+            const next = new Set(current);
+            if (next.has(serviceKey)) next.delete(serviceKey); else next.add(serviceKey);
+            return next;
+        });
 
-    // A draft for a service with nothing added yet (its first API key): the service is not a sheet, so it is
-    // listed here only while drafting, open on its draft row, in the group it belongs to (lab `s2svc:key`).
-    const draftOnlyService = selection.kind === 'accountDraft' && !model.sheets.some((sheet) => sheet.serviceKey === draftServiceKey)
-        ? model.connectable.find((service) => service.serviceKey === draftServiceKey) ?? null
-        : null;
-    // Same grouping as the sheets: only a service known to be an agent's sits under Agent sign-in.
-    const draftOnlySection = draftOnlyService ? (draftOnlyService.section === 'agents' ? 'agents' : 'tools') : null;
-    // Every line of the rail is one recycled row, so a long account list mounts only what the column shows.
-    const rows: RailRow[] = [];
-    const add = (key: string, render: () => React.ReactElement) => rows.push({ key, render });
-    const addDraftOnlyService = (section: 'agents' | 'tools') => {
-        if (!draftOnlyService || draftOnlySection !== section) return;
-        add(`service:${draftOnlyService.serviceKey}`, () => (
-            <CollectionNavigationRow
-                rowRole="item"
-                testID={`connected-services-rail:service:${draftOnlyService.serviceKey}`}
-                surface="page"
-                title={draftOnlyService.label}
-                icon={<ConnectedServiceMark legacyServiceId={draftOnlyService.entry?.legacyServiceId ?? null} service={draftOnlyService.service} size="column" />}
-                disclosure={{ expanded: true }}
-                count={null}
-                selected={false}
-                onPress={() => toggle(draftOnlyService.serviceKey)}
-            />
-        ));
-        add(`account-draft:${draftOnlyService.serviceKey}`, () => (
-            <CollectionDraftRow
-                rowRole="item"
-                testID={`connected-services-rail:account-draft:${draftOnlyService.serviceKey}`}
-                titles={draftTitles}
-                placeholder={presentNewConnectedAccountDraftTitle(draftOnlyService)}
-                child
-            />
-        ));
-    };
-
-    // Every "+" (a group's, a service row's) draws just its glyph, so all of them end on the rows' one trailing
-    // edge with the percentages, key marks and counts beneath (owner 10-31); the hit area still reaches the target.
-    const groupAdd = (testID: string, label: string, onPress: React.ComponentProps<typeof IconButton>['onPress']) => (
-        <IconButton
-            testID={testID}
-            iconName="plus"
-            size={16}
-            iconSize={16}
-            // A group's add sits in its label row with the first row directly beneath: its hit area stays in the row.
-            interactiveTargetEdgesPx={GROUP_ADD_VERTICAL_REACH}
-            accessibilityLabel={label}
-            tooltip={label}
-            variant="plain"
-            onPress={onPress}
-        />
-    );
-
-    // Headings and rows consume the same filtered projection; a hidden service cannot
-    // leave an empty group behind or require a second identity/search pass.
-    const visibleServices = model.sheets.map((sheet) => ({
-        sheet,
-        rows: sheet.accounts
-            .map((account) => ({ account, presentation: presentConnectedServicesIndexAccount(sheet, account, labelsByKey, present) }))
-            .filter(({ presentation }) => connectedServicesAccountMatchesSearch(sheet, presentation, needle))
-            .filter(({ account }) => matchesFilter(`${sheet.serviceKey}:${account.accountId}`)),
-    })).filter(({ sheet, rows }) => !narrowed || rows.length > 0
-        || (sheet.serviceKey === draftServiceKey && selection.kind === 'accountDraft'));
-    const visibleAgentServices = visibleServices.filter(({ sheet }) => sheet.section === 'agents');
-    const visibleToolServices = visibleServices.filter(({ sheet }) => sheet.section !== 'agents');
-
-    const addService = ({ sheet, rows: accountRows }: typeof visibleServices[number], expandable: boolean, withContext: boolean) => {
-        const drafting = sheet.serviceKey === draftServiceKey && selection.kind === 'accountDraft';
-        const open = (expandable || drafting) && isExpanded(sheet);
-        // A folded service speaks for its accounts once: the strongest state they hold (P8 rollup).
-        const signedOut = sheet.accounts.filter(isSignedOut).length;
-        const rollup = !open && signedOut > 0 ? (
-            <CollectionStatusGlyph
-                status="signIn"
-                label={signedOut === 1
-                    ? presentConnectedAccountSignedOut().phrase
-                    : `${presentConnectedAccountSignedOut().phrase} (${signedOut})`}
-                testID={`connected-services-rail:service-rollup:${sheet.serviceKey}`}
-            />
-        ) : null;
-        const serviceSelected = selection.kind === 'service' && selection.serviceKey === sheet.serviceKey;
-        add(`service:${sheet.serviceKey}`, () => (
-            <CollectionNavigationRow
-                rowRole="item"
-                testID={`connected-services-rail:service:${sheet.serviceKey}`}
-                surface="page"
-                title={sheet.label}
-                icon={<ConnectedServiceMark legacyServiceId={sheet.legacyServiceId} service={sheet.service} size="column" />}
-                disclosure={expandable || drafting ? { expanded: open } : null}
-                status={rollup}
-                count={sheet.accounts.length > 0 ? sheet.accounts.length : null}
-                selected={serviceSelected}
-                // Another account of this service, from where its accounts are listed (owner 10-30: always shown;
-                // its draft says what it needs when no machine can run the sign-in yet).
-                rightElement={props.onAddAccount ? groupAdd(
-                    `connected-services-rail:service:${sheet.serviceKey}:add`,
-                    t('connectedServicesCollection.addServiceAccount', { service: sheet.label }),
-                    () => props.onAddAccount?.(sheet),
-                ) : undefined}
-                onPress={() => (expandable || drafting ? toggle(sheet.serviceKey) : props.onOpenService(sheet))}
-            />
-        ));
-        if (open && drafting) {
-            add(`account-draft:${sheet.serviceKey}`, () => (
+        // A draft for a service with nothing added yet (its first API key): the service is not a sheet, so it is
+        // listed here only while drafting, open on its draft row, in the group it belongs to (lab `s2svc:key`).
+        const draftOnlyService = selection.kind === 'accountDraft' && !model.sheets.some((sheet) => sheet.serviceKey === draftServiceKey)
+            ? model.connectable.find((service) => service.serviceKey === draftServiceKey) ?? null
+            : null;
+        // Same grouping as the sheets: only a service known to be an agent's sits under Agent sign-in.
+        const draftOnlySection = draftOnlyService ? (draftOnlyService.section === 'agents' ? 'agents' : 'tools') : null;
+        // Every line of the rail is one recycled row, so a long account list mounts only what the column shows.
+        const rows: RailRow[] = [];
+        const add = (key: string, render: () => React.ReactElement) => rows.push({ key, render });
+        const addDraftOnlyService = (section: 'agents' | 'tools') => {
+            if (!draftOnlyService || draftOnlySection !== section) return;
+            add(`service:${draftOnlyService.serviceKey}`, () => (
+                <CollectionNavigationRow
+                    rowRole="item"
+                    testID={`connected-services-rail:service:${draftOnlyService.serviceKey}`}
+                    surface="page"
+                    title={draftOnlyService.label}
+                    icon={<ConnectedServiceMark legacyServiceId={draftOnlyService.entry?.legacyServiceId ?? null} service={draftOnlyService.service} size="column" />}
+                    disclosure={{ expanded: true }}
+                    count={null}
+                    selected={false}
+                    onPress={() => toggle(draftOnlyService.serviceKey)}
+                />
+            ));
+            add(`account-draft:${draftOnlyService.serviceKey}`, () => (
                 <CollectionDraftRow
                     rowRole="item"
-                    testID={`connected-services-rail:account-draft:${sheet.serviceKey}`}
+                    testID={`connected-services-rail:account-draft:${draftOnlyService.serviceKey}`}
                     titles={draftTitles}
-                    placeholder={presentNewConnectedAccountDraftTitle(sheet)}
+                    placeholder={presentNewConnectedAccountDraftTitle(draftOnlyService)}
                     child
                 />
             ));
+        };
+
+        // Every "+" (a group's, a service row's) draws just its glyph, so all of them end on the rows' one trailing
+        // edge with the percentages, key marks and counts beneath (owner 10-31); the hit area still reaches the target.
+        const groupAdd = (testID: string, label: string, onPress: React.ComponentProps<typeof IconButton>['onPress']) => (
+            <IconButton
+                testID={testID}
+                iconName="plus"
+                size={16}
+                iconSize={16}
+                // A group's add sits in its label row with the first row directly beneath: its hit area stays in the row.
+                interactiveTargetEdgesPx={GROUP_ADD_VERTICAL_REACH}
+                accessibilityLabel={label}
+                tooltip={label}
+                variant="plain"
+                onPress={onPress}
+            />
+        );
+
+        // Headings and rows consume the same filtered projection; a hidden service cannot
+        // leave an empty group behind or require a second identity/search pass.
+        const visibleServices = model.sheets.map((sheet) => ({
+            sheet,
+            rows: sheet.accounts
+                .map((account) => ({ account, presentation: presentConnectedServicesIndexAccount(sheet, account, labelsByKey, present) }))
+                .filter(({ presentation }) => connectedServicesAccountMatchesSearch(sheet, presentation, needle))
+                .filter(({ account }) => matchesFilter(`${sheet.serviceKey}:${account.accountId}`)),
+        })).filter(({ sheet, rows }) => !narrowed || rows.length > 0
+            || (sheet.serviceKey === draftServiceKey && selection.kind === 'accountDraft'));
+        const visibleAgentServices = visibleServices.filter(({ sheet }) => sheet.section === 'agents');
+        const visibleToolServices = visibleServices.filter(({ sheet }) => sheet.section !== 'agents');
+
+        const addService = ({ sheet, rows: accountRows }: typeof visibleServices[number], expandable: boolean, withContext: boolean) => {
+            const drafting = sheet.serviceKey === draftServiceKey && selection.kind === 'accountDraft';
+            const open = (expandable || drafting) && isExpanded(sheet);
+            // A folded service speaks for its accounts once: the strongest state they hold (P8 rollup).
+            const signedOut = sheet.accounts.filter(isSignedOut).length;
+            const rollup = !open && signedOut > 0 ? (
+                <CollectionStatusGlyph
+                    status="signIn"
+                    label={signedOut === 1
+                        ? presentConnectedAccountSignedOut().phrase
+                        : `${presentConnectedAccountSignedOut().phrase} (${signedOut})`}
+                    testID={`connected-services-rail:service-rollup:${sheet.serviceKey}`}
+                />
+            ) : null;
+            const serviceSelected = selection.kind === 'service' && selection.serviceKey === sheet.serviceKey;
+            add(`service:${sheet.serviceKey}`, () => (
+                <CollectionNavigationRow
+                    rowRole="item"
+                    testID={`connected-services-rail:service:${sheet.serviceKey}`}
+                    surface="page"
+                    title={sheet.label}
+                    icon={<ConnectedServiceMark legacyServiceId={sheet.legacyServiceId} service={sheet.service} size="column" />}
+                    disclosure={expandable || drafting ? { expanded: open } : null}
+                    status={rollup}
+                    count={sheet.accounts.length > 0 ? sheet.accounts.length : null}
+                    selected={serviceSelected}
+                    // Another account of this service, from where its accounts are listed (owner 10-30: always shown;
+                    // its draft says what it needs when no machine can run the sign-in yet).
+                    rightElement={onAddAccount ? groupAdd(
+                        `connected-services-rail:service:${sheet.serviceKey}:add`,
+                        t('connectedServicesCollection.addServiceAccount', { service: sheet.label }),
+                        () => onAddAccount?.(sheet),
+                    ) : undefined}
+                    onPress={() => (expandable || drafting ? toggle(sheet.serviceKey) : onOpenService(sheet))}
+                />
+            ));
+            if (open && drafting) {
+                add(`account-draft:${sheet.serviceKey}`, () => (
+                    <CollectionDraftRow
+                        rowRole="item"
+                        testID={`connected-services-rail:account-draft:${sheet.serviceKey}`}
+                        titles={draftTitles}
+                        placeholder={presentNewConnectedAccountDraftTitle(sheet)}
+                        child
+                    />
+                ));
+            }
+            if (open) {
+                for (const { account, presentation } of accountRows) {
+                    const selected = selection.kind === 'account'
+                        && selection.serviceKey === sheet.serviceKey
+                        && selection.accountId === account.accountId;
+                    // Every account reads the same way (owner 10-31): its email, then its name and plan. A tool
+                    // with no email keeps its own identity beside its name.
+                    const context = presentation.listName
+                        ?? (withContext && presentation.identityLabel && presentation.identityLabel !== presentation.title
+                            ? presentation.identityLabel
+                            : null);
+                    add(`account:${sheet.serviceKey}:${account.accountId}`, () => (
+                        <RailAccountRow
+                            testID={`connected-services-rail:account:${sheet.serviceKey}:${account.accountId}`}
+                            sheet={sheet}
+                            account={account}
+                            title={presentation.listTitle}
+                            context={context}
+                            accessibilityLabel={t('connectedServicesCollection.railAccountLabel', { service: sheet.label, account: presentation.listTitle })}
+                            meta={renderAccountMeta ? renderAccountMeta(sheet, account) : undefined}
+                            selected={selected}
+                            onPress={() => onOpenAccount(sheet, account.accountId)}
+                        />
+                    ));
+                }
+            }
+            const completion = settled?.serviceKey === sheet.serviceKey ? settled.content : null;
+            if (completion) add(`settled:${sheet.serviceKey}`, () => <>{completion}</>);
+        };
+
+        const visibleSecrets = (secrets?.entries ?? []).filter((entry) => !needle || (entry.name ?? '').toLowerCase().includes(needle));
+        // A condition on services and accounts leaves gateways out; a pool stays with its service's matching accounts.
+        const visibleGateways = filterActive ? [] : (gateways ?? []).filter((gateway) => !needle || gateway.title.toLowerCase().includes(needle));
+        const visiblePooled = pooled.filter(({ sheet, pool }) => (!needle
+            || presentConnectedServicesIndexPool(sheet, pool, labelsByKey).toLowerCase().includes(needle)
+            || sheet.label.toLowerCase().includes(needle))
+            && (!filterActive || sheet.accounts.some((account) => matchesFilter(`${sheet.serviceKey}:${account.accountId}`))));
+        const poolDraftSheet = selection.kind === 'poolDraft'
+            ? agentSheets.find((sheet) => sheet.serviceKey === selection.serviceKey) ?? null
+            : null;
+
+        // Beside a detail, the way back to the overview leads the column (lab `cr` aRail), as on Providers.
+        add('overview', () => (
+            <CollectionIndexRow
+                testID="connected-services-rail:overview-row"
+                selected={selection.kind === 'index'}
+                onPress={onOpenIndex}
+            />
+        ));
+        if (visibleAgentServices.length > 0 || draftOnlySection === 'agents') {
+            // Open lists show their rows, so the label adds no count (owner 11-01); it is the first group under the
+            // header block (the index row closes that block), so it takes the first group's air.
+            add('group:agents', () => <CollectionListGroupLabel title={t('connectedServicesCollection.agentSignInGroup')} first />);
+            for (const service of visibleAgentServices) addService(service, service.sheet.accounts.length > 0, false);
+            addDraftOnlyService('agents');
+        } else if (!narrowed) {
+            add('empty', () => <Text style={styles.quiet}>{t('connectedServicesCollection.railEmpty')}</Text>);
         }
-        if (open) {
-            for (const { account, presentation } of accountRows) {
-                const selected = selection.kind === 'account'
-                    && selection.serviceKey === sheet.serviceKey
-                    && selection.accountId === account.accountId;
-                // Every account reads the same way (owner 10-31): its email, then its name and plan. A tool
-                // with no email keeps its own identity beside its name.
-                const context = presentation.listName
-                    ?? (withContext && presentation.identityLabel && presentation.identityLabel !== presentation.title
-                        ? presentation.identityLabel
-                        : null);
-                add(`account:${sheet.serviceKey}:${account.accountId}`, () => (
-                    <RailAccountRow
-                        testID={`connected-services-rail:account:${sheet.serviceKey}:${account.accountId}`}
-                        sheet={sheet}
-                        account={account}
-                        title={presentation.listTitle}
-                        context={context}
-                        accessibilityLabel={t('connectedServicesCollection.railAccountLabel', { service: sheet.label, account: presentation.listTitle })}
-                        meta={props.renderAccountMeta ? props.renderAccountMeta(sheet, account) : undefined}
-                        selected={selected}
-                        onPress={() => props.onOpenAccount(sheet, account.accountId)}
+        if (visiblePooled.length > 0 || poolDraftSheet || (!narrowed && renderNewPool)) {
+            add('group:pools', () => (
+                <CollectionListGroupLabel
+                    title={t('connectedServicesCollection.poolsGroup')}
+                    trailing={renderNewPool ? renderNewPool((onPress) => (
+                        groupAdd('connected-services-rail:new-pool', t('connectedServicesCollection.newPool'), onPress)
+                    )) : undefined}
+                />
+            ));
+            if (poolDraftSheet) {
+                add(`pool-draft:${poolDraftSheet.serviceKey}`, () => (
+                    <CollectionDraftRow
+                        rowRole="item"
+                        testID={`connected-services-rail:pool-draft:${poolDraftSheet.serviceKey}`}
+                        titles={draftTitles}
+                        placeholder={t('connectedServicesCollection.newPoolDraft', { service: poolDraftSheet.label })}
+                        mark={<Icon name="stack" size={16} color={theme.colors.text.secondary} />}
+                    />
+                ));
+            }
+            for (const { sheet, pool } of visiblePooled) {
+                const active = pool.activeConnectedAccountId
+                    ? sheet.accounts.find((account) => account.accountId === pool.activeConnectedAccountId) ?? null
+                    : null;
+                const activeTitle = active ? presentConnectedServicesIndexAccount(sheet, active, labelsByKey, present).title : null;
+                add(`pool:${sheet.serviceKey}:${pool.ref.groupId}`, () => (
+                    <CollectionNavigationRow
+                        testID={`connected-services-rail:pool:${sheet.serviceKey}:${pool.ref.groupId}`}
+                        surface="page"
+                        title={presentConnectedServicesIndexPool(sheet, pool, labelsByKey)}
+                        subtitle={activeTitle
+                            ? t('connectedServicesCollection.railPoolUsing', { service: sheet.label, account: activeTitle })
+                            : sheet.label}
+                        icon={<Icon name="stack" size={16} color={theme.colors.text.secondary} />}
+                        count={pool.members.length > 0 ? pool.members.length : null}
+                        selected={selection.kind === 'pool' && selection.serviceKey === sheet.serviceKey && selection.groupId === pool.ref.groupId}
+                        onPress={() => onOpenPool(sheet, pool.ref.groupId)}
                     />
                 ));
             }
         }
-        const settled = props.settled?.serviceKey === sheet.serviceKey ? props.settled.content : null;
-        if (settled) add(`settled:${sheet.serviceKey}`, () => <>{settled}</>);
-    };
+        if (!filterActive && (visibleGateways.length > 0 || selection.kind === 'gatewayDraft'
+            || (!needle && (onAddGateway || renderAddGateway || gatewaysLoading || gatewaysUnavailable)))) {
+            add('group:gateways', () => (
+                <CollectionListGroupLabel
+                    title={t('settingsProvidersCollection.gateway.railGroup')}
+                    trailing={renderAddGateway
+                        ? renderAddGateway((onPress) => groupAdd('connected-services-rail:add-gateway', t('settingsProvidersCollection.gateway.addGateway'), onPress))
+                        : onAddGateway
+                            ? groupAdd('connected-services-rail:add-gateway', t('settingsProvidersCollection.gateway.addGateway'), onAddGateway)
+                            : undefined}
+                />
+            ));
+            if (selection.kind === 'gatewayDraft') {
+                add('gateway-draft', () => (
+                    <CollectionDraftRow
+                        rowRole="item"
+                        testID="connected-services-rail:gateway-draft"
+                        titles={draftTitles}
+                        placeholder={t('connectedServicesCollection.newGatewayDraft')}
+                        mark={<Icon name="path" size={16} color={theme.colors.text.secondary} />}
+                    />
+                ));
+            }
+            if (gatewaysLoading && !gateways?.length) {
+                add('gateways-loading', () => <View testID="connected-services-rail:gateways-loading"><CollectionSkeletonRows count={1} /></View>);
+            }
+            if (gatewaysUnavailable && !gateways?.length) {
+                add('gateways-unavailable', () => (
+                    <ConnectedServicesGatewaysUnavailableLine testID="connected-services-rail:gateways-unavailable"
+                        unavailable={gatewaysUnavailable} />
+                ));
+            }
+            for (const gateway of visibleGateways) {
+                add(`gateway:${gateway.connectionId}`, () => (
+                    <CollectionNavigationRow
+                        testID={`connected-services-rail:gateway:${gateway.connectionId}`}
+                        surface="page"
+                        title={gateway.title}
+                        subtitle={gateway.summary}
+                        icon={<Icon name="path" size={16} color={theme.colors.text.secondary} />}
+                        selected={selection.kind === 'gateway' && selection.connectionId === gateway.connectionId}
+                        onPress={() => onOpenGateway?.(gateway)}
+                    />
+                ));
+            }
+        }
+        if (visibleToolServices.length > 0 || draftOnlySection === 'tools' || npmProfilesVisible) {
+            add('group:tools', () => <CollectionListGroupLabel title={t('connectedServicesSettings.codeAndToolsTitle')} />);
+            for (const service of visibleToolServices) addService(service, service.sheet.accounts.length > 0, true);
+            addDraftOnlyService('tools');
+            if (npmProfilesVisible) {
+                add('npm-registry-profiles', () => (
+                    <CollectionNavigationRow
+                        rowRole="item"
+                        testID="connected-services-rail:npm-registry-profiles"
+                        surface="page"
+                        title={t('settingsPlugins.registriesTitle')}
+                        icon={<Icon name="package" size={16} color={theme.colors.text.secondary} />}
+                        selected={false}
+                        onPress={() => onOpenNpmProfiles?.()}
+                    />
+                ));
+            }
+        }
+        if (secrets && !filterActive && (!needle || visibleSecrets.length > 0 || selection.kind === 'secretDraft')) {
+            add('group:secrets', () => (
+                <CollectionListGroupLabel
+                    title={t('connectedServicesCollection.secretsGroup')}
+                    trailing={renderNewSecret ? renderNewSecret((onPress) => groupAdd('connected-services-rail:new-secret', t('connectedServicesCollection.newSecret'), onPress)) : undefined}
+                />
+            ));
+            if (selection.kind === 'secretDraft') {
+                add('secret-draft', () => (
+                    <CollectionDraftRow
+                        rowRole="item"
+                        testID="connected-services-rail:secret-draft"
+                        titles={draftTitles}
+                        placeholder={t('connectedServicesCollection.newSecret')}
+                        mark={<Icon name="key" size={16} color={theme.colors.text.secondary} />}
+                    />
+                ));
+            }
+            if (secrets.state === 'loading') {
+                add('secrets-loading', () => <View testID="connected-services-rail:secrets-loading"><CollectionSkeletonRows count={2} /></View>);
+            } else if (secrets.state === 'failed') {
+                add('secrets-failed', () => (
+                    <View style={collectionListStyles.stateLine}>
+                        <SurfaceStateCard
+                            testID="connected-services-rail:secrets-failed"
+                            kind="warning"
+                            size="line"
+                            title={resolveActionExecutionErrorMessage(secrets.errorCause, t('secretsSettings.staleTitle'), { safeToRetry: true })}
+                            action={{ label: t('common.retry'), onPress: secrets.onRetry }}
+                        />
+                    </View>
+                ));
+            }
+            for (const entry of visibleSecrets) {
+                add(`secret:${entry.ref}`, () => (
+                    <CollectionNavigationRow
+                        testID={`connected-services-rail:secret:${entry.ref}`}
+                        surface="page"
+                        title={entry.name ?? t('secrets.catalog.unavailableName')}
+                        subtitle={entry.relationship === 'recipient' ? sharedSecretProvenanceSegments(entry).join(' · ') : savedSecretOwnedRowSummary(entry)}
+                        status={secretRowStatus(entry)}
+                        icon={<Icon name="key" size={16} color={theme.colors.text.secondary} />}
+                        selected={selection.kind === 'secret' && selection.ref === entry.ref}
+                        onPress={() => onOpenSecret?.(entry.ref)}
+                    />
+                ));
+            }
+        }
+        return rows;
+    }, [
+        draftTitles, filterActive, gateways, gatewaysLoading, gatewaysUnavailable, labelsByKey, matchesFilter,
+        model, narrowed, needle, npmProfilesVisible, onAddAccount, onAddGateway, onOpenAccount, onOpenGateway,
+        onOpenIndex, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, present, renderAccountMeta,
+        renderAddGateway, renderNewPool, renderNewSecret, secrets, selection, settled, theme, toggled,
+    ]);
 
     // "+" opens the add menu (or connects a service when no menu is supplied).
     const { renderConnect, onConnect, identitiesHidden, onSetIdentitiesHidden } = props;
@@ -368,17 +564,6 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
         </View>
     );
 
-    const visibleSecrets = (props.secrets?.entries ?? []).filter((entry) => !needle || (entry.name ?? '').toLowerCase().includes(needle));
-    // A condition on services and accounts leaves gateways out; a pool stays with its service's matching accounts.
-    const visibleGateways = columnFilter.active ? [] : (props.gateways ?? []).filter((gateway) => !needle || gateway.title.toLowerCase().includes(needle));
-    const visiblePooled = pooled.filter(({ sheet, pool }) => (!needle
-        || presentConnectedServicesIndexPool(sheet, pool, labelsByKey).toLowerCase().includes(needle)
-        || sheet.label.toLowerCase().includes(needle))
-        && (!columnFilter.active || sheet.accounts.some((account) => matchesFilter(`${sheet.serviceKey}:${account.accountId}`))));
-    const poolDraftSheet = selection.kind === 'poolDraft'
-        ? agentSheets.find((sheet) => sheet.serviceKey === selection.serviceKey) ?? null
-        : null;
-
     // The way out to the settings of what the column lists, pinned under the column.
     const wayOut = (
         <>
@@ -394,179 +579,6 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
             />
         </>
     );
-
-    // Beside a detail, the way back to the overview leads the column (lab `cr` aRail), as on Providers.
-    add('overview', () => (
-        <CollectionIndexRow
-            testID="connected-services-rail:overview-row"
-            selected={selection.kind === 'index'}
-            onPress={props.onOpenIndex}
-        />
-    ));
-    if (visibleAgentServices.length > 0 || draftOnlySection === 'agents') {
-        // Open lists show their rows, so the label adds no count (owner 11-01); it is the first group under the
-        // header block (the index row closes that block), so it takes the first group's air.
-        add('group:agents', () => <CollectionListGroupLabel title={t('connectedServicesCollection.agentSignInGroup')} first />);
-        for (const service of visibleAgentServices) addService(service, service.sheet.accounts.length > 0, false);
-        addDraftOnlyService('agents');
-    } else if (!narrowed) {
-        add('empty', () => <Text style={styles.quiet}>{t('connectedServicesCollection.railEmpty')}</Text>);
-    }
-    if (visiblePooled.length > 0 || poolDraftSheet || (!narrowed && props.renderNewPool)) {
-        add('group:pools', () => (
-            <CollectionListGroupLabel
-                title={t('connectedServicesCollection.poolsGroup')}
-                trailing={props.renderNewPool ? props.renderNewPool((onPress) => (
-                    groupAdd('connected-services-rail:new-pool', t('connectedServicesCollection.newPool'), onPress)
-                )) : undefined}
-            />
-        ));
-        if (poolDraftSheet) {
-            add(`pool-draft:${poolDraftSheet.serviceKey}`, () => (
-                <CollectionDraftRow
-                    rowRole="item"
-                    testID={`connected-services-rail:pool-draft:${poolDraftSheet.serviceKey}`}
-                    titles={draftTitles}
-                    placeholder={t('connectedServicesCollection.newPoolDraft', { service: poolDraftSheet.label })}
-                    mark={<Icon name="stack" size={16} color={theme.colors.text.secondary} />}
-                />
-            ));
-        }
-        for (const { sheet, pool } of visiblePooled) {
-            const active = pool.activeConnectedAccountId
-                ? sheet.accounts.find((account) => account.accountId === pool.activeConnectedAccountId) ?? null
-                : null;
-            const activeTitle = active ? presentConnectedServicesIndexAccount(sheet, active, labelsByKey, present).title : null;
-            add(`pool:${sheet.serviceKey}:${pool.ref.groupId}`, () => (
-                <CollectionNavigationRow
-                    testID={`connected-services-rail:pool:${sheet.serviceKey}:${pool.ref.groupId}`}
-                    surface="page"
-                    title={presentConnectedServicesIndexPool(sheet, pool, labelsByKey)}
-                    subtitle={activeTitle
-                        ? t('connectedServicesCollection.railPoolUsing', { service: sheet.label, account: activeTitle })
-                        : sheet.label}
-                    icon={<Icon name="stack" size={16} color={theme.colors.text.secondary} />}
-                    count={pool.members.length > 0 ? pool.members.length : null}
-                    selected={selection.kind === 'pool' && selection.serviceKey === sheet.serviceKey && selection.groupId === pool.ref.groupId}
-                    onPress={() => props.onOpenPool(sheet, pool.ref.groupId)}
-                />
-            ));
-        }
-    }
-    if (!columnFilter.active && (visibleGateways.length > 0 || selection.kind === 'gatewayDraft'
-        || (!needle && (props.onAddGateway || props.renderAddGateway || props.gatewaysLoading || props.gatewaysUnavailable)))) {
-        add('group:gateways', () => (
-            <CollectionListGroupLabel
-                title={t('settingsProvidersCollection.gateway.railGroup')}
-                trailing={props.renderAddGateway
-                    ? props.renderAddGateway((onPress) => groupAdd('connected-services-rail:add-gateway', t('settingsProvidersCollection.gateway.addGateway'), onPress))
-                    : props.onAddGateway
-                        ? groupAdd('connected-services-rail:add-gateway', t('settingsProvidersCollection.gateway.addGateway'), props.onAddGateway)
-                        : undefined}
-            />
-        ));
-        if (selection.kind === 'gatewayDraft') {
-            add('gateway-draft', () => (
-                <CollectionDraftRow
-                    rowRole="item"
-                    testID="connected-services-rail:gateway-draft"
-                    titles={draftTitles}
-                    placeholder={t('connectedServicesCollection.newGatewayDraft')}
-                    mark={<Icon name="path" size={16} color={theme.colors.text.secondary} />}
-                />
-            ));
-        }
-        if (props.gatewaysLoading && !props.gateways?.length) {
-            add('gateways-loading', () => <View testID="connected-services-rail:gateways-loading"><CollectionSkeletonRows count={1} /></View>);
-        }
-        const gatewaysUnavailable = props.gatewaysUnavailable;
-        if (gatewaysUnavailable && !props.gateways?.length) {
-            add('gateways-unavailable', () => (
-                <ConnectedServicesGatewaysUnavailableLine testID="connected-services-rail:gateways-unavailable"
-                    unavailable={gatewaysUnavailable} />
-            ));
-        }
-        for (const gateway of visibleGateways) {
-            add(`gateway:${gateway.connectionId}`, () => (
-                <CollectionNavigationRow
-                    testID={`connected-services-rail:gateway:${gateway.connectionId}`}
-                    surface="page"
-                    title={gateway.title}
-                    subtitle={gateway.summary}
-                    icon={<Icon name="path" size={16} color={theme.colors.text.secondary} />}
-                    selected={selection.kind === 'gateway' && selection.connectionId === gateway.connectionId}
-                    onPress={() => props.onOpenGateway?.(gateway)}
-                />
-            ));
-        }
-    }
-    if (visibleToolServices.length > 0 || draftOnlySection === 'tools' || npmProfilesVisible) {
-        add('group:tools', () => <CollectionListGroupLabel title={t('connectedServicesSettings.codeAndToolsTitle')} />);
-        for (const service of visibleToolServices) addService(service, service.sheet.accounts.length > 0, true);
-        addDraftOnlyService('tools');
-        if (npmProfilesVisible) {
-            add('npm-registry-profiles', () => (
-                <CollectionNavigationRow
-                    rowRole="item"
-                    testID="connected-services-rail:npm-registry-profiles"
-                    surface="page"
-                    title={t('settingsPlugins.registriesTitle')}
-                    icon={<Icon name="package" size={16} color={theme.colors.text.secondary} />}
-                    selected={false}
-                    onPress={() => props.onOpenNpmProfiles?.()}
-                />
-            ));
-        }
-    }
-    const secrets = props.secrets;
-    if (secrets && !columnFilter.active && (!needle || visibleSecrets.length > 0 || selection.kind === 'secretDraft')) {
-        add('group:secrets', () => (
-            <CollectionListGroupLabel
-                title={t('connectedServicesCollection.secretsGroup')}
-                trailing={props.renderNewSecret ? props.renderNewSecret((onPress) => groupAdd('connected-services-rail:new-secret', t('connectedServicesCollection.newSecret'), onPress)) : undefined}
-            />
-        ));
-        if (selection.kind === 'secretDraft') {
-            add('secret-draft', () => (
-                <CollectionDraftRow
-                    rowRole="item"
-                    testID="connected-services-rail:secret-draft"
-                    titles={draftTitles}
-                    placeholder={t('connectedServicesCollection.newSecret')}
-                    mark={<Icon name="key" size={16} color={theme.colors.text.secondary} />}
-                />
-            ));
-        }
-        if (secrets.state === 'loading') {
-            add('secrets-loading', () => <View testID="connected-services-rail:secrets-loading"><CollectionSkeletonRows count={2} /></View>);
-        } else if (secrets.state === 'failed') {
-            add('secrets-failed', () => (
-                <View style={collectionListStyles.stateLine}>
-                    <SurfaceStateCard
-                        testID="connected-services-rail:secrets-failed"
-                        kind="warning"
-                        size="line"
-                        title={resolveActionExecutionErrorMessage(secrets.errorCause, t('secretsSettings.staleTitle'), { safeToRetry: true })}
-                        action={{ label: t('common.retry'), onPress: secrets.onRetry }}
-                    />
-                </View>
-            ));
-        }
-        for (const entry of visibleSecrets) {
-            add(`secret:${entry.ref}`, () => (
-                <CollectionNavigationRow
-                    testID={`connected-services-rail:secret:${entry.ref}`}
-                    surface="page"
-                    title={entry.name ?? t('secrets.catalog.unavailableName')}
-                    subtitle={entry.relationship === 'recipient' ? sharedSecretProvenanceSegments(entry).join(' · ') : savedSecretOwnedRowSummary(entry)}
-                    status={secretRowStatus(entry)}
-                    icon={<Icon name="key" size={16} color={theme.colors.text.secondary} />}
-                    selected={selection.kind === 'secret' && selection.ref === entry.ref}
-                    onPress={() => props.onOpenSecret?.(entry.ref)}
-                />
-            ));
-        }
-    }
 
     return (
         <>
@@ -758,7 +770,7 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
     const gatewaysUnavailable = useConnectedServicesGatewaysUnavailable(gatewayUnavailable, retryGateways);
     const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
     const privacy = useConnectedAccountIdentityPrivacy({ mutation: true });
-    const selection = resolveConnectedServicesSelection(pathname, params);
+    const selection = React.useMemo(() => resolveConnectedServicesSelection(pathname, params), [pathname, params]);
     const onDetail = selection.kind !== 'index';
     const accountGroupsEnabled = useFeatureEnabled('connectedServices.accountGroups');
     const newPoolServices = React.useMemo(() => selectNewPoolServices(indexModel), [indexModel]);
@@ -791,6 +803,66 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
         />
     ), [gatewayFacts, indexModel, onConnected, open, registryReadFailure]);
 
+    const rowActions = React.useMemo(() => ({
+        onOpenIndex: () => open(CONNECTED_SERVICES_COLLECTION_ROUTE, 'ConnectedServicesRail.index'),
+        onOpenService: (sheet) => open(buildConnectedAccountSettingsRoute(sheet.service), 'ConnectedServicesRail.service'),
+        onOpenNpmProfiles: () => {
+            fireAndForget(presentConnectSheet({ scope, service: { kind: 'npm-registry-profile' } }), {
+                tag: 'ConnectedServicesRail.openNpmProfiles',
+            });
+        },
+        onOpenAccount: (sheet, accountId) => open(buildConnectedAccountSettingsRoute(sheet.service, { kind: 'account', accountId }), 'ConnectedServicesRail.account'),
+        onAddAccount: (sheet) => {
+            fireAndForget(presentConnectSheet({ scope, intent: 'add', service: sheet.service }).then(result => {
+                if (result.kind !== 'dismissed') onConnected(result.account, result);
+            }), {
+                tag: 'ConnectedServicesRail.addAccount',
+            });
+        },
+        onOpenSecret: (ref) => open(buildCredentialsSecretRoute({ ref }) as never, 'ConnectedServicesRail.secret'),
+        onOpenPool: (sheet, groupId) => open(buildConnectedAccountSettingsRoute(sheet.service, { kind: 'group', groupId }), 'ConnectedServicesRail.pool'),
+        onOpenAgentSignIn: () => open(CONNECTED_SERVICES_AGENT_SIGN_IN_ROUTE, 'ConnectedServicesRail.agentSignIn'),
+        onOpenGateway: (gateway) => open(gateway.detailRoute as never, 'ConnectedServicesRail.gateway'),
+        onAddGateway: addGateway ? () => {
+            // Open the shared authoring body. Only its explicit Create writes the Account.
+            fireAndForget(addGateway().then((route) => {
+                if (!route) return;
+                const result = runGuardedNavigation(() => router.push(route as never));
+                if (result !== true) fireAndForget(result, { tag: 'ConnectedServicesRail.addGateway.open' });
+            }), { tag: 'ConnectedServicesRail.addGateway' });
+        } : undefined,
+        renderNewSecret: (renderTrigger) => (
+            <NewSecretTrigger
+                renderTrigger={renderTrigger}
+                onCreated={(ref) => open(buildCredentialsSecretRoute({ ref }) as never, 'ConnectedServicesRail.createdSecret')}
+            />
+        ),
+        renderAddGateway: gatewayContributionChoice.status === 'choice_required' && addGateway ? (renderTrigger) => (
+            <ConnectedServicesAddMenu
+                testID="connected-services-rail:add-gateway-menu"
+                model={indexModel}
+                gatewayFacts={gatewayFacts}
+                only="gateways"
+                onOpen={(href) => open(href as never, 'ConnectedServicesRail.addGateway.choose')}
+                renderTrigger={renderTrigger}
+            />
+        ) : null,
+        renderNewPool: accountGroupsEnabled && newPoolServices.length > 0 ? (renderTrigger) => (
+            <NewPoolMenu
+                testID="connected-services-rail:new-pool-menu"
+                services={newPoolServices}
+                onCreate={(sheet) => open(buildNewConnectedAccountPoolRoute(sheet.service), 'ConnectedServicesRail.newPool')}
+                renderTrigger={renderTrigger}
+            />
+        ) : null,
+    } satisfies Pick<ConnectedServicesRailViewProps,
+        'onOpenIndex' | 'onOpenService' | 'onOpenNpmProfiles' | 'onOpenAccount'
+        | 'onAddAccount' | 'onOpenSecret' | 'onOpenPool' | 'onOpenAgentSignIn'
+        | 'onOpenGateway' | 'onAddGateway' | 'renderNewSecret' | 'renderAddGateway'
+        | 'renderNewPool'
+    >), [accountGroupsEnabled, addGateway, gatewayContributionChoice.status, gatewayFacts, indexModel,
+        newPoolServices, onConnected, open, router, scope]);
+
     return (
         <>
         <ConnectedAccountActionApprovalNotice execution={privacy.execution} testID="connected-services-rail-privacy-approval-pending" />
@@ -808,63 +880,11 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
                     machineId={appShellProjection.machineId ?? undefined} onDismiss={() => setSettled(null)} />,
             } : null}
             renderConnect={renderConnect}
-            onOpenIndex={() => open(CONNECTED_SERVICES_COLLECTION_ROUTE, 'ConnectedServicesRail.index')}
-            onOpenService={(sheet) => open(buildConnectedAccountSettingsRoute(sheet.service), 'ConnectedServicesRail.service')}
-            onOpenNpmProfiles={() => {
-                fireAndForget(presentConnectSheet({ scope, service: { kind: 'npm-registry-profile' } }), {
-                    tag: 'ConnectedServicesRail.openNpmProfiles',
-                });
-            }}
-            onOpenAccount={(sheet, accountId) => open(buildConnectedAccountSettingsRoute(sheet.service, { kind: 'account', accountId }), 'ConnectedServicesRail.account')}
-            onAddAccount={(sheet) => {
-                fireAndForget(presentConnectSheet({ scope, intent: 'add', service: sheet.service }).then(result => {
-                    if (result.kind !== 'dismissed') onConnected(result.account, result);
-                }), {
-                    tag: 'ConnectedServicesRail.addAccount',
-                });
-            }}
+            {...rowActions}
             secrets={secrets}
-            onOpenSecret={(ref) => open(buildCredentialsSecretRoute({ ref }) as never, 'ConnectedServicesRail.secret')}
-            renderNewSecret={(renderTrigger) => (
-                <NewSecretTrigger
-                    renderTrigger={renderTrigger}
-                    onCreated={(ref) => open(buildCredentialsSecretRoute({ ref }) as never, 'ConnectedServicesRail.createdSecret')}
-                />
-            )}
-            onOpenPool={(sheet, groupId) => open(buildConnectedAccountSettingsRoute(sheet.service, { kind: 'group', groupId }), 'ConnectedServicesRail.pool')}
-            onOpenAgentSignIn={() => open(CONNECTED_SERVICES_AGENT_SIGN_IN_ROUTE, 'ConnectedServicesRail.agentSignIn')}
             gateways={gateways ?? undefined}
             gatewaysLoading={gatewaysLoading}
             gatewaysUnavailable={gatewaysUnavailable}
-            onOpenGateway={(gateway) => {
-                open(gateway.detailRoute as never, 'ConnectedServicesRail.gateway');
-            }}
-            onAddGateway={addGateway ? () => {
-                // Open the shared authoring body. Only its explicit Create writes the Account.
-                fireAndForget(addGateway().then((route) => {
-                    if (!route) return;
-                    const result = runGuardedNavigation(() => router.push(route as never));
-                    if (result !== true) fireAndForget(result, { tag: 'ConnectedServicesRail.addGateway.open' });
-                }), { tag: 'ConnectedServicesRail.addGateway' });
-            } : undefined}
-            renderAddGateway={gatewayContributionChoice.status === 'choice_required' && addGateway ? (renderTrigger) => (
-                <ConnectedServicesAddMenu
-                    testID="connected-services-rail:add-gateway-menu"
-                    model={indexModel}
-                    gatewayFacts={gatewayFacts}
-                    only="gateways"
-                    onOpen={(href) => open(href as never, 'ConnectedServicesRail.addGateway.choose')}
-                    renderTrigger={renderTrigger}
-                />
-            ) : null}
-            renderNewPool={accountGroupsEnabled && newPoolServices.length > 0 ? (renderTrigger) => (
-                <NewPoolMenu
-                    testID="connected-services-rail:new-pool-menu"
-                    services={newPoolServices}
-                    onCreate={(sheet) => open(buildNewConnectedAccountPoolRoute(sheet.service), 'ConnectedServicesRail.newPool')}
-                    renderTrigger={renderTrigger}
-                />
-            ) : null}
         />
         </>
     );

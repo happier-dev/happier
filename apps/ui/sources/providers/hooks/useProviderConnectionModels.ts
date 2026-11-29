@@ -169,8 +169,13 @@ export function useProviderConnectionModels(input: Readonly<{
 
     const stateMatchesScope = stateScopeKey === scopeKey
         && stateAccountLifetime === accountLifetime;
+    const catalogUnobserved = data != null && data.models.length === 0
+        && (data.sourceCatalogs
+            ? data.sourceCatalogs.length === 0 || data.sourceCatalogs.some(source => !source.catalogObserved)
+            : data.catalogObserved === false);
     return {
         snapshot: data ?? null,
+        catalogUnobserved,
         forceRefresh,
         models: data?.models ?? EMPTY_MODELS,
         connectionRevision: data?.connectionRevision ?? null,

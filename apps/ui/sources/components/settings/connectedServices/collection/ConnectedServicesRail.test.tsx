@@ -6,6 +6,7 @@ import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol';
 
 import { renderScreen } from '@/dev/testkit';
 import { CollectionList, CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
+import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { t } from '@/text';
 import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 import type { ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
@@ -79,6 +80,35 @@ function render(overrides: Partial<ConnectedServicesRailViewProps> = {}, wrap: (
 const CLAUDE_KEY = 'happier.agent.claude/claude-subscription';
 
 describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
+    it('preserves all recycler row identities when only the privacy control rerenders', async () => {
+        const props: ConnectedServicesRailViewProps = {
+            model: MODEL,
+            labelsByKey: {},
+            selection: { kind: 'index' },
+            present: input => presentConnectedAccountIdentity({ ...input, hidden: false,
+                label: input.label ?? null, email: input.email ?? null, accountId: input.accountId ?? null }),
+            identitiesHidden: false,
+            onSetIdentitiesHidden: vi.fn(),
+            onConnect: vi.fn(),
+            onOpenIndex: vi.fn(),
+            onOpenService: vi.fn(),
+            onOpenAccount: vi.fn(),
+            onOpenPool: vi.fn(),
+            onOpenAgentSignIn: vi.fn(),
+            renderAccountMeta: () => null,
+        };
+        const screen = await renderScreen(<ConnectedServicesRailView {...props} />);
+        const rows = () => screen.findByType(VirtualizedList).props.data;
+        const initial = rows();
+        expect(initial.length).toBeGreaterThan(0);
+        await screen.update(<ConnectedServicesRailView {...props} identitiesHidden />);
+        expect(rows().filter((row, index) => row !== initial[index])).toHaveLength(0);
+        await screen.pressByTestIdAsync(`connected-services-rail:service:${CLAUDE_KEY}`);
+        expect(rows()).not.toBe(initial);
+        expect(screen.findByTestId(`connected-services-rail:account:${CLAUDE_KEY}:work`)).toBeNull();
+        await screen.unmount();
+    });
+
     it('searches pools and derives group headings from matching rows, restoring them when cleared', async () => {
         const first = MODEL.sheets[0]!;
         const model = { ...MODEL, sheets: [{ ...first, accounts: [...first.accounts,

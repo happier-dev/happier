@@ -113,7 +113,8 @@ import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEn
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { useProviderConnectionModelsSection } from './models/useProviderConnectionModelsSection';
+import { useProviderConnectionCatalogCount } from '@/providers/hooks/useProviderCatalogCounts';
+import { useProviderConnectionModels } from '@/providers/hooks/useProviderConnectionModels';
 import {
     ServerCredentialAccountScopeBindingProvider,
     useServerCredentialAccountScopeBinding,
@@ -193,8 +194,6 @@ function ProviderDuplicateDraft(props: Readonly<{
 
 type ProviderConnectionDetailScreenProps = Readonly<{
     connectionId: string;
-    /** Open the manual-model editor for this connection. */
-    startAddingModels?: boolean;
     /** The connection was created a moment ago by the add flow (its completion note may show). */
     justConnected?: boolean;
     /** An embedding collection retains its own selection after canonical mutations. */
@@ -294,25 +293,27 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const discardManagedPurposeDraft = React.useCallback(() => {
         setManagedPurposeDraft(null);
     }, []);
-    useRetireProviderStateOnAccountChange(discardManagedPurposeDraft);
+    const managedPurposeLifetime = useRetireProviderStateOnAccountChange(discardManagedPurposeDraft, addressedScope);
     const managedPurposeDraftDirtyRef = React.useRef(false);
     const ignoreManagedPurposeGuardRef = React.useRef(false);
     const probeGenerationRef = React.useRef(0);
     const pendingProbe = React.useRef<AbortController | null>(null);
     const [helperModelsOpen, setHelperModelsOpen] = React.useState(false);
-    const models = useProviderConnectionModelsSection({
-        declarationContext: query.declarationContext,
+    const models = useProviderConnectionModels({
         connectionId: props.connectionId,
-        connection,
         enabled: enabled && accountAddressAvailable,
-        active: focused && connection !== null,
-        catalogActive: helperModelsOpen,
+        active: focused && connection !== null && helperModelsOpen,
         machineId,
         serverId,
-        resolveCurrentTarget,
-        initiatingLifetime: accountAddressAvailable ? undefined : null,
-        startAdding: props.startAddingModels,
     });
+    const catalogCount = useProviderConnectionCatalogCount({
+        serverId, declarationContext: query.declarationContext, connectionId: props.connectionId,
+        enabled: enabled && accountAddressAvailable && focused && connection !== null,
+        models: models.models, retainedModelCount: connection?.runtime?.modelCount,
+    });
+    const helperModels = React.useMemo(() => models.snapshot === null || models.catalogUnobserved ? null
+        : models.models.map(model => model.descriptor ?? { id: model.id, name: model.name ?? model.id }),
+    [models.catalogUnobserved, models.models, models.snapshot]);
     const storedConnection = query.catalog?.connections.find(item => item.id === props.connectionId);
     // A saved custom connection reopens in the editor it was added with, where that form can express it (F08).
     const customTemplate = storedConnection?.source.kind === 'custom' ? storedConnection.source.template : null;
@@ -592,15 +593,11 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
 
     managedPurposeDraftDirtyRef.current = managedPurposeDraft !== null
         && JSON.stringify(managedPurposeDraft.targets) !== managedPurposeDraft.initialTargetsKey;
-    // The page holds two drafts (managed-service defaults, typed manual models); one guard owns
-    // both, since only one guard can be the page's active one.
-    const detailDraftDirtyRef = React.useRef(false);
-    detailDraftDirtyRef.current = managedPurposeDraftDirtyRef.current || models.manualDraft.dirtyRef.current;
-    const modelsAccountStillCurrent = models.manualDraft.accountStillCurrent;
     const requestDetailDraftDecision = React.useCallback(async () => {
+        const accountStillCurrent = () => managedPurposeLifetime?.isCurrent() ?? true;
         const decision = await promptUnsavedChangesAlert(
             (title, message, buttons) => {
-                if (modelsAccountStillCurrent()) Modal.alert(title, message, buttons);
+                if (accountStillCurrent()) Modal.alert(title, message, buttons);
             },
             {
                 title: t('common.discardChanges'),
@@ -610,8 +607,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                 keepEditingText: t('common.keepEditing'),
             },
         );
-        return modelsAccountStillCurrent() ? decision : 'keepEditing' as const;
-    }, [modelsAccountStillCurrent]);
+        return accountStillCurrent() ? decision : 'keepEditing' as const;
+    }, [managedPurposeLifetime]);
     const continueDetailNavigation = React.useCallback((action: unknown) => {
         if (action) (navigation as { dispatch?: (value: unknown) => void } | null)?.dispatch?.(action);
     }, [navigation]);
@@ -713,25 +710,15 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         labelsByKey,
     ]);
 
-    const discardManualModelDraft = models.manualDraft.discard;
-    const saveManualModelDraft = models.manualDraft.save;
-    const manualModelDraftDirtyRef = models.manualDraft.dirtyRef;
-    const discardDetailDrafts = React.useCallback(() => {
-        setManagedPurposeDraft(null);
-        discardManualModelDraft();
-    }, [discardManualModelDraft]);
-    const saveDetailDrafts = React.useCallback(async (): Promise<boolean> => {
-        if (managedPurposeDraftDirtyRef.current && !await saveManagedPurposeConfiguration()) return false;
-        if (manualModelDraftDirtyRef.current) return await saveManualModelDraft();
-        return true;
-    }, [manualModelDraftDirtyRef, saveManagedPurposeConfiguration, saveManualModelDraft]);
+    const saveDetailDraft = React.useCallback(async () =>
+        !managedPurposeDraftDirtyRef.current || await saveManagedPurposeConfiguration(), [saveManagedPurposeConfiguration]);
     useUnsavedChangesBeforeRemoveGuard({
         ignoreRef: ignoreManagedPurposeGuardRef,
-        isDirty: detailDraftDirtyRef.current,
-        isDirtyRef: detailDraftDirtyRef,
+        isDirty: managedPurposeDraftDirtyRef.current,
+        isDirtyRef: managedPurposeDraftDirtyRef,
         requestDecision: requestDetailDraftDecision,
-        onDiscard: discardDetailDrafts,
-        onSave: saveDetailDrafts,
+        onDiscard: discardManagedPurposeDraft,
+        onSave: saveDetailDraft,
         continueOnSave: true,
         onContinue: continueDetailNavigation,
         tag: 'ProviderConnectionDetailScreen.beforeRemove',
@@ -803,8 +790,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         ? { saved: storedConnection, declarations: gatewayFamilies ?? gatewayDeclarations } : null;
     const machineSectionVisible = gateway !== null || connection?.scope === 'machine' || (connection?.grants.enabledMachineIds.length ?? 0) > 0;
     const gatewayFamilyFacts = React.useMemo(() => gatewayFamilies && connectionContributionKey
-        ? presentProviderGatewayFamilyFacts({ contributionKey: connectionContributionKey, purposes: gatewayFamilies, localize: localizePluginText, catalogSnapshot: models.catalogSnapshot })
-        : {}, [gatewayFamilies, connectionContributionKey, localizePluginText, models.catalogSnapshot]);
+        ? presentProviderGatewayFamilyFacts({ contributionKey: connectionContributionKey, purposes: gatewayFamilies, localize: localizePluginText, catalogSnapshot: models.snapshot })
+        : {}, [gatewayFamilies, connectionContributionKey, localizePluginText, models.snapshot]);
     const gatewayModelRoles = React.useMemo(() => gatewayDeclarations?.length
         ? readProviderGatewayModelRoles(query.declarationContext) : [], [gatewayDeclarations?.length, query.declarationContext]);
     const availabilityVisible = connection !== null && (gateway !== null || connection.scope === 'account' || connection.grants.accountState !== 'absent');
@@ -1338,9 +1325,9 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     }] : []),
                     ...(gateway ? [] : [{
                         key: 'models',
-                        text: models.catalogCount === null
+                        text: catalogCount === null
                             ? t('settingsProviders.detail.modelsUnknown')
-                            : t('settingsProvidersCollection.modelsShown', models.catalogCount),
+                            : t('settingsProvidersCollection.modelsShown', catalogCount),
                     }]),
                     ...(gatewayUnavailableMachineName ? [{
                         key: 'gateway-status',
@@ -1434,11 +1421,11 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     testID="provider-connection-completion-note"
                     tone="neutral"
                     title={t('settingsProvidersCollection.connectedTitle', { provider: presentation.title })}
-                    description={models.catalogCount === null
+                    description={catalogCount === null
                         ? t('settingsProvidersCollection.connectedHiddenDescription', { provider: presentation.title })
                         : t('settingsProvidersCollection.connectedHiddenCountDescription', {
                             provider: presentation.title,
-                            count: models.catalogCount.total,
+                            count: catalogCount.total,
                         })}
                     action={{
                         testID: 'provider-connection-completion-show',
@@ -1474,10 +1461,10 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     onChangePlacement={(gatewayPlacement) => changeGatewayConfiguration({ gatewayPlacement })}
                     helperModels={gateway.saved.roleModels}
                     modelRoles={gatewayModelRoles}
-                    models={models.catalogModels}
-                    modelsLoading={models.catalogLoading}
+                    models={helperModels}
+                    modelsLoading={models.loading}
                     onHelperMenuOpenChange={setHelperModelsOpen}
-                    modelsError={models.catalogError}
+                    modelsError={models.error}
                     onChangeHelperModels={(roleModels) => changeGatewayConfiguration({ roleModels })}
                     disabled={!connectedAccountScopeMatchesTarget || query.loading || query.catalog === null}
                     // Read-only (another Account's machine) and not ready (still reading, or never read) say
@@ -1505,8 +1492,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                             <Item
                                 testID="provider-connection-models-row"
                                 title={t('settingsProviders.detail.modelsTitle')}
-                                detail={models.catalogCount !== null && models.catalogCount.total > 0
-                                    ? t('settingsProvidersCollection.gateway.modelsAvailable', { count: models.catalogCount.total })
+                                detail={catalogCount !== null && catalogCount.total > 0
+                                    ? t('settingsProvidersCollection.gateway.modelsAvailable', { count: catalogCount.total })
                                     : undefined}
                                 onPress={openModels}
                             />
@@ -1580,8 +1567,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                 <Item
                     testID="provider-connection-models-row"
                     title={t('settingsProviders.detail.modelsTitle')}
-                    detail={models.catalogCount !== null && models.catalogCount.total > 0
-                        ? t('settingsProvidersCollection.modelsShownCount', { count: models.catalogCount.shown })
+                    detail={catalogCount !== null && catalogCount.total > 0
+                        ? t('settingsProvidersCollection.modelsShownCount', { count: catalogCount.shown })
                         : undefined}
                     onPress={openModels}
                 />
