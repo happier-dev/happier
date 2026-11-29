@@ -259,10 +259,12 @@ export async function removeTeamMember(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
     membershipId: string;
+    approval?: 'surface_confirmed';
 }> & TeamMemberChangeContinuation): Promise<TeamMemberOutcome<TeamMemberRemoveResultV1>> {
     const outcome = await runTeamAction({
         scope: params.scope,
         actionId: 'teams.members.remove',
+        approval: params.approval,
         input: { v: 1, teamId: params.address.teamId, membershipId: params.membershipId },
         parse: (value) => TeamMemberRemoveResultV1Schema.parse(value),
         ...(params.onApprovalFailed ? { onApprovalFailed: params.onApprovalFailed } : {}),

@@ -17531,6 +17531,9 @@ const japanese: TeamsTranslationRoot = {
             lifecycleFootnote: "一時停止すると、再開するまでアクセスが止まります。削除するとアクセスは終了します。書いた内容は残り、再参加すると新しいメンバーシップになります。",
             lifecycleFootnoteSuspended: "再開するとアクセスが戻ります。削除するとアクセスは終了します。書いた内容は残り、再参加すると新しいメンバーシップになります。",
             removal: {
+                bulkTitle: ({ count, team }: { count: number; team: string }) => `${team}から選択した${count}人のメンバーを削除しますか？`,
+                bulkBody: ({ count }: { count: number }) => `選択した${count}件のメンバーシップが終了します。チームとグループへのアクセスは終了しますが、作成したセッションとメッセージは残ります。`,
+                removed: 'チームのメンバーではなくなりました',
                 title: ({ name, team }: { name: string; team: string }) => `${name}を${team}から削除しますか？`,
                 action: "チームから削除…",
                 ends: "チームとグループへのアクセスはすぐに終了します。",

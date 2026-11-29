@@ -17623,6 +17623,9 @@ const polish: TeamsTranslationRoot = {
             lifecycleFootnote: "Zawieszenie wstrzymuje dostęp do czasu reaktywacji. Usunięcie go kończy; to, co ta osoba napisała, zostaje, a ponowne dołączenie zaczyna nowe członkostwo.",
             lifecycleFootnoteSuspended: "Przywrócenie przywraca dostęp. Usunięcie go kończy; to, co ta osoba napisała, zostaje, a ponowne dołączenie rozpoczyna nowe członkostwo.",
             removal: {
+                bulkTitle: ({ count, team }: { count: number; team: string }) => `Usunąć ${count} wybranych członków z ${team}?`,
+                bulkBody: ({ count }: { count: number }) => `${count} wybranych członkostw zostanie zakończonych. Dostęp do zespołu i grup zakończy się; utworzone sesje i wiadomości pozostaną.`,
+                removed: 'Nie należy już do zespołu',
                 title: ({ name, team }: { name: string; team: string }) => `Usunąć ${name} z ${team}?`,
                 action: "Usuń z zespołu…",
                 ends: "Dostęp tej osoby do zespołu i grup kończy się teraz.",

@@ -17471,6 +17471,9 @@ const simplifiedChinese: TeamsTranslationRoot = {
             lifecycleFootnote: "暂停后，其访问会停止，直到你重新启用。移除则终止访问；其写下的内容会保留，重新加入将开始新的成员身份。",
             lifecycleFootnoteSuspended: "重新启用会恢复其访问。移除会结束访问；其写的内容会保留，重新加入将开始新的成员身份。",
             removal: {
+                bulkTitle: ({ count, team }: { count: number; team: string }) => `要从 ${team} 中移除选中的 ${count} 名成员吗？`,
+                bulkBody: ({ count }: { count: number }) => `选中的 ${count} 项成员资格将结束。他们将无法访问团队和群组；他们创建的会话和消息将保留。`,
+                removed: '已不再是团队成员',
                 title: ({ name, team }: { name: string; team: string }) => `要将 ${name} 从 ${team} 移除吗？`,
                 action: "从团队移除…",
                 ends: "其团队和群组访问权限立即终止。",

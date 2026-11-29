@@ -17471,6 +17471,9 @@ const traditionalChinese: TeamsTranslationRoot = {
             lifecycleFootnote: "停權後，其存取會停止，直到你重新啟用。移除則終止存取；其寫下的內容會保留，重新加入將開始新的成員身分。",
             lifecycleFootnoteSuspended: "重新啟用會恢復其存取。移除會結束存取；其寫的內容會保留，重新加入將開始新的成員身分。",
             removal: {
+                bulkTitle: ({ count, team }: { count: number; team: string }) => `要從 ${team} 中移除選取的 ${count} 位成員嗎？`,
+                bulkBody: ({ count }: { count: number }) => `選取的 ${count} 項成員資格將結束。他們將無法存取團隊和群組；他們建立的工作階段和訊息將保留。`,
+                removed: '已不再是團隊成員',
                 title: ({ name, team }: { name: string; team: string }) => `要將 ${name} 從 ${team} 移除嗎？`,
                 action: "從團隊移除…",
                 ends: "其團隊與群組存取權立即終止。",

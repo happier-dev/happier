@@ -7,7 +7,12 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
 // Locale loading, committed language, list owners and rows stay real; only platform boundaries are replaced.
-installSettingsViewCommonModuleMocks({ storage: 'real', text: () => vi.importActual('@/text') });
+installSettingsViewCommonModuleMocks({
+    reactNative: async () => {
+        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+        return createReactNativeWebMock(createCapturingFlatListMock({ renderItemLimit: 8 }).module);
+    }, storage: 'real', text: () => vi.importActual('@/text') });
 vi.mock('@react-navigation/native', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return createReactNavigationNativeMock();
@@ -20,6 +25,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { Item } = await import('@/components/ui/lists/Item');
+const { List } = await import('@happier-dev/plugin-ui/components');
 const { TeamMembersScreen } = await import('./members/TeamMembersScreen');
 const { TeamMembersCollectionRail } = await import('./members/TeamMembersCollectionRail');
 const { TeamCredentialsScreen } = await import('./credentials/TeamCredentialsScreen');
@@ -67,7 +73,7 @@ describe('retained Team list locale', () => {
                         : <TeamInvitationsScreen serverId={serverId} teamId={address.teamId} />;
             const prefix = surface === 'members rail' ? 'team-members-rail-row:' : `team-${surface}-row:`;
             const screen = await renderScreen(page, { wrapper: NativeRoute });
-            const row = () => screen.tree.findAllByType(Item).find(node => String(node.props.testID).startsWith(prefix));
+            const row = () => screen.tree.findAllByType(surface.startsWith('members') ? List.Item : Item).find(node => String(node.props.testID).startsWith(prefix));
             await vi.waitFor(() => expect(row()).toBeDefined());
             await flushHookEffects();
             const english = row()!;

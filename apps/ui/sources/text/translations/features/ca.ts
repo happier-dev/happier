@@ -17609,6 +17609,9 @@ const catalan: TeamsTranslationRoot = {
             lifecycleFootnote: "Suspendre atura el seu accés fins que el reactivis. Treure’l l’acaba; el que ha escrit es queda, i tornar a unir-se comença una pertinença nova.",
             lifecycleFootnoteSuspended: "Reactivar restableix el seu accés. Treure’l l’acaba; el que ha escrit es conserva, i tornar-hi comença una nova pertinença.",
             removal: {
+                bulkTitle: ({ count, team }: { count: number; team: string }) => `Vols treure ${count} membres seleccionats de ${team}?`,
+                bulkBody: ({ count }: { count: number }) => `S’acabaran les ${count} pertinences seleccionades. Perdran l’accés a l’equip i als grups; les sessions i els missatges que han escrit es conservaran.`,
+                removed: 'Ja no és membre de l’equip',
                 title: ({ name, team }: { name: string; team: string }) => `Vols treure ${name} de ${team}?`,
                 action: "Treu de l’equip…",
                 ends: "El seu accés a l’equip i als grups s’acaba ara.",

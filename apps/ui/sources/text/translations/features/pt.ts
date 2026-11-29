@@ -17581,6 +17581,9 @@ const portuguese: TeamsTranslationRoot = {
             lifecycleFootnote: "Suspender interrompe o acesso até o reativar. Remover termina-o; o que escreveu fica, e voltar a entrar inicia uma nova adesão.",
             lifecycleFootnoteSuspended: "Reativar restaura o acesso. Remover encerra o acesso; o que a pessoa escreveu permanece, e voltar a entrar inicia uma nova adesão.",
             removal: {
+                bulkTitle: ({ count, team }: { count: number; team: string }) => `Remover ${count} membros selecionados de ${team}?`,
+                bulkBody: ({ count }: { count: number }) => `As ${count} participações selecionadas terminarão. O acesso à equipe e aos grupos será encerrado; as sessões e mensagens que escreveram serão mantidas.`,
+                removed: 'Não faz mais parte da equipe',
                 title: ({ name, team }: { name: string; team: string }) => `Remover ${name} de ${team}?`,
                 action: "Remover da equipa…",
                 ends: "O acesso à equipa e aos grupos termina agora.",

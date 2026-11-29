@@ -17595,6 +17595,9 @@ const italian: TeamsTranslationRoot = {
             lifecycleFootnote: "La sospensione ferma l’accesso finché non lo riattivi. La rimozione lo termina; ciò che ha scritto resta, e rientrare avvia una nuova appartenenza.",
             lifecycleFootnoteSuspended: "La riattivazione ripristina il suo accesso. La rimozione lo termina; ciò che ha scritto resta, e rientrare avvia una nuova appartenenza.",
             removal: {
+                bulkTitle: ({ count, team }: { count: number; team: string }) => `Rimuovere ${count} membri selezionati da ${team}?`,
+                bulkBody: ({ count }: { count: number }) => `Le ${count} adesioni selezionate termineranno. L’accesso al team e ai gruppi cesserà; le sessioni e i messaggi scritti resteranno.`,
+                removed: 'Non fa più parte del team',
                 title: ({ name, team }: { name: string; team: string }) => `Rimuovere ${name} da ${team}?`,
                 action: "Rimuovi dal team…",
                 ends: "Il suo accesso al team e ai gruppi termina ora.",

@@ -17652,6 +17652,9 @@ const french: TeamsTranslationRoot = {
             lifecycleFootnote: "La suspension arrête son accès jusqu’à la réactivation. Le retrait y met fin ; ce que cette personne a écrit reste, et un retour crée une nouvelle adhésion.",
             lifecycleFootnoteSuspended: "La réactivation rétablit son accès. Le retrait y met fin ; ce que cette personne a écrit reste, et rejoindre l’équipe démarre une nouvelle adhésion.",
             removal: {
+                bulkTitle: ({ count, team }: { count: number; team: string }) => `Retirer ${count} membres sélectionnés de ${team} ?`,
+                bulkBody: ({ count }: { count: number }) => `Les ${count} appartenances sélectionnées prendront fin. L’accès à l’équipe et aux groupes cessera ; leurs sessions et messages seront conservés.`,
+                removed: 'Ne fait plus partie de l’équipe',
                 title: ({ name, team }: { name: string; team: string }) => `Retirer ${name} de ${team} ?`,
                 action: "Retirer de l’équipe…",
                 ends: "Son accès à l’équipe et aux groupes prend fin maintenant.",

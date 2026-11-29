@@ -52,6 +52,11 @@ vi.mock('@react-navigation/native', async () => {
 });
 
 installSettingsViewCommonModuleMocks({
+    reactNative: async () => {
+        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+        return createReactNativeWebMock(createCapturingFlatListMock({ renderItemLimit: 8 }).module);
+    },
     storage: 'real',
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -135,6 +140,91 @@ afterEach(() => {
 });
 
 describe('TeamMembersScreen', () => {
+    it.each(['page', 'rail'] as const)('selects removable people on the %s through the shared List and confirms the count before existing per-person Actions', async surface => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) }));
+        const capabilities = { ...teamMembershipFixture().capabilities, remove: true };
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [
+            teamMembershipFixture({ id: 'first', accountId: 'first', capabilities }),
+            teamMembershipFixture({ id: 'last-owner', accountId: 'last-owner', capabilities }),
+            teamMembershipFixture({ id: 'self', accountId: 'account-ada' }),
+        ], nextCursor: null } });
+        harness.answer(serverId, '/v1/teams/members/remove', { select: input => (input as { membershipId: string }).membershipId === 'first'
+            ? { body: { status: 'removed', membershipId: 'first' } }
+            : { status: 409, body: { error: 'team_owner_transfer_required' } } });
+        const screen = surface === 'page' ? await renderMembers(serverId)
+            : await renderScreen(<TeamMembersCollectionRail address={{ serverId, teamId: 'team-1' }} selectedMembershipId={null} />);
+        await waitForTestId(screen, surface === 'page' ? 'team-members-row:first' : 'team-members-rail-row:first');
+        const { List } = await import('@happier-dev/plugin-ui/components');
+        const { HappierListItem } = await import('@happier-dev/plugin-ui/presentation');
+        const store = screen.findAllByType(List)[0]?.props.selection?.multiple?.store;
+        expect(store, 'the roster must opt into the shared selection owner').toBeDefined();
+        const prefix = surface === 'page' ? 'team-members-row:' : 'team-members-rail-row:';
+        const key = (id: string, key: string, modifiers = {}) => act(() => {
+            const row = screen.findAllByType(HappierListItem).find(row => row.props.testID === `${prefix}${id}`)!;
+            expect(row.props.rovingCollectionItem.onKeyDown(key, modifiers)).toBe(true);
+        });
+        key('first', 'x');
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['first']);
+        key('first', 'ArrowDown', { shiftKey: true });
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['first', 'last-owner']);
+        key('last-owner', ' ', {});
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['first']);
+        key('first', 'a', { ctrlKey: true });
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['first', 'last-owner']);
+        key('first', 'Escape');
+        expect([...store.getSnapshot().selectedKeys]).toEqual([]);
+        act(() => store.selectAllVisible());
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['first', 'last-owner']);
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('team-members-bulk-remove');
+        expect(Modal.confirm).toHaveBeenCalledWith('teams.members.removal.bulkTitle(count=2,team=Platform)', 'teams.members.removal.bulkBody(count=2)', expect.anything());
+        expect(harness.requestsFor('/v1/teams/members/remove')).toHaveLength(0);
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValue(true);
+        await screen.pressByTestIdAsync('team-members-bulk-remove');
+        await vi.waitFor(() => expect(harness.requestsFor('/v1/teams/members/remove')).toHaveLength(2));
+        expect(harness.requestsFor('/v1/teams/members/remove').map(request => request.input)).toEqual([
+            { v: 1, teamId: 'team-1', membershipId: 'first' },
+            { v: 1, teamId: 'team-1', membershipId: 'last-owner' },
+        ]);
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(screen.getTextContent()).toContain('teams.members.lastOwnerBlocked');
+        expect(screen.findByTestId('team-members-bulk-result:first')).not.toBeNull();
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['last-owner']);
+        if (surface === 'rail') {
+            harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ id: 'team-2',
+                capabilities: teamCapabilitiesFixture({ manageMembers: true }) }) });
+            harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture({
+                id: 'other-team-person', teamId: 'team-2', capabilities,
+            })], nextCursor: null } });
+            await screen.update(<TeamMembersCollectionRail address={{ serverId, teamId: 'team-2' }} selectedMembershipId={null} />);
+            await waitForTestId(screen, 'team-members-rail-row:other-team-person');
+            expect(screen.findByTestId('team-members-bulk-result:first')).toBeNull();
+            expect(screen.findByTestId('team-members-bulk-result:last-owner')).toBeNull();
+        }
+    });
+
+    it('retains the Action owner’s typed refusal under explicit Ask after count confirmation', async () => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) }));
+        await harness.requireUiApproval(serverId, 'teams.members.remove');
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture({
+            capabilities: { ...teamMembershipFixture().capabilities, remove: true },
+        })], nextCursor: null } });
+        harness.answer(serverId, '/v1/teams/members/remove', { status: 403, body: { error: 'team_forbidden' } });
+        const screen = await renderMembers(serverId);
+        await waitForTestId(screen, 'team-members-row:membership-1');
+        const { List } = await import('@happier-dev/plugin-ui/components');
+        const store = screen.findAllByType(List)[0].props.selection.multiple.store;
+        act(() => store.selectAllVisible());
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync('team-members-bulk-remove');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.errors.forbidden'));
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(harness.requestsFor('/v1/teams/members/remove')).toHaveLength(1);
+        expect([...store.getSnapshot().selectedKeys]).toEqual(['membership-1']);
+    });
+
     it('lands on a person beside the Members rail instead of rendering the roster twice', async () => {
         const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewRoster: true }) }));
         harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture()], nextCursor: null } });
@@ -237,8 +327,8 @@ describe('TeamMembersScreen', () => {
         expect(screen.getTextContent())
             .toContain(new Intl.DateTimeFormat('de', { day: 'numeric', month: 'short', year: 'numeric' }).format(joinedAt));
     });
-    it('renders a large roster as stable chunks in the canonical virtualized list', async () => {
-        // Search box, filter group, then the member chunks.
+    it('keeps all logical members in the shared List while windowing their page rows', async () => {
+        // The shared List now owns membership windows and selection together (KBD-BULK-ADMIN-1129).
         virtualizedBoundary.mountLimit = 3;
         const serverId = await addHome(teamSummaryFixture({
             viewerRole: 'member',
@@ -246,7 +336,7 @@ describe('TeamMembersScreen', () => {
         }));
         harness.answer(serverId, MEMBERS_LIST_PATH, {
             body: {
-                items: Array.from({ length: 25 }, (_, index) => teamMembershipFixture({
+                items: Array.from({ length: 100 }, (_, index) => teamMembershipFixture({
                     id: `membership-${index}`,
                     accountId: `account-${index}`,
                 })),
@@ -260,14 +350,14 @@ describe('TeamMembersScreen', () => {
         expect(virtualizedBoundary.props?.['data-testid']).toBe('team-members-virtualized-list');
         expect(virtualizedBoundary.props?.maintainVisibleContentPosition).toBe(true);
         const data = virtualizedBoundary.props?.data as readonly unknown[];
-        expect(data.length).toBeLessThan(25);
+        expect(data.length).toBeLessThan(100);
         const keyExtractor = virtualizedBoundary.props?.keyExtractor as (item: unknown) => string;
-        expect(data.map(keyExtractor)).toEqual(expect.arrayContaining([
-            'members:membership-0',
-            'members:membership-12',
-            'members:membership-24',
-        ]));
-        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-members-row:membership-24');
+        expect(data.map(keyExtractor)).toContain('members');
+        const { List } = await import('@happier-dev/plugin-ui/components');
+        const memberList = screen.findAllByType(List)[0];
+        expect(memberList.props.items).toHaveLength(100);
+        expect(memberList.props.selection.multiple.store.getSnapshot().visibleOrderedKeys).toHaveLength(100);
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-members-row:membership-99');
     });
 
     it.each([

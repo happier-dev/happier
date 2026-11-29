@@ -12,7 +12,12 @@ import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
 const router = createExpoRouterMock();
-installSettingsViewCommonModuleMocks({ router: () => router.module, storage: 'real' });
+installSettingsViewCommonModuleMocks({
+    reactNative: async () => {
+        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+        return createReactNativeWebMock(createCapturingFlatListMock({ renderItemLimit: 8 }).module);
+    }, router: () => router.module, storage: 'real' });
 const navigation = vi.hoisted(() => ({ focused: true, listeners: new Set<() => void>() }));
 vi.mock('@react-navigation/native', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
@@ -28,6 +33,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { Item } = await import('@/components/ui/lists/Item');
+const { HappierListItem, HAPPIER_MOTION_V1 } = await import('@happier-dev/plugin-ui/presentation');
 const { TeamMembersScreen } = await import('./members/TeamMembersScreen');
 const { TeamMembersCollectionRail } = await import('./members/TeamMembersCollectionRail');
 const { TeamCredentialsScreen } = await import('./credentials/TeamCredentialsScreen');
@@ -53,7 +59,7 @@ async function setup() {
 }
 
 function rowProps(screen: Awaited<ReturnType<typeof renderScreen>>, prefix: string) {
-    return new Map(screen.tree.findAllByType(Item).filter(node => String(node.props.testID).startsWith(prefix))
+    return new Map(screen.tree.findAllByType(prefix.startsWith('team-members') ? HappierListItem : Item).filter(node => String(node.props.testID).startsWith(prefix))
         .map(node => [String(node.props.testID), node.props] as const));
 }
 function changedRows(before: ReturnType<typeof rowProps>, after: ReturnType<typeof rowProps>) {
@@ -77,7 +83,11 @@ describe('Team mounted-row costs', () => {
         const reads = { '/v1/teams/get': 1, [rosterPath]: 1 };
         await expectHomePageReadCosts({
             home, mount: () => renderScreen(page, { wrapper: NativeRoute }), leave: <></>, returnTo: page,
-            settled: screen => expect(rowProps(screen, 'team-members-row:').size).toBeGreaterThan(3),
+            settled: screen => {
+                expect(rowProps(screen, 'team-members-row:').size).toBeGreaterThan(3);
+                // Finish the shared bar's finite exit before measuring idle work.
+                act(() => { vi.advanceTimersByTime(HAPPIER_MOTION_V1.fastMs); });
+            },
             cold: reads, returning: { '/v1/teams/get': 0, [rosterPath]: 0 },
         });
     });
@@ -99,10 +109,14 @@ describe('Team mounted-row costs', () => {
         if (surface === 'rail') {
             const beforeSelection = rowProps(screen, prefix);
             await screen.update(<TeamMembersCollectionRail address={{ ...address }} selectedMembershipId="member-1" />);
-            expect(changedRows(beforeSelection, rowProps(screen, prefix))).toBe(1);
+            // The shared grid moves its roving tab stop from the first row to the open person.
+            expect([...rowProps(screen, prefix)].filter(([id, props]) => props !== beforeSelection.get(id)).map(([id]) => id))
+                .toEqual(['team-members-rail-row:member-0', 'team-members-rail-row:member-1']);
             const beforeMove = rowProps(screen, prefix);
             await screen.update(<TeamMembersCollectionRail address={{ ...address }} selectedMembershipId="member-2" />);
-            expect(changedRows(beforeMove, rowProps(screen, prefix))).toBe(2);
+            // Only the old/new open rows and the old open row's preceding divider change.
+            expect([...rowProps(screen, prefix)].filter(([id, props]) => props !== beforeMove.get(id)).map(([id]) => id))
+                .toEqual(['team-members-rail-row:member-0', 'team-members-rail-row:member-1', 'team-members-rail-row:member-2']);
         }
         await screen.pressByTestIdAsync(`${prefix}member-1`);
         expect(surface === 'rail' ? router.spies.replace : router.spies.push).toHaveBeenCalledWith(expect.stringContaining('member-1'));

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import type { TeamMembershipV1 } from '@happier-dev/protocol/teams';
+import { List } from '@happier-dev/plugin-ui/components';
 
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Item } from '@/components/ui/lists/Item';
@@ -20,29 +21,32 @@ export const TeamMemberRow = React.memo(function TeamMemberRow(props: Readonly<{
     viewerAccountId: string;
     language: string;
     leaveContext?: TeamSectionContext;
+    selectable?: boolean;
     onOpen: (membershipId: string) => void;
 }>) {
     const { membership, leaveContext } = props;
     const person = resolveAccountDisplayName({ profile: membership.account, accountId: membership.accountId, viewerAccountId: props.viewerAccountId });
+    const subtitle = teamMemberRowSubtitle(membership, person, t('teams.members.joined', {
+        when: formatCalendarDate(membership.joinedAt, props.language),
+    }));
+    const avatar = <Avatar id={membership.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={membership.account.avatarUrl} monogram={person.named ? person.name : null} />;
+    const accessory = membership.status === 'suspended' || leaveContext ? <>
+        {membership.status === 'suspended' ? <StatusPill testID={`team-members-status:${membership.id}`}
+            variant="warning" label={t('teams.status.suspended')} labelVariant="phrase" /> : null}
+        {leaveContext ? <TeamLeaveAction context={leaveContext} presentation="button" testID={`team-members-leave:${membership.id}`} /> : null}
+    </> : undefined;
+    if (props.selectable) return <List.Item testID={`team-members-row:${membership.id}`} title={person.name}
+        subtitle={subtitle} icon={avatar} accessory={accessory} accessoryOutsidePressable={leaveContext !== undefined}
+        accessoryWraps onPress={() => props.onOpen(membership.id)} showChevron />;
     return (
         <Item
             testID={`team-members-row:${membership.id}`}
             title={person.name}
-            subtitle={teamMemberRowSubtitle(membership, person, t('teams.members.joined', {
-                when: formatCalendarDate(membership.joinedAt, props.language),
-            }))}
-            leftElement={<Avatar id={membership.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={membership.account.avatarUrl} monogram={person.named ? person.name : null} />}
+            subtitle={subtitle}
+            leftElement={avatar}
             accessoryLayout="adaptive"
             rightElementOutsidePressable={leaveContext !== undefined}
-            rightElement={membership.status === 'suspended' || leaveContext ? <>
-                {membership.status === 'suspended' ? <StatusPill
-                    testID={`team-members-status:${membership.id}`}
-                    variant="warning"
-                    label={t('teams.status.suspended')}
-                    labelVariant="phrase"
-                /> : null}
-                {leaveContext ? <TeamLeaveAction context={leaveContext} presentation="button" testID={`team-members-leave:${membership.id}`} /> : null}
-            </> : undefined}
+            rightElement={accessory}
             onPress={() => props.onOpen(membership.id)}
         />
     );

@@ -17407,6 +17407,9 @@ const german: TeamsTranslationRoot = {
             lifecycleFootnote: "Sperren stoppt den Zugriff, bis du die Person reaktivierst. Entfernen beendet ihn; was sie geschrieben hat, bleibt, und ein erneuter Beitritt beginnt eine neue Mitgliedschaft.",
             lifecycleFootnoteSuspended: "Reaktivieren stellt den Zugriff wieder her. Entfernen beendet ihn; Geschriebenes bleibt, und ein erneuter Beitritt beginnt eine neue Mitgliedschaft.",
             removal: {
+                bulkTitle: ({ count, team }: { count: number; team: string }) => `${count} ausgewählte Mitglieder aus ${team} entfernen?`,
+                bulkBody: ({ count }: { count: number }) => `Die ${count} ausgewählten Mitgliedschaften enden. Der Zugriff auf das Team und seine Gruppen endet; ihre Sitzungen und Nachrichten bleiben erhalten.`,
+                removed: 'Kein Teammitglied mehr',
                 title: ({ name, team }: { name: string; team: string }) => `${name} aus ${team} entfernen?`,
                 action: "Aus dem Team entfernen…",
                 ends: "Der Team- und Gruppenzugriff endet sofort.",

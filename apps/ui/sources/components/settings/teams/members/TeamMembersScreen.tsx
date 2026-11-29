@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { Redirect, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { List } from '@happier-dev/plugin-ui/components';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
 import { TEAM_MEMBERS_PAGE_LIMIT_DEFAULT_V1, type TeamMembersListFilterV1 } from '@happier-dev/protocol/teams';
 import { useUnistyles } from 'react-native-unistyles';
@@ -30,8 +33,9 @@ import { TeamMemberRow } from './TeamMemberRow';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
+import { useMemberRemovalSelection } from './useMemberRemovalSelection';
 
-const MEMBER_CHUNK_SIZE = 12;
+const MEMBER_PAGE_LAYOUT = { estimatedRowHeight: HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight };
 
 type MemberVirtualizedRow = Readonly<{
     key: string;
@@ -103,6 +107,9 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
     const router = useRouter();
     const view = useHappierCollectionIndexView();
     const { context, roster, filter, setFilter, query, setQuery } = props;
+    const removal = useMemberRemovalSelection({ scope: context.scope, address: context.address,
+        teamName: context.team.name, canMutate: context.canMutate && !context.approvalPending,
+        rows: roster.rows, reload: roster.reload });
     const readFailureAction = useTeamReadFailureAction(context.address);
     const language = getPreferredLanguage();
     const addressServerId = context.address.serverId;
@@ -110,6 +117,12 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
     const openMember = React.useCallback((membershipId: string) => {
         router.push(teamMemberDetailPath({ serverId: addressServerId, teamId }, membershipId));
     }, [router, addressServerId, teamId]);
+    const renderMember = React.useCallback((membership: TeamMembersRoster['rows'][number]) => (
+        <TeamMemberRow membership={membership} selectable viewerAccountId={context.scope.accountId}
+            language={language}
+            leaveContext={membership.accountId === context.scope.accountId && context.team.capabilities.leave ? context : undefined}
+            onOpen={openMember} />
+    ), [context, language, openMember]);
     const canRead = context.team.capabilities.viewRoster;
     const addWays = teamMemberAddWays(context);
     const addOffered = addWays.add || addWays.invite;
@@ -213,25 +226,16 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
             ));
         }
 
-        for (let start = 0; start < roster.rows.length; start += MEMBER_CHUNK_SIZE) {
-            const chunk = roster.rows.slice(start, start + MEMBER_CHUNK_SIZE);
-            const last = start + MEMBER_CHUNK_SIZE >= roster.rows.length;
-            add(`members:${chunk[0]!.id}`, () => (
-                <ItemGroup surface="none" virtualizedSegment={{ first: false, last }}>
-                    <CollectionRows continued={!last}>
-                    {chunk.map((membership) => {
-                        const leavesOwnMembership = membership.accountId === context.scope.accountId && context.team.capabilities.leave;
-                        return (
-                            <TeamMemberRow
-                                key={membership.id}
-                                membership={membership}
-                                viewerAccountId={context.scope.accountId}
-                                language={language}
-                                leaveContext={leavesOwnMembership ? context : undefined}
-                                onOpen={openMember}
-                            />
-                        );
-                    })}
+        if (roster.rows.length > 0) {
+            add('members', () => (
+                <ItemGroup surface="none" virtualizedSegment={{ first: false, last: true }}>
+                    <CollectionRows>
+                    <CorePluginUiPresentationScope>
+                    <List items={roster.rows} keyForItem={membership => membership.id}
+                        pageLayout={MEMBER_PAGE_LAYOUT} density="flush"
+                        accessibilityLabel={t('teams.tabs.members')} accessibilityPattern="grid"
+                        selection={removal.selection} renderItem={renderMember} />
+                    </CorePluginUiPresentationScope>
                     </CollectionRows>
                 </ItemGroup>
             ));
@@ -273,6 +277,8 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
         addOffered,
         roster,
         openMember,
+        renderMember,
+        removal.selection,
         language,
         theme.colors.text.secondary,
     ]);
@@ -309,6 +315,8 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
             keyExtractor={(item) => item.key}
             renderItem={renderRow}
             ListHeaderComponent={props.header === undefined ? null : <>{props.header}</>}
+            ListFooterComponent={removal.outcomeRows}
+            bottomOverlay={removal.bar}
             initialNumToRender={6}
             maxToRenderPerBatch={4}
             windowSize={7}

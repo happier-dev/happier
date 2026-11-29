@@ -2,6 +2,8 @@ import * as React from 'react';
 import { TEAM_MEMBERS_PAGE_LIMIT_DEFAULT_V1, type TeamMembershipV1 } from '@happier-dev/protocol/teams';
 import { useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { List } from '@happier-dev/plugin-ui/components';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Avatar } from '@/components/ui/avatar/Avatar';
@@ -11,15 +13,10 @@ import { useTeamsDirectoryRow } from '@/hooks/teams/useTeamsDirectoryRow';
 import {
   CollectionList,
   collectionListStyles,
-  collectionRailRowKey,
-  estimateCollectionRailRowHeight,
-  renderCollectionRailRow,
   type CollectionRailRow,
 } from '@/components/ui/lists/collection/CollectionList';
-import { VirtualizedList } from '@/components/ui/lists/virtualized';
-import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
+import { useTeamBinding, type TeamBinding } from '@/hooks/teams/useTeamBinding';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -32,22 +29,22 @@ import { teamMemberDetailPath } from '../teamsRoutes';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { TeamMemberAddAction } from './TeamMemberAddAction';
 import { teamMemberRowSubtitle } from './teamMemberPresentation';
+import { useMemberRemovalSelection } from './useMemberRemovalSelection';
 
 /** Fits the rail's mark box, so names align with the rest of the rail. */
 /** The column's identity-mark box, so names align with the rest of the rail. */
 const MEMBER_RAIL_AVATAR_SIZE = HAPPIER_COLLECTION_LIST_METRICS.markSize;
+const retainOpenMember = () => {};
 
 const MemberRailRow = React.memo(function MemberRailRow(props: Readonly<{
   membership: TeamMembershipV1;
   viewerAccountId?: string;
-  selected: boolean;
   language: string;
   onOpen: (membershipId: string) => void;
 }>) {
   const { membership } = props;
-  const { theme } = useUnistyles();
   const person = resolveAccountDisplayName({ profile: membership.account, accountId: membership.accountId, viewerAccountId: props.viewerAccountId });
-  return <Item
+  return <List.Item
     rowRole="catalogRow"
     testID={`team-members-rail-row:${membership.id}`}
     title={person.name}
@@ -55,12 +52,10 @@ const MemberRailRow = React.memo(function MemberRailRow(props: Readonly<{
     subtitle={membership.status === 'suspended'
       ? `${t('teams.status.suspended')} · ${teamMemberRowSubtitle(membership, person)}`
       : teamMemberRowSubtitle(membership, person)}
-    subtitleLeading={membership.status === 'suspended' ? <StatusDot size={6} color={theme.colors.state.warning.foreground} /> : undefined}
     icon={<HappierCollectionListMark rowRole="catalogRow"><Avatar id={membership.accountId} size={MEMBER_RAIL_AVATAR_SIZE} imageUrl={membership.account.avatarUrl} monogram={person.named ? person.name : null} /></HappierCollectionListMark>}
-    selected={props.selected}
     density="compact"
     showChevron={false}
-    pressableStyle={collectionListStyles.row}
+    style={collectionListStyles.row}
     onPress={() => props.onOpen(membership.id)}
   />;
 });
@@ -79,10 +74,22 @@ export const TeamMembersCollectionRail = React.memo(
       selectedMembershipId: string | null;
     }>,
   ) {
+    const binding = useTeamBinding(props.address.serverId, props.address.teamId);
+    const scope = binding.kind === 'bound' ? binding.scope : binding.kind === 'resolving' ? binding.retained?.scope : null;
+    return <MemberRail {...props} binding={binding}
+      key={`${props.address.serverId}:${scope?.accountId}:${props.address.teamId}`} />;
+  },
+);
+
+const MemberRail = React.memo(function MemberRail(props: Readonly<{
+  address: TeamAddress;
+  selectedMembershipId: string | null;
+  binding: TeamBinding;
+}>) {
     const router = useRouter();
     const readFailureAction = useTeamReadFailureAction(props.address);
     const { theme } = useUnistyles();
-    const binding = useTeamBinding(props.address.serverId, props.address.teamId);
+    const { binding } = props;
     // A return mounts the rail again while the Home's credential re-resolves: the projection this device already
     // holds paints the Team's people at once (reads only; a write waits for the bound credential).
     const projection = binding.kind === 'bound' ? binding : binding.kind === 'resolving' ? binding.retained : undefined;
@@ -98,6 +105,9 @@ export const TeamMembersCollectionRail = React.memo(
       query: query.trim(),
       enabled: canRead,
     });
+    const removal = useMemberRemovalSelection({ scope: state?.scope ?? null, address: props.address,
+      teamName: team?.name ?? '', canMutate: binding.kind === 'bound' && state?.mutationsAvailable === true && !state.archived,
+      rows: roster.rows, reload: roster.reload });
     const searching = query.trim().length > 0;
     const language = usePreferredLanguage();
     const addressServerId = props.address.serverId;
@@ -115,6 +125,10 @@ export const TeamMembersCollectionRail = React.memo(
       },
       [addressServerId, teamId, router],
     );
+    const viewerAccountId = state?.scope.accountId;
+    const renderMember = React.useCallback((membership: TeamMembershipV1) => (
+      <MemberRailRow membership={membership} viewerAccountId={viewerAccountId} language={language} onOpen={open} />
+    ), [viewerAccountId, language, open]);
 
     const rows: CollectionRailRow[] = [];
     const add = (key: string, render: () => React.ReactElement, estimatedHeightPx?: number) =>
@@ -152,17 +166,6 @@ export const TeamMembersCollectionRail = React.memo(
         />
       ));
     }
-    for (const membership of roster.rows) {
-      add(`member:${membership.id}`, () => (
-        <MemberRailRow
-          membership={membership}
-          viewerAccountId={state?.scope.accountId}
-          language={language}
-          selected={props.selectedMembershipId === membership.id}
-          onOpen={open}
-        />
-      ), HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight);
-    }
     if (roster.error) {
       const failure = roster.error;
       add('failed', () => (
@@ -192,7 +195,7 @@ export const TeamMembersCollectionRail = React.memo(
     }
 
     return (
-      <CollectionList
+      <CorePluginUiPresentationScope><CollectionList
         testID="team-members-rail"
         title={t('teams.tabs.members')}
         count={
@@ -226,19 +229,24 @@ export const TeamMembersCollectionRail = React.memo(
             : null
         }
         scrollContent={
-          <VirtualizedList
+          <List
             testID="team-members-rail-list"
-            data={rows}
-            keyExtractor={collectionRailRowKey}
-            renderItem={renderCollectionRailRow}
-            getEstimatedItemSize={estimateCollectionRailRowHeight}
-            extraData={props.selectedMembershipId}
+            items={roster.rows}
+            keyForItem={membership => membership.id}
+            accessibilityLabel={t('teams.tabs.members')}
+            accessibilityPattern="grid"
+            density="flush"
+            selection={{ ...removal.selection, selectedKey: props.selectedMembershipId,
+              onSelectedKeyChange: retainOpenMember }}
+            renderItem={renderMember}
+            header={rows.filter(row => row.key === 'loading' || row.key === 'search-empty').map(row => <React.Fragment key={row.key}>{row.render()}</React.Fragment>)}
+            footer={rows.filter(row => row.key !== 'loading' && row.key !== 'search-empty').map(row => <React.Fragment key={row.key}>{row.render()}</React.Fragment>)}
             style={{ flex: 1, minHeight: 0 }}
             contentContainerStyle={{ paddingBottom: theme.space.s16 }}
-            maintainVisibleContentPosition
           />
         }
-      />
+        footer={<>{removal.outcomeRows}{removal.bar}</>}
+      /></CorePluginUiPresentationScope>
     );
   },
 );

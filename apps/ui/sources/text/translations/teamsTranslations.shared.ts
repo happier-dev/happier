@@ -640,6 +640,9 @@ export const english = {
             lifecycleFootnote: "Suspending stops their access until you reactivate them. Removing ends it; what they wrote stays, and rejoining starts a new membership.",
             lifecycleFootnoteSuspended: "Reactivating restores their access. Removing ends it; what they wrote stays, and rejoining starts a new membership.",
             removal: {
+                bulkTitle: ({ count, team }: { count: number; team: string }) => `Remove ${count} selected members from ${team}?`,
+                bulkBody: ({ count }: { count: number }) => `The ${count} selected memberships will end. Team and Group access ends; sessions and messages they wrote stay.`,
+                removed: 'No longer a Team member',
                 title: ({ name, team }: { name: string; team: string }) => `Remove ${name} from ${team}?`,
                 action: 'Remove from Team…',
                 ends: "Their Team and Group access ends now.",
