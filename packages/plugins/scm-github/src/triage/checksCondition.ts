@@ -3,7 +3,7 @@ import { getGithubConditionalChecksCache, readGithubConditionalWitness } from '.
 import { readValidatedGithubFollowUpPage } from './scan/link.js';
 import { buildGithubApiUrl } from './locator.js';
 import { GITHUB_MAX_PAGE_SIZE_V1 } from './types.js';
-import { decodeGithubJsonResponse } from '../observations/githubApiClient.js';
+import { decodeGithubJsonResponse, type GithubApiResponseV1 } from '../observations/githubApiClient.js';
 import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
 import { classifyGithubResponseFailure, classifyGithubTransportFailure } from './errors.js';
 import { readGithubCheckOutcomeV1, readGithubStatusContextObservationV1 } from './checkOutcome.js';
@@ -307,18 +307,40 @@ async function prepareConditionalChecks(input: ChecksInput, dependencies: Github
     input.observation, input.includeStatus === true, input.includeOutput === true, input.depth]);
   const witnesses: string[] = [];
   try {
+    dependencies.signal.throwIfAborted();
+    const prior = cache.get(key);
     const prUrl = input.pullRequestUrl ?? buildGithubApiUrl(['repos', input.route.owner, input.route.name,
       'pulls', String(input.observation.pullRequestNumber)]);
-    const pr = await readGithubConditionalWitness(dependencies.client, { url: prUrl });
-    const prEtag = readTriageResponseHeaderV1(pr.headers, 'etag');
-    if (pr.status !== 200 || !prEtag) { cache.delete(key); return undefined; }
-    witnesses.push(prUrl, prEtag);
     const prefix = input.repositoryId ? ['repositories', input.repositoryId] : ['repos', input.route.owner, input.route.name];
-    for (const resource of ['check-runs', 'status']) {
-      let url = `${buildGithubApiUrl([...prefix, 'commits', input.headSha, resource])}?${resource === 'check-runs' ? 'filter=all&' : ''}per_page=${GITHUB_MAX_PAGE_SIZE_V1}`;
+    const checkRunsUrl = `${buildGithubApiUrl([...prefix, 'commits', input.headSha, 'check-runs'])}?filter=all&per_page=${GITHUB_MAX_PAGE_SIZE_V1}`;
+    const statusUrl = `${buildGithubApiUrl([...prefix, 'commits', input.headSha, 'status'])}?per_page=${GITHUB_MAX_PAGE_SIZE_V1}`;
+    let pr: GithubApiResponseV1;
+    let checkRunsFirst: GithubApiResponseV1;
+    let statusFirst: GithubApiResponseV1;
+    if (prior !== undefined) {
+      [pr, checkRunsFirst, statusFirst] = await Promise.all([
+        readGithubConditionalWitness(dependencies.client, { url: prUrl }),
+        readGithubConditionalWitness(dependencies.client, { url: checkRunsUrl }),
+        readGithubConditionalWitness(dependencies.client, { url: statusUrl }),
+      ]);
+      const prEtag = readTriageResponseHeaderV1(pr.headers, 'etag');
+      if (pr.status !== 200 || !prEtag) { cache.delete(key); return undefined; }
+      witnesses.push(prUrl, prEtag);
+    } else {
+      pr = await readGithubConditionalWitness(dependencies.client, { url: prUrl });
+      const prEtag = readTriageResponseHeaderV1(pr.headers, 'etag');
+      if (pr.status !== 200 || !prEtag) { cache.delete(key); return undefined; }
+      witnesses.push(prUrl, prEtag);
+      dependencies.signal.throwIfAborted();
+      [checkRunsFirst, statusFirst] = await Promise.all([
+        readGithubConditionalWitness(dependencies.client, { url: checkRunsUrl }),
+        readGithubConditionalWitness(dependencies.client, { url: statusUrl }),
+      ]);
+    }
+    for (const first of [{ url: checkRunsUrl, response: checkRunsFirst }, { url: statusUrl, response: statusFirst }]) {
+      let url = first.url;
+      let response = first.response;
       while (true) {
-        dependencies.signal.throwIfAborted();
-        const response = await readGithubConditionalWitness(dependencies.client, { url });
         const etag = readTriageResponseHeaderV1(response.headers, 'etag');
         if (response.status !== 200 || !etag) { cache.delete(key); return undefined; }
         witnesses.push(url, etag);
@@ -326,6 +348,8 @@ async function prepareConditionalChecks(input: ChecksInput, dependencies: Github
         if (next.kind === 'invalid') { cache.delete(key); return undefined; }
         if (next.kind === 'ended') break;
         url = next.url;
+        dependencies.signal.throwIfAborted();
+        response = await readGithubConditionalWitness(dependencies.client, { url });
       }
     }
   } catch {
@@ -340,7 +364,8 @@ async function prepareConditionalChecks(input: ChecksInput, dependencies: Github
 function retainConditionalChecks(prepared: Awaited<ReturnType<typeof prepareConditionalChecks>>, value: GithubChecksBatchReadV1) {
   const surface = value.surface;
   if (prepared === undefined) return;
-  if (surface === null || surface.state === 'unknown' || surface.state === 'superseded'
+  // A superseded head projects as `state: 'unknown'` (see finish), so it is never retained.
+  if (surface === null || surface.state === 'unknown'
     || surface.checkRunsFailure !== null || surface.commitStatusFailure !== null) prepared.cache.delete(prepared.key);
   else prepared.cache.set(prepared.key, { witnesses: prepared.witnesses, value });
 }

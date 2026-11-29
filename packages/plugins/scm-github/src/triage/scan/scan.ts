@@ -310,6 +310,16 @@ export async function runGithubTriageScan(
 
   const pendingViews: { view: ReturnType<typeof decodeGithubSearchItem>; involvement: ReturnType<typeof mapGithubLaneToInvolvement> }[] = [];
   const searched = new Set<GithubScanLaneStateV1>();
+  const laneSearchUrl = (lane: GithubScanLaneStateV1, perPage: number): string => (
+    lane.frontier.kind === 'initial'
+      ? buildGithubLaneSearchUrl({
+        laneQuery: lane.laneQuery,
+        perPage,
+        page: 1,
+        ...(input.sort === undefined ? {} : { sort: input.sort }),
+      })
+      : lane.frontier.nextUrl
+  );
   while (githubScanFrontierHasOpenLane(frontier)) {
     if (dependencies.signal.aborted) {
       return CANCELLED_SCAN;
@@ -318,132 +328,171 @@ export async function runGithubTriageScan(
       health.reasons.add('projection-budget');
       break;
     }
-    const lane = sort === undefined ? takeNextGithubScanLane(frontier, buildLaneQuery)
-      : frontier.lanes.find(candidate => !candidate.ended && candidate.pending.length === 0) ?? null;
-    if (sort !== undefined && lane === null) {
-      const head = takeGithubSortedScanHead(frontier, sort);
-      if (head === null) break;
-      pendingViews.push({ view: head.view, involvement: mapGithubLaneToInvolvement(head.laneId) });
-      continue;
+    const batch: { lane: GithubScanLaneStateV1; perPage: number; url: string }[] = [];
+    if (sort !== undefined) {
+      const candidates = frontier.lanes.filter((candidate) => !candidate.ended && candidate.pending.length === 0);
+      if (candidates.length === 0) {
+        const head = takeGithubSortedScanHead(frontier, sort);
+        if (head === null) break;
+        pendingViews.push({ view: head.view, involvement: mapGithubLaneToInvolvement(head.laneId) });
+        continue;
+      }
+      for (const candidate of candidates) {
+        if (searched.has(candidate)) break;
+        searched.add(candidate);
+        const perPage = frontier.nativePageSize;
+        batch.push({ lane: candidate, perPage, url: laneSearchUrl(candidate, perPage) });
+      }
+      if (batch.length === 0) break;
+    } else {
+      const first = takeNextGithubScanLane(frontier, buildLaneQuery);
+      if (first === null) break;
+      // The text-query budget is one native page per involvement/repository lane;
+      // preserve the remaining frontier for explicit Load More.
+      if (query && searched.has(first)) break;
+      searched.add(first);
+      const firstPerPage = githubScanLanePageSize(frontier, first);
+      batch.push({ lane: first, perPage: firstPerPage, url: laneSearchUrl(first, firstPerPage) });
+      let availableBudget = frontier.remainingBudget - firstPerPage;
+      const picked = new Set<GithubScanLaneStateV1>([first]);
+      const laneCount = frontier.lanes.length;
+      while (availableBudget > 0 && batch.length < laneCount) {
+        let nextIndex = -1;
+        let nextLane: GithubScanLaneStateV1 | null = null;
+        for (let offset = 0; offset < laneCount; offset += 1) {
+          const index = (frontier.nextLaneIndex + offset) % laneCount;
+          const candidate = frontier.lanes[index];
+          if (candidate !== undefined && !candidate.ended && !picked.has(candidate)) {
+            nextIndex = index;
+            nextLane = candidate;
+            break;
+          }
+        }
+        if (nextLane === null) break;
+        if (query && searched.has(nextLane)) break;
+        const perPage = nextLane.frontier.kind === 'initial'
+          ? frontier.nativePageSize
+          : Number(new URL(nextLane.frontier.nextUrl).searchParams.get('per_page'));
+        if (perPage > availableBudget) break;
+        frontier.nextLaneIndex = (nextIndex + 1) % laneCount;
+        searched.add(nextLane);
+        picked.add(nextLane);
+        availableBudget -= perPage;
+        batch.push({ lane: nextLane, perPage, url: laneSearchUrl(nextLane, perPage) });
+      }
     }
-    if (lane === null) break;
-    // The text-query budget is one native page per involvement/repository lane;
-    // preserve the remaining frontier for explicit Load More.
-    if ((sort !== undefined || query) && searched.has(lane)) break;
-    searched.add(lane);
-    const perPage = sort === undefined ? githubScanLanePageSize(frontier, lane) : frontier.nativePageSize;
 
-    const url = lane.frontier.kind === 'initial'
-      ? buildGithubLaneSearchUrl({
+    const settled = await Promise.all(batch.map(async (entry) => {
+      try {
+        const response = await dependencies.client.request({ url: entry.url });
+        return { entry, ok: true as const, response };
+      } catch (error) {
+        return { entry, ok: false as const, failure: classifyGithubTransportFailure(error) };
+      }
+    }));
+
+    for (const outcome of settled) {
+      const { lane, perPage, url } = outcome.entry;
+      if (!outcome.ok) {
+        if (outcome.failure.code === 'github_request_cancelled') {
+          return Object.freeze({ kind: 'failed', failure: outcome.failure });
+        }
+        failLane(lane, outcome.failure);
+        continue;
+      }
+      const response: GithubApiResponseV1 = outcome.response;
+
+      const nowMs = dependencies.now();
+      if (isGithubRateLimited(readGithubApiResponseFacts(response))) {
+        return Object.freeze({
+          kind: 'failed',
+          failure: classifyGithubResponseFailure(response, nowMs),
+        });
+      }
+      if (!isGithubSuccessStatus(response.status)) {
+        // A grouped qualifier can be rejected for one inaccessible repository.
+        // Walk its members through this same fair frontier, preserving readable work.
+        if (response.status === 422 && splitGithubScanLane(lane, buildLaneQuery, frontier)) continue;
+        failLane(lane, classifyGithubResponseFailure(response, nowMs));
+        continue;
+      }
+
+      let page: SearchPage | null;
+      try {
+        page = decodeSearchPage(decodeGithubJsonResponse(response));
+      } catch (error) {
+        failLane(lane, classifyGithubTransportFailure(error));
+        continue;
+      }
+      if (page === null) {
+        failLane(lane, Object.freeze({
+          class: 'unsupportedContract',
+          code: 'github_search_envelope_invalid',
+        }));
+        continue;
+      }
+
+      if (page.items.length > perPage) {
+        // A page wider than the geometry this walk requested cannot be admitted: the budget
+        // was reserved whole pages at a time, so ingesting the overflow would push
+        // `observations + omittedItemCount` past the limit the target strictly rejects.
+        failLane(lane, Object.freeze({
+          class: 'unsupportedContract',
+          code: 'github_search_page_overdelivered',
+        }));
+        continue;
+      }
+      if (page.totalCount > GITHUB_SEARCH_RESULT_CEILING_V1) {
+        // Grouping must not reduce the per-repository 1,000-result reachability.
+        if (splitGithubScanLane(lane, buildLaneQuery, frontier)) continue;
+        frontier.walkHealth.add('result-ceiling');
+      }
+      if (page.incompleteResults) frontier.walkHealth.add('incomplete-results');
+
+      const views = (sort === undefined ? page.items : []).map((rawItem) => {
+        // Budget is spent on RAW provider cardinality, before and regardless of decoding. A
+        // malformed row still consumed a row of this page, and counting only the rows that
+        // mapped is how `observations + omittedItemCount` grew past the submitted limit —
+        // which the strict aggregate rejects outright.
+        frontier.remainingBudget -= 1;
+        // The raw cursor advances by response cardinality BEFORE tolerant decoding, so an
+        // undecodable item can never make a following raw item vanish.
+        return decodeGithubSearchItem(rawItem);
+      });
+      if (sort !== undefined) lane.pending.push(...page.items);
+      // Rows wait for the page's one checks/identity batch below. A batch per lane put a
+      // GraphQL round trip between consecutive lane searches of the same page.
+      const involvement = mapGithubLaneToInvolvement(lane.laneId);
+      for (const view of views) pendingViews.push({ view, involvement });
+
+      if (isGithubBudgetExhausted(response)) {
+        return Object.freeze({ kind: 'failed', failure: budgetExhaustedFailure(response, nowMs) });
+      }
+
+      lane.pagesConsumed += 1;
+      if (lane.pagesConsumed >= githubScanMaxPagesPerLane(perPage)) {
+        // GitHub's search cannot return anything past its 1,000-result ceiling, so a lane
+        // still offering `rel="next"` here is structurally truncated, not continuable.
+        finishGithubScanLane(lane, buildLaneQuery);
+        frontier.walkHealth.add('result-ceiling');
+        continue;
+      }
+
+      const next = readValidatedGithubNextPage(response.headers, url, {
         laneQuery: lane.laneQuery,
         perPage,
-        page: 1,
-        ...(input.sort === undefined ? {} : { sort: input.sort }),
-      })
-      : lane.frontier.nextUrl;
-
-    let response: GithubApiResponseV1;
-    try {
-      response = await dependencies.client.request({ url });
-    } catch (error) {
-      const failure = classifyGithubTransportFailure(error);
-      if (failure.code === 'github_request_cancelled') {
-        return Object.freeze({ kind: 'failed', failure });
-      }
-      failLane(lane, failure);
-      continue;
-    }
-
-    const nowMs = dependencies.now();
-    if (isGithubRateLimited(readGithubApiResponseFacts(response))) {
-      return Object.freeze({
-        kind: 'failed',
-        failure: classifyGithubResponseFailure(response, nowMs),
+        ...(sort === undefined ? {} : { sort }),
       });
-    }
-    if (!isGithubSuccessStatus(response.status)) {
-      // A grouped qualifier can be rejected for one inaccessible repository.
-      // Walk its members through this same fair frontier, preserving readable work.
-      if (response.status === 422 && splitGithubScanLane(lane, buildLaneQuery, frontier)) continue;
-      failLane(lane, classifyGithubResponseFailure(response, nowMs));
-      continue;
-    }
-
-    let page: SearchPage | null;
-    try {
-      page = decodeSearchPage(decodeGithubJsonResponse(response));
-    } catch (error) {
-      failLane(lane, classifyGithubTransportFailure(error));
-      continue;
-    }
-    if (page === null) {
-      failLane(lane, Object.freeze({
-        class: 'unsupportedContract',
-        code: 'github_search_envelope_invalid',
-      }));
-      continue;
-    }
-
-    if (page.items.length > perPage) {
-      // A page wider than the geometry this walk requested cannot be admitted: the budget
-      // was reserved whole pages at a time, so ingesting the overflow would push
-      // `observations + omittedItemCount` past the limit the target strictly rejects.
-      failLane(lane, Object.freeze({
-        class: 'unsupportedContract',
-        code: 'github_search_page_overdelivered',
-      }));
-      continue;
-    }
-    if (page.totalCount > GITHUB_SEARCH_RESULT_CEILING_V1) {
-      // Grouping must not reduce the per-repository 1,000-result reachability.
-      if (splitGithubScanLane(lane, buildLaneQuery, frontier)) continue;
-      frontier.walkHealth.add('result-ceiling');
-    }
-    if (page.incompleteResults) frontier.walkHealth.add('incomplete-results');
-
-    const views = (sort === undefined ? page.items : []).map((rawItem) => {
-      // Budget is spent on RAW provider cardinality, before and regardless of decoding. A
-      // malformed row still consumed a row of this page, and counting only the rows that
-      // mapped is how `observations + omittedItemCount` grew past the submitted limit —
-      // which the strict aggregate rejects outright.
-      frontier.remainingBudget -= 1;
-      // The raw cursor advances by response cardinality BEFORE tolerant decoding, so an
-      // undecodable item can never make a following raw item vanish.
-      return decodeGithubSearchItem(rawItem);
-    });
-    if (sort !== undefined) lane.pending.push(...page.items);
-    // Rows wait for the page's one checks/identity batch below. A batch per lane put a
-    // GraphQL round trip between consecutive lane searches of the same page.
-    const involvement = mapGithubLaneToInvolvement(lane.laneId);
-    for (const view of views) pendingViews.push({ view, involvement });
-
-    if (isGithubBudgetExhausted(response)) {
-      return Object.freeze({ kind: 'failed', failure: budgetExhaustedFailure(response, nowMs) });
-    }
-
-    lane.pagesConsumed += 1;
-    if (lane.pagesConsumed >= githubScanMaxPagesPerLane(perPage)) {
-      // GitHub's search cannot return anything past its 1,000-result ceiling, so a lane
-      // still offering `rel="next"` here is structurally truncated, not continuable.
-      finishGithubScanLane(lane, buildLaneQuery);
-      frontier.walkHealth.add('result-ceiling');
-      continue;
-    }
-
-    const next = readValidatedGithubNextPage(response.headers, url, {
-      laneQuery: lane.laneQuery,
-      perPage,
-      ...(sort === undefined ? {} : { sort }),
-    });
-    if (next.kind === 'ended') {
-      finishGithubScanLane(lane, buildLaneQuery);
-    } else if (next.kind === 'invalid') {
-      failLane(lane, Object.freeze({
-        class: 'unsupportedContract',
-        code: 'github_search_link_invalid',
-      }));
-    } else {
-      lane.frontier = Object.freeze({ kind: 'next', nextUrl: next.next.url });
+      if (next.kind === 'ended') {
+        finishGithubScanLane(lane, buildLaneQuery);
+      } else if (next.kind === 'invalid') {
+        failLane(lane, Object.freeze({
+          class: 'unsupportedContract',
+          code: 'github_search_link_invalid',
+        }));
+      } else {
+        lane.frontier = Object.freeze({ kind: 'next', nextUrl: next.next.url });
+      }
     }
   }
 

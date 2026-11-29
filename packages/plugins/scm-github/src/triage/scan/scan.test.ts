@@ -1227,4 +1227,37 @@ describe('GitHub triage scan', () => {
       kindId: 'issue', collisionScope: `github:${GITHUB_FIXTURE_OTHER_REPOSITORY_ID}`,
     } });
   });
+
+  it('dispatches open involvement lanes that fit remainingBudget concurrently while preserving lane order', async () => {
+    let firstLaneResolved = false;
+    const startedBeforeFirstResolved: string[] = [];
+    const { result } = await runScan({
+      limit: 500,
+      respond: (request) => {
+        const lane = laneOf(request);
+        if (lane === null) return undefined;
+        const laneIndex = GITHUB_SCAN_LANE_ORDER_V1.indexOf(lane as (typeof GITHUB_SCAN_LANE_ORDER_V1)[number]);
+        const item = {
+          ...GITHUB_SEARCH_ISSUE_ITEM,
+          number: 5000 + laneIndex,
+          id: 7_000_000 + laneIndex,
+        };
+        if (lane === 'review-requested') {
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              firstLaneResolved = true;
+              resolve({ status: 200, body: githubSearchResponse({ items: [item] }) });
+            }, 15);
+          });
+        }
+        if (!firstLaneResolved) startedBeforeFirstResolved.push(lane);
+        return { status: 200, body: githubSearchResponse({ items: [item] }) };
+      },
+    });
+
+    expect(result.kind).toBe('complete');
+    if (result.kind === 'failed') return;
+    expect(startedBeforeFirstResolved).toEqual(['assigned', 'mentioned', 'reviewed', 'authored']);
+    expect(result.observations.map((obs) => obs.localRef.entryId)).toEqual(['5000', '5001', '5002', '5003', '5004']);
+  });
 });

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { GithubApiClientV1 } from '../observations/githubApiClient.js';
+import { requestGithubConditionalRead } from '../observations/githubConditionalRead.js';
 import { readGithubPullRequestChecks } from './checks.js';
 import { createStubGithubTransport, createTestGithubApiClient, fixedClock } from './testkit/githubTriage.test-support.js';
 import { projectGithubCheckRows, GITHUB_DETAIL_BOUNDS_V1 } from './detail/projection.js';
@@ -191,5 +193,82 @@ describe('PR checks conditions at the GitHub checks reader', () => {
       observation: { pullRequestNumber: 7, selection: 'all' } }, { client, now: fixedClock(1000), signal: transport.context.signal });
     expect(result.observation).toMatchObject({ state: 'failed', passed: false, complete: true });
     expect(count).toBe(2);
+  });
+
+  it('fires prUrl, check-runs page 1, and status page 1 conditional witnesses concurrently and reuses on 304', async () => {
+    let prResolved = false;
+    let checkRunsResolved = false;
+    let checkRunsStartedBeforePrResolved = false;
+    let statusStartedBeforePrResolved = false;
+    let statusStartedBeforeCheckRunsResolved = false;
+    let graphqlCalls = 0;
+    const transport = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === '/graphql') {
+          graphqlCalls += 1;
+          return { status: 200, body: { data: { row0: { ...page([check('SUCCESS')]).data.repository, databaseId: 4210 } } } };
+        }
+        const ifNoneMatch = request.headers['if-none-match'] ?? request.headers['If-None-Match'];
+        if (pathname.endsWith('/pulls/7')) {
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              prResolved = true;
+              resolve(ifNoneMatch === '"etag-pr"'
+                ? { status: 304, headers: { etag: '"etag-pr"' }, body: {} }
+                : { status: 200, headers: { etag: '"etag-pr"' }, body: {} });
+            }, 15);
+          });
+        }
+        if (pathname.endsWith('/check-runs')) {
+          if (!prResolved) checkRunsStartedBeforePrResolved = true;
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              checkRunsResolved = true;
+              resolve(ifNoneMatch === '"etag-cr"'
+                ? { status: 304, headers: { etag: '"etag-cr"' }, body: {} }
+                : { status: 200, headers: { etag: '"etag-cr"' }, body: { check_runs: [] } });
+            }, 15);
+          });
+        }
+        if (pathname.endsWith('/status')) {
+          if (!prResolved) statusStartedBeforePrResolved = true;
+          if (!checkRunsResolved) statusStartedBeforeCheckRunsResolved = true;
+          if (ifNoneMatch === '"etag-st"') return { status: 304, headers: { etag: '"etag-st"' }, body: {} };
+          return { status: 200, headers: { etag: '"etag-st"' }, body: { statuses: [] } };
+        }
+        return { status: 200, headers: { etag: '"etag-init"' }, body: {} };
+      },
+    });
+    const baseClient = await createTestGithubApiClient(transport);
+    const makeCycleClient = (): GithubApiClientV1 => {
+      const cycle: GithubApiClientV1 = {
+        ...baseClient,
+        request: (input) => requestGithubConditionalRead(baseClient, input, cycle),
+      };
+      return cycle;
+    };
+    const cycle1 = makeCycleClient();
+    await cycle1.request({ url: 'https://api.github.com/repos/octo-org/example-app' });
+    const target = [{ route: { owner: 'octo-org', name: 'example-app' }, pullRequestNumber: 7, headSha: sha }];
+    const first = await readGithubChecksConditionBatch(target, { client: cycle1, now: fixedClock(1000), signal: transport.context.signal });
+    expect(first[0]?.surface?.state).toBe('resolved');
+    expect(graphqlCalls).toBe(1);
+    expect(statusStartedBeforeCheckRunsResolved).toBe(true);
+
+    // On revalidation (prior cached entry exists), all 3 witnesses fire concurrently in Promise.all.
+    prResolved = false;
+    checkRunsResolved = false;
+    checkRunsStartedBeforePrResolved = false;
+    statusStartedBeforePrResolved = false;
+    statusStartedBeforeCheckRunsResolved = false;
+    const cycle2 = makeCycleClient();
+    await cycle2.request({ url: 'https://api.github.com/repos/octo-org/example-app' });
+    const second = await readGithubChecksConditionBatch(target, { client: cycle2, now: fixedClock(2000), signal: transport.context.signal });
+    expect(second[0]?.surface?.state).toBe('resolved');
+    expect(graphqlCalls).toBe(1);
+    expect(checkRunsStartedBeforePrResolved).toBe(true);
+    expect(statusStartedBeforePrResolved).toBe(true);
+    expect(statusStartedBeforeCheckRunsResolved).toBe(true);
   });
 });
