@@ -62,6 +62,7 @@ export function createSessionProviderInputConsumerSessionAdapter(
     readSubagentLiveWork: () => hostSubagentStore.readLiveWork(session.sessionId),
     subscribeSubagentLiveWork: listener => hostSubagentStore.subscribeLiveWork(session.sessionId, listener),
     getPendingQueueState: () => session.getPendingQueueState(),
+    getCurrentPendingQueueStateForLiveWork: () => session.getCurrentPendingQueueStateForLiveWork?.(),
     readPendingQueueStateForLiveWork: () => session.readPendingQueueStateForLiveWork(),
     shouldAttemptPendingMaterialization: () =>
       session.shouldAttemptPendingMaterialization?.() ?? true,

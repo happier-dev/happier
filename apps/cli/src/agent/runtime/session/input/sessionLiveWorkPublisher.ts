@@ -19,9 +19,9 @@ export function publishSessionLiveWorkToDaemon(params: Readonly<{
 }>): () => void {
   const runnerPid = params.runnerPid ?? process.pid;
   let revision = 0;
-  return params.consumer.subscribeLiveWork(() => {
+  return params.consumer.subscribeLiveWork(activity => {
     const sessionId = params.readSessionId();
-    void params.consumer.readLiveWork()
+    void (activity ? Promise.resolve(activity) : params.consumer.readLiveWork())
       .then(activity => {
         const report = { runnerPid, revision: ++revision, activity };
         logger.infoFile('[LIVE WORK] Runner report prepared', { sessionId, runnerPid, revision: report.revision,

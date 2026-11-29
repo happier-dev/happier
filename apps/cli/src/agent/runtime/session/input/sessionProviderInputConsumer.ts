@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
 import { logger } from '@/ui/logger';
-import { countMaterializablePendingRows } from '@/api/session/pendingQueueState';
+import { countMaterializablePendingRows, type PendingQueueState } from '@/api/session/pendingQueueState';
 import { isSessionPendingQueueHoldBlockingPendingDrain } from '@happier-dev/protocol/sessions/metadata/sessionPendingQueueHoldV1';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol';
@@ -187,7 +187,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   let deferredContextOnlyWaitingForChange = false;
   let contextOnlyPreparation: Promise<PromiseSettledResult<MessageBatch<Mode, Message> | null>> | null = null;
   let releasedInputBatch: MessageBatch<Mode, Message> | null = null;
-  const liveWorkListeners = new Set<() => void>();
+  const liveWorkListeners = new Set<(activity: SessionInputLiveWork | undefined) => void>();
   let liveWorkObservation: AbortController | null = null;
   let unsubscribeQueueLiveWork: (() => void) | null = null;
   let unsubscribeSubagentLiveWork: (() => void) | null = null;
@@ -201,10 +201,14 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       observedUnsettled = true;
       return;
     }
-    const signature = readLiveWorkNotificationSignature(opts.session.readRuntimeActivitySnapshotTail?.());
+    const tail = opts.session.readRuntimeActivitySnapshotTail?.();
+    const activity = readLiveWorkFacts(readLiveWorkInput(opts.session.getPendingQueueState?.()), tail);
+    const signature = readLiveWorkNotificationSignature(tail, activity);
     if (signature === priorLiveWorkSignature) return;
     priorLiveWorkSignature = signature;
-    for (const listener of liveWorkListeners) listener();
+    const currentPending = opts.session.getCurrentPendingQueueStateForLiveWork?.();
+    const report = currentPending !== undefined && readLiveWorkInput(currentPending) === activity.input ? activity : undefined;
+    for (const listener of liveWorkListeners) listener(report);
   };
   const admissionKey = (scope: ProviderInputActionRequiredDisposition) =>
     `${scope.reason}\u0000${scope.serviceId}\u0000${scope.groupId}`;
@@ -231,6 +235,10 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     || releasedInputBatch !== null || deferredContextOnlyBatch !== null
     || contextOnlyPreparation !== null
     || activeProviderInputDispatches > 0 || activePendingMaterializationCustodies > 0;
+  const readLiveWorkInput = (pending: PendingQueueState | undefined): SessionInputLiveWork['input'] =>
+    // Held (blocked) rows wait for their person.
+    hasAcceptedInputCustody() || (pending && countMaterializablePendingRows(pending) > 0)
+      ? 'active' : pending?.known ? 'settled' : 'unknown';
   const readLiveWorkFacts = (input: SessionInputLiveWork['input'], tail: RuntimeActivitySnapshotTail | undefined): SessionInputLiveWork => {
     const session = tail && readExactIdleRuntimeActivityRevision(tail) !== undefined
       ? 'settled' : tail?.custody?.value.state === 'active'
@@ -277,11 +285,10 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     return { session, input, nativeRuntimeActivity, agents, attention, agentsActiveCount, ...(settledAt !== undefined ? { settledAt } : {}) };
   };
   const readLiveWorkNotificationSignature = (tail: RuntimeActivitySnapshotTail | undefined, observedActivity?: SessionInputLiveWork): string => {
-    const pending = observedActivity ? undefined : opts.session.getPendingQueueState?.();
     // `settledAt` is re-stamped with the clock by any read that could not prove a settled fact
     // (an observer's own re-read), so it is not a change. The host's committed settlement time is.
-    const { settledAt: _restamped, ...facts } = observedActivity ?? readLiveWorkFacts(hasAcceptedInputCustody() || (pending?.known && countMaterializablePendingRows(pending) > 0)
-      ? 'active' : pending?.known ? 'settled' : 'unknown', tail);
+    const { settledAt: _restamped, ...facts } = observedActivity
+      ?? readLiveWorkFacts(readLiveWorkInput(opts.session.getPendingQueueState?.()), tail);
     return JSON.stringify({ ...facts,
       settlementObservedAt: tail?.settlement?.committedProjection.observedAt });
   };
@@ -501,22 +508,14 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   return {
     notifyInputReadinessChanged: notifyAdmissionChanged,
     async readLiveWork(): Promise<SessionInputLiveWork> {
-      let pendingKnown = false;
-      let pendingActive = false;
+      let pending: PendingQueueState | undefined;
       try {
-        if (opts.session.readPendingQueueStateForLiveWork) {
-          const pending = await opts.session.readPendingQueueStateForLiveWork();
-          pendingKnown = pending.known;
-          // Held (blocked) rows wait for their person, not for this runner.
-          pendingActive = countMaterializablePendingRows(pending) > 0;
-        }
+        pending = await opts.session.readPendingQueueStateForLiveWork?.();
       } catch {
         // An old empty observation cannot prove current Pending settlement.
       }
-      const input = hasAcceptedInputCustody() || pendingActive
-        ? 'active' : pendingKnown ? 'settled' : 'unknown';
       const tail = opts.session.readRuntimeActivitySnapshotTail?.();
-      const activity = readLiveWorkFacts(input, tail);
+      const activity = readLiveWorkFacts(readLiveWorkInput(pending), tail);
       if (contextOnlyPreparation !== null && liveWorkListeners.size > 0) {
         // An observer can read an unannounced preparation as busy. Remember that
         // observation so even an empty result publishes the settlement it needs.

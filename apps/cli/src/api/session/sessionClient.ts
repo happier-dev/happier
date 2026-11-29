@@ -5277,31 +5277,29 @@ export class ApiSessionClient extends EventEmitter {
         return this.materializationRuntime.getPendingQueueState();
     }
 
-    /**
-     * Pending facts for live-work observations. After an authoritative read on the
-     * current connection, `pending-changed` updates keep this projection current, so
-     * idle observations read no snapshot. A new connection may have missed updates and
-     * an unknown projection proves nothing: both read the snapshot first.
-     *
-     * Custody follows the same rule. Every Home change to a Pending row arrives as
-     * `pending-changed`, whose trigger reconciles local provider custody against the
-     * exact statuses; materialization reconciles again before it claims. On the current
-     * connection the held custody is therefore already reconciled, and only a fresh
-     * snapshot (new connection or unknown projection) re-reads the statuses here.
-     */
     /** An authoritative snapshot was read on the current live connection, whose pushes keep it current. */
     private isSnapshotCurrentOnThisConnection(): boolean {
         return this.socket?.connected === true && this.snapshotReadConnectionEpoch === this.sessionConnectionEpoch;
     }
 
+    /** Pending facts kept current by this socket's pushes. Undefined requires a fresh observation. */
+    getCurrentPendingQueueStateForLiveWork(): PendingQueueState | undefined {
+        if (this.closed) return UNKNOWN_PENDING_QUEUE_STATE;
+        if (this.snapshotSyncInFlight || !this.isSnapshotCurrentOnThisConnection()) return undefined;
+        const pending = this.getPendingQueueState();
+        if (!pending.known) return undefined;
+        // Pending pushes reconcile exact local provider custody separately from the counts.
+        return this.hasUnsettledPendingProviderInputCustody() ? UNKNOWN_PENDING_QUEUE_STATE : pending;
+    }
+
     async readPendingQueueStateForLiveWork(): Promise<PendingQueueState> {
         if (this.snapshotSyncInFlight) await this.snapshotSyncInFlight;
-        if (!this.materializationRuntime.getPendingQueueState().known || !this.isSnapshotCurrentOnThisConnection()) {
-            await this.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' });
-            if (!await this.reconcilePendingProviderInputCustodyBeforeMaterialization()) return UNKNOWN_PENDING_QUEUE_STATE;
-        } else if (this.closed || this.hasUnsettledPendingProviderInputCustody()) {
-            return UNKNOWN_PENDING_QUEUE_STATE;
-        }
+        const current = this.getCurrentPendingQueueStateForLiveWork();
+        if (current) return current;
+
+        // A new connection may have missed pushes. Establish a new baseline before reporting settlement.
+        await this.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' });
+        if (!await this.reconcilePendingProviderInputCustodyBeforeMaterialization()) return UNKNOWN_PENDING_QUEUE_STATE;
         return this.getPendingQueueState();
     }
 

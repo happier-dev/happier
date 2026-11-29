@@ -5,7 +5,10 @@ import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePr
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { publishSessionLiveWorkToDaemon } from '@/agent/runtime/session/input/sessionLiveWorkPublisher';
 import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createRuntimeOverrideSynchronizers } from '@/agent/runtime/createRuntimeOverrideSynchronizers';
 import { McpServersSettingsV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { createSessionFollowContextReconciler } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
@@ -91,6 +94,8 @@ const bindApiSessionSocketPairMock = (
 
 const TEST_SESSION_ID = 'test-session-id';
 const sessionSnapshotUrlSuffix = `/v2/sessions/${TEST_SESSION_ID}`;
+const isSessionSnapshotUrl = (url: unknown): boolean => typeof url === 'string'
+    && (url.split('?', 1)[0]?.endsWith(sessionSnapshotUrlSuffix) ?? false);
 
 type SessionSnapshotHttpResponse = Readonly<{ status: number; data: unknown }>;
 
@@ -129,7 +134,7 @@ const expectSessionSnapshotRead = (purpose: string): void => {
 
 const readSessionSnapshotRequestPurposes = (): string[] => (
     (axios.get as unknown as ReturnType<typeof vi.fn>).mock.calls
-        .filter(([url]) => typeof url === 'string' && url.endsWith(sessionSnapshotUrlSuffix))
+        .filter(([url]) => isSessionSnapshotUrl(url))
         .map(([, config]) => (config as { headers?: Record<string, string> } | undefined)
             ?.headers?.['X-Happier-Request-Purpose'] ?? '')
 );
@@ -150,7 +155,7 @@ const installAxiosGetBoundaryMock = (
             recipientEnvelopeReadiness: { status: 'available' },
         } };
     }
-    if (url.endsWith(sessionSnapshotUrlSuffix)) {
+    if (isSessionSnapshotUrl(url)) {
         return sessionSnapshotHttpResponse;
     }
     return await fallback(url);
@@ -591,13 +596,21 @@ describe('ApiSessionClient pending queue materialization', () => {
         await expect(client.popPendingMessage()).resolves.toBe(true);
     });
 
-    it('serves idle live-work Pending reads from the socket projection and re-reads only after a new connection', async () => {
-        const sessionSocket = createApiSessionSocketStub({ connected: true, disconnectReason: 'transport close' });
+    it('publishes socket-fed Pending live work without refreshing until a connection gap', async () => {
+        const sessionSocket = createApiSessionSocketStub({ disconnectReason: 'transport close' });
         const userSocket = createApiSessionSocketStub();
-        bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket });
+        Object.assign(userSocket, {
+            onAny: (listener: (event: string, ...args: unknown[]) => void) =>
+                userSocket.on('update', (...args) => listener('update', ...args)),
+        });
+        mockIo.mockImplementation((_url: string, options: { auth: { clientType: string } }) =>
+            options.auth.clientType === 'session-scoped' ? sessionSocket : userSocket);
         sessionSnapshotHttpResponse = createSessionSnapshotHttpResponse({ pendingCount: 0, pendingVersion: 4 });
         const client = createClient(createMockSession({ pendingCount: 0, pendingVersion: 4 }));
         await waitForPendingInputContract(client);
+        // The hosted runner attaches its input consumer before subscribing to live work.
+        client.onUserMessage(() => {});
+        await vi.waitFor(() => expect(userSocket.connected).toBe(true));
         const adapter = createSessionProviderInputConsumerSessionAdapter(client);
         const snapshotReads = () => readSessionSnapshotRequestPurposes().length;
 
@@ -609,24 +622,45 @@ describe('ApiSessionClient pending queue materialization', () => {
         }
         expect(snapshotReads()).toBe(afterFirstRead);
 
-        // A real Pending change arrives on the existing update channel, without a Session read.
-        (client as unknown as {
-            updateRuntime: { handleUpdate: (update: unknown, opts: { source: 'session-scoped' }) => void };
-        }).updateRuntime.handleUpdate({
-            id: 'pending-live', seq: 1, createdAt: 1,
-            body: { t: 'pending-changed', sid: client.sessionId, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 5 },
-        }, { source: 'session-scoped' });
-        await expect(adapter.readPendingQueueStateForLiveWork!()).resolves.toMatchObject({ known: true, pendingCount: 1, pendingVersion: 5 });
-        expect(snapshotReads()).toBe(afterFirstRead);
+        const consumer = createSessionProviderInputConsumer({ messageQueue: new MessageQueue2<string>(() => 'mode'), session: adapter });
+        const reports: string[] = [];
+        const control = createDaemonControlApp({
+            getChildren: () => [{ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid,
+                startedBy: 'daemon', happySessionId: client.sessionId }],
+            machineId: 'test-machine',
+            stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: client.sessionId }),
+            requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'token',
+            onSessionActivityChanged: (_sessionId, _occurrence, _runId, _ready, liveWork) => {
+                if (liveWork) reports.push(liveWork.activity.input);
+            } });
+        let unpublish = () => {};
+        try {
+            const address = new URL(await control.listen({ host: '127.0.0.1', port: 0 }));
+            unpublish = publishSessionLiveWorkToDaemon({ consumer, readSessionId: () => client.sessionId, onUnavailable: () => {},
+                daemon: { target: { pid: process.pid, httpPort: Number(address.port), controlToken: 'token' } } });
+            const pushPending = (pendingCount: number, pendingVersion: number) => userSocket.trigger('update', {
+                id: `pending-${pendingVersion}`, seq: pendingVersion, createdAt: pendingVersion,
+                body: { t: 'pending-changed', sid: client.sessionId, pendingCount, pendingBlockedCount: 0, pendingVersion },
+            });
+            pushPending(1, 5);
+            await vi.waitFor(() => expect(reports).toEqual(['active']));
+            pushPending(0, 6);
+            await vi.waitFor(() => expect(reports).toEqual(['active', 'settled']));
+            expect(snapshotReads()).toBe(afterFirstRead);
+        } finally {
+            unpublish();
+            await control.close();
+        }
 
         // A reconnect may have missed updates: the next observation is authoritative again.
         sessionSocket.disconnect();
+        expect(adapter.getCurrentPendingQueueStateForLiveWork?.()).toBeUndefined();
         sessionSnapshotHttpResponse = createSessionSnapshotHttpResponse({ pendingCount: 2, pendingVersion: 7 });
         sessionSocket.connect();
         await vi.waitFor(() => expect(sessionSocket.connected).toBe(true));
         await expect(adapter.readPendingQueueStateForLiveWork!()).resolves.toMatchObject({ known: true, pendingCount: 2, pendingVersion: 7 });
         const afterReconnect = snapshotReads();
-        expect(afterReconnect).toBeGreaterThan(afterFirstRead);
+        expect(afterReconnect - afterFirstRead).toBe(1);
         await expect(adapter.readPendingQueueStateForLiveWork!()).resolves.toMatchObject({ known: true, pendingCount: 2 });
         expect(snapshotReads()).toBe(afterReconnect);
     });

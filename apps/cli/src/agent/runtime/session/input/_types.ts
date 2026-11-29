@@ -50,6 +50,7 @@ export type SessionProviderInputConsumerSession = Readonly<{
   /** `beforeClaim`: the claim reply carries settled custody's statuses, so no separate list read. */
   reconcilePendingProviderInputCustodyBeforeMaterialization?: (opts?: Readonly<{ beforeClaim?: boolean; retainedFollowWakeLocalIds?: readonly string[] }>) => Promise<boolean>;
   reconcilePendingQueueState?: (opts: { force: boolean }) => unknown | Promise<unknown>;
+  getCurrentPendingQueueStateForLiveWork?: () => PendingQueueState | undefined;
   readPendingQueueStateForLiveWork?: () => Promise<PendingQueueState>;
   /** Incumbent synchronous projection, used only to detect change edges. */
   getPendingQueueState?: () => PendingQueueState;
@@ -96,7 +97,8 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
   /** Re-evaluate Pending eligibility after the runtime's settled-turn boundary. */
   notifyInputReadinessChanged: () => void;
   readLiveWork: () => Promise<SessionInputLiveWork>;
-  subscribeLiveWork: (listener: () => void) => () => void;
+  /** An observation without current Pending facts requires a fresh read before publication. */
+  subscribeLiveWork: (listener: (activity: SessionInputLiveWork | undefined) => void) => () => void;
   /** The prompt-loop owner releases the batch after preparation/turn custody settles. */
   releaseInputBatch: () => void;
   waitForNextInput: (opts: WaitForNextProviderInputOptions) => Promise<MessageBatch<Mode, Message> | null>;

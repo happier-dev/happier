@@ -200,16 +200,24 @@ describe('live Session producer at the host input RPC boundary', () => {
 
   it('applies each runner live-work change pushed through control ingress without reading the runner back', async () => {
     const queue = new MessageQueue2<string>(() => 'mode');
+    let projections = 0;
+    let tailReads = 0;
+    let controlPosts = 0;
+    const pending = { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 } as const;
     const consumer = createSessionProviderInputConsumer({ messageQueue: queue, session: {
       waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
-      getMetadataSnapshot: () => ({}), getAgentStateSnapshot: () => ({}),
+      getMetadataSnapshot: () => { projections += 1; return {}; }, getAgentStateSnapshot: () => ({}),
       readSubagentLiveWork: () => ({ state: 'settled', activeCount: 0 }),
-      readRuntimeActivitySnapshotTail: () => ({ sequence: 1, custody: null, settlement: {
-        identity: { mutationKey: 'runtime:s1', admissionOrder: 1 }, desiredValue: { state: 'idle', activeCount: 0 },
-        result: 'applied', committedProjection: { state: 'idle', activeCount: 0, observedAt: 1, revision: 1 }, committedRevision: 1,
-      } }),
-      readPendingQueueStateForLiveWork: async () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 }),
-      getPendingQueueState: () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 }),
+      readRuntimeActivitySnapshotTail: () => {
+        tailReads += 1;
+        return { sequence: 1, custody: null, settlement: {
+          identity: { mutationKey: 'runtime:s1', admissionOrder: 1 }, desiredValue: { state: 'idle', activeCount: 0 },
+          result: 'applied', committedProjection: { state: 'idle', activeCount: 0, observedAt: 1, revision: 1 }, committedRevision: 1,
+        } };
+      },
+      getCurrentPendingQueueStateForLiveWork: () => pending,
+      readPendingQueueStateForLiveWork: async () => pending,
+      getPendingQueueState: () => pending,
     } });
     const handlers = new Map<string, RpcHandler>();
     registerSessionProviderInputAdmissionRpc({ consumer, rpcHandlerRegistrar: {
@@ -226,7 +234,10 @@ describe('live Session producer at the host input RPC boundary', () => {
     const app = createDaemonControlApp({ getChildren: () => [tracked], machineId: 'machine',
       stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'session' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'token',
-      onSessionActivityChanged: (sessionId, _occurrence, _runId, _ready, liveWork) => source.notifySessionChanged(sessionId, liveWork) });
+      onSessionActivityChanged: (sessionId, _occurrence, _runId, _ready, liveWork) => {
+        controlPosts += 1;
+        source.notifySessionChanged(sessionId, liveWork);
+      } });
     let unpublish = () => {};
     try {
       const address = new URL(await app.listen({ host: '127.0.0.1', port: 0 }));
@@ -236,6 +247,8 @@ describe('live Session producer at the host input RPC boundary', () => {
       runnerReads = 0;
       unpublish = publishSessionLiveWorkToDaemon({ consumer, readSessionId: () => 'session', runnerPid: 7, onUnavailable: () => {},
         daemon: { target: { pid: process.pid, httpPort: Number(address.port), controlToken: 'token' } } });
+      projections = 0;
+      tailReads = 0;
       const until = async (kind: string) => {
         for (let attempt = 0; attempt < 200 && decisions.at(-1) !== kind; attempt += 1) await new Promise(resolve => setTimeout(resolve, 5));
       };
@@ -243,7 +256,9 @@ describe('live Session producer at the host input RPC boundary', () => {
       await until('busy');
       queue.discardMatching(() => true);
       await until('idle');
-      expect({ decisions, runnerReads }).toEqual({ decisions: ['busy', 'idle'], runnerReads: 0 });
+      expect({ decisions, projections, tailReads, controlPosts, runnerReads }).toEqual({
+        decisions: ['busy', 'idle'], projections: 2, tailReads: 2, controlPosts: 2, runnerReads: 0,
+      });
     } finally { unpublish(); inventory.dispose(); await app.close(); }
   });
 
