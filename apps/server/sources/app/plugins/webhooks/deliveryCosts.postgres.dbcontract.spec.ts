@@ -164,4 +164,17 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             await db.pluginWebhookDelivery.delete({ where: { id: first.deliveryId } });
         }
     });
+
+    it("uses fixed target reads for a page and rejects endpoints frozen to a stale installation", async () => {
+        const current = await Promise.all(Array.from({ length: 12 }, () => createEndpoint()));
+        const stale = await createEndpoint("stale-installation");
+        statements.length = 0;
+        const result = await readPluginWebhookAccountStatusV1({
+            accountId, input: { pageSize: 100, deadLetterPageSize: 0 }, now: NOW,
+        });
+        const status = new Map(result.endpoints.map(row => [row.webhookEndpointId, row.targetStatus]));
+        expect(current.map(endpoint => status.get(endpoint.id))).toEqual(current.map(() => "current"));
+        expect(status.get(stale.id)).toBe("unavailable");
+        expect(statements.filter(sql => /^\s*SELECT\b/i.test(sql) && /\bFROM\s+"(?:public"\.)?"?(?:Machine|PluginMachineMaterialization|AccountPluginRelease)"/i.test(sql))).toHaveLength(3);
+    });
 });

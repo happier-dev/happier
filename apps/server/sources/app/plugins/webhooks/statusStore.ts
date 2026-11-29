@@ -1,6 +1,6 @@
 import { PluginWebhookAccountStatusResultV1Schema, PluginWebhookAutomationAdmissionUnresolvedV1Schema, type PluginWebhookAccountStatusRequestV1, type PluginWebhookAccountStatusResultV1 } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 
-import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
+import { resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/plugins/availability/operations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
@@ -93,8 +93,7 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
             },
             _count: { _all: true },
         });
-        const endpoints: PluginWebhookAccountStatusResultV1["endpoints"] = [];
-        for (const row of page) {
+        const configuredEndpoints = page.flatMap((row) => {
             if (
                 row.pluginId === null
                 || row.webhookContributionId === null
@@ -104,18 +103,36 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                 || row.targetMaterializationId === null
                 || row.targetPluginVersion === null
                 || (row.routingKind !== "accountEndpoint" && row.routingKind !== "providerInstallation")
-            ) continue;
-            const current = await resolveCurrentClaimablePluginMachineMaterializationTx({
-                tx,
-                accountId: params.accountId,
-                serverIdentityId,
-                machineId: row.targetMachineId,
-                machineInstallationId: row.targetMachineInstallationId,
-                materializationId: row.targetMaterializationId,
+            ) return [];
+            return [{
+                ...row,
                 pluginId: row.pluginId,
-                version: row.targetPluginVersion,
-                requiredMachineOperationCapability: "pluginWebhookClaim",
-            });
+                webhookContributionId: row.webhookContributionId,
+                sourceInstanceId: row.sourceInstanceId,
+                routingKind: row.routingKind,
+                target: {
+                    machineId: row.targetMachineId,
+                    machineInstallationId: row.targetMachineInstallationId,
+                    materializationId: row.targetMaterializationId,
+                    pluginId: row.pluginId,
+                    version: row.targetPluginVersion,
+                },
+            }];
+        });
+        const current = await resolveCurrentClaimablePluginMachineMaterializationsTx({
+            tx,
+            accountId: params.accountId,
+            serverIdentityId,
+            requiredMachineOperationCapability: "pluginWebhookClaim",
+            targets: configuredEndpoints.map(({ target }) => target),
+        });
+        const targetKey = ({ machineId, machineInstallationId, materializationId, pluginId, version }:
+            (typeof configuredEndpoints)[number]["target"]) =>
+            JSON.stringify([machineId, machineInstallationId, materializationId, pluginId, version]);
+        const currentKeys = new Set(current.map(targetKey));
+        const endpoints: PluginWebhookAccountStatusResultV1["endpoints"] = [];
+        for (const row of configuredEndpoints) {
+            const targetStatus = currentKeys.has(targetKey(row.target)) ? "current" : "unavailable";
             const endpointCounts = counts.filter((count) => count.endpointId === row.id);
             const oldest = endpointCounts
                 .filter((count) => count.state === "queued" || count.state === "claimed")
@@ -146,8 +163,8 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                 revision: row.revision,
                 contribution: { pluginId: row.pluginId, localId: row.webhookContributionId },
                 targetMaterialization: {
-                    machineId: row.targetMachineId,
-                    materializationId: row.targetMaterializationId,
+                    machineId: row.target.machineId,
+                    materializationId: row.target.materializationId,
                     pluginId: row.pluginId,
                 },
                 sourceInstanceId: row.sourceInstanceId,
@@ -157,12 +174,12 @@ export async function readPluginWebhookAccountStatusV1(params: Readonly<{
                     endpointRevokedAt: row.revokedAt,
                     routeEnabled: row.route.enabled,
                     routeRevokedAt: row.route.revokedAt,
-                    targetStatus: current.kind === "current" ? "current" : "unavailable",
+                    targetStatus,
                     providerConfirmedAt: row.providerConfirmedAt,
                     oneTimeCredentialDisclosureLost: false,
                     receiptOnly: row.setupKind === "capabilityUrlV1",
                 }),
-                targetStatus: current.kind === "current" ? "current" as const : "unavailable" as const,
+                targetStatus,
                 publicUrl: formatPluginWebhookEndpointPublicUrlV1(publicBaseUrl, row.route.opaqueRouteId),
                 createdAt: row.createdAt.getTime(),
                 ...(row.revokedAt ? { revokedAt: row.revokedAt.getTime() } : {}),
