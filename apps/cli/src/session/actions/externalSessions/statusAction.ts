@@ -125,21 +125,17 @@ export async function executeExternalSessionStatusGetAction(
         canTakeOverPersist = false;
     }
 
-    const externalAgent = linked
-        ? await reconcileExternalAgentStatus({
-            context,
-            linked,
-            sessionId: parsed.data.sessionId,
-        })
-        : null;
+    const [externalAgent, quiescence] = linked
+        ? await Promise.all([
+            reconcileExternalAgentStatus({ context, linked, sessionId: parsed.data.sessionId }),
+            inspectExternalSessionDestructiveQuiescence({
+                linked,
+                linkedSessionId: parsed.data.sessionId,
+                machineId: parsed.data.machineId,
+            }),
+        ])
+        : [null, null];
     const activityValue = mapExternalAgentSnapshotToLegacyActivity(externalAgent);
-    const quiescence = linked
-        ? await inspectExternalSessionDestructiveQuiescence({
-            linked,
-            linkedSessionId: parsed.data.sessionId,
-            machineId: parsed.data.machineId,
-        })
-        : null;
     const runnerActive = quiescence?.status === 'verified_running';
     const trustedPid = runnerActive
         ? quiescence.ownerMarker?.pid ?? null

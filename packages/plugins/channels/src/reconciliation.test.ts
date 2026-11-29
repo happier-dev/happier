@@ -116,6 +116,25 @@ describe('Conversation provider reconciliation', () => {
       routingIdentityKey: 'r'.repeat(43),
       integrationPrincipal: { id: 'discord:application-1' },
     };
+    let pages = 0;
+    let rows = 0;
+    let forceCursorDrift = false;
+    const context = {
+      caller: caller({ pluginId: 'happier.channel.discord', materializationId: 'discord-install-1' }),
+      signal: new AbortController().signal,
+      services: { storage: { account: { collection: () => ({
+        async query(request: Parameters<MemoryCollection['query']>[0]) {
+          const page = await collection.query(request);
+          pages += 1;
+          rows += page.rows.length;
+          return { ...page, changeCursor: forceCursorDrift ? pages : page.changeCursor };
+        },
+      }) } } },
+    } as unknown as PluginInvocationContext;
+
+    await expect(listConversationProviderConnectionsForInvocation({}, context)).resolves.toEqual({});
+    expect({ pages, rows }).toEqual({ pages: 1, rows: 0 });
+
     for (let index = 0; index < 50; index += 1) {
       const connectionId = `connection-${index}`;
       const connection = createCurrentConversationConnectionFixture({
@@ -134,22 +153,8 @@ describe('Conversation provider reconciliation', () => {
         } });
       }
     }
-    let pages = 0;
-    let rows = 0;
-    let forceCursorDrift = false;
-    const context = {
-      caller: caller({ pluginId: 'happier.channel.discord', materializationId: 'discord-install-1' }),
-      signal: new AbortController().signal,
-      services: { storage: { account: { collection: () => ({
-        async query(request: Parameters<MemoryCollection['query']>[0]) {
-          const page = await collection.query(request);
-          pages += 1;
-          rows += page.rows.length;
-          return { ...page, changeCursor: forceCursorDrift ? pages : page.changeCursor };
-        },
-      }) } } },
-    } as unknown as PluginInvocationContext;
-
+    pages = 0;
+    rows = 0;
     await expect(readConversationProviderConnectionForInvocation({ connectionId: 'connection-0' }, context))
       .resolves.toMatchObject({ 'connection-0': { authorityEpoch: 4, requiresFullSharedMessageContent: true } });
     const exactReadCost = { pages, rows };
@@ -163,10 +168,8 @@ describe('Conversation provider reconciliation', () => {
         .resolves.toMatchObject({ [connectionId]: { requiresFullSharedMessageContent: true } });
     }
     expect({ exactReadCost, reconciliationCost: { pages, rows } }).toEqual({
-      // Two family-prefix queries avoid paying for any census or obligation
-      // history without requiring unrelated Account writes to stop.
-      exactReadCost: { pages: 2, rows: 11 },
-      reconciliationCost: { pages: 104, rows: 1_100 },
+      exactReadCost: { pages: 1, rows: 11 },
+      reconciliationCost: { pages: 53, rows: 1_100 },
     });
 
     // An exact read must still observe revocation after discovery rather than

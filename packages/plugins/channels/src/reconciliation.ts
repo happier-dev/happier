@@ -339,7 +339,7 @@ async function readCollectionValues(
   context: PluginInvocationContext,
   query: Pick<PluginCollectionQuery<
     typeof CHANNEL_STATE_INDEX_ID.byKind | typeof CHANNEL_STATE_INDEX_ID.byConnectionKindV1
-  >, 'index' | 'prefix'>,
+  >, 'index' | 'prefix' | 'prefixes'>,
 ): Promise<ReconciliationCollectionRead> {
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const values: JsonValue[] = [];
@@ -369,23 +369,16 @@ async function readCurrentReconciliationState(
 }>> {
   // Demand is a recoverable projection, not an Account-wide snapshot. Current
   // placement and each admission's authority checks remain authoritative.
-  const [connectionRead, bindingRead] = connectionId === undefined
-    ? await Promise.all([
-      readCollectionValues(context, { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.connection] }),
-      readCollectionValues(context, { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.binding] }),
-    ])
-    : await Promise.all([
-      readCollectionValues(context, { index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
-        prefix: [connectionId, CHANNEL_STATE_RECORD_KIND.connection] }),
-      readCollectionValues(context, { index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
-        prefix: [connectionId, CHANNEL_STATE_RECORD_KIND.binding] }),
-    ]);
+  const kinds = [CHANNEL_STATE_RECORD_KIND.connection, CHANNEL_STATE_RECORD_KIND.binding];
+  const { values } = await readCollectionValues(context, connectionId === undefined
+    ? { index: CHANNEL_STATE_INDEX_ID.byKind, prefixes: kinds.map(kind => [kind]) }
+    : { index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1, prefixes: kinds.map(kind => [connectionId, kind]) });
   return {
-    connections: connectionRead.values.flatMap((value) => {
+    connections: values.flatMap((value) => {
       const connection = connectionStateFromCollectionValue(value);
       return connection === undefined ? [] : [connection];
     }),
-    bindingPolicies: bindingRead.values.flatMap((value) => {
+    bindingPolicies: values.flatMap((value) => {
       const binding = bindingPolicyFromCollectionValue(value);
       return binding === undefined ? [] : [binding];
     }),

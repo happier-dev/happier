@@ -333,24 +333,6 @@ export function createIngressSupervisor(
             signal: supervisorController.signal,
           } satisfies BackgroundServiceContext;
           const now = clock.now();
-          const serviceDueWork = dueWorkAt !== undefined && now >= Math.max(dueWorkAt, dueWorkRetryAt);
-          if (serviceDueWork) {
-            dueWorkAt = undefined;
-            const heldBotIds = reconcileHeldBots ? null : [...changedHeldBotIds];
-            if (reconcileHeldBots) for (const sessionId of heldBotObservations.keys()) releaseHeldBot(sessionId);
-            reconcileHeldBots = false;
-            changedHeldBotIds.clear();
-            try {
-              await runDueWork({ now, limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, heldBotIds }, workerContext);
-            } catch (error) {
-              if (supervisorController.signal.aborted) break;
-              if (heldBotIds === null) reconcileHeldBots = true;
-              else for (const id of heldBotIds) changedHeldBotIds.add(id);
-              logIngressSupervisorFailure(workerContext, 'due-work', error);
-              dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
-              dueWorkAt = 0;
-            }
-          }
           try {
             if (discoverConnections) {
               discoverConnections = false;
@@ -427,7 +409,6 @@ export function createIngressSupervisor(
           } catch (error) {
             if (supervisorController.signal.aborted) break;
             discoverConnections = true;
-            if (serviceDueWork) dueWorkAt = 0;
             logIngressSupervisorFailure(workerContext, 'connection-discovery', error);
             try {
               await wake.wait(clock, now + reconciliationIntervalMs);
@@ -437,6 +418,27 @@ export function createIngressSupervisor(
               }
             }
             continue;
+          }
+          // Durable ingress work needs a retained connection. An empty census
+          // parks it until the connection watch wakes discovery again.
+          if (pollDeadlines.size === 0) dueWorkAt = undefined;
+          const serviceDueWork = dueWorkAt !== undefined && now >= Math.max(dueWorkAt, dueWorkRetryAt);
+          if (serviceDueWork) {
+            dueWorkAt = undefined;
+            const heldBotIds = reconcileHeldBots ? null : [...changedHeldBotIds];
+            if (reconcileHeldBots) for (const sessionId of heldBotObservations.keys()) releaseHeldBot(sessionId);
+            reconcileHeldBots = false;
+            changedHeldBotIds.clear();
+            try {
+              await runDueWork({ now, limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, heldBotIds }, workerContext);
+            } catch (error) {
+              if (supervisorController.signal.aborted) break;
+              if (heldBotIds === null) reconcileHeldBots = true;
+              else for (const id of heldBotIds) changedHeldBotIds.add(id);
+              logIngressSupervisorFailure(workerContext, 'due-work', error);
+              dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
+              dueWorkAt = 0;
+            }
           }
           for (const [connectionId, schedule] of pollDeadlines) {
             if (supervisorController.signal.aborted) break;

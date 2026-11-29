@@ -417,11 +417,31 @@ describe('History unified conversation search', () => {
         await waitForHomeGovernance(async () => { await flush(); expect(screen.findAllByType(ExternalSessionBrowseCandidatesList)[0].props.error).toBeTruthy(); });
         const list = screen.findAllByType(ExternalSessionBrowseCandidatesList)[0];
         expect(list.props.error).toBe('externalSessions.browseAgentFailed');
+        expect(rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET
+            || call.method === RPC_METHODS.DAEMON_MEMORY_STATUS
+            || call.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toBe(false);
         expect(typeof list.props.onRetry).toBe('function');
         expect(screen.getTextContent()).not.toContain('private transport detail');
         recovered = true;
         await act(async () => list.props.onRetry());
         await waitForHomeGovernance(async () => { await flush(); expect(screen.findAllByType(ExternalSessionBrowseCandidatesList)[0].props.error).toBeNull(); });
+    });
+    it('reads features from an exact search Home only once search is enabled', async () => {
+        const otherHomeId = await homes.addHome({
+            serverUrl: 'https://history-search.example.test', serverIdentityId: 'srv_history_search', name: 'Search Home', active: false,
+        });
+        const scopedId = resolveServerProfileScopeIdForIdentifier(otherHomeId);
+        const featureClient = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const featureReads = vi.spyOn(featureClient, 'getServerFeaturesSnapshot');
+        const reads = () => featureReads.mock.calls.filter(([request]) => request?.serverId === scopedId).length;
+        const { useMemorySearchProvider } = await import('@/sync/domains/memory/useMemorySearchProvider');
+        const hook = await renderHook((enabled: boolean) => useMemorySearchProvider({
+            kind: 'exact', serverId: scopedId,
+        }, { enabled }), { initialProps: false });
+        expect(reads()).toBe(0);
+
+        await hook.rerender(true);
+        expect(reads()).toBeGreaterThan(0);
     });
     it.each(['retryable', 'terminal', 'transport'])('preserves actionable source failure and Retry admission in Browse (%s)', async failureKind => {
         const retryable = failureKind !== 'terminal';

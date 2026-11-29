@@ -126,7 +126,6 @@ export function useMemorySearchProvider(
     target: MemorySearchProviderTarget = { kind: 'ambient' },
     options: Readonly<{ enabled?: boolean; corpora?: readonly MemorySearchCorpusV1[]; conversationSearch?: boolean; scope?: MemorySearchScope }> = {},
 ): MemorySearchProvider {
-    const enabled = options.enabled !== false;
     const documentsRequested = options.corpora?.includes('documents') === true;
     const sessionsRequested = options.corpora?.includes('sessions') === true;
     const projectRequested = options.scope?.type === 'project';
@@ -135,25 +134,25 @@ export function useMemorySearchProvider(
         ? resolveServerProfileScopeIdForIdentifier(target.serverId)
         : '';
     const isAmbient = target.kind === 'ambient';
-    const isExplicitNone = target.kind === 'none' || (target.kind === 'exact' && !requestedServerId);
+    const enabled = options.enabled !== false && target.kind !== 'none' && (isAmbient || requestedServerId.length > 0);
     // The Home decision reads the same runtime (focused-Home) snapshot as the
     // capability below, so feature and readiness always describe one Home.
-    const homeSearchFeatureEnabled = useFeatureEnabled('search', requestedServerId
+    const homeSearchFeatureEnabled = useFeatureEnabled(enabled ? 'search' : null, requestedServerId
         ? { scopeKind: 'spawn', serverId: requestedServerId }
         : { scopeKind: 'runtime' });
-    const daemonMemorySearchEnabled = useFeatureEnabled('memory.search');
+    const daemonMemorySearchEnabled = useFeatureEnabled(enabled ? 'memory.search' : null);
     // This fetch must be independent of profile provenance: its result is the
     // authority used to choose the provider.
-    const featuresSnapshot = useServerFeaturesRuntimeSnapshot({ enabled: true });
+    const featuresSnapshot = useServerFeaturesRuntimeSnapshot({ enabled });
     const scopedFeaturesSnapshot = useServerFeaturesSnapshotForServerId(requestedServerId, {
-        enabled: requestedServerId.length > 0,
+        enabled: enabled && requestedServerId.length > 0,
     });
     const activeServerId = requestedServerId || (isAmbient
         ? resolveServerProfileScopeIdForIdentifier(activeServer.serverId)
         : '');
     // Daemon memory search targets the explicitly selected usable machine, never an
     // arbitrary first machine and never an automatic all-machine fanout.
-    const daemonTargetEnabled = enabled && daemonMemorySearchEnabled && !isExplicitNone;
+    const daemonTargetEnabled = enabled && daemonMemorySearchEnabled;
     const daemonTargetSelection = useDaemonMemorySearchTargetSelection(daemonTargetEnabled);
     const selectedDaemonServerId = target.kind === 'exact' && target.machineId
         ? requestedServerId
@@ -185,10 +184,10 @@ export function useMemorySearchProvider(
 
     const selectionServesRequestedHome = selectedDaemonServerId !== null
         && (!requestedServerId || areServerProfileIdentifiersEquivalent(selectedDaemonServerId, requestedServerId));
-    const machineChoiceNeeded = enabled && !isExplicitNone && documentsRequested && daemonMemorySearchEnabled
+    const machineChoiceNeeded = enabled && documentsRequested && daemonMemorySearchEnabled
         && daemonTarget === null && !selectionServesRequestedHome;
     const decision = React.useMemo((): MemorySearchProvider => {
-        if (!enabled || isExplicitNone) return NO_MEMORY_SEARCH_PROVIDER;
+        if (!enabled) return NO_MEMORY_SEARCH_PROVIDER;
         const effectiveFeaturesSnapshot = requestedServerId ? scopedFeaturesSnapshot : featuresSnapshot;
         const capability = effectiveFeaturesSnapshot.status === 'ready'
             ? effectiveFeaturesSnapshot.features.capabilities.homeSearch
@@ -288,7 +287,6 @@ export function useMemorySearchProvider(
         daemonServerId,
         featuresSnapshot,
         homeSearchFeatureEnabled,
-        isExplicitNone,
         requestedServerId,
         scopedFeaturesSnapshot,
     ]);

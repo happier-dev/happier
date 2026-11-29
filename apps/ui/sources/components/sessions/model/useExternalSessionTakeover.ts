@@ -138,6 +138,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
     const requestTakeover = React.useCallback(async (
         mode: DirectTakeoverMode,
         targetDirectory: string,
+        preflightStatus?: NonNullable<UseExternalSessionRuntimeResult['status']>,
     ): Promise<boolean> => {
         const requestGeneration = preflightGenerationRef.current;
         const requestScopeKey = takeoverScopeKey;
@@ -178,7 +179,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
 
         let latestStatus: Awaited<ReturnType<typeof readLatestStatus>>;
         try {
-            latestStatus = await readLatestStatus();
+            latestStatus = preflightStatus ?? await readLatestStatus();
         } catch (error) {
             if (!isRequestCurrent()) {
                 return false;
@@ -262,16 +263,9 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 return false;
             }
 
-            // The typed `ok` result IS the accepted durable outcome. Projection
-            // refresh below is best-effort read-side catch-up owned by the status
-            // and session readers, which retry on their own cadence; a refresh
-            // failure must never present an accepted takeover as failed and send
-            // the user into a Retry that collides with the live operation.
-            await Promise.all([
-                params.externalSessionRuntime.refreshNow(),
-                sync.refreshSessionMessages(normalizedSessionId),
-                sync.refreshSessions(),
-            ]).catch(() => {});
+            // Start publishes the durable operation. Resume owns runtime
+            // admission. A transcript catch-up failure cannot undo Start.
+            await sync.refreshSessionMessages(normalizedSessionId).catch(() => {});
 
             return true;
         } catch (error) {
@@ -354,7 +348,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         if (!resolution.targetDirectory) {
             return false;
         }
-        await requestTakeover(resolution.action, resolution.targetDirectory);
+        await requestTakeover(resolution.action, resolution.targetDirectory, latestStatus);
         // Start only creates/returns the durable operation. Admission and
         // spawn require an explicit operation Resume, so this send attempt
         // must not emit output against the still-linked external authority.
@@ -448,6 +442,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                 return requestTakeover(
                     resolution.action,
                     resolution.targetDirectory,
+                    latestStatus,
                 );
             }
         })().finally(() => {

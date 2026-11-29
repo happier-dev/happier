@@ -236,7 +236,7 @@ describe('useExternalSessionTakeover', () => {
     await harness.unmount();
   });
 
-  it('refreshes the session summary after direct takeover so immediate sends see the owned runtime state', async () => {
+  it('starts direct takeover with one status read and no Account session-list refresh', async () => {
     const refreshNow = vi.fn(async () => status);
     const harness = await renderHarness({ externalSessionLink, status, refreshNow, sessionServerId: 'server-runtime' });
 
@@ -254,7 +254,8 @@ describe('useExternalSessionTakeover', () => {
       },
       { serverId: 'server-runtime', signal: expect.any(AbortSignal) },
     );
-    expect(refreshSessionsSpy).toHaveBeenCalledTimes(1);
+    expect(refreshNow).toHaveBeenCalledTimes(1);
+    expect(refreshSessionsSpy).not.toHaveBeenCalled();
     expect(refreshSessionMessagesSpy).toHaveBeenCalledWith('s1');
     await harness.unmount();
   });
@@ -430,6 +431,8 @@ describe('useExternalSessionTakeover', () => {
     });
 
     expect(ready).toBe(false);
+    expect(refreshNow).toHaveBeenCalledTimes(1);
+    expect(refreshSessionsSpy).not.toHaveBeenCalled();
     expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledWith({
       canTakeOverDirect: true,
       canTakeOverPersist: true,
@@ -583,72 +586,11 @@ describe('useExternalSessionTakeover', () => {
     await harness.unmount();
   });
 
-  it('reports a post-confirmation status refresh that returns no status instead of closing silently', async () => {
-    // Preflight succeeds, the user confirms a mode and directory, then the
-    // fail-closed re-read inside requestTakeover returns typed null. A silent
-    // `false` would read as a dead button after an explicit choice.
-    const refreshNow = vi.fn()
-      .mockResolvedValueOnce(status)
-      .mockResolvedValueOnce(null);
-    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
-      action: 'direct',
-      targetDirectory: TARGET_DIRECTORY,
-    });
-    const harness = await renderHarness({ externalSessionLink, status: null, refreshNow, sessionServerId: 'server-owned' });
-
-    let ready = true;
-    await act(async () => {
-      ready = await harness.getCurrent().requestTakeoverPreflight();
-    });
-
-    expect(ready).toBe(false);
-    expect(refreshNow).toHaveBeenCalledTimes(2);
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
-    expect(modalAlertSpy).toHaveBeenCalledWith(
-      'common.error',
-      'chatFooter.externalSessionStatusUnavailable',
-    );
-    await harness.unmount();
-  });
-
-  it('reports a post-confirmation status refresh that throws without leaking the read error', async () => {
-    const refreshNow = vi.fn()
-      .mockResolvedValueOnce(status)
-      .mockRejectedValueOnce(new Error('socket closed during revalidation'));
-    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
-      action: 'direct',
-      targetDirectory: TARGET_DIRECTORY,
-    });
-    const harness = await renderHarness({ externalSessionLink, status: null, refreshNow, sessionServerId: 'server-owned' });
-
-    let ready = true;
-    await act(async () => {
-      ready = await harness.getCurrent().requestTakeoverPreflight();
-    });
-
-    expect(ready).toBe(false);
-    expect(refreshNow).toHaveBeenCalledTimes(2);
-    expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
-    expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
-    expect(modalAlertSpy).toHaveBeenCalledWith(
-      'common.error',
-      'chatFooter.externalSessionStatusUnavailable',
-    );
-    await harness.unmount();
-  });
-
-  it('keeps a post-confirmation refresh failure silent once the Account or link is no longer current', async () => {
-    const refreshNow = vi.fn()
-      .mockResolvedValueOnce(status)
-      .mockImplementationOnce(async () => {
-        // The Account retires while the fail-closed re-read is in flight.
-        activeAccountIsCurrent = false;
-        return null;
-      });
-    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
-      action: 'direct',
-      targetDirectory: TARGET_DIRECTORY,
+  it('drops a confirmation if its Account retires while the dialog is open', async () => {
+    const refreshNow = vi.fn(async () => status);
+    showExternalSessionTakeoverDialogSpy.mockImplementationOnce(async () => {
+      activeAccountIsCurrent = false;
+      return { action: 'direct', targetDirectory: TARGET_DIRECTORY };
     });
     const harness = await renderHarness({ externalSessionLink, status: null, refreshNow, sessionServerId: 'server-owned' });
 
@@ -656,7 +598,7 @@ describe('useExternalSessionTakeover', () => {
       await harness.getCurrent().requestTakeoverPreflight();
     });
 
-    expect(refreshNow).toHaveBeenCalledTimes(2);
+    expect(refreshNow).toHaveBeenCalledTimes(1);
     expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
     expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
     expect(modalAlertSpy).not.toHaveBeenCalled();
@@ -1033,32 +975,26 @@ describe('useExternalSessionTakeover', () => {
     await harness.unmount();
   });
 
-  it('does not start takeover when its confirmation refresh resolves for a replaced link', async () => {
-    const confirmationRefresh = createDeferred<NonNullable<ExternalSessionRuntimeLike['status']>>();
-    const confirmationReadStarted = createDeferred<void>();
-    let refreshCount = 0;
-    const refreshNow = vi.fn(async () => {
-      refreshCount += 1;
-      if (refreshCount === 1) return status;
-      confirmationReadStarted.resolve();
-      return await confirmationRefresh.promise;
-    });
+  it('does not start takeover when its dialog confirms a replaced link', async () => {
+    const choice = createDeferred<{ action: 'direct'; targetDirectory: string }>();
+    const dialogOpened = createDeferred<void>();
+    const refreshNow = vi.fn(async () => status);
     const firstRuntime = {
       externalSessionLink,
       status: null,
       refreshNow,
       sessionServerId: 'server-owned',
     };
-    showExternalSessionTakeoverDialogSpy.mockResolvedValueOnce({
-      action: 'direct',
-      targetDirectory: TARGET_DIRECTORY,
+    showExternalSessionTakeoverDialogSpy.mockImplementationOnce(async () => {
+      dialogOpened.resolve();
+      return await choice.promise;
     });
     const harness = await renderHarness(firstRuntime);
 
     let readyForSend: Promise<boolean> | null = null;
     await act(async () => {
       readyForSend = harness.getCurrent().ensureReadyForSend();
-      await confirmationReadStarted.promise;
+      await dialogOpened.promise;
     });
     await harness.rerender({
       ...firstRuntime,
@@ -1070,18 +1006,18 @@ describe('useExternalSessionTakeover', () => {
     });
 
     if (!readyForSend) {
-      throw new Error('The takeover confirmation refresh did not start');
+      throw new Error('The takeover dialog did not open');
     }
     const pendingReadyForSend = readyForSend;
 
     let ready = true;
     await act(async () => {
-      confirmationRefresh.resolve(status);
+      choice.resolve({ action: 'direct', targetDirectory: TARGET_DIRECTORY });
       ready = await pendingReadyForSend;
     });
 
     expect(ready).toBe(false);
-    expect(refreshNow).toHaveBeenCalledTimes(2);
+    expect(refreshNow).toHaveBeenCalledTimes(1);
     expect(showExternalSessionTakeoverDialogSpy).toHaveBeenCalledTimes(1);
     expect(machineExternalSessionTakeoverSpy).not.toHaveBeenCalled();
     expect(machineExternalSessionTakeoverPersistSpy).not.toHaveBeenCalled();
@@ -1212,9 +1148,9 @@ describe('useExternalSessionTakeover', () => {
     await harness.unmount();
   });
 
-  it('keeps an accepted takeover accepted when best-effort projection refresh fails', async () => {
+  it('keeps an accepted takeover accepted when transcript catch-up fails', async () => {
     const refreshNow = vi.fn(async () => status);
-    refreshSessionsSpy.mockRejectedValue(new Error('projection refresh unavailable'));
+    refreshSessionMessagesSpy.mockRejectedValue(new Error('transcript refresh unavailable'));
     const harness = await renderHarness({
       externalSessionLink,
       status,
@@ -1228,6 +1164,7 @@ describe('useExternalSessionTakeover', () => {
     });
 
     expect(ready).toBe(true);
+    expect(refreshSessionMessagesSpy).toHaveBeenCalledWith('s1');
     expect(machineExternalSessionTakeoverSpy).toHaveBeenCalledTimes(1);
     expect(modalAlertSpy).not.toHaveBeenCalled();
     await harness.unmount();

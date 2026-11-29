@@ -16,9 +16,10 @@ import { useFeatureLocalPolicySettings } from './useFeatureLocalPolicySettings';
 
 export type FeatureDecisionScopeParams = FeatureScopeParams;
 
-export function useFeatureDecision(featureId: FeatureId, scope?: FeatureDecisionScopeParams): FeatureDecision | null {
-    const ids = React.useMemo(() => [featureId], [featureId]);
-    return useFeatureDecisions(ids, scope)[featureId] ?? null;
+export function useFeatureDecision(featureId: FeatureId | null, scope?: FeatureDecisionScopeParams): FeatureDecision | null {
+    const ids = React.useMemo(() => featureId === null ? [] : [featureId], [featureId]);
+    const decisions = useFeatureDecisions(ids, scope);
+    return featureId === null ? null : decisions[featureId] ?? null;
 }
 
 export function useFeatureDecisions(

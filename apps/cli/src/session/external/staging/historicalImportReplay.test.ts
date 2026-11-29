@@ -366,11 +366,22 @@ describe('historical import replay', () => {
                     v: { role: 'user', text: 'x'.repeat(10_000) },
                 },
             }],
+            sourceRead: continuingSourcePage,
+        });
+        await staging.appendPageGroup({
+            operationId: 'operation-required-failures',
+            captureIndex: 2,
+            groupId: 'valid-oldest-page',
+            items: [item('valid-before-invalid')],
             sourceRead: finalSourcePage,
         });
         await staging.completeCapture({ operationId: 'operation-required-failures' });
 
-        const writeHistoricalBatch = vi.fn();
+        const writeHistoricalBatch = vi.fn(async ({ batchId }: Readonly<{ batchId: string }>) => ({
+            ok: true as const,
+            batchId,
+            acceptedThroughServerSeq: 1,
+        }));
         const replay = createExternalSessionHistoricalImportReplay({
             staging,
             sourceGeneration: 'source-generation-1',
@@ -382,6 +393,7 @@ describe('historical import replay', () => {
         });
 
         const replayResult = await replay.resume('operation-required-failures');
+        expect(writeHistoricalBatch).not.toHaveBeenCalled();
         expect(replayResult).toMatchObject({
             status: 'awaiting_user_resume',
             reason: 'required_items_failed',
@@ -416,7 +428,6 @@ describe('historical import replay', () => {
             sourcePageIndex: 0,
             sourceItemIndex: EXTERNAL_SESSION_HISTORICAL_IMPORT_DIAGNOSTIC_CAP - 2,
         });
-        expect(writeHistoricalBatch).not.toHaveBeenCalled();
         expect(JSON.stringify(replayResult)).not.toContain('must-not-leave-private-staging');
     });
 

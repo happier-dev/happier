@@ -325,6 +325,30 @@ describe('executeExternalSessionStatusGetAction observation reconciliation', () 
         });
     });
 
+    it('reads process liveness while the independent observation transport is pending', async () => {
+        const observation = snapshot('working');
+        const owner = actionContext(observation);
+        const releaseObservation = Promise.withResolvers<void>();
+        owner.reconcileStatusLink.mockImplementationOnce(async () => {
+            await releaseObservation.promise;
+            return {
+                reconciliation: { state: 'reconciled', requestedLinkKeys: 1 },
+                snapshot: observation,
+            };
+        });
+        const pending = executeExternalSessionStatusGetAction(request, owner.context as never);
+        try {
+            await vi.waitFor(() => {
+                expect(owner.reconcileStatusLink).toHaveBeenCalledTimes(1);
+                expect(mocks.listSessionMarkers).toHaveBeenCalledTimes(1);
+            });
+        } finally {
+            releaseObservation.resolve();
+            await pending;
+        }
+        await expect(pending).resolves.toMatchObject({ ok: true, externalAgent: observation });
+    });
+
     it('admits the exact validated request identity before status or takeover effects', async () => {
         mocks.loadLinkedExternalSession.mockResolvedValueOnce({
             ok: false,

@@ -247,9 +247,8 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         ],
     );
     const providerIds = React.useMemo<readonly ExternalSessionBrowseProviderId[]>(() => providers.map((provider) => provider.id), [providers]);
-    const [selectedProviderId, setSelectedProviderId] = React.useState<ExternalSessionBrowseProviderId | null>(() => (
-        lockScope?.providerId ?? getPreferredExternalSessionBrowseProviderId(providerIds, null)
-    ));
+    const [preferredProviderId, setPreferredProviderId] = React.useState<ExternalSessionBrowseProviderId | null>(null);
+    const selectedProviderId = lockScope?.providerId ?? getPreferredExternalSessionBrowseProviderId(providerIds, preferredProviderId);
     const sourceOptions = React.useMemo(() => {
         if (lockScope) {
             const resolvedOption = resolveExternalSessionBrowseSourceOption({
@@ -283,9 +282,10 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
             interaction,
         });
     }, [activeServerId, daemonMergedProjectionInputs?.pluginProjectionV2, effectiveSelectedMachineId, effectiveSelectedServerId, interaction, lockScope, lockedProfileScopeMatches, lockedSettingsScopeMatches, profile, props.accountLifetime, selectedProviderId, agentSettings, labelsByKey]);
-    const [selectedSourceKey, setSelectedSourceKey] = React.useState<string | null>(() => (
-        lockScope ? 'locked' : sourceOptions[0]?.key ?? null
-    ));
+    const [preferredSourceKey, setPreferredSourceKey] = React.useState<string | null>(null);
+    const selectedSourceOption = sourceOptions.find((option) => option.key === preferredSourceKey) ?? sourceOptions[0];
+    const selectedSourceKey = selectedSourceOption?.key ?? null;
+    const selectedSource = selectedSourceOption?.source ?? null;
     const [linkingSessionId, setLinkingSessionId] = React.useState<string | null>(null);
     const [deletingCandidateKey, setDeletingCandidateKey] = React.useState<string | null>(null);
     const [machinePickerOpen, setMachinePickerOpen] = React.useState(false);
@@ -326,43 +326,9 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         selectedAgentProjection,
     ]);
 
-    React.useEffect(() => {
-        if (lockScope) return;
-        const preferredProviderId = getPreferredExternalSessionBrowseProviderId(providerIds, selectedProviderId);
-        if (preferredProviderId !== selectedProviderId) {
-            setSelectedProviderId(preferredProviderId);
-        }
-    }, [lockScope, providerIds, selectedProviderId]);
-
-    React.useEffect(() => {
-        if (lockScope) {
-            if (selectedSourceKey !== 'locked') {
-                setSelectedSourceKey('locked');
-            }
-            return;
-        }
-        const defaultKey = sourceOptions[0]?.key ?? null;
-        if (!defaultKey) {
-            setSelectedSourceKey(null);
-            return;
-        }
-        const hasSelectedSource = sourceOptions.some((option) => option.key === selectedSourceKey);
-        if (!hasSelectedSource) {
-            setSelectedSourceKey(defaultKey);
-        }
-    }, [lockScope, selectedSourceKey, sourceOptions]);
-
-    const selectedSource = React.useMemo(
-        () => lockScope?.source ?? sourceOptions.find((option) => option.key === selectedSourceKey)?.source ?? sourceOptions[0]?.source ?? null,
-        [lockScope, selectedSourceKey, sourceOptions],
-    );
-    const selectedSourceLabel = React.useMemo(() => {
-        const option = sourceOptions.find((candidate) => candidate.key === selectedSourceKey)
-            ?? sourceOptions[0];
-        return option
-            ? [option.label, option.detail].filter(Boolean).join(' · ')
-            : null;
-    }, [selectedSourceKey, sourceOptions]);
+    const selectedSourceLabel = selectedSourceOption
+        ? [selectedSourceOption.label, selectedSourceOption.detail].filter(Boolean).join(' · ')
+        : null;
     const providerSelectItems = React.useMemo(() => providers.map((provider) => ({
         id: provider.id,
         title: provider.label,
@@ -447,7 +413,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const contentLifetime = props.accountLifetime ?? credentialScopes.get(credentialServerId) ?? null;
     const memoryProvider = useMemorySearchProvider(credentialServerId && effectiveSelectedMachineId
         ? { kind: 'exact', serverId: credentialServerId, machineId: effectiveSelectedMachineId } : { kind: 'none' },
-    { conversationSearch: true, corpora: ['external_transcripts'] });
+    { enabled: searchTarget === 'content', conversationSearch: true, corpora: ['external_transcripts'] });
     const sourceDeclaration = selectedProviderId ? daemonMergedProjectionInputs?.pluginProjectionV2
         ?.agentsById[selectedProviderId]?.externalSessions?.sources.find(declaration => declaration.sourceKind === selectedSource?.kind) : null;
     const parsedContentSource = searchTarget === 'content' && selectedSource && sourceDeclaration
@@ -858,7 +824,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const alternativeAgent = React.useMemo(() => {
         if (locked) return null;
         const other = providers.find((provider) => provider.id !== selectedProviderId);
-        return other ? { label: other.label, onSelect: () => setSelectedProviderId(other.id) } : null;
+        return other ? { label: other.label, onSelect: () => setPreferredProviderId(other.id) } : null;
     }, [locked, providers, selectedProviderId]);
     const menuActions = React.useMemo((): PageHeaderMenuAction[] => [
         ...(accountSettingsTargetAvailable && autoLinkPolicyScope ? [{
@@ -929,7 +895,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                 label: t('externalSessions.browseAgents'),
                 options: providerSelectItems.map((item) => ({ id: item.id, label: item.title, icon: item.icon })),
                 selectedId: selectedProviderId,
-                onChange: (itemId) => setSelectedProviderId(itemId as ExternalSessionBrowseProviderId),
+                onChange: (itemId) => setPreferredProviderId(itemId as ExternalSessionBrowseProviderId),
                 testID: 'direct-session-provider-picker',
             });
         }
@@ -939,7 +905,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                 label: t('externalSessions.browseSources'),
                 options: sourceSelectItems.map((item) => ({ id: item.id, label: item.title })),
                 selectedId: selectedSourceKey,
-                onChange: setSelectedSourceKey,
+                onChange: setPreferredSourceKey,
                 testID: 'direct-session-source-picker',
             });
         }

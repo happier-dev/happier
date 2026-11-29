@@ -108,10 +108,10 @@ describe('Checkpointed poll supervisor', () => {
     const supervisor = createIngressSupervisor();
     const run = supervisor.run(context);
     try {
-      // Drain the initial discovery and due-work microtasks before counting wakes.
+      // Drain startup before counting subsequent wakes.
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(notify).toBeTypeOf('function');
-      expect(query).toHaveBeenCalled();
+      expect(query).toHaveBeenCalledTimes(1);
       query.mockClear();
       expect(emit).not.toHaveBeenCalled();
       for (const revision of [1, 2, 3]) {
@@ -811,15 +811,15 @@ describe('Checkpointed poll supervisor', () => {
     const deadlineReads: number[] = [];
     const collection = {
       watch: () => ({ dispose() {} }),
-      async query(request: Readonly<{ index: string; range?: Readonly<{ upper?: number }> }>) {
+      async query(request: Readonly<{ index: string; prefix?: readonly unknown[]; range?: Readonly<{ upper?: number }> }>) {
         if (request.index === 'by-ingress-due' && request.range?.upper === undefined) {
           deadlineReads.push(Date.now());
           if (deadlineReads.length === 1) throw new Error('Unavailable storage boundary.');
         }
-        return { rows: [], changeCursor: 1 };
+        return { rows: request.prefix?.[0] === 'connection' ? connectionRows(1) : [], changeCursor: 1 };
       },
     };
-    const supervisor = createIngressSupervisor();
+    const supervisor = createIngressSupervisor({ runPoll: async () => ({ kind: 'ineligible' }) });
     const context = backgroundContext(generation.signal);
     const running = supervisor.run({
       ...context,
@@ -997,21 +997,13 @@ describe('Checkpointed poll supervisor', () => {
 
     expect(now).toBe(3_002_000);
     expect(logger.warn).toHaveBeenCalledTimes(3);
-    expect(logger.warn).toHaveBeenNthCalledWith(
-      1,
-      '[Channels] ingress supervisor work failed',
-      { boundary: 'due-work' },
-    );
-    expect(logger.warn).toHaveBeenNthCalledWith(
-      2,
-      '[Channels] ingress supervisor work failed',
-      { boundary: 'connection-discovery' },
-    );
-    expect(logger.warn).toHaveBeenNthCalledWith(
-      3,
-      '[Channels] ingress supervisor work failed',
-      { boundary: 'poll', connectionId: 'connection-1', collectionId: 'channel-state' },
-    );
+    expect(logger.warn.mock.calls).toEqual(expect.arrayContaining([
+      ['[Channels] ingress supervisor work failed', { boundary: 'connection-discovery' }],
+      ['[Channels] ingress supervisor work failed', { boundary: 'due-work' }],
+      ['[Channels] ingress supervisor work failed', {
+        boundary: 'poll', connectionId: 'connection-1', collectionId: 'channel-state',
+      }],
+    ]));
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret');
     await supervisor.dispose();
   });
@@ -1051,6 +1043,7 @@ describe('Checkpointed poll supervisor', () => {
       },
       reconciliationIntervalMs: 1_000,
       runPoll: async () => {
+        if (dueWorkCalls === 1) return { kind: 'retry' as const, retryAfterMs: 1_000 };
         generation.abort(new Error('test complete'));
         return { kind: 'ineligible' as const };
       },
@@ -1064,7 +1057,7 @@ describe('Checkpointed poll supervisor', () => {
 
     expect(logger.warn).not.toHaveBeenCalled();
     expect(dueWorkCalls).toBe(2);
-    expect(queryCalls).toBe(3); // Recovery discovers once, then snapshots both watched inputs together.
+    expect(queryCalls).toBe(4); // Refusal, successful census, poll inputs, and next-due selection.
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret');
     await supervisor.dispose();
   });
