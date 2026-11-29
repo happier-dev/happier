@@ -12,6 +12,8 @@ import {
 } from "@happier-dev/protocol";
 
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
+import { createDbMaintenanceClient } from "@/storage/prismaClientConstruction";
+import { recordDriverStatements } from "@/testkit/driverStatements";
 import { createPluginPermissionGrantOperations } from "./operations";
 
 function resolveContractProvider(): "postgres" | "mysql" {
@@ -126,7 +128,28 @@ describe("plugin permission strict subject DB contract", () => {
                 credentialRequests.push(await request(subject));
             }
             const credentialRequest = credentialRequests[0]!;
-            await expect(request(credentialSubject)).resolves.toEqual(credentialRequest);
+            const statements: string[] = [];
+            const client = provider === "postgres" ? await createDbMaintenanceClient("postgres", undefined, {
+                onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
+            }) : null;
+            const queryRaw = db.$queryRaw;
+            try {
+                if (client) db.$queryRaw = new Proxy(queryRaw, {
+                    apply(_target, _receiver, args) {
+                        return Reflect.apply(client.$queryRaw, client, args);
+                    },
+                });
+                await expect(request(credentialSubject)).resolves.toEqual(credentialRequest);
+            } finally {
+                db.$queryRaw = queryRaw;
+                await client?.$disconnect();
+            }
+            if (client) {
+                const permissionReads = statements.filter(sql => /^\s*SELECT\b/i.test(sql)
+                    && /\bFROM plugin_permission_grant(?:s|_requests)\b/i.test(sql));
+                expect(permissionReads).toHaveLength(1);
+                expect(permissionReads[0]).toMatch(/\bactive_identity_key\s*=/);
+            }
 
             const pendingRows = await db.$queryRaw<Array<{
                 active_identity_key: string | null;

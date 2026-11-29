@@ -134,47 +134,6 @@ function assertRequestIdentity(input: PluginPermissionGrantRequestActionInputV1)
     }
 }
 
-async function findActiveGrantForRequest(
-    store: PluginPermissionGrantStore,
-    request: PluginPermissionGrantRequestV1,
-): Promise<PluginPermissionGrantV1 | null> {
-    return (await store.list({
-        accountId: request.accountId,
-        pluginId: request.pluginId,
-        capability: request.capability,
-        targetScope: request.targetScope,
-        subject: request.subject,
-        authoritySource: request.authoritySource,
-        includeRevoked: false,
-        includeResolvedRequests: false,
-        limit: 1,
-    })).grants[0] ?? null;
-}
-
-async function findPendingRequestForIdentity(
-    store: PluginPermissionGrantStore,
-    params: Readonly<{
-        accountId: string;
-        pluginId: PluginPermissionGrantRequestV1["pluginId"];
-        capability: PluginPermissionGrantRequestV1["capability"];
-        targetScope: PluginPermissionGrantRequestV1["targetScope"];
-        subject: PluginPermissionGrantRequestV1["subject"];
-        authoritySource: PluginPermissionGrantRequestV1["authoritySource"];
-    }>,
-): Promise<PluginPermissionGrantRequestV1 | null> {
-    return (await store.list({
-        accountId: params.accountId,
-        pluginId: params.pluginId,
-        capability: params.capability,
-        targetScope: params.targetScope,
-        subject: params.subject,
-        authoritySource: params.authoritySource,
-        includeRevoked: false,
-        includeResolvedRequests: false,
-        limit: 1,
-    })).pendingRequests[0] ?? null;
-}
-
 async function readGrantedRequestOutcome(
     store: PluginPermissionGrantStore,
     request: PluginPermissionGrantRequestV1 | null,
@@ -271,7 +230,7 @@ export function createPluginPermissionGrantOperations(
                 authoritySource: params.publisher,
                 resolveAuthority,
             });
-            const existingPendingRequest = await findPendingRequestForIdentity(store, {
+            const existingPendingRequest = await store.findPendingRequest({
                 accountId: params.accountId,
                 pluginId: params.input.pluginId,
                 capability: params.input.capability,
@@ -321,7 +280,7 @@ export function createPluginPermissionGrantOperations(
                 if (!isPrismaUniqueConstraintError(error)) {
                     throw error;
                 }
-                const racedPendingRequest = await findPendingRequestForIdentity(store, {
+                const racedPendingRequest = await store.findPendingRequest({
                     accountId: params.accountId,
                     pluginId: params.input.pluginId,
                     capability: params.input.capability,
@@ -354,7 +313,7 @@ export function createPluginPermissionGrantOperations(
                 resolveAuthority,
             });
             const now = runtime.now();
-            const existingActiveGrant = await findActiveGrantForRequest(store, existing);
+            const existingActiveGrant = await store.findActiveGrant(existing);
             if (existingActiveGrant) {
                 const pendingRequest: PluginPermissionGrantRequestV1 = {
                     ...existing,
@@ -439,7 +398,7 @@ export function createPluginPermissionGrantOperations(
                 if (!isPrismaUniqueConstraintError(error)) {
                     throw error;
                 }
-                const racedActiveGrant = await findActiveGrantForRequest(store, existing);
+                const racedActiveGrant = await store.findActiveGrant(existing);
                 if (!racedActiveGrant) {
                     throw error;
                 }
