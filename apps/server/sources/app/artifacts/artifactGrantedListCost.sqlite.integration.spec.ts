@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import type { Prisma } from '@prisma/client';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
+import { db, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
+import * as clientConstruction from '@/storage/prismaClientConstruction';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { listArtifactHeaderPageForCaller } from './artifactAccessService';
 
-const postgres = Boolean(process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL);
+const provider = process.env.HAPPIER_TEST_MYSQL_DATABASE_URL ? 'mysql'
+    : process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL ? 'postgres' : 'sqlite';
 const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
 const boundValues = (value: unknown): number => Array.isArray(value) ? value.reduce<number>((sum, item) => sum + boundValues(item), 0)
     : value !== null && typeof value === 'object' && !(value instanceof Date) && !(value instanceof Uint8Array)
@@ -22,6 +24,7 @@ const transferredBytes = (value: unknown) => {
     JSON.stringify(value, (_key, item: unknown) => {
         if (item instanceof Uint8Array) { total += item.byteLength; return undefined; }
         if (typeof item === 'string') total += item.length;
+        if (typeof item === 'bigint') return item.toString();
         return item;
     });
     return total;
@@ -31,19 +34,34 @@ const transferredBytes = (value: unknown) => {
  * Cost contract of one shared-Artifact list page: what the page reads and binds is
  * bounded by the page, never by how many Artifacts every grant arm shares with the reader.
  */
-describe(`shared Artifact list page cost (${postgres ? 'postgres' : 'sqlite'})`, () => {
+describe(`shared Artifact list page cost (${provider})`, () => {
     it('reads one kind-filtered page without materializing every received grant', async () => {
-        if (postgres) {
-            initDbPostgres();
+        if (provider !== 'sqlite') {
+            const url = provider === 'mysql' ? process.env.HAPPIER_TEST_MYSQL_DATABASE_URL : process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+            if (process.env.DATABASE_URL !== url) throw new Error('Use the disposable DB-contract harness');
+            if (provider === 'mysql') await initDbMysql(); else initDbPostgres();
             await db.$connect();
         }
-        const harness = postgres ? { close: shutdownDbClient } : await createLightSqliteHarness({ tempDirPrefix: 'artifact-list-cost-',
+        const harness = provider !== 'sqlite' ? { close: shutdownDbClient } : await createLightSqliteHarness({ tempDirPrefix: 'artifact-list-cost-',
             initAuth: false, env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' } });
         const plainAtRest = process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST;
         process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST = 'none';
-        const client = await createDbMaintenanceClient(postgres ? 'postgres' : 'sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
-        const statements: Array<{ query: string; params: string }> = [];
-        onDbClientQuery(client, event => statements.push(event));
+        const client = await createDbMaintenanceClient(provider, undefined, { log: [{ emit: 'event', level: 'query' }] });
+        type Phase = 'snapshot' | 'positions' | 'projection' | 'coverage';
+        let phase: Phase = 'snapshot';
+        const statements: Array<{ query: string; params: string; duration: number; phase: Phase }> = [];
+        const observeStatements = (observed: typeof db) => onDbClientQuery(observed, event => statements.push({ ...event,
+            phase: /^\s*(?:SELECT|WITH)\b/i.test(event.query) ? phase : 'snapshot' }));
+        // SQLite captures on its own lazy snapshot client, outside the primary transaction proxy.
+        // Only enable logging on the real SQLite driver boundary.
+        const createGeneratedClient = clientConstruction.createGeneratedPrismaClient;
+        const sqliteReader = provider === 'sqlite' ? vi.spyOn(clientConstruction, 'createGeneratedPrismaClient')
+            .mockImplementation(async (provider, url, options) => {
+                const connected = await createGeneratedClient(provider, url, { ...options, log: [{ emit: 'event', level: 'query' }] });
+                observeStatements(connected.client);
+                return connected;
+            }) : null;
+        if (provider !== 'sqlite') observeStatements(client);
         const originalTransaction = db.$transaction;
         try {
             const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -69,16 +87,30 @@ describe(`shared Artifact list page cost (${postgres ? 'postgres' : 'sqlite'})`,
             ];
             await db.artifact.createMany({ data: wanted });
             await db.artifactGrant.createMany({ data: [grant(wanted[0]!.id, 'account'), grant(wanted[1]!.id, 'team'), grant(wanted[2]!.id, 'group')] });
+            const legacy = [reader.id, owner.id, owner.id, owner.id].map(accountId => ({
+                ...template(accountId, 'cost.legacy.v1', new Date(0)), kind: null,
+            }));
+            // One row qualifies via all three arms and another only via the group. The
+            // ungranted row and a retired row with a direct grant are outside coverage.
+            const retired = { ...template(owner.id, 'cost.retired.v1', new Date(0)), kind: null, deletedAt: new Date(0) };
+            await db.artifact.createMany({ data: [...legacy, retired] });
+            await db.artifactGrant.createMany({ data: [...arms.map(arm => grant(legacy[1]!.id, arm)), grant(legacy[2]!.id, 'group'),
+                grant(retired.id, 'account')] });
             const expected = [...wanted].sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime()).map(row => row.id);
             db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
                 return Reflect.apply(client.$transaction, client, args);
             } });
             const scales = (process.env.HAPPIER_ARTIFACT_LIST_COST_SCALES ?? '300,1500').split(',').map(Number);
             const measured: Array<{ shared: number; failed: string | null; statements: number; maxParams: number; paramChars: number;
-                requests: number; maxRequestValues: number; grantRows: number; artifactRows: number; resultBytes: number; elapsedMs: number }> = [];
+                requests: number; maxRequestValues: number; grantRows: number; artifactRows: number; resultBytes: number; elapsedMs: number;
+                phases: Record<Phase, { statements: number; driverMs: number; rows: number; resultBytes: number }> }> = [];
             let shared = 0;
+            let coverageStatements: typeof statements = [];
             for (const scale of scales) {
-                const noise = Array.from({ length: scale - shared }, (_, index) => template(owner.id, 'cost.noise.v1', new Date(10_000 + shared + index)));
+                const noise = Array.from({ length: scale - shared }, (_, index) => ({
+                    ...template(owner.id, 'cost.noise.v1', new Date(10_000 + shared + index)),
+                    ...((shared + index) % 5 === 0 ? { kind: null } : {}),
+                }));
                 for (let offset = 0; offset < noise.length; offset += 2000) {
                     const chunk = noise.slice(offset, offset + 2000);
                     await db.artifact.createMany({ data: chunk });
@@ -87,14 +119,28 @@ describe(`shared Artifact list page cost (${postgres ? 'postgres' : 'sqlite'})`,
                 shared = scale;
                 for (const pass of ['warm', 'measured'] as const) {
                     statements.length = 0;
+                    phase = 'snapshot';
                     const reads = { requests: 0, maxRequestValues: 0, grantRows: 0, artifactRows: 0, resultBytes: 0 };
-                    const stop = observePrismaRequests(db, { after: (request, result) => {
+                    const phases = { snapshot: { statements: 0, driverMs: 0, rows: 0, resultBytes: 0 },
+                        positions: { statements: 0, driverMs: 0, rows: 0, resultBytes: 0 },
+                        projection: { statements: 0, driverMs: 0, rows: 0, resultBytes: 0 },
+                        coverage: { statements: 0, driverMs: 0, rows: 0, resultBytes: 0 } };
+                    const stop = observePrismaRequests(db, { before: ({ action, model, args }) => {
+                        if (model === 'Artifact' && action === 'findMany' && args && typeof args === 'object' && 'select' in args
+                            && args.select && typeof args.select === 'object') {
+                            phase = 'header' in args.select ? 'projection' : 'updatedAt' in args.select ? 'positions' : 'coverage';
+                        } else if ((model === 'Artifact' && action === 'aggregate') || (action === 'queryRaw' && args && typeof args === 'object'
+                            && 'query' in args && typeof args.query === 'string' && /COUNT\(/i.test(args.query))) phase = 'coverage';
+                    }, after: (request, result) => {
                         reads.requests++;
                         reads.maxRequestValues = Math.max(reads.maxRequestValues, boundValues(request.args));
                         const rows = Array.isArray(result) ? result.length : result ? 1 : 0;
                         if (request.model === 'ArtifactGrant') reads.grantRows += rows;
                         if (request.model === 'Artifact') reads.artifactRows += rows;
-                        reads.resultBytes += transferredBytes(result);
+                        const bytes = transferredBytes(result);
+                        reads.resultBytes += bytes;
+                        phases[phase].rows += rows;
+                        phases[phase].resultBytes += bytes;
                     } });
                     const started = performance.now();
                     let page: Awaited<ReturnType<typeof listArtifactHeaderPageForCaller>> | Error;
@@ -106,17 +152,33 @@ describe(`shared Artifact list page cost (${postgres ? 'postgres' : 'sqlite'})`,
                     const elapsedMs = performance.now() - started;
                     if (!(page instanceof Error)) {
                         expect(page.items.map(item => item.id)).toEqual(expected);
-                        expect(page.coverage).toEqual({ status: 'complete', unclassifiedCount: 0 });
+                        expect(page.coverage).toEqual({ status: 'partial', unclassifiedCount: 3 + Math.ceil(scale / 5),
+                            reason: 'unclassified_legacy_rows' });
                     }
                     if (pass === 'warm') continue;
+                    coverageStatements = statements.filter(statement => statement.phase === 'coverage');
+                    for (const statement of statements) {
+                        phases[statement.phase].statements++;
+                        phases[statement.phase].driverMs += statement.duration;
+                    }
                     measured.push({ shared: scale, failed: page instanceof Error ? page.message.split('\n').filter(Boolean).at(-1)! : null,
                         statements: statements.length,
                         maxParams: Math.max(0, ...statements.map(statement => (JSON.parse(statement.params) as unknown[]).length)),
                         paramChars: statements.reduce((sum, statement) => sum + statement.params.length, 0),
-                        ...reads, elapsedMs: Math.round(elapsedMs * 10) / 10 });
+                        ...reads, phases, elapsedMs: Math.round(elapsedMs * 10) / 10 });
                 }
             }
-            console.info(`artifact list page cost ${postgres ? 'postgres' : 'sqlite'} ${JSON.stringify(measured)}`);
+            console.info(`artifact list page cost ${provider} ${JSON.stringify(measured)}`);
+            if (process.env.HAPPIER_ARTIFACT_LIST_COST_EXPLAIN === '1') {
+                const explain = provider === 'postgres' ? 'EXPLAIN (FORMAT JSON)' : provider === 'mysql' ? 'EXPLAIN FORMAT=JSON' : 'EXPLAIN QUERY PLAN';
+                for (const statement of coverageStatements) {
+                    const parameters: unknown = JSON.parse(statement.params);
+                    if (!Array.isArray(parameters)) throw new Error('Expected bound coverage parameters');
+                    const plan: unknown = await client.$queryRawUnsafe(`${explain} ${statement.query}`, ...parameters);
+                    console.info(`artifact coverage plan ${provider} ${JSON.stringify(plan, (_key, value: unknown) =>
+                        typeof value === 'bigint' ? Number(value) : value)}`);
+                }
+            }
             // Same operations, statements and binds at every inventory size; grant rows never reach the app server.
             expect(measured.filter(row => row.failed !== null)).toEqual([]);
             const shape = (row: typeof measured[number]) => ({ requests: row.requests, maxRequestValues: row.maxRequestValues,
@@ -124,7 +186,28 @@ describe(`shared Artifact list page cost (${postgres ? 'postgres' : 'sqlite'})`,
             const [first, ...rest] = measured;
             for (const row of rest) expect(shape(row)).toEqual(shape(first!));
             expect(first!.grantRows).toBe(0);
+            for (const row of measured) {
+                expect.soft(row.phases.coverage.statements, `${row.shared} shared rows: coverage SQL statements`).toBe(1);
+                expect.soft(row.phases.coverage.rows, `${row.shared} shared rows: coverage results`).toBe(1);
+            }
+            const anotherOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const otherShared = { ...template(anotherOwner.id, 'cost.legacy.v1', new Date(0)), kind: 'other' };
+            await db.artifact.create({ data: otherShared });
+            await db.artifactGrant.create({ data: grant(otherShared.id, 'account') });
+            const readAtEnd = (scope: { audience?: 'received'; ownerAccountId?: string }) => listArtifactHeaderPageForCaller({
+                ...scope, actorAccountId: reader.id, kinds: ['cost.wanted.v1'], limit: 50, cursor: { updatedAt: new Date(0), id: '0' },
+            });
+            await expect(readAtEnd({ audience: 'received', ownerAccountId: owner.id })).resolves.toMatchObject({
+                items: [], coverage: { unclassifiedCount: 2 + Math.ceil(shared / 5) },
+            });
+            await expect(readAtEnd({ audience: 'received' })).resolves.toMatchObject({
+                items: [], coverage: { unclassifiedCount: 3 + Math.ceil(shared / 5) },
+            });
+            await expect(readAtEnd({ ownerAccountId: reader.id })).resolves.toMatchObject({
+                items: [], coverage: { unclassifiedCount: 1 },
+            });
         } finally {
+            sqliteReader?.mockRestore();
             db.$transaction = originalTransaction;
             if (plainAtRest === undefined) delete process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST;
             else process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST = plainAtRest;

@@ -15,7 +15,7 @@ import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import type { AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPredicate, artifactVisibleWhere } from "./artifactClassification";
-import { homeMaySetArtifactAccountLimit, readArtifactStoredSizesInTx } from "./artifactStorageService";
+import { homeMaySetArtifactAccountLimit, readArtifactStoredSizesInTx, storageSql } from "./artifactStorageService";
 import { openArtifactStoredContentBytes, openArtifactProvenanceBytes, artifactProvenanceMatchesAccountMode } from "./artifactStoredContent";
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
@@ -33,7 +33,8 @@ import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_BROWSER_NON_LISTED_KINDS_V1, getArtifactGrantInspectionPolicyV1, type ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate } from '@/app/teams/resourceGrantAccess';
+import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate,
+    resourceGrantSharedPageSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter,
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
@@ -840,14 +841,36 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
     candidateAccess: ArtifactCandidateAccess;
 }>): Promise<number> {
     const access = selectArtifactCandidateArms(input.candidateAccess, input);
-    const where = (arm: Prisma.ArtifactWhereInput): Prisma.ArtifactWhereInput => ({ ...artifactVisibleWhere,
-        ...artifactUnclassifiedWhere(input.coarseOnly, input.includeApprovalState),
-        ...(input.ownerAccountId === undefined ? {} : { accountId: input.ownerAccountId }),
-        AND: [arm, ...(input.audience === 'received' ? [{ accountId: { not: input.actorAccountId } }] : [])] });
-    const owned = access.owned === null ? 0 : await tx.artifact.count({ where: where(access.owned) });
-    if (access.received.length <= 1) return owned + (access.received[0] ? await tx.artifact.count({ where: where(access.received[0]) }) : 0);
-    const received = await Promise.all(access.received.map(arm => tx.artifact.findMany({ where: where(arm), select: { id: true } })));
-    return owned + new Set(received.flat().map(row => row.id)).size;
+    if (access.received.length <= 1) {
+        // This covers owned-only queries and the already admitted selected-Team scope.
+        const arm = access.owned ?? access.received[0];
+        return arm ? tx.artifact.count({ where: { ...artifactVisibleWhere,
+            ...artifactUnclassifiedWhere(input.coarseOnly, input.includeApprovalState),
+            ...(input.ownerAccountId === undefined ? {} : { accountId: input.ownerAccountId }),
+            AND: [arm, ...(input.audience === 'received' ? [{ accountId: { not: input.actorAccountId } }] : [])],
+        } }) : 0;
+    }
+
+    // The ordinary three-arm scope is a semi-join: a resource with several live
+    // grants counts once. Keep the owner count separate so it can use its index.
+    const { sql, identifier: name, mysql } = storageSql();
+    const kind = sql.sql`a.${name('kind')}`;
+    const approval = input.includeApprovalState === false ? sql.empty : sql.sql`
+        OR (a.${name('approvalState')} IS NULL AND (${kind} IN (${sql.join(approvalStoredKinds)})
+            OR ${sql.join(approvalStoredKindPrefixes.map(prefix => sql.sql`${kind} LIKE ${`${prefix}%`}`), ' OR ')}))`;
+    const unclassified = input.coarseOnly ? sql.sql`${kind} IS NULL` : sql.sql`
+        (${kind} IS NULL OR ${kind} IN (${sql.join(ArtifactCoarseKindV1Schema.options)}) ${approval})`;
+    const owner = input.ownerAccountId === undefined ? sql.empty : sql.sql`AND a.${name('accountId')} = ${input.ownerAccountId}`;
+    const count = (scope: typeof kind) => sql.sql`
+        SELECT COUNT(*) AS n FROM ${name('Artifact')} a
+        WHERE a.${name('deletedAt')} IS NULL AND ${sql.raw(artifactOrdinarySqlPredicate(mysql))}
+            AND ${unclassified} ${owner} AND ${scope}`;
+    const received = count(resourceGrantSharedPageSqlPredicate({ actorAccountId: input.actorAccountId,
+        resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' }));
+    const statement = access.owned === null ? received : sql.sql`SELECT SUM(n) AS n FROM (
+        ${count(sql.sql`a.${name('accountId')} = ${input.actorAccountId}`)} UNION ALL ${received}) coverage`;
+    const [result] = await tx.$queryRaw<Array<{ n: bigint | number | string }>>(statement);
+    return Number(result!.n);
 }
 
 /** The filtered page and its completeness witness share the canonical stable read snapshot. */

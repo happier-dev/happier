@@ -64,6 +64,13 @@ describe("Artifact document grants (real SQLite)", () => {
         } });
     }
 
+    function observeArtifactCoverage(after: () => Promise<void>) {
+        return observeSqliteRequests({ after: async ({ action, args }) => {
+            if (action === 'queryRaw' && args && typeof args === 'object' && 'query' in args
+                && typeof args.query === 'string' && /\bCOUNT\(\*\) AS n FROM "Artifact"/i.test(args.query)) await after();
+        } });
+    }
+
     it('keeps required Review Team grants while ordinary Team grants remain removable', async () => {
         const owner = await plainAccount();
         const team = await db.team.create({ data: { name: 'Required Review audience' } });
@@ -1059,8 +1066,7 @@ describe("Artifact document grants (real SQLite)", () => {
             const reached = new Promise<void>(resolve => { enter = resolve; });
             const release = new Promise<void>(resolve => { resume = resolve; });
             let paused = false;
-            const stopObserving = observeArtifactReads(async operation => {
-                if (operation !== 'aggregate') return;
+            const stopObserving = observeArtifactCoverage(async () => {
                 if (!paused) { paused = true; enter(); await release; }
             });
             const request = { method: 'GET' as const, url: '/v1/artifacts?kinds=%5B%22workflow-definition.v1%22%5D',
@@ -1104,9 +1110,8 @@ describe("Artifact document grants (real SQLite)", () => {
             const release = new Promise<void>(resolve => { resume = resolve; });
             let paused = false;
             // Revoke a grant after the real aggregate snapshot, preserving a second live grant.
-            const stopObserving = observeArtifactReads(async (operation, args) => {
-                if (operation !== 'aggregate') return;
-                if (!paused && args.where?.kind === null) {
+            const stopObserving = observeArtifactCoverage(async () => {
+                if (!paused) {
                     paused = true; enter(); await release;
                 }
             });
