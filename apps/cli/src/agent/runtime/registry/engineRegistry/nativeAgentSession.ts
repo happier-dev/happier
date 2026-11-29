@@ -5529,7 +5529,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 liveTeamCredentialOpen = Object.freeze({
                     resourceId: teamCredentialBinding.resourceId,
                     ...(teamCredentialBinding.teamId ? { teamId: teamCredentialBinding.teamId } : {}),
-                    expectedResourceRevision: openedSource.kind === 'team_resource'
+                    expectedResourceRevision: openedSource?.kind === 'team_resource'
                         ? openedSource.resourceRevision
                         : teamCredentialBinding.expectedResourceRevision,
                     deliveryMode: teamCredentialBinding.deliveryMode,
