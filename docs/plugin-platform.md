@@ -14384,6 +14384,10 @@ targets and engine capability vocabulary at `@happier-dev/plugin-sdk/database`.
 feature contracts. Matching unpublished SDK and host source reload together; the
 portable descriptor grammar and wire epoch are unchanged.
 
+Approval preparation returns a signed Environment database access refusal before
+opening a review. For read-only login setup, the existing setup declaration
+determines whether the selected operation needs database write access.
+
 In unreleased 0.3 source, engine-only plugins declare `databaseEngines` through
 `definePlugin`: each entry names an `engineId`, URL `scheme`, and operation
 `capabilities`, with its `open`, `execute`, and `close` runtime callbacks kept

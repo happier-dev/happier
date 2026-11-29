@@ -5,7 +5,11 @@ import { DeploymentEnvironmentHeaderV1Schema } from './deploymentActionsV1.js';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '../actions/actionSettings.js';
 import { resolveActionApprovalRouting } from '../actions/actionApprovalPolicy.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
-import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
+import { ExternalActionExecutionAuthorizationV1Schema } from '../actions/externalActionApi.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { projectDeploymentReadAdmissionV1 } from './deploymentReadAdmissionV1.js';
 
 function environment(id: string, preview = false) {
   return DeploymentEnvironmentHeaderV1Schema.parse({
@@ -138,6 +142,29 @@ describe('database Action approval scope (P3 U3)', () => {
     projectSourceId: 'source' }, deploymentId: 'deployment', targetLinkId: 'staging-runtime', serviceId: 'db', database: 'app' };
   const manualTarget = { kind: 'manual', accountId: 'owner', installationId: 'installation', projectKey: 'project',
     savedSecretId: 'secret', workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } };
+
+  it('carries the exact Home database write refusal before preparing Agent review', async () => {
+    const actionId = DATABASE_EDITS_APPLY_ACTION_ID_V1;
+    const action = parseQualifiedPluginActionId(actionId);
+    const input = { operation: 'edits.apply', target: deploymentTarget, relation: { schema: 'public', name: 'ship_edits' },
+      changes: [{ kind: 'update', key: [{ column: 'id', value: { type: 'integer', value: '1' } }],
+        original: [{ column: 'note', value: { type: 'text', value: 'before' } }],
+        values: [{ column: 'note', value: { kind: 'value', cell: { type: 'text', value: 'from-agent' } } }] }] };
+    const deploymentReadAdmission = projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, { action, input });
+    expect(deploymentReadAdmission).toMatchObject({ access: 'write', databaseTarget: deploymentTarget });
+    const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'admitted-by-home', binding: { serverIdentityId: 'home', accountId: 'owner',
+        authentication: { kind: 'account', tokenEpoch: 0 }, machineId: 'controller', installationId: 'installed',
+        custodianAccountId: 'owner', actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'read-agent-apply',
+        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'controller' }, deploymentReadAdmission,
+        deploymentDatabaseAccess: { agentLevel: 'read', policyEnvironmentId: 'staging', policyRevision: 3,
+          summary: { canRead: true, canWrite: false, reason: 'database_agent_access_read_only' } } },
+    });
+    const resolve = createDeploymentApprovalScopeResolverV1(async () => { throw new Error('Home already decided database access'); });
+    expect(await resolve({ actionId, input, phase: 'prepare', context: {
+      surface: 'agent', authority: 'account_automation', externalActionExecutionAuthorization,
+    } })).toMatchObject({ ok: false, errorCode: 'database_agent_access_read_only' });
+  });
 
   it('reads the Environment named by a deployment database target and carries its agent level', async () => {
     const reads: unknown[] = [];
