@@ -9,7 +9,9 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { DeploymentEnvironmentContentV1, DeploymentTargetLinkContentV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentDomainAddressOfferResultV1, DeploymentDomainContentV1, DeploymentDomainDnsComparisonV1, DeploymentDomainDnsPreviewResultV1, DeploymentDomainPreviewInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import type { DeploymentDomainAddressOfferResultV1, DeploymentDomainContentV1, DeploymentDomainDnsComparisonV1, DeploymentDomainDnsPreviewResultV1, DeploymentDomainPreviewInputV1, DeploymentDomainTemporaryOfferResultV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1, type LocalServiceTemporaryProviderV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type {
   DeploymentReadControllerV1,
   DeploymentReadDemandV1,
@@ -49,11 +51,14 @@ import { Modal } from '@/modal';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DomainDnsComparison } from './DomainDnsComparison';
+import { temporaryAddressAudienceLabel, temporaryAddressProviderLabel, temporaryAddressReach } from '@/sync/domains/local/services/publicPreview/presentation';
+import { resolveLocalServicePublicPreviewPolicyReasonText } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 type DomainActions = Pick<
   ReturnType<typeof createDeploymentActions>,
   'addDomain' | 'removeDomain' | 'verifyDomain'
-> & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'setBindings' | 'previewDomainDns' | 'offerDomainAddress' | 'createDomainDns'>>
+> & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'setBindings' | 'previewDomainDns' | 'offerDomainAddress' | 'offerTemporaryDomainAddress' | 'createDomainDns'>>
   & Readonly<{ inspectPlatformTarget?: DomainIngressInspection }>;
 type EnvironmentContent = DeploymentEnvironmentContentV1;
 /** Where visitors reach a new address: the Environment's own Caddy, or a Cloudflare tunnel. */
@@ -62,6 +67,9 @@ type RouteExport = Readonly<{ service: string; containerPort: number }>;
 type DomainAddressDraft = Extract<DeploymentDomainPreviewInputV1['content'], { hostname: null }>;
 type DomainAddressOffer = DeploymentDomainAddressOfferResultV1['addressOffer'];
 type DomainAddressChoice = Extract<DomainAddressOffer, { status: 'available' }>['choices'][number];
+type TemporaryDomainOffer = DeploymentDomainTemporaryOfferResultV1['temporaryOffer'];
+type TemporaryWorkload = Readonly<{ id: string; title: string }>;
+const TEMPORARY_AT = 'project-deployments.environment.domains.add.temporary';
 const NO_SERVICES: readonly string[] = Object.freeze([]);
 const NO_EXPORTS: readonly RouteExport[] = Object.freeze([]);
 const NO_BOUND: ReadonlySet<string> = new Set();
@@ -79,6 +87,8 @@ export type DeploymentDomainEditing = Readonly<{
   content: DeploymentEnvironmentContentV1;
   /** The Compose services the serving receipt runs, by name: what Service starts on when the definition lists none. */
   deployedServices?: readonly string[];
+  /** Machines on the current serving workload link, with names from the Environment's existing Machine read. */
+  temporaryWorkloads?: readonly TemporaryWorkload[];
   /** The runtime target the addresses route to; Add domain needs one. */
   targetLink: Readonly<{ id: string; revision: number; provider?: DeploymentTargetLinkContentV1 | null }> | null;
   review: DeploymentReviewHandle;
@@ -190,7 +200,7 @@ export function DeploymentDomainsPanel(
   const verify = useEventCallback(async (item: DomainItem) => {
     if (!editing) return;
     const input = domainOperands(props.environmentId, editing, item);
-    if (item.content.hostname !== null) {
+    if (item.content.hostname !== null || readDeploymentDomainTemporaryMachineIdV1(item.content)) {
       let evidence: { revision: number; comparison: DeploymentDomainDnsComparisonV1 } | undefined;
       await press(async () => {
         const result = await editing.actions.verifyDomain(input);
@@ -316,6 +326,14 @@ export function DeploymentDomainsPanel(
               expectedRevision: editing.environmentRevision, targetLinkId: link.id,
               expectedTargetLinkRevision: link.revision, content });
           } : undefined}
+          temporaryWorkloads={editing.temporaryWorkloads}
+          offerTemporaryAddress={editing.actions.offerTemporaryDomainAddress ? async (content) => {
+            const link = editing.targetLink!;
+            return editing.actions.offerTemporaryDomainAddress!({ environmentId: props.environmentId,
+              expectedRevision: editing.environmentRevision, targetLinkId: link.id,
+              expectedTargetLinkRevision: link.revision, content });
+          } : undefined}
+          onProviderApproval={(url) => void requestOpenExternalUrl(url, { serverId, expectedAccountId: props.controller.scope.accountId })}
           onAdd={async (content) => {
             const link = editing.targetLink!;
             const added = await press(() => editing.actions.addDomain({
@@ -473,10 +491,20 @@ function DomainAddForm(
     /** The native DNS check of this exact draft (verify Action, preview mode); absent where the route is not native. */
     checkDns?: (content: DeploymentDomainContentV1) => Promise<DeploymentDomainDnsPreviewResultV1>;
     offerAddress?: (content: DomainAddressDraft) => Promise<DomainAddressOffer>;
+    temporaryWorkloads?: readonly TemporaryWorkload[];
+    offerTemporaryAddress?: (content: DeploymentDomainContentV1) => Promise<TemporaryDomainOffer>;
+    onProviderApproval: (url: string) => void;
     onAdd: (content: DeploymentDomainContentV1) => void | Promise<void>;
   }>,
 ) {
   const [addressKind, setAddressKind] = useInlineAddDraftField<'custom' | 'assigned'>(props.draftKey, 'addressKind', 'custom');
+  const [temporaryChoice, setTemporaryChoice] = useInlineAddDraftField<LocalServiceTemporaryProviderV1 | null>(props.draftKey, 'temporaryProvider', null);
+  const [temporaryMachine, setTemporaryMachine] = useInlineAddDraftField<string | null>(props.draftKey, 'temporaryMachine', null);
+  const offerTemporaryAddress = props.offerTemporaryAddress;
+  const workloads = props.temporaryWorkloads;
+  const temporaryOptions = offerTemporaryAddress && workloads && workloads.length > 0;
+  const temporaryProvider = temporaryOptions ? temporaryChoice : null;
+  const workload = workloads?.length === 1 ? workloads[0] : workloads?.find(({ id }) => id === temporaryMachine);
   const assigned = props.generatedDomains && addressKind === 'assigned';
   const [hostname, setHostname] = useInlineAddDraftField(props.draftKey, 'hostname', '');
   const [selectedOffer, setSelectedOffer] = useInlineAddDraftField<DomainAddressChoice | null>(props.draftKey, 'selectedAddressOffer', null);
@@ -521,13 +549,30 @@ function DomainAddForm(
   const principal = props.provider?.credentialPrincipal;
   const linkedZone = needsZone ? principal?.kind === 'account' && principal.target.kind === 'account'
     && props.provider?.providerIdentity ? { credentialRef: principal.target.account, accountId: props.provider.providerIdentity.providerAccountId } : null : undefined;
-  const needsSelection = !provider && (props.recordedIngress?.kind === 'cloudflareTunnel' || ingressMode === 'cloudflare');
+  const needsSelection = !temporaryProvider && !provider && (props.recordedIngress?.kind === 'cloudflareTunnel' || ingressMode === 'cloudflare');
   const { selection: ingress, zone, fields: ingressFields, advancedFields: ingressAdvanced, prerequisite: ingressPrerequisite } = useDeploymentDomainIngressFields({
     hostname: host, committedHostname, busy: props.busy, inspect: props.inspect, enabled: needsSelection || needsZone, linkedZone,
   });
   const containerPort = Number(port);
   const portValid = /^\d+$/.test(port) && containerPort >= 1 && containerPort <= 65535;
-  const offerAddress = !provider && !needsSelection ? props.offerAddress : undefined;
+  const offerAddress = !temporaryProvider && !provider && !needsSelection ? props.offerAddress : undefined;
+  const temporaryDraft = temporaryProvider && workload && service.trim() && portValid ? {
+    hostname: null, target: { service: service.trim(), containerPort },
+    ingress: { provider: { kind: 'builtin' as const, id: temporaryProvider }, config: { machineId: workload.id }, credentialRefs: [] },
+  } : null;
+  const temporaryKey = temporaryDraft ? JSON.stringify(temporaryDraft) : null;
+  const [temporaryInspection, setTemporaryInspection] = React.useState<Readonly<{ key: string; offer: TemporaryDomainOffer | null }>>();
+  const currentTemporaryInspection = temporaryInspection?.key === temporaryKey ? temporaryInspection : undefined;
+  const temporaryOffer = currentTemporaryInspection?.offer;
+  const approvalUrl = temporaryOffer?.status === 'unavailable' ? temporaryOffer.approvalUrl : undefined;
+  const checkTemporary = async () => {
+    if (!offerTemporaryAddress || !temporaryDraft || !temporaryKey) return;
+    setTemporaryInspection({ key: temporaryKey, offer: null });
+    const settle = (offer: TemporaryDomainOffer) => setTemporaryInspection(current => current?.key === temporaryKey
+      ? { key: temporaryKey, offer } : current);
+    try { settle(await offerTemporaryAddress(temporaryDraft)); }
+    catch (error) { settle({ status: 'unavailable', reason: readDiagnosticCode(error) }); }
+  };
   const routePath = path.trim();
   // The outside check is optional: left empty, the Domain owner checks / and accepts any answer below 500.
   const checkPathText = checkPath.trim();
@@ -539,10 +584,11 @@ function DomainAddForm(
   const pathValid = routePath === '' || routePath.startsWith('/');
   const redirect = redirectTo.trim();
   const user = basicAuthUser.trim();
-  const ready = !props.busy && (assigned || host.length > 0 && !duplicate && (provider ? !needsZone || !!zone
-    : service.trim().length > 0 && portValid && pathValid && checkValid && (!needsSelection || !!ingress)));
+  const ready = !props.busy && (temporaryProvider ? temporaryOffer?.status === 'available' : assigned
+    || host.length > 0 && !duplicate && (provider ? !needsZone || !!zone
+      : service.trim().length > 0 && portValid && pathValid && checkValid && (!needsSelection || !!ingress)));
   // A disabled Add domain names the first field it still needs (zone and tunnel choices say so in their own rows).
-  const missingField = assigned || props.busy || duplicate || ingressPrerequisite ? null
+  const missingField = temporaryProvider || assigned || props.busy || duplicate || ingressPrerequisite ? null
     : host.length === 0 ? t('projects.deployments.domainFieldHost')
     : provider ? null
     // Until the tunnel's zone is chosen (or Cloudflare connected) that row is the blocker and says so itself (R14-D11).
@@ -554,6 +600,7 @@ function DomainAddForm(
     : null;
   // The one content this form adds, and the one the DNS check inspects.
   const draft = (): DeploymentDomainContentV1 | null => {
+    if (temporaryProvider) return temporaryDraft;
     if (assigned) return { hostname: null, target: { kind: 'provider' } };
     if (host.length === 0 || duplicate) return null;
     if (provider) return needsZone && !zone ? null : { hostname: host, target: { kind: 'provider', ...(zone ? { zone } : {}) } };
@@ -618,7 +665,16 @@ function DomainAddForm(
             />
           </FieldItem>
         ) : null}
-        {!assigned ? <FieldItem label={t('projects.deployments.domainFieldHost')}>
+        {temporaryOptions ? <FieldItem label={t('projects.deployments.domainAddressKind')}>
+          <SelectionTiles<'custom' | LocalServiceTemporaryProviderV1> testIdPrefix={TEMPORARY_AT}
+            accessibilityLabel={t('projects.deployments.domainAddressKind')} density="compact" subtitleLines={0} minimumTileWidth={170}
+            options={[
+              { id: 'custom', title: t('projects.deployments.domainAddressCustom'), disabled: props.busy },
+              ...LOCAL_SERVICE_TEMPORARY_PROVIDERS_V1.map(id => ({ id, title: temporaryAddressProviderLabel(id), disabled: props.busy })),
+            ]}
+            value={temporaryProvider ?? 'custom'} onChange={next => setTemporaryChoice(next === 'custom' ? null : next)} />
+        </FieldItem> : null}
+        {!assigned && !temporaryProvider ? <FieldItem label={t('projects.deployments.domainFieldHost')}>
           <FieldTextInput
             testID="project-deployments.environment.domains.add.host"
             value={hostname}
@@ -631,7 +687,7 @@ function DomainAddForm(
             error={duplicate ? t('projects.deployments.domainExists') : null}
           />
         </FieldItem> : null}
-        {!provider && !props.recordedIngress ? (
+        {!temporaryProvider && !provider && !props.recordedIngress ? (
           <>
             <FieldItem label={t('projects.deployments.editors.reachThrough')}>
               {/* Two places visitors reach, each with what it opens (lab d2 `adddomain`): tiles, not a two-item menu. */}
@@ -650,7 +706,7 @@ function DomainAddForm(
             </FieldItem>
           </>
         ) : null}
-        {ingressFields}
+        {!temporaryProvider ? ingressFields : null}
         {!provider && !ingressPrerequisite ? <>
         <View style={props.phone ? styles.stack : styles.route}>
           <FieldItem label={t('projects.deployments.domainFieldService')} style={props.phone ? undefined : styles.routeService}>
@@ -692,6 +748,24 @@ function DomainAddForm(
             />}
           </FieldItem>
         </View>
+        {temporaryProvider ? <>
+          {workloads && workloads.length > 1 ? <FieldItem label={t('projects.deployments.domainTemporaryWorkload')}>
+            <ValueFieldSelect testID={`${TEMPORARY_AT}.workload`} fill
+              label={t('projects.deployments.domainTemporaryWorkload')} placeholder={t('common.choose')}
+              items={workloads} selectedId={workload?.id ?? null} onSelect={setTemporaryMachine} disabled={props.busy} />
+          </FieldItem> : null}
+          {temporaryOffer?.status === 'available' ? <SurfaceStateCard testID={`${TEMPORARY_AT}.ready`} size="line" kind="success"
+            title={temporaryAddressAudienceLabel(temporaryOffer)} reason={temporaryAddressReach(temporaryOffer)} /> : null}
+          {temporaryOffer?.status === 'unavailable' ? <SurfaceStateCard testID={`${TEMPORARY_AT}.unavailable`} size="line" kind="unavailable"
+            title={temporaryOffer.reason === 'origin_unreachable' ? t('projects.deployments.domainTemporaryOriginUnreachable')
+              : resolveLocalServicePublicPreviewPolicyReasonText(temporaryOffer.reason) ?? t('localServices.publicPreview.temporary.providerUnavailable')}
+            diagnosticCode={temporaryOffer.reason}
+            action={approvalUrl ? { label: t('common.open'), onPress: () => props.onProviderApproval(approvalUrl) } : undefined} /> : null}
+          {!temporaryOffer || temporaryOffer.status === 'unavailable' ? <RoundButton testID={`${TEMPORARY_AT}.check`} size="small" display="secondary"
+            title={t(currentTemporaryInspection ? 'projects.deployments.domainCheckAgain' : 'projects.deployments.domainCheckAvailability')}
+            loading={currentTemporaryInspection?.offer === null}
+            disabled={props.busy || !temporaryDraft || currentTemporaryInspection?.offer === null} onPress={() => void checkTemporary()} /> : null}
+        </> : null}
         {offerAddress ? <>
           <FieldItem label={t('projects.deployments.editors.domainWildcardSuffix')}>
             <FieldTextInput testID="project-deployments.environment.domains.add.wildcard-suffix"
@@ -706,7 +780,7 @@ function DomainAddForm(
         </> : null}
         {/* The simple link flow is address, where it reaches and the app (TUNNEL-LIVE-1119): path, redirect, access and the
             outside check all have defaults, so they wait under Advanced; check page and status share one line. */}
-        <ExpandableItem testID="project-deployments.environment.domains.add.advanced" expanded={advanced} onExpandedChange={setAdvanced}
+        {!temporaryProvider ? <ExpandableItem testID="project-deployments.environment.domains.add.advanced" expanded={advanced} onExpandedChange={setAdvanced}
           header={state => <Item testID="project-deployments.environment.domains.add.advanced.header" {...state.headerProps}
             title={t('projects.deployments.domainIngressAdvanced')} />}
         >
@@ -801,7 +875,7 @@ function DomainAddForm(
           </FieldItem>
         </View>
         </View>
-        </ExpandableItem>
+        </ExpandableItem> : null}
         </> : null}
         {dnsDraft && props.checkDns ? <DomainDnsCheck content={dnsDraft} machine={props.machine} check={props.checkDns} /> : null}
         {/* A tunnel hostname never reaches the Machine: the check that applies is the record Happier writes and the

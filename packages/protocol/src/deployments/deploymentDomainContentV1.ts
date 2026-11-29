@@ -7,11 +7,13 @@ import { readDeploymentArtifactContentV1, type DeploymentArtifactContentReferenc
 import type { DeploymentDomainHeaderV1 } from './deploymentDomainV1.js';
 import { CloudflareTunnelConnectorsPerMachineV1Schema } from './cloudflareTunnelConnectorsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { AccessProviderSelectionV1Schema } from '../plugins/contributions/accessProviderSelection.js';
+import { AccessProviderSelectionV1Schema, type AccessProviderSelectionV1 } from '../plugins/contributions/accessProviderSelection.js';
+import { isRecord } from '../common/records.js';
 import { MachineCaddyPrivateBindingV1Schema } from '../machines/setup/machineFirewallV1.js';
 import { DeploymentDomainHealthCheckV1Schema } from './deploymentDomainHealthCheckV1.js';
 import { DeploymentTextV1Schema as text } from './storedAppInputV1.js';
 import { DeploymentDomainProviderResultV1Schema, DeploymentDomainProviderZoneV1Schema,
+    DeploymentDomainTemporaryProviderObservationV1Schema,
     DeploymentDomainTunnelOwnershipV1Schema } from './deploymentDomainProviderResultV1.js';
 export { DeploymentDomainProviderResultV1Schema, type DeploymentDomainProviderResultV1 } from './deploymentDomainProviderResultV1.js';
 
@@ -51,19 +53,34 @@ const domainAuthoredContent = () => ({
 });
 const supportsMaintenancePage = (content: { target: { kind?: string }; maintenancePage?: boolean }) =>
     content.maintenancePage === undefined || content.target.kind === undefined || content.target.kind === 'native';
-const hasValidDomainHostname = (content: {
-    hostname: string | null;
-    addressKind?: 'generatedCaddy' | 'wildcardChild';
+type TemporaryWorkloadContent = {
     target: z.output<ReturnType<typeof domainAuthoredContent>['target']>;
-    providerObservation?: unknown;
+    addressKind?: unknown;
     healthCheck?: unknown;
-    ingress?: unknown;
+    ingress?: AccessProviderSelectionV1;
     cloudflarePreparation?: unknown;
     tls?: unknown;
     basicAuth?: unknown;
+    maintenancePage?: unknown;
+};
+/** Workload placement is public routing metadata, while service, port and provider choice stay in Domain content. */
+export function readDeploymentDomainTemporaryMachineIdV1(content: TemporaryWorkloadContent): string | undefined {
+    if (!content.ingress || !('kind' in content.ingress.provider) || content.ingress.credentialRefs.length
+        || content.target.kind === 'provider' || content.target.kind === 'telemetry' || content.target.path || content.target.redirectTo
+        || content.target.service === undefined || content.target.containerPort === undefined
+        || content.addressKind !== undefined || content.healthCheck !== undefined || content.cloudflarePreparation !== undefined
+        || content.tls !== undefined || content.basicAuth !== undefined || content.maintenancePage !== undefined) return undefined;
+    const config = content.ingress.config;
+    if (!isRecord(config) || Object.keys(config).length !== 1) return undefined;
+    const machineId = text.safeParse(config.machineId);
+    return machineId.success ? machineId.data : undefined;
+}
+const hasValidDomainHostname = (content: TemporaryWorkloadContent & {
+    hostname: string | null;
+    providerObservation?: unknown;
 }) => content.addressKind !== undefined
     ? content.hostname !== null && (content.target.kind === undefined || content.target.kind === 'native')
-    : content.hostname !== null || (
+    : content.hostname !== null || readDeploymentDomainTemporaryMachineIdV1(content) !== undefined || (
     content.target.kind === 'provider' && !content.target.zone && !content.providerObservation
     && !content.healthCheck && !content.ingress && !content.cloudflarePreparation && !content.tls && !content.basicAuth
 );
@@ -81,11 +98,15 @@ const DeploymentDomainPrivatePlacementBindingV1Schema = lazyZodSchema(() => z.st
 export const DeploymentDomainContentV1Schema = lazyZodSchema(() => z.strictObject({
     ...domainAuthoredContent(),
     privatePlacementBindings: z.optional(z.array(DeploymentDomainPrivatePlacementBindingV1Schema)),
+    temporaryProviderObservation: z.optional(DeploymentDomainTemporaryProviderObservationV1Schema),
 }).check(z.refine(content => hasValidDomainHostname(content), { message: 'Only a provider-assigned Domain can await its hostname.' }),
     z.refine(supportsMaintenancePage, { message: 'Maintenance pages require a native service Domain.' }),
     z.refine(content => content.privatePlacementBindings === undefined
-        || content.target.kind !== 'provider' && content.hostname !== null,
+        || content.target.kind !== 'provider' && content.hostname !== null && content.temporaryProviderObservation === undefined,
     { message: 'Provider Domains have no native private placements.' }),
+    z.refine(content => content.temporaryProviderObservation === undefined
+        || content.hostname !== null && content.providerObservation !== undefined
+            && readDeploymentDomainTemporaryMachineIdV1(content) !== undefined),
     z.refine(content => {
         const bindings = content.privatePlacementBindings ?? [];
         const placements = bindings.map(({ machineId, installationId, dockerEngineId, nativeServer }) =>

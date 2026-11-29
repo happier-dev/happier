@@ -19,6 +19,7 @@ import { verifyEd25519Signature } from '../crypto/ed25519.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { MachinePrivateNetworkObservationV1Schema } from '../plugins/contributions/accessProviders.js';
+import { AccessProviderRefV1Schema } from '../plugins/contributions/accessProviderSelection.js';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '../artifacts/artifactMutationHttpV1.js';
 import { ActionOperationAddressV1Schema } from '../actions/operations/addressV1.js';
 import { HealthCheckResultV1Schema } from './healthCheckV1.js';
@@ -139,9 +140,11 @@ export const DeploymentDomainStateV1Schema = lazyZodSchema(() => z.enum([
 ]));
 
 /** A provider Domain is controlled here; it has no fabricated Caddy destination. */
+const domainInstalledMachine = () => z.strictObject({ machineId: id, installationId: id });
 export const DeploymentDomainProviderPlacementV1Schema = lazyZodSchema(() => z.strictObject({
     serverId: id, accountId: id, environmentId: id, targetLinkId: id, domainId: id,
-    controller: z.strictObject({ machineId: id, installationId: id }), actionOperationId: id, requestId: id,
+    controller: domainInstalledMachine(), actionOperationId: id, requestId: id,
+    workload: z.optional(domainInstalledMachine()),
 }));
 export const DeploymentDomainProviderCaptureV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('provider'), placement: DeploymentDomainProviderPlacementV1Schema,
@@ -187,6 +190,7 @@ const addMetadata = () => ({
 });
 export const DeploymentDomainAddPreparedInputV1Schema = lazyZodSchema(() => z.strictObject({
     ...addMetadata(), ...DeploymentArtifactContentReferenceV1Schema.shape, provider: z.optional(z.literal(true)),
+    temporaryOrigin: z.optional(domainInstalledMachine()),
 }).check(z.refine(input => (input.membershipDeploymentId === undefined) === (input.membershipMachines === undefined),
     { message: 'Membership reconciliation requires its accepted receipt and desired installations.' })));
 export type DeploymentDomainAddPreparedInputV1 = z.infer<typeof DeploymentDomainAddPreparedInputV1Schema>;
@@ -215,7 +219,10 @@ export const DeploymentDomainAddAdmissionInputV1Schema = lazyZodSchema(() => z.s
     provider: z.optional(z.literal(true)),
     authoredInputDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
 }).check(z.refine(value => value.provider === true ? value.placements.length === 0 : value.placements.length > 0,
-    { message: 'Native Domains require placements; provider Domains have none.' })));
+    { message: 'Native Domains require placements; provider Domains have none.' }),
+    z.refine(value => value.temporaryOrigin === undefined || value.provider === true
+        && value.membershipDeploymentId === undefined && value.telemetryMachineId === undefined,
+    { message: 'A temporary provider Domain has one workload placement.' })));
 export const DeploymentDomainRemoveInputV1Schema = lazyZodSchema(() => z.strictObject({ ...mutation, expectedDomainRevision: revision }));
 export const DeploymentDomainRemoveAdmissionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentDomainRemoveInputV1Schema, {
     actionOperationId: id, requestId: id,
@@ -264,6 +271,15 @@ export const DeploymentDomainAddressOfferResultV1Schema = lazyZodSchema(() => z.
     ]),
 }));
 export type DeploymentDomainAddressOfferResultV1 = z.infer<typeof DeploymentDomainAddressOfferResultV1Schema>;
+export const DeploymentDomainTemporaryOfferResultV1Schema = lazyZodSchema(() => z.strictObject({
+    ok: z.literal(true), environmentId: id,
+    temporaryOffer: z.discriminatedUnion('status', [
+        z.strictObject({ status: z.literal('available'), provider: AccessProviderRefV1Schema, machineId: id,
+            audience: z.enum(['public', 'tailnet']), lifetime: z.literal('temporary'), testOnly: z.boolean() }),
+        z.strictObject({ status: z.literal('unavailable'), reason: id, approvalUrl: z.optional(z.url()) }),
+    ]),
+}));
+export type DeploymentDomainTemporaryOfferResultV1 = z.infer<typeof DeploymentDomainTemporaryOfferResultV1Schema>;
 export const DeploymentDomainObservationBodyV1Schema = lazyZodSchema(() => z.strictObject({
     capture: DeploymentDomainPlacementV1Schema, state: z.enum(['active', 'warning', 'failed', 'removed']),
     networkExposure: z.optional(DeploymentDomainNetworkExposureV1Schema),

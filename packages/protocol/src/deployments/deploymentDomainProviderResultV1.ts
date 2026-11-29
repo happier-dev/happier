@@ -5,6 +5,13 @@ import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js'
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 export const DeploymentDomainProviderZoneV1Schema = lazyZodSchema(() => z.strictObject({ zoneId: text, name: text }));
+export const DeploymentDomainTemporaryStopReasonV1Schema = lazyZodSchema(() =>
+    z.enum(['stopped_by_request', 'origin_stopped', 'connector_exited', 'connector_not_running']));
+export const DeploymentDomainTemporaryProviderObservationV1Schema = lazyZodSchema(() => z.strictObject({
+    audience: z.enum(['public', 'tailnet']), testOnly: z.boolean(),
+    stoppedReason: z.optional(DeploymentDomainTemporaryStopReasonV1Schema),
+}));
+export type DeploymentDomainTemporaryProviderObservationV1 = z.infer<typeof DeploymentDomainTemporaryProviderObservationV1Schema>;
 
 /** Private provider observation. No timestamps: equivalent verification preserves the Domain revision. */
 export const DeploymentDomainProviderResultV1Schema = lazyZodSchema(() => z.strictObject({

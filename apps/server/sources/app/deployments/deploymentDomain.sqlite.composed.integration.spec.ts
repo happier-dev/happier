@@ -224,6 +224,53 @@ describe('public Domain storage and native custody', () => {
         expect(await db.deploymentDomain.count({ where: { environmentId: f.environment.id } })).toBe(0);
     });
 
+    it('captures a temporary provider Domain on the reviewed own-server workload installation', async () => {
+        const f = await fixture('e2ee');
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const input = { serverId, domainId: crypto.randomUUID(), environmentId: f.environment.id, expectedRevision: 1,
+                targetLinkId: f.target.id, expectedTargetLinkRevision: 1, requestKey: crypto.randomUUID(),
+                actionOperationId: crypto.randomUUID(), requestId: crypto.randomUUID(), provider: true, placements: [],
+                ...await f.content('deployment-domain.v1') };
+            const workload = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
+                metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(f.key.publicKey) } });
+            const member = { machineId: workload.id, installationId: workload.installationId! };
+            await db.deploymentTargetLink.update({ where: { id: f.target.id }, data: {
+                machines: { create: { ...member, state: 'active', position: 1 } },
+            } });
+            const add = (temporaryOrigin: typeof member, revision?: { expectedRevision: number; expectedDomainRevision: number }) => app.inject({ method: 'POST',
+                url: `/v1/deployments/environments/${f.environment.id}/domains`,
+                headers: { 'x-test-user-id': f.owner.id }, payload: { ...input, temporaryOrigin, ...(revision ? {
+                    ...revision, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(), requestId: crypto.randomUUID(),
+                } : {}) } });
+            const wrong = await add({ ...member, installationId: crypto.randomUUID() });
+            expect(wrong.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+            const added = await add(member);
+            expect(added.statusCode).toBe(200);
+            expect(added.json()).toMatchObject({ ok: true, domain: { id: input.domainId, provider: true,
+                state: 'pending', placements: [], providerPlacement: { workload: member } } });
+            expect((await add(member)).json()).toMatchObject({ ok: true, domain: { revision: 1 } });
+            const replacement = await add(member, { expectedRevision: 2, expectedDomainRevision: 1 });
+            expect(replacement.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+            const captured = DeploymentDomainMutationResultV1Schema.parse(added.json());
+            if (!captured.ok) throw new Error('Expected a captured temporary Domain');
+            const routing = DeploymentChildRoutingV1Schema.parse({ v: 1, kind: 'domainTemporary', actionId: 'deployments.domains.verify',
+                input: { serverId, environmentId: f.environment.id, domainId: input.domainId }, expectedDomainRevision: captured.domain.revision,
+                ...member, providerPlacement: captured.domain.providerPlacement });
+            const binding = { accountId: f.owner.id, custodianAccountId: f.owner.id,
+                authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+                serverIdentityId: serverId, machineId: f.machine.id, installationId: f.machine.installationId!,
+                target: { kind: 'machine', machineId: f.machine.id }, requestId: crypto.randomUUID(),
+                requestEnvelopeDigest: 'a'.repeat(43), environmentId: f.environment.id, actionId: 'deployments.domains.verify',
+                deploymentNativeAdmission: { kind: 'domain', actionId: 'deployments.domains.verify',
+                    environmentId: f.environment.id, domainId: input.domainId, inputDigest: 'a'.repeat(43) },
+            } satisfies ExternalActionExecutionAuthorizationBindingV1;
+            const read = (verified = binding) => inTx(tx => readDeploymentChildAdmissionInTx(tx, verified, routing));
+            expect(await read({ ...binding, accountId: f.foreign.id })).toBeNull();
+            expect(await read()).toMatchObject({ routing: { ...member, kind: 'domainTemporary' },
+                destinationCodecAdmission: { actorAccountId: f.owner.id, ...member } });
+        });
+    });
+
     it.each(['plain', 'e2ee'] as const)('admits a provider Domain without fabricating native placements in %s', async mode => {
         const f = await fixture(mode);
         await db.deploymentTargetLink.update({ where: { id: f.target.id }, data: {

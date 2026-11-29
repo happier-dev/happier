@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/deployments';
 import type { ActionOperationGetV1Response } from '@happier-dev/protocol/actions/operations/v1';
 import type { DeploymentDomainDnsComparisonV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { DeploymentDomainCloudflareRecoveryV1Schema, type DeploymentDomainCloudflareRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentDomainFailureV1';
 
@@ -36,6 +37,7 @@ import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FailureInvestigationActions } from '@/components/inbox/detail/FailureInvestigationActions';
 import { DomainDnsComparison } from './DomainDnsComparison';
+import { temporaryAddressAudienceLabel, temporaryAddressStoppedSubtitle } from '@/sync/domains/local/services/publicPreview/presentation';
 
 export type { DomainCredentialRole, DomainItem } from './deploymentDomainAttention';
 
@@ -361,7 +363,7 @@ export function EnvironmentNameCell(props: Readonly<{ title: string }>) {
 function DomainCertificate(props: Readonly<{ item: DomainItem }>) {
   const { theme } = useUnistyles();
   const { content, health } = props.item;
-  if (content.target.kind === 'provider') return null;
+  if (content.target.kind === 'provider' || readDeploymentDomainTemporaryMachineIdV1(content)) return null;
   const kind = content.tls?.kind === 'custom'
     ? t('projects.deployments.domainTagOwnCertificate') : t('projects.deployments.editors.certificateAutomatic');
   const certificate = health?.certificate;
@@ -377,6 +379,13 @@ function DomainCertificate(props: Readonly<{ item: DomainItem }>) {
 /** What sets an address apart on its second line (the record to add, a wrong answer, a redirect, a password), or null. */
 function domainBylineLead(item: DomainItem, context: DomainRowContext): Readonly<{ records: readonly string[]; lead: string | null }> {
   const { content } = item;
+  const temporary = content.temporaryProviderObservation;
+  if (temporary) {
+    const audience = temporaryAddressAudienceLabel(temporary);
+    const stopped = temporary.stoppedReason === 'origin_stopped' ? t('projects.deployments.domainTemporaryOriginStopped')
+      : temporary.stoppedReason ? temporaryAddressStoppedSubtitle(temporary.stoppedReason) : null;
+    return { records: [], lead: stopped ? `${audience} · ${stopped}` : audience };
+  }
   const dns = projectDeploymentDomainDnsReadinessV1(item.domain.dnsHealth);
   const records = content.providerObservation?.dns.map(record =>
     t('projects.deployments.editors.domainAddRecord', { type: record.type, name: record.name, value: record.value })) ?? [];
@@ -519,8 +528,9 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
   const anchorRef = React.useRef<View>(null);
   const id = `project-deployments.environment.domains.${item.domain.id}.menu`;
   const removing = item.domain.state === 'removing';
+  const temporary = !!readDeploymentDomainTemporaryMachineIdV1(item.content);
   const chooseCredential = actions?.chooseCredential;
-  const configureChecks = actions?.configureChecks;
+  const configureChecks = temporary ? undefined : actions?.configureChecks;
   const items = React.useMemo(
     (): readonly DropdownMenuItem[] => [
       // What the address still needs leads its menu, as the row's state says.
@@ -544,7 +554,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
     ],
     [chooseCredential, configureChecks, id, missing, removing, theme.colors.text.secondary],
   );
-  if (!actions || !item.content.hostname || !rowMenusShown(context)) return null;
+  if (!actions || (!item.content.hostname && !temporary) || !rowMenusShown(context)) return null;
   if (removing && !retryRemoval) return <View style={styles.menuSlot} />;
   return (
     <DropdownMenu
@@ -553,7 +563,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
       items={items}
       matchTriggerWidth={false}
       placement="bottom"
-      popoverAccessibilityLabel={item.content.hostname}
+      popoverAccessibilityLabel={item.content.hostname ?? t('projects.deployments.providerDomainPending')}
       separateCategories
       onSelect={(itemId) => {
         if (itemId.startsWith('credential:')) {

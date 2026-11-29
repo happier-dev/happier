@@ -130,6 +130,7 @@ import { showDeploymentFleetSheet } from './DeploymentFleetSheet';
 import { StoredDefinitionOverview, useStoredDefinitionDocument } from './StoredDefinitionEditor';
 import { DeploymentVersionComparison } from './DeploymentVersionComparison';
 import { DeploymentDomainsPanel, type DeploymentDomainEditing } from './DeploymentDomainsPanel';
+import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { privateServiceExportReachLabel } from './DeploymentPrivateServiceExports';
 import { projectDeploymentConnections, type DeploymentConnection } from './deploymentConnections';
 import { DeploymentPermissionsPanel } from './DeploymentPermissionsPanel';
@@ -327,7 +328,8 @@ export const DeploymentEnvironmentDetail = React.memo(
     const domains = useDeploymentEnvironmentDomains(props.controller, props.environmentId, props.demand);
     const domainHost = domains.result.items.find((item) => item.domain.state !== 'removing')?.content.hostname ?? null;
     // The maintenance page (owner 11-28) lives on each retained own-server Domain; the same Domains read says whether it shows.
-    const ownDomains = domains.result.items.filter((item) => item.domain.state !== 'removing' && item.content.target.kind !== 'provider');
+    const ownDomains = domains.result.items.filter((item) => item.domain.state !== 'removing' && item.content.target.kind !== 'provider'
+      && !readDeploymentDomainTemporaryMachineIdV1(item.content));
     const maintenanceHosts = ownDomains.flatMap((item) => item.content.maintenancePage === true && item.content.hostname
       ? [item.content.hostname] : []);
     const maintenanceOn = ownDomains.some((item) => item.content.maintenancePage === true);
@@ -1685,6 +1687,9 @@ export const DeploymentEnvironmentDetail = React.memo(
                 environmentRevision: detail.environment.revision,
                 generatedDomains: platform?.generatedDomains === true,
                 deployedServices: services.map((service) => service.name),
+                temporaryWorkloads: runtime?.source.kind === 'host' && activeId
+                  ? runtime.members.filter(member => member.state === 'active')
+                    .map(({ machineId: id }) => ({ id, title: machineName(id) })) : undefined,
                 content: detail.content,
                 targetLink: runtime ? { id: runtime.id, revision: runtime.revision,
                   ...(runtime.source.kind === 'plugin' ? { provider: detail.targetLinks.find(row => row.targetLink.id === runtime.id)?.content ?? null } : {}) } : null,

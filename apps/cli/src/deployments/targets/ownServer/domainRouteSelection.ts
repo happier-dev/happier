@@ -1,9 +1,9 @@
 import type { MachineDeploymentDomainReferenceV1 } from '@happier-dev/protocol/machines/machineDeploymentDomainReferenceV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { selectPublicTelemetryCollectorDomainV1, type PublicTelemetryCollectorDomainInputV1,
+import { readDeploymentDomainTemporaryMachineIdV1, selectPublicTelemetryCollectorDomainV1, type PublicTelemetryCollectorDomainInputV1,
     type PublicTelemetryCollectorDomainResultV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import type { NativeCaddyObservationResult } from '@happier-dev/cli-common/machineSetup';
-import { readCloudflareNamedControllerSelection } from '@happier-dev/cli-common/relayAccess';
+import { getTemporaryRelayAccessOffer, readCloudflareNamedControllerSelection, type TemporaryRelayAccessOffer } from '@happier-dev/cli-common/relayAccess';
 import { accessProviderRefsEqualV1, type MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import type { DeploymentIngressV1, DeploymentDomainAddInputV1, DeploymentDomainHeaderV1,
     DeploymentDomainListInputV1, DeploymentDomainListResultV1Schema, DeploymentDomainTopologyV1,
@@ -18,15 +18,30 @@ import { caddyPublicHttpServerId, type CaddyDomainRouteInput } from './caddyRout
 import type { Machine } from '@/api/types';
 
 type ResolvedDomainIngress = Readonly<{ status: 'ready'; ingress?: DeploymentIngressV1;
-    selection: ReturnType<typeof readCloudflareNamedControllerSelection> }>
+    selection: ReturnType<typeof readCloudflareNamedControllerSelection>;
+    temporary?: TemporaryRelayAccessOffer & Readonly<{ machineId: string }> }>
     | Readonly<{ status: 'unavailable'; reason: 'required_fact_unavailable';
-        details: Readonly<{ requiredFact: 'cloudflare_selection_required'; remedy: string }> }>;
+        details: Readonly<{ requiredFact: 'cloudflare_selection_required' | 'temporaryDomainWorkload'; remedy: string }> }>;
 
 /** Environment topology never supplies the private named controller or credentials.
  * Tunnel Add resolves a full selection before admission; native placement decides
  * whether absent topology is unambiguous. Accepted native work consumes the result. */
 export function resolveDomainIngress(domain: DeploymentDomainContentV1, ingress?: DeploymentIngressV1,
     requireSelection = false): ResolvedDomainIngress {
+    const temporary = domain.ingress && getTemporaryRelayAccessOffer(domain.ingress.provider);
+    if (temporary) {
+        const machineId = readDeploymentDomainTemporaryMachineIdV1(domain);
+        if (!machineId)
+            return { status: 'unavailable', reason: 'required_fact_unavailable', details: {
+                requiredFact: 'temporaryDomainWorkload', remedy: 'Choose the Machine serving the Environment service and port.',
+            } };
+        return { status: 'ready', selection: null, temporary: { ...temporary, machineId } };
+    }
+    if (domain.hostname === null && readDeploymentDomainTemporaryMachineIdV1(domain)) return {
+        status: 'unavailable', reason: 'required_fact_unavailable', details: {
+            requiredFact: 'temporaryDomainWorkload', remedy: 'Choose an available temporary access provider.',
+        },
+    };
     const selection = readCloudflareNamedControllerSelection(domain.ingress);
     if (requireSelection && !selection && ingress?.kind === 'cloudflareTunnel') return {
         status: 'unavailable', reason: 'required_fact_unavailable', details: {

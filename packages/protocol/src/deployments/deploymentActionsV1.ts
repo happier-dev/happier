@@ -12,6 +12,7 @@ import {
   isDeploymentBackupActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentReadActionIdV1, type DeploymentActionIdV1,
 } from './deploymentActionIdsV1.js';
 import type { ActionExecutionPlacement } from '../actions/actionSpecs.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { DeploymentDomainDnsInputV1Schema, DeploymentDomainDnsResultV1Schema } from './deploymentDomainDnsV1.js';
 import { DeploymentDomainIdInUseFailureV1Schema } from './deploymentDomainFailureV1.js';
 import { DeploymentDomainTunnelDispositionV1Schema } from './deploymentDomainProviderResultV1.js';
@@ -106,7 +107,8 @@ export { DeploymentBindingsPatchInputV1Schema, type DeploymentBindingsPatchInput
 export * from './deploymentDomainV1.js';
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainAddInputV1Schema, DeploymentDomainRemoveInputV1Schema,
   DeploymentDomainVerifyInputV1Schema, DeploymentDomainDnsPreviewResultV1Schema, DeploymentDomainGetInputV1Schema,
-  DeploymentDomainListInputV1Schema, DeploymentDomainAddressOfferResultV1Schema, DeploymentDomainDnsComparisonV1Schema } from './deploymentDomainV1.js';
+  DeploymentDomainListInputV1Schema, DeploymentDomainAddressOfferResultV1Schema, DeploymentDomainTemporaryOfferResultV1Schema,
+  DeploymentDomainDnsComparisonV1Schema } from './deploymentDomainV1.js';
 import { DeploymentPendingAdmissionV1Schema } from './deploymentPendingAdmissionV1.js';
 export { DeploymentPendingAdmissionV1Schema, type DeploymentPendingAdmissionV1 } from './deploymentPendingAdmissionV1.js';
 export { DeploymentAcceptedExecutionV1Schema, type DeploymentAcceptedExecutionV1 } from './deploymentAcceptedExecutionV1.js';
@@ -367,6 +369,7 @@ export type DeploymentPendingCancelInputV1 = z.infer<typeof DeploymentPendingCan
 /** Only the installed host can supply an operation association to storage admission. */
 export const DeploymentDeployAdmissionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentDeployInputV1Schema, {
   actionOperationId: DeploymentIdentifierV1Schema,
+  approvalProfileId: z.optional(ApprovalProfileIdV1Schema),
 }).check(z.refine(input => input.pendingDeploy?.t !== 'plain'
   || input.pendingDeploy.v.actionOperationId === input.actionOperationId,
 { message: 'Pending intent belongs to the accepted Action operation.' })));
@@ -893,7 +896,8 @@ export const DeploymentActionOutputSchemasV1 = lazyDefinition(() => ({
   'deployments.domains.add': DeploymentDomainMutationResultV1Schema,
   'deployments.domains.remove': DeploymentDomainMutationResultV1Schema,
   'deployments.domains.verify': lazyZodSchema(() => z.union([
-    DeploymentDomainAttachedVerifyResultV1Schema, DeploymentDomainDnsPreviewResultV1Schema, DeploymentDomainAddressOfferResultV1Schema,
+    DeploymentDomainAttachedVerifyResultV1Schema, DeploymentDomainDnsPreviewResultV1Schema,
+    DeploymentDomainAddressOfferResultV1Schema, DeploymentDomainTemporaryOfferResultV1Schema,
   ])),
   'deployments.domains.get': DeploymentDomainMutationResultV1Schema,
   'deployments.domains.list': DeploymentDomainListResultV1Schema,

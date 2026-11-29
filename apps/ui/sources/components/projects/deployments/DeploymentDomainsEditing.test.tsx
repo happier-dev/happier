@@ -278,6 +278,7 @@ type DomainBoundary = {
   createDomainDns?: ActionBoundary;
   inspectPlatformTarget?: DomainIngressInspection;
   offerDomainAddress?: ActionBoundary;
+  offerTemporaryDomainAddress?: ActionBoundary;
 };
 
 // The published Account plugin is the provider boundary. Its declarations,
@@ -343,7 +344,7 @@ function domainActions(detail: Detail) {
 
 async function connectDomainActions(environment: Detail['environment'], boundary: DomainBoundary): Promise<DeploymentDomainEditing['actions']> {
   const { serverId } = scope;
-  const { addDomain, setBindings, previewDomainDns, createDomainDns, inspectPlatformTarget, offerDomainAddress } = boundary;
+  const { addDomain, setBindings, previewDomainDns, createDomainDns, inspectPlatformTarget, offerDomainAddress, offerTemporaryDomainAddress } = boundary;
   const common = { machineId: environment.controllerMachineId, installationId: 'installation-a', tokenEpoch: 0 };
   await answerExternalActionAccountForHome(homes, serverId, { ...common, actionId: 'deployments.domains.add',
     execute: input => addDomain(input),
@@ -366,6 +367,11 @@ async function connectDomainActions(environment: Detail['environment'], boundary
       ok: true, environmentId: environment.id, addressOffer: await offerDomainAddress(input),
     }),
   });
+  if (offerTemporaryDomainAddress) await answerExternalActionAccountForHome(homes, serverId, {
+    ...common, actionId: 'deployments.domains.verify', execute: async input => ({
+      ok: true, environmentId: environment.id, temporaryOffer: await offerTemporaryDomainAddress(input),
+    }),
+  });
   if (createDomainDns) await answerExternalActionAccountForHome(homes, serverId, {
     ...common, actionId: DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1, execute: input => createDomainDns(input),
   });
@@ -376,6 +382,7 @@ async function connectDomainActions(environment: Detail['environment'], boundary
     ...(setBindings ? { setBindings: actions.setBindings } : {}),
     ...(previewDomainDns ? { previewDomainDns: actions.previewDomainDns } : {}),
     ...(offerDomainAddress ? { offerDomainAddress: actions.offerDomainAddress } : {}),
+    ...(offerTemporaryDomainAddress ? { offerTemporaryDomainAddress: actions.offerTemporaryDomainAddress } : {}),
     ...(createDomainDns ? { createDomainDns: actions.createDomainDns } : {}),
     ...(inspectPlatformTarget ? { inspectPlatformTarget: actions.inspectPlatformTarget } : {}),
   };
@@ -1333,6 +1340,80 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       await vi.waitFor(() => expect(actions.addDomain.mock.calls[0]?.[0]).toMatchObject({ content: {
         hostname, addressKind: 'generatedCaddy', target: { service: 'web', containerPort: 3000 },
       } }));
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each([
+    { provider: 'cloudflareQuick', audience: 'public', testOnly: true },
+    { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
+  ] as const)('reviews $provider on the workload and adds through ordinary Domain Add', async (route) => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    const receipt = createDeploymentReceiptDetailV1();
+    detail.environment.controllerMachineId = 'controller-a';
+    const link = detail.targetLinks[0]!.targetLink;
+    link.activeDeploymentId = receipt.deployment.id;
+    const machineId = link.machines[0]!;
+    const provider = { kind: 'builtin', id: route.provider } as const;
+    const offerTemporaryDomainAddress = vi.fn().mockResolvedValueOnce({ status: 'unavailable', reason: 'origin_unreachable' })
+      .mockResolvedValueOnce({ status: 'available', lifetime: 'temporary', ...route, provider, machineId });
+    const actions = { ...domainActions(detail), offerTemporaryDomainAddress };
+    const { screen, controller, settle } = await renderDomains(detail, [], actions, false, receipt);
+    try {
+      await settle(id);
+      await screen.pressByTestIdAsync(id);
+      await screen.pressByTestIdAsync(`${id}.temporary:${route.provider}`);
+      await act(async () => {
+        screen.changeTextByTestId(`${id}.service`, 'web');
+        screen.changeTextByTestId(`${id}.port`, '3000');
+      });
+      expect(offerTemporaryDomainAddress).not.toHaveBeenCalled();
+      expect(screen.findByTestId(`${id}.host`)).toBeNull();
+      expect(screen.findByTestId(`${id}.advanced.header`)).toBeNull();
+      await screen.pressByTestIdAsync(`${id}.save`);
+      expect(actions.addDomain).not.toHaveBeenCalled();
+      const content = { hostname: null, target: { service: 'web', containerPort: 3000 },
+        ingress: { provider, config: { machineId }, credentialRefs: [] } };
+      await screen.pressByTestIdAsync(`${id}.temporary.check`);
+      expect(await settle(`${id}.temporary.unavailable`)).not.toBeNull();
+      expect(offerTemporaryDomainAddress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ mode: 'preview', content }));
+      await screen.pressByTestIdAsync(`${id}.save`);
+      expect(actions.addDomain).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync(`${id}.temporary.check`);
+      expect(await settle(`${id}.temporary.ready`)).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t(route.testOnly
+        ? 'localServices.publicPreview.temporary.publicTest' : 'localServices.publicPreview.temporary.tailnet'));
+      await screen.pressByTestIdAsync(`${id}.save`);
+      await vi.waitFor(() => expect(actions.addDomain).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content })));
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('shows the stopped provider result and keeps an unassigned temporary Domain removable', async () => {
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const detail = createDeploymentEnvironmentDetailV1();
+    const ingress = { provider: { kind: 'builtin' as const, id: 'cloudflareQuick' },
+      config: { machineId: 'machine-a' }, credentialRefs: [] };
+    const hostname = 'temporary.example.test';
+    const known = domain('temporary', hostname, { ingress,
+      healthCheck: undefined,
+      providerObservation: { v: 1, hostname, state: 'failed', dns: [] },
+      temporaryProviderObservation: { audience: 'public', testOnly: true, stoppedReason: 'connector_exited' },
+    });
+    const pending = domain('unassigned', hostname, { hostname: null, ingress, healthCheck: undefined });
+    const { screen, controller, settle } = await renderDomains(detail,
+      [{ ...known, domain: { ...known.domain, state: 'failed' } }, { ...pending, domain: { ...pending.domain, state: 'failed' } }],
+      domainActions(detail));
+    try {
+      await settle('project-deployments.environment.domains.temporary');
+      expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.publicTest'));
+      expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.providerExited'));
+      const menu = 'project-deployments.environment.domains.unassigned.menu';
+      expect(await settle(menu)).not.toBeNull();
+      const actions = screen.findAllByType(DropdownMenu).find(node => node.props.popoverAccessibilityLabel ===
+        t('projects.deployments.providerDomainPending'));
+      expect(actions?.props.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'verify' }),
+        expect.objectContaining({ id: 'remove' }),
+      ]));
     } finally { await screen.unmount(); controller.retire(); }
   });
 

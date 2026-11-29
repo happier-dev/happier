@@ -25,7 +25,8 @@ import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEn
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { deploymentContentReference, admitDeploymentStoredContentInTx, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
-import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isDeploymentDomainNativeAdmissionV1, type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { EnvironmentDomainSecretLaunchAdmissionV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import type { DeploymentChildAdmission } from './deploymentChildAuthorization';
@@ -184,6 +185,24 @@ export async function readAcceptedDeploymentDomainInTx(tx: Tx, binding: External
     return matchesAcceptedDeploymentDomainCapture(binding, job.capture) ? job : null;
 }
 
+/** Admit only the retained provider route on its captured workload installation. */
+export async function hasCurrentTemporaryDeploymentDomainInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
+    routing: Extract<DeploymentChildRoutingV1, { kind: 'domainTemporary' }>,
+): Promise<boolean> {
+    if (!isDomainContinuationBinding(binding)) return false;
+    const row = await tx.deploymentDomain.findFirst({ where: { id: routing.input.domainId, environmentId: routing.input.environmentId,
+        revision: routing.expectedDomainRevision, deletedAt: null } });
+    const provider = row && readProviderCapture(row);
+    if (!provider?.placement.workload || !isDeepStrictEqual(provider.placement, routing.providerPlacement)) return false;
+    if (routing.actionId === 'deployments.domains.verify') {
+        const native = binding.deploymentNativeAdmission;
+        return row?.state !== 'removing' && isDeploymentDomainNativeAdmissionV1(native) && native.actionId === routing.actionId
+            && native.environmentId === routing.input.environmentId && native.domainId === routing.input.domainId;
+    }
+    return row?.state === (routing.actionId === 'deployments.domains.add' ? 'pending' : 'removing')
+        && matchesAcceptedDeploymentProviderDomainCapture(binding, provider);
+}
+
 /** A transition continues its admitted job: the native capture it observes, or the provider custody it settles. */
 export async function isAcceptedDeploymentDomainTransitionInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
     input: DeploymentDomainTransitionInputV1,
@@ -198,9 +217,9 @@ export async function isAcceptedDeploymentDomainTransitionInTx(tx: Tx, binding: 
     if (!isDomainContinuationBinding(binding)) return false;
     const row = await tx.deploymentDomain.findFirst({ where: { id: input.domainId, environmentId: input.environmentId,
         revision: input.expectedDomainRevision, deletedAt: null } });
-    const provider = row && (row.state === 'pending' || row.state === 'removing') ? readProviderCapture(row) : null;
-    return provider !== null && isDeepStrictEqual(provider.placement, observed.placement)
-        && matchesAcceptedDeploymentProviderDomainCapture(binding, provider);
+    const provider = row && readProviderCapture(row);
+    return provider !== null && (row?.state === 'pending' || row?.state === 'removing')
+        && isDeepStrictEqual(provider.placement, observed.placement) && matchesAcceptedDeploymentProviderDomainCapture(binding, provider);
 }
 
 function isDomainContinuationBinding(binding: ExternalActionExecutionAuthorizationBindingV1) {
@@ -435,8 +454,20 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
         return deploymentFailure('deployment_conflict');
     }
     if (input.provider === true) {
-        if (membership || link.sourceKind !== 'plugin' || previous && (!readProviderCapture(previous) || previous.targetLinkId !== link.id))
+        const workload = input.temporaryOrigin;
+        const previousProvider = previous && readProviderCapture(previous);
+        if (membership || previous && (workload || !previousProvider || previousProvider.placement.workload || previous.targetLinkId !== link.id)
+            || (workload ? link.sourceKind !== 'host' || link.targetKind !== 'ownServer'
+                || !link.machines.some(member => member.state === 'active' && member.machineId === workload.machineId
+                    && member.installationId === workload.installationId) : link.sourceKind !== 'plugin'))
             return deploymentFailure('deployment_conflict');
+        if (workload) {
+            const native = executionBinding?.deploymentNativeAdmission;
+            if (executionBinding && (!isDeploymentDomainNativeAdmissionV1(native) || native.temporaryOriginMachineId !== workload.machineId))
+                return deploymentFailure('deployment_access_denied');
+            const admitted = await admitDeploymentMachinesInTx(tx, owner, [{ ...workload, role: 'target' }]);
+            if (!admitted.ok) return admitted;
+        }
         if (!loaded.row.controllerMachineId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.create.controller', causeKind: 'binding_missing' });
         const contentFailure = await admitDeploymentStoredContentInTx(tx, actorAccountId, owner, input, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1);
         if (contentFailure) return contentFailure;
@@ -447,7 +478,8 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
         const capturedPlacements = DeploymentDomainProviderCaptureV1Schema.parse({ kind: 'provider',
             placement: { serverId: input.serverId, accountId: actorAccountId, environmentId: input.environmentId,
                 targetLinkId: link.id, domainId: input.domainId, controller: { machineId: controller.id,
-                    installationId: controller.installationId }, actionOperationId: input.actionOperationId, requestId: input.requestId },
+                    installationId: controller.installationId }, actionOperationId: input.actionOperationId, requestId: input.requestId,
+                ...(workload ? { workload } : {}) },
             installationPublicKey: encodeBase64(controller.installationPublicKey, 'base64url'), content: deploymentContentReference(input),
             environmentContent: deploymentContentReference(loaded.row), targetLinkContent: deploymentContentReference(link),
             ...(executionBinding?.requestEnvelopeDigest ? { requestEnvelopeDigest: executionBinding.requestEnvelopeDigest } : {}) });

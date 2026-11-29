@@ -46,7 +46,7 @@ import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { createNativeCaddyRoutes, createNativeCaddyAdminExchange } from '@/machines/reachability/nativeCaddyRoutes';
 import { materializeCaddyDomainRouteV1, type CaddyDomainRouteInput } from './caddyRouteMaterialization';
 import { selectEdgeCaddyDomainRoute, selectPrivateCaddyOriginNetwork, selectDomainCaddyPlacements, selectDomainPublicCaddyServer,
-    readDomainCaddyStartFirstLegs, readExpectedDownDomainReferencesForHost, selectDomainIngressMembers } from './domainRouteSelection';
+    readDomainCaddyStartFirstLegs, readExpectedDownDomainReferencesForHost, resolveDomainIngress, selectDomainIngressMembers } from './domainRouteSelection';
 import { createOwnServerDeploymentRuntimeForHost } from './ownServerDeploymentHostRuntime';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
@@ -68,6 +68,21 @@ import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approval
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { runMachineSetupEffectInternal } from '@/machines/setup/effectInternal';
 import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant';
+
+it.each([
+    ['cloudflareQuick', 'public', true],
+    ['tailscaleServe', 'tailnet', false],
+] as const)('chooses a reviewed %s Domain for the selected workload Machine', (id, audience, testOnly) => {
+    const provider = { kind: 'builtin' as const, id };
+    expect(resolveDomainIngress({
+        hostname: null,
+        target: { service: 'web', containerPort: 3000 },
+        ingress: { provider, config: { machineId: 'workload-machine' }, credentialRefs: [] },
+    }, { kind: 'cloudflareTunnel' }, true)).toMatchObject({
+        status: 'ready', selection: null,
+        temporary: { provider, machineId: 'workload-machine', audience, testOnly },
+    });
+});
 
 const retainedConnector = {
     subject: { v: 1 as const, kind: 'connectorToken' as const, machineId: 'a', installationId: 'installed-a',

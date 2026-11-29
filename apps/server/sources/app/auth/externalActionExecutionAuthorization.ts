@@ -2098,7 +2098,7 @@ async function verifyCommon(
             return refuseChildHttp('reviewed_child_read');
         if (packet.externalActionExecution.authorization.token !== proof.authorizationToken) return refuseChildHttp('authorization_token');
         const referenceReview = routing?.kind === 'review' && proof.reviewedChild !== undefined;
-        const admittedReadReceiver = routing && (routing.kind === 'dataRole' || routing.kind === 'domainDns' || referenceReview)
+        const admittedReadReceiver = routing && (routing.kind === 'dataRole' || routing.kind === 'domainDns' || routing.kind === 'domainTemporary' || referenceReview)
             ? await db.machine.findUnique({ where: { id: routing.machineId }, select: {
                 accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } }) : null;
         // The installed receiver spends the source-signed admitted packet. Its

@@ -18,7 +18,10 @@ import { deploymentChildEffectActionIdForRootV1, isDeploymentDomainRemoveActionI
     DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
     DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
 import { DeploymentDomainAddInputV1Schema, DeploymentDomainAddPreparedInputV1Schema, DeploymentDomainRemoveInputV1Schema, DeploymentDomainAttachedVerifyInputV1Schema, DeploymentDomainPreviewInputV1Schema,
-    DeploymentDomainPlacementV1Schema, DeploymentDomainTopologyV1Schema, DeploymentDomainTelemetryAppV1Schema } from './deploymentDomainV1.js';
+    DeploymentDomainPlacementV1Schema, DeploymentDomainProviderPlacementV1Schema, DeploymentDomainTopologyV1Schema, DeploymentDomainTelemetryAppV1Schema } from './deploymentDomainV1.js';
+import { DeploymentDomainNativeTargetV1Schema, readDeploymentDomainTemporaryMachineIdV1 } from './deploymentDomainContentV1.js';
+import { AccessProviderRefV1Schema, accessProviderRefsEqualV1 } from '../plugins/contributions/accessProviderSelection.js';
+import { DeploymentDomainTemporaryStopReasonV1Schema } from './deploymentDomainProviderResultV1.js';
 import type { DeploymentPreparationAdmissionV1 } from './deploymentPreparationAdmissionV1.js';
 import { DeploymentTemplateInstantiateInputV1Schema, readDeploymentTemplateDeployIntentV1 } from './deploymentTemplateInstantiationV1.js';
 import { DeploymentPromoteInputV1Schema, DeploymentPromoteIntentInputV1Schema } from './deploymentPromoteIntentV1.js';
@@ -79,6 +82,27 @@ export const DeploymentDomainChildRpcV1Schema = lazyZodSchema(() => z.safeExtend
         connector: z.strictObject({ imageRef: id, version: id }), networkName: id, grantRef: id })),
 }));
 export type DeploymentDomainChildRpcV1 = z.infer<typeof DeploymentDomainChildRpcV1Schema>;
+export const DeploymentDomainTemporaryChildRoutingV1Schema = lazyZodSchema(() => z.strictObject({
+    ...placement, kind: z.literal('domainTemporary'),
+    actionId: z.enum(['deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.verify']),
+    input: z.strictObject({ serverId: id, environmentId: id, domainId: id }), expectedDomainRevision: revision,
+    providerPlacement: DeploymentDomainProviderPlacementV1Schema,
+}).check(z.refine(value => value.providerPlacement.workload?.machineId === value.machineId
+    && value.providerPlacement.workload.installationId === value.installationId
+    && value.providerPlacement.serverId === value.input.serverId && value.providerPlacement.environmentId === value.input.environmentId
+    && value.providerPlacement.domainId === value.input.domainId)));
+export const DeploymentDomainTemporaryChildRpcV1Schema = lazyZodSchema(() => z.safeExtend(DeploymentDomainTemporaryChildRoutingV1Schema, {
+    origin: z.optional(z.strictObject({ provider: AccessProviderRefV1Schema,
+        target: z.pick(DeploymentDomainNativeTargetV1Schema, { service: true, containerPort: true }) })),
+}).check(z.refine(value => (value.actionId === DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1) === (value.origin !== undefined))));
+export type DeploymentDomainTemporaryChildRpcV1 = z.infer<typeof DeploymentDomainTemporaryChildRpcV1Schema>;
+export const DeploymentDomainTemporaryChildResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('ready'), route: z.strictObject({ provider: AccessProviderRefV1Schema,
+        url: z.url(), audience: z.enum(['public', 'tailnet']), testOnly: z.boolean() }) }),
+    z.strictObject({ kind: z.literal('stopped'), reason: DeploymentDomainTemporaryStopReasonV1Schema }),
+    z.strictObject({ kind: z.literal('removed') }),
+    z.strictObject({ kind: z.literal('unavailable'), reason: id, approvalUrl: z.optional(z.url()) }),
+]));
 export const DeploymentDomainRemoveDiscoverInputV1Schema = lazyZodSchema(() => z.strictObject({
     ...DeploymentDomainRemoveInputV1Schema.shape, ...DeploymentArtifactContentReferenceV1Schema.shape,
     targetLinkId: id, expectedTargetLinkRevision: revision,
@@ -140,7 +164,8 @@ export const DeploymentChildRpcV1Schema = lazyZodSchema(() => z.union([
     DeploymentSnapshotChildRpcV1Schema,
     DeploymentDataRoleChildRpcV1Schema,
     DeploymentTeardownReviewChildRpcV1Schema,
-    DeploymentDomainChildRpcV1Schema, DeploymentDomainDiscoverChildRpcV1Schema, DeploymentDomainDnsChildRpcV1Schema, DeploymentDomainReviewChildRpcV1Schema,
+    DeploymentDomainChildRpcV1Schema, DeploymentDomainTemporaryChildRpcV1Schema, DeploymentDomainDiscoverChildRpcV1Schema,
+    DeploymentDomainDnsChildRpcV1Schema, DeploymentDomainReviewChildRpcV1Schema,
     z.strictObject({ ...placement, kind: z.literal('teardown'), actionId: z.literal('deployments.teardown'),
         input: DeploymentTeardownInputV1Schema, deploymentId: id, actionOperationId: id,
         step: DeploymentTeardownStepV1Schema, mode: z.enum(['observe', 'execute']) }),
@@ -187,6 +212,26 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
     if (child.kind === 'domainDns') {
         const original = DeploymentDomainPreviewInputV1Schema.safeParse(input.rootInput);
         return input.rootActionId === child.actionId && original.success && sameStrictJsonValue(original.data, child.input);
+    }
+    if (child.kind === 'domainTemporary') {
+        const schema = child.actionId === 'deployments.domains.add' ? DeploymentDomainAddInputV1Schema
+            : child.actionId === 'deployments.domains.remove' ? DeploymentDomainRemoveInputV1Schema : DeploymentDomainAttachedVerifyInputV1Schema;
+        const original = schema.safeParse(input.rootInput);
+        if (input.rootActionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && isDeploymentDomainRemoveActionIdV1(child.actionId)) {
+            const teardown = DeploymentTeardownActionInputV1Schema.safeParse(input.rootInput);
+            return teardown.success && !('detachKeepRunning' in teardown.data) && teardown.data.serverId === child.input.serverId
+                && teardown.data.environmentId === child.input.environmentId;
+        }
+        if (!original.success || input.rootActionId !== child.actionId || original.data.serverId !== child.input.serverId
+            || original.data.environmentId !== child.input.environmentId || original.data.domainId !== child.input.domainId
+            || child.expectedDomainRevision !== (child.actionId === 'deployments.domains.verify'
+                ? original.data.expectedDomainRevision : (original.data.expectedDomainRevision ?? 0) + 1)) return false;
+        if (child.actionId !== DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1) return true;
+        if (!('content' in original.data) || !child.origin || original.data.targetLinkId !== child.providerPlacement.targetLinkId) return false;
+        const content = original.data.content;
+        return readDeploymentDomainTemporaryMachineIdV1(content) === child.machineId
+            && content.ingress !== undefined && accessProviderRefsEqualV1(content.ingress.provider, child.origin.provider)
+            && content.target.service === child.origin.target.service && content.target.containerPort === child.origin.target.containerPort;
     }
     if (child.kind === 'snapshot') {
         const original = DeploymentBackupRestoreConfirmInputV1Schema.safeParse(input.rootInput);

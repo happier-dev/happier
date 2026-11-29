@@ -582,6 +582,23 @@ and refuses foreign or ambiguous workspace identities before effects.
 
 ## Domain DNS readiness (0.3 development)
 
+An own-server Environment can offer a temporary Cloudflare Quick Tunnel or
+Tailscale Serve Domain for a selected service, container port and workload
+Machine. Draft Verify inspects the selected provider and workload without
+starting a connector. Add requires review of the audience and starts the provider
+only from the admitted installation's retained service through its current
+loopback TCP publication on a local Docker engine. The installed workload owns
+the connector. The Environment controller settles its result through the
+ordinary Domain registry and stores the assigned hostname and audience in the
+protected Domain content. Home stores the controller and workload identities
+for routing.
+
+Quick Tunnel is public and for testing. Serve is limited to the tailnet and
+reports an occupied root slot through the Serve owner. Connector exit or service
+teardown ends the route. Attached Verify reports a stopped provider, and Remove
+stops the connector before settling the Domain. A replacement uses a new Domain
+and may receive a new hostname.
+
 The existing `deployments.domains.verify` Action supports finite draft inspection
 with `mode: 'preview'`, as well as signed verification of an attached Domain.
 Draft inspection selects the admitted own-server ingress without creating a

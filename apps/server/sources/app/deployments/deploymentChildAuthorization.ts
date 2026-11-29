@@ -24,7 +24,7 @@ import { readDeploymentAcceptedExecution, readAcceptedDeploymentReceiptInTx } fr
 import { readProjectSourceCustodyInTx } from '@/app/projects/sources/projectSourceService';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
-import { readAcceptedDeploymentDomainInTx, hasCurrentDeploymentDomainCaptureInTx, readDeploymentDomainCollectorPlacementInTx,
+import { readAcceptedDeploymentDomainInTx, hasCurrentDeploymentDomainCaptureInTx, hasCurrentTemporaryDeploymentDomainInTx, readDeploymentDomainCollectorPlacementInTx,
     type DeploymentDomainJobAdmission } from './deploymentDomainService';
 import { readTemplateDeploymentEnvironmentIdInTx, readAdmittedCreateDeploymentEnvironmentCustodyInTx,
     readDeploymentPreparationEnvironmentIdInTx } from './deploymentPreparationAuthorization';
@@ -75,9 +75,10 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
     if (routing.kind === 'domainDns') {
         const native = binding.deploymentNativeAdmission;
         if (!isDeploymentDomainDnsNativeAdmissionV1(native)) return null;
-        const { kind: _kind, actionId: _actionId, ...admitted } = native;
+        const { kind: _kind, actionId: _actionId, temporaryOriginMachineId, ...admitted } = native;
         const { serverId: _serverId, ...selected } = routing.input;
-        if (!sameStrictJsonValue(admitted, selected)) return null;
+        if (!sameStrictJsonValue(admitted, selected) || temporaryOriginMachineId !== undefined
+            && temporaryOriginMachineId !== routing.machineId) return null;
     } else if (isDeploymentDomainDnsNativeAdmissionV1(binding.deploymentNativeAdmission)) return null;
     if (routing.kind === 'snapshot') {
         const native = binding.deploymentNativeAdmission;
@@ -141,6 +142,10 @@ export async function readDeploymentChildAdmissionInTx(tx: Tx, binding: External
                 id: routing.input.environmentId, edgeMachineId: routing.machineId }, select: { id: true } }))
             ? { binding, routing } : null;
     }
+    if (routing.kind === 'domainTemporary' && (admittedReadContinuation
+        || routing.actionId !== deploymentActionIds.DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1)) {
+        return await hasCurrentTemporaryDeploymentDomainInTx(tx, binding, routing) ? { binding, routing } : null;
+    }
     const retainedReview = routing.kind === 'review' && admittedReadContinuation === true;
     const current = await isCurrentDeploymentChildRoutingInTx(tx, binding, routing, authentication, retainedReview);
     if (current === null || current === false) return null;
@@ -182,7 +187,7 @@ export async function readDeploymentChildMachineReadInTx(tx: Tx, admitted: Deplo
     const accepted = admitted.acceptedReceipt ? readDeploymentAcceptedExecution(admitted.acceptedReceipt) : null;
     const capturedMachines = [{ machineId: routing.machineId, installationId: routing.installationId },
         accepted?.controller, accepted?.builder];
-    if (routing.kind === 'domain' || routing.kind === 'domainDiscover' || routing.kind === 'domainReview' || routing.kind === 'domainDns'
+    if (routing.kind === 'domain' || routing.kind === 'domainTemporary' || routing.kind === 'domainDiscover' || routing.kind === 'domainReview' || routing.kind === 'domainDns'
         || routing.kind === 'snapshot' || routing.kind === 'dataRole' || admitted.acceptedReceipt && !archiveOrigin) {
         let selected = capturedMachines.find(machine => machine?.machineId === machineId);
         if (!selected && !archiveOrigin) {
@@ -300,6 +305,13 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
     authentication: DeploymentAuthentication,
     retainedReview: boolean,
 ): Promise<boolean | ActionExecuteFailure | Awaited<ReturnType<typeof readAcceptedDeploymentReceiptInTx>>> {
+    if (routing.kind === 'domainTemporary') {
+        const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, routing.input.serverId,
+            routing.input.environmentId, authentication);
+        if (!loaded.ok || loaded.row.deletedAt) return false;
+        if (loaded.row.controllerMachineId !== binding.machineId) return projectDeploymentControllerPlacementFailure(loaded.row.controllerMachineId);
+        return hasCurrentTemporaryDeploymentDomainInTx(tx, binding, routing);
+    }
     const rootAction = ActionIdSchema.safeParse(binding.actionId);
     const preparationScope = rootAction.success ? getActionSpec(rootAction.data).deploymentPreparationScope?.(binding) : undefined;
     if (routing.kind === 'domain' || routing.kind === 'domainDiscover' || routing.kind === 'domainReview' || routing.kind === 'domainDns') {
@@ -329,18 +341,22 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
                 contentArtifactId: routing.input.contentArtifactId, contentHeaderVersion: routing.input.contentHeaderVersion,
                 contentBodyVersion: routing.input.contentBodyVersion,
             }, select: { id: true } })) return false;
+            const nativePreview = binding.deploymentNativeAdmission;
+            const temporaryPreview = routing.kind === 'domainDns' && isDeploymentDomainDnsNativeAdmissionV1(nativePreview)
+                && nativePreview.temporaryOriginMachineId !== undefined;
             const link = await tx.deploymentTargetLink.findFirst({ where: { id: routing.input.targetLinkId,
                 environmentId: loaded.row.id, deletedAt: null, detachedAt: null, role: 'runtime', sourceKind: 'host', targetKind: 'ownServer' },
                 select: { revision: true, machines: { where: { machineId: routing.machineId,
-                    installationId: routing.installationId }, select: { machineId: true } } } });
+                    installationId: routing.installationId, ...(temporaryPreview ? { state: 'active' as const } : {}) }, select: { machineId: true } } } });
             if (selectedCollector && selectedCollector !== loaded.row.telemetryMachineId) return false;
             const collectorPlacement = selectedCollector
                 ? await readDeploymentDomainCollectorPlacementInTx(tx, selectedCollector) : null;
             const collectorDestination = collectorPlacement?.machineId === routing.machineId
                 && collectorPlacement.installationId === routing.installationId;
             if (selectedCollector && !collectorDestination && loaded.row.edgeMachineId !== routing.machineId) return false;
-            if (!link || !link.machines.length && loaded.row.edgeMachineId !== routing.machineId && !collectorDestination
-                || routing.kind === 'domainDns' && loaded.row.edgeMachineId !== null && loaded.row.edgeMachineId !== routing.machineId) return false;
+            if (!link || (temporaryPreview ? !link.machines.length
+                : !link.machines.length && loaded.row.edgeMachineId !== routing.machineId && !collectorDestination
+                    || routing.kind === 'domainDns' && loaded.row.edgeMachineId !== null && loaded.row.edgeMachineId !== routing.machineId)) return false;
             if (link.revision !== routing.input.expectedTargetLinkRevision) {
                 const reason = 'target_link_revision_mismatch';
                 warn({ module: 'deployment-domain-child-admission', reason });

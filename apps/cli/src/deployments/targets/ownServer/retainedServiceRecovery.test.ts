@@ -63,6 +63,9 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { logger } from '@/ui/logger';
+import * as temporaryRelayAccess from '@happier-dev/cli-common/relayAccess';
+import { DeploymentDomainTemporaryChildResultV1Schema, DeploymentDomainTemporaryChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { executeOwnServerTemporaryDomainForHost, listOwnServerTemporaryDomainRoutesForHost } from './ownServerTemporaryDomainRoutes';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -349,6 +352,12 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const readInput = { ...target, environmentId: environment.id, deploymentId: receipt.deployment.id,
         targetLinkId: link.id, installationId: 'installation-a', service };
     return { docker, runtime, reads, context, readInput, service, serviceFor,
+        homeServerIdentityId: identity.homeServerIdentityId,
+        async acquireRuntimeLease() {
+            const lease = pluginReloadController.tryAcquireRuntimeRegistry();
+            if (!lease) throw new Error('Expected admitted native runtime');
+            return lease;
+        },
         noticeDiagnostics: () => healthLog.mock.calls.filter(([tag]) => tag.startsWith('[deploymentHealth]')),
         async executeNoticeRestart(input: unknown) {
             const request = DeploymentActionInputSchemasV1['deployments.restart'].parse(input);
@@ -473,6 +482,54 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
 }
 
 describe('retained Environment service recovery on first use', () => {
+    it('settles a selected temporary route when its connector exits and removes only that Domain', async () => {
+        const fixture = await createRestartedEnvironmentFixture('running', undefined, undefined, true, false,
+            'app', [], false, false, { host: '127.0.0.1', port: '25432' });
+        const serverId = fixture.homeServerIdentityId;
+        const { environmentId, machineId, installationId } = fixture.readInput;
+        const accountId = 'admitted-requester';
+        const domainId = 'temporary-domain';
+        const provider = { kind: 'builtin', id: 'cloudflareQuick' } as const;
+        const signal = new AbortController().signal;
+        const workload = { machineId, installationId };
+        const host = { acquirePluginRuntimeRegistryLease: fixture.acquireRuntimeLease,
+            ensureServiceObservations: fixture.runtime.ensureEnvironmentServices };
+        const job = (actionId: 'deployments.domains.add' | 'deployments.domains.verify' | 'deployments.domains.remove') =>
+            DeploymentDomainTemporaryChildRpcV1Schema.parse({ v: 1, kind: 'domainTemporary', actionId, ...workload,
+                input: { serverId, environmentId, domainId }, expectedDomainRevision: 1,
+                providerPlacement: { serverId, accountId, environmentId, domainId, targetLinkId: fixture.targetLinkId,
+                    controller: workload, workload, actionOperationId: 'operation', requestId: 'request' },
+                ...(actionId === 'deployments.domains.add' ? { origin: { provider, target: { service: 'app', containerPort: 5432 } } } : {}),
+            });
+        const ended = Promise.withResolvers<temporaryRelayAccess.TemporaryRelayAccessStopResult>();
+        const url = 'https://owner-preview.trycloudflare.com';
+        const native = vi.spyOn(temporaryRelayAccess, 'openTemporaryRelayAccess').mockImplementation(async request => {
+            expect(request.provider).toEqual(provider);
+            expect(request.origin.url).toBe('http://127.0.0.1:25432');
+            return { kind: 'ready', handle: { route: { ...temporaryRelayAccess.getTemporaryRelayAccessOffer(provider)!,
+                originUrl: request.origin.url, url }, settled: ended.promise, stop: () => ended.promise } };
+        });
+        const remove = () => executeOwnServerTemporaryDomainForHost(host, job('deployments.domains.remove'), signal);
+        try {
+            const result = await executeOwnServerTemporaryDomainForHost(host, job('deployments.domains.add'), signal);
+            expect(DeploymentDomainTemporaryChildResultV1Schema.parse(result)).toEqual({ kind: 'ready',
+                route: { provider, url, audience: 'public', testOnly: true } });
+            expect(listOwnServerTemporaryDomainRoutesForHost({ serverId, accountId })).toMatchObject([{ domainId, url }]);
+            expect(listOwnServerTemporaryDomainRoutesForHost({ serverId, accountId: 'owner' })).toEqual([]);
+            ended.resolve({ kind: 'stopped', reason: 'connector_exited', exitCode: 7 });
+            await ended.promise;
+            const verified = await executeOwnServerTemporaryDomainForHost(host, job('deployments.domains.verify'), signal);
+            expect(DeploymentDomainTemporaryChildResultV1Schema.parse(verified)).toEqual({ kind: 'stopped', reason: 'connector_exited' });
+            expect(listOwnServerTemporaryDomainRoutesForHost({ serverId, accountId })).toEqual([]);
+            await expect(remove()).resolves.toEqual({ kind: 'removed' });
+            expect(native).toHaveBeenCalledTimes(1);
+        } finally {
+            ended.resolve({ kind: 'stopped', reason: 'stopped_by_request' });
+            await remove();
+            await fixture.dispose();
+        }
+    });
+
     it.skipIf(process.platform !== 'linux')('restores the retained Compose exporter alias to the new collector receiver', async () => {
         const receiver = createServer((_request, response) => response.end('collector after restart'));
         receiver.listen(0, '127.0.0.1');

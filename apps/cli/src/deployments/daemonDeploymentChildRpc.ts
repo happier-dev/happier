@@ -16,6 +16,7 @@ import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatch
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { AdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentDomainTemporaryOfferResultV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 
 type InstalledRuntime = Readonly<{ serverId: string; machineId: string; accountId: string;
     credentials: StoredCredentials; serverHttpBaseUrl: string; isCurrent(): Promise<boolean> }>;
@@ -101,6 +102,31 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
             runtimeAccountId: requesterRuntime.accountId,
             serverId: job.input.serverId, externalActionTarget: authority.binding.target,
             externalActionExecutionAuthorization: requesterRuntime.accountAuthorization });
+        if (job.kind === 'domainTemporary') {
+            const { executeOwnServerTemporaryDomainForHost } = await import('./targets/ownServer/ownServerTemporaryDomainRoutes');
+            return executeOwnServerTemporaryDomainForHost(host, job, ingress.signal);
+        }
+        if (job.kind === 'domainDns') {
+            const { resolveDomainIngress } = await import('./targets/ownServer/domainRouteSelection');
+            const selected = resolveDomainIngress(job.input.content);
+            if (selected.status === 'ready' && selected.temporary) {
+                const { provider, machineId } = selected.temporary;
+                const target = job.input.content.target;
+                if (machineId !== job.machineId || target.service === undefined || target.containerPort === undefined)
+                    return failure('target_mismatch');
+                const { inspectOwnServerTemporaryDomainForHost } = await import('./targets/ownServer/ownServerTemporaryDomainRoutes');
+                const observed = await inspectOwnServerTemporaryDomainForHost(host, {
+                    serverId: job.input.serverId, environmentId: job.input.environmentId, machineId,
+                    target: { service: target.service, containerPort: target.containerPort }, provider,
+                }, ingress.signal);
+                return DeploymentDomainTemporaryOfferResultV1Schema.parse({ ok: true, environmentId: job.input.environmentId,
+                    temporaryOffer: observed.kind === 'available'
+                        ? { status: 'available', machineId, provider: observed.offer.provider,
+                            audience: observed.offer.audience, lifetime: 'temporary', testOnly: observed.offer.testOnly }
+                        : { status: 'unavailable', reason: observed.reason,
+                            ...('approvalUrl' in observed && observed.approvalUrl ? { approvalUrl: observed.approvalUrl } : {}) } });
+            }
+        }
         // Deployment dependencies load on the first deployment child RPC.
         const [{ createDaemonDeploymentActionDeps }, { createOwnServerDeploymentRuntimeForHost }] = await Promise.all([
             import('./createDaemonDeploymentActionDeps'),

@@ -182,7 +182,7 @@ import { createOwnServerDomainActions, createOwnServerDomainContentWriter,
     prepareOwnServerDomainReviewedChildren, prepareOwnServerTeardownDomainReviewedChildren,
     prepareOwnServerMembershipDomainReviewedChildren } from './targets/ownServer/ownServerDomainActions';
 import { createOwnServerDomainNative, createOwnServerStartFirstRoutesForHost } from './targets/ownServer/ownServerDomainNative';
-import { createContributedDomainActionsForHost } from './targets/contributedDomainActionsForHost';
+import { createContributedDomainActionsForHost, createDeploymentProviderDomainSettlementForHost } from './targets/contributedDomainActionsForHost';
 import { resolveDeploymentDefinitionRoleForHost, admitUseDeploymentDefinition, assertDeploymentHttpAuthorityForHost,
     assertDeploymentContentAuthorityForHost } from './deploymentDefinitionAdmission';
 import { createDeploymentRestartActionForHost } from './actions/restart';
@@ -1279,7 +1279,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             serverHttpBaseUrl: host.serverHttpBaseUrl, artifacts, headers }) };
     const prepareContributedDomain = createContributedDomainActionsForHost({ ...domainHost, artifacts, target: contributedTarget });
     const domainDnsActions = createDomainDnsActionsForHost(domainHost);
-    const domainActions = createOwnServerDomainActions({ ...domainHost, retireProviderDomain: prepareContributedDomain.retire });
+    const domainActions = createOwnServerDomainActions({ ...domainHost, retireProviderDomain: prepareContributedDomain.retire,
+        settleProviderDomain: createDeploymentProviderDomainSettlementForHost({ ...domainHost, artifacts }) });
     const readRepositoryWorkspaceRows: CliAdmittedProjectRowsReader = (selection, signal, context, effectActionId) => atHome(() =>
         readProjectAccountRows(context?.externalActionExecutionAuthorization
             ? { authorization: context.externalActionExecutionAuthorization, effectActionId: effectActionId

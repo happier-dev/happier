@@ -5,6 +5,8 @@ import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1,
 import { deploymentTargetDomainRoleForActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentDomainTransitionInputV1Schema, DeploymentDomainProviderObservationBodyV1Schema,
     deploymentDomainProviderObservationProofPayloadV1, type DeploymentDomainHeaderV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import type { DeploymentDomainProviderResultV1,
+    DeploymentDomainTemporaryProviderObservationV1 } from '@happier-dev/protocol/deployments/deploymentDomainProviderResultV1';
 import { DeploymentTargetDomainResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -23,11 +25,66 @@ type NativeHost = Parameters<typeof createOwnServerDomainActions>[0];
 type Preparation = Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0];
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
 
+/** Both assigned-address providers spend the controller's ordinary private Domain settlement. */
+export function createDeploymentProviderDomainSettlementForHost(host: Pick<NativeHost, 'headers' | 'machineId' | 'serverHttpBaseUrl'> & Readonly<{
+    artifacts: Pick<ReturnType<typeof createAccountArtifactStore>, 'readForUpdate'>;
+}>) {
+    return async (input: Readonly<{ domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1; serverId: string;
+        actionId: DeploymentDomainChildActionIdV1; context: ActionExecutorContext }> &
+        (Readonly<{ observation: DeploymentDomainProviderResultV1; assignedHostname?: string;
+            temporary?: DeploymentDomainTemporaryProviderObservationV1 }>
+            | Readonly<{ state: 'failed' | 'removed' }>)) => {
+        const { domain, content, context, actionId, serverId } = input;
+        if (!domain.providerPlacement) return refuse('action_forbidden');
+        const observation = 'observation' in input ? input.observation : undefined;
+        const temporary = 'temporary' in input ? input.temporary : undefined;
+        const hostname = content.hostname ?? ('assignedHostname' in input ? input.assignedHostname : undefined)
+            ?? readDeploymentDomainHostnameV1(observation?.hostname);
+        if (observation && (!hostname || hostname !== observation.hostname || (content.hostname === null && observation.state === 'removed')))
+            return refuse(content.hostname === null ? 'outcome_unknown' : 'target_mismatch');
+        const identity = readInstallationIdentityIfExistsSync();
+        if (!identity || domain.providerPlacement.controller.machineId !== host.machineId
+            || domain.providerPlacement.controller.installationId !== identity.installationId) return refuse('installation_mismatch');
+        const changed = observation !== undefined && (content.hostname === null
+            || !sameStrictJsonValue(normalizeStrictJsonValue(content.providerObservation ?? null), normalizeStrictJsonValue(observation))
+            || !sameStrictJsonValue(normalizeStrictJsonValue(content.temporaryProviderObservation ?? null), normalizeStrictJsonValue(temporary ?? null)));
+        const authorizationHeaders: ArtifactRequestAuthorizationHeaders = async request => ({ ...await host.headers(context, actionId, request) });
+        const resource = changed ? await host.artifacts.readForUpdate(domain.contentArtifactId, {
+            signal: context.signal, prepareRecipients: false, includeSharedAudience: false, authorizationHeaders }) : null;
+        if (changed && !resource) return refuse('deployment_content_unavailable');
+        const prepared = resource ? await resource.prepareJsonUpdate({ header: resource.artifact.header,
+            body: JSON.stringify({ ...content, hostname, providerObservation: observation,
+                ...(temporary ? { temporaryProviderObservation: temporary } : {}) }), beforeWrite: () => context.signal?.throwIfAborted() }) : null;
+        if (prepared && !prepared.ok) return refuse(prepared.errorCode);
+        const body = DeploymentDomainProviderObservationBodyV1Schema.parse({ placement: domain.providerPlacement,
+            state: 'state' in input ? input.state : input.observation.state === 'pending' ? 'warning' : input.observation.state,
+            ...(prepared?.ok ? { contentUpdate: { body: prepared.mutation.body,
+                expectedBodyVersion: prepared.mutation.expectedBodyVersion, expectedHeaderVersion: prepared.mutation.expectedHeaderVersion,
+                ...(prepared.mutation.kind === undefined ? {} : { kind: prepared.mutation.kind }),
+                ...(prepared.mutation.provenance === undefined ? {} : { provenance: prepared.mutation.provenance }),
+                ...(prepared.mutation.provenanceDataEncryptionKey === undefined ? {} : { provenanceDataEncryptionKey: prepared.mutation.provenanceDataEncryptionKey }) } } : {}) });
+        const wire = DeploymentDomainTransitionInputV1Schema.parse({ serverId, environmentId: domain.environmentId,
+            domainId: domain.id, expectedDomainRevision: domain.revision, observations: [], providerObservation: { ...body,
+                proof: signMachineInstallationProof({ payload: deploymentDomainProviderObservationProofPayloadV1({
+                    expectedDomainRevision: domain.revision, observation: body }), privateKey: identity.privateKey }) } });
+        const path = `/v1/deployments/environments/${encodeURIComponent(domain.environmentId)}/domains/${encodeURIComponent(domain.id)}/transitions`;
+        const headers = await host.headers(context, actionId, { method: 'POST', path, body: wire });
+        if (prepared?.ok) await prepared.assertCurrent();
+        context.signal?.throwIfAborted();
+        const response = await axios.request<unknown>({ method: 'POST', url: `${host.serverHttpBaseUrl}${path}`,
+            headers, data: wire, ...(context.signal ? { signal: context.signal } : {}), validateStatus: () => true });
+        const settled = DeploymentActionOutputSchemasV1['deployments.domains.add'].parse(response.data);
+        if (settled.ok && prepared?.ok) await prepared.afterCommit();
+        return settled;
+    };
+}
+
 /** Platform placement is another consumer of the existing Domain record, reviewed child port and Artifact codec. */
 export function createContributedDomainActionsForHost(host: NativeHost & Readonly<{
     target: ReturnType<typeof createContributedDeploymentTargetForHost>;
     artifacts: Pick<ReturnType<typeof createAccountArtifactStore>, 'readForUpdate'>;
 }>) {
+    const settleProvider = createDeploymentProviderDomainSettlementForHost(host);
     async function settle(domain: DeploymentDomainHeaderV1, content: DeploymentDomainContentV1,
         child: HostReviewedChildInvocationV1, input: Readonly<{ serverId: string; environmentId: string; domainId: string }>,
         actionId: DeploymentDomainChildActionIdV1, context: ActionExecutorContext): Promise<ActionExecuteResult> {
@@ -35,42 +92,10 @@ export function createContributedDomainActionsForHost(host: NativeHost & Readonl
         const result = await context.hostReviewedChild.invoke(child);
         if (!result.ok) return result;
         const observation = DeploymentTargetDomainResultV1ProtocolSchema.parse(result.result);
-        const reviewed = isRecord(child.input) && isRecord(child.input.domain) && child.input.domain.providerAssigned === true
+        const assignedHostname = isRecord(child.input) && isRecord(child.input.domain) && child.input.domain.providerAssigned === true
             && typeof child.input.domain.hostname === 'string' ? child.input.domain.hostname : undefined;
-        const hostname = content.hostname ?? reviewed ?? readDeploymentDomainHostnameV1(observation.hostname);
-        if (!hostname || hostname !== observation.hostname || (content.hostname === null && observation.state === 'removed'))
-            return refuse(content.hostname === null ? 'outcome_unknown' : 'target_mismatch');
-        const identity = readInstallationIdentityIfExistsSync();
-        if (!identity || domain.providerPlacement.controller.machineId !== host.machineId
-            || domain.providerPlacement.controller.installationId !== identity.installationId) return refuse('installation_mismatch');
-        const changed = content.hostname === null || !sameStrictJsonValue(normalizeStrictJsonValue(content.providerObservation ?? null), normalizeStrictJsonValue(observation));
-        const authorizationHeaders: ArtifactRequestAuthorizationHeaders = async request => ({ ...await host.headers(context, actionId, request) });
-        const resource = changed ? await host.artifacts.readForUpdate(domain.contentArtifactId, {
-            signal: context.signal, prepareRecipients: false, includeSharedAudience: false, authorizationHeaders }) : null;
-        if (changed && !resource) return refuse('deployment_content_unavailable');
-        const prepared = resource ? await resource.prepareJsonUpdate({ header: resource.artifact.header,
-            body: JSON.stringify({ ...content, hostname, providerObservation: observation }), beforeWrite: () => context.signal?.throwIfAborted() }) : null;
-        if (prepared && !prepared.ok) return refuse(prepared.errorCode);
-        const body = DeploymentDomainProviderObservationBodyV1Schema.parse({ placement: domain.providerPlacement,
-            state: observation.state === 'pending' ? 'warning' : observation.state,
-            ...(prepared?.ok ? { contentUpdate: { body: prepared.mutation.body,
-                expectedBodyVersion: prepared.mutation.expectedBodyVersion, expectedHeaderVersion: prepared.mutation.expectedHeaderVersion,
-                ...(prepared.mutation.kind === undefined ? {} : { kind: prepared.mutation.kind }),
-                ...(prepared.mutation.provenance === undefined ? {} : { provenance: prepared.mutation.provenance }),
-                ...(prepared.mutation.provenanceDataEncryptionKey === undefined ? {} : { provenanceDataEncryptionKey: prepared.mutation.provenanceDataEncryptionKey }) } } : {}) });
-        const wire = DeploymentDomainTransitionInputV1Schema.parse({ serverId: input.serverId, environmentId: input.environmentId,
-            domainId: input.domainId, expectedDomainRevision: domain.revision, observations: [], providerObservation: { ...body,
-                proof: signMachineInstallationProof({ payload: deploymentDomainProviderObservationProofPayloadV1({
-                    expectedDomainRevision: domain.revision, observation: body }), privateKey: identity.privateKey }) } });
-        const path = `/v1/deployments/environments/${encodeURIComponent(input.environmentId)}/domains/${encodeURIComponent(input.domainId)}/transitions`;
-        const headers = await host.headers(context, actionId, { method: 'POST', path, body: wire });
-        if (prepared?.ok) await prepared.assertCurrent();
-        context.signal?.throwIfAborted();
-        const response = await axios.request<unknown>({ method: 'POST', url: `${host.serverHttpBaseUrl}${path}`,
-            headers, data: wire, ...(context.signal ? { signal: context.signal } : {}), validateStatus: () => true });
-        const settled = DeploymentActionOutputSchemasV1[actionId].parse(response.data);
-        if (settled.ok && prepared?.ok) await prepared.afterCommit();
-        return { ok: true, result: settled };
+        return { ok: true, result: await settleProvider({ domain, content, serverId: input.serverId,
+            actionId, context, observation, ...(assignedHostname ? { assignedHostname } : {}) }) };
     }
     async function retire(request: Readonly<{ domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1;
         context: ActionExecutorContext }>): Promise<Awaited<ReturnType<NativeHost['storage']>>> {

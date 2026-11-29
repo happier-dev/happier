@@ -30,7 +30,7 @@ import { EnvironmentSecretBindingInputV1Schema } from '@happier-dev/protocol/dep
 import { HappyError } from '@/utils/errors/errors';
 import { randomUUID } from '@/platform/randomUUID';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { DeploymentDomainAddressOfferResultV1Schema, DeploymentDomainDnsPreviewResultV1Schema, type DeploymentDomainAddInputV1, type DeploymentDomainAttachedVerifyInputV1, type DeploymentDomainPreviewInputV1, type DeploymentDomainRemoveInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import { DeploymentDomainAddressOfferResultV1Schema, DeploymentDomainDnsPreviewResultV1Schema, DeploymentDomainTemporaryOfferResultV1Schema, type DeploymentDomainAddInputV1, type DeploymentDomainAttachedVerifyInputV1, type DeploymentDomainPreviewInputV1, type DeploymentDomainRemoveInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupConfigureInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import { isDeploymentTelemetrySetRefusalV1, type DeploymentEnvironmentTelemetrySetInputV1, type DeploymentEnvironmentTelemetrySetSuccessV1,
@@ -116,6 +116,15 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             deploymentBackupEnvironment: { environmentId, serverId: lifetime.scope.serverId },
         }));
         return result.sets;
+    }
+    async function verifyDomainDraft(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation) {
+        assertCurrent();
+        const result = DeploymentActionOutputSchemasV1['deployments.domains.verify'].parse(await invoke(
+            'deployments.domains.verify', { ...input, mode: 'preview', requestKey: input.requestKey ?? randomUUID(),
+                serverId: lifetime.scope.serverId }, operation));
+        assertCurrent();
+        if (!result.ok) throw new HappyError(result.error, false, { code: result.error, details: result });
+        return result;
     }
     return {
         /** A Move review selects exact native writers; it never stops services from the page. */
@@ -326,22 +335,13 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         },
         /** Explicit open/manual demand inspects this draft without saving Domain content. */
         async previewDomainDns(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation) {
-            assertCurrent();
-            const result = DeploymentActionOutputSchemasV1['deployments.domains.verify'].parse(await invoke(
-                'deployments.domains.verify', { ...input, mode: 'preview', requestKey: input.requestKey ?? randomUUID(),
-                    serverId: lifetime.scope.serverId }, operation));
-            assertCurrent();
-            if (!result.ok) throw new HappyError(result.error, false, { code: result.error, details: result });
-            return DeploymentDomainDnsPreviewResultV1Schema.parse(result);
+            return DeploymentDomainDnsPreviewResultV1Schema.parse(await verifyDomainDraft(input, operation));
         },
         async offerDomainAddress(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation) {
-            assertCurrent();
-            const result = DeploymentActionOutputSchemasV1['deployments.domains.verify'].parse(await invoke(
-                'deployments.domains.verify', { ...input, mode: 'preview', requestKey: input.requestKey ?? randomUUID(),
-                    serverId: lifetime.scope.serverId }, operation));
-            assertCurrent();
-            if (!result.ok) throw new HappyError(result.error, false, { code: result.error, details: result });
-            return DeploymentDomainAddressOfferResultV1Schema.parse(result).addressOffer;
+            return DeploymentDomainAddressOfferResultV1Schema.parse(await verifyDomainDraft(input, operation)).addressOffer;
+        },
+        async offerTemporaryDomainAddress(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation) {
+            return DeploymentDomainTemporaryOfferResultV1Schema.parse(await verifyDomainDraft(input, operation)).temporaryOffer;
         },
         /** The controller re-observes the address or verifies the reviewed provider assignment. */
         async verifyDomain(input: Omit<DeploymentDomainAttachedVerifyInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,

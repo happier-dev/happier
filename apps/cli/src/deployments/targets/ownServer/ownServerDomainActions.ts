@@ -18,7 +18,11 @@ import {
     type DeploymentDomainDnsComparisonV1,
     DeploymentDomainMachineTopologyV1Schema, type DeploymentDomainHeaderV1, type DeploymentDomainTopologyV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentDomainReviewChildRpcV1Schema, type DeploymentDomainReviewChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { DeploymentDomainReviewChildRpcV1Schema, DeploymentDomainTemporaryChildRpcV1Schema,
+    DeploymentDomainTemporaryChildResultV1Schema, type DeploymentDomainReviewChildRpcV1,
+    type DeploymentDomainTemporaryChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { accessProviderRefsEqualV1 } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
 import type { OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
 import { resolveDomainIngress, selectDomainCaddyPlacements, readDomainIngressMembersForHost, selectDomainMembershipMachines } from './domainRouteSelection';
 import { DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE } from '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1';
@@ -42,6 +46,7 @@ import { projectDeploymentException, projectDeploymentFailure } from '@/deployme
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { isDeploymentDomainAdminAccessRefusalV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { logger } from '@/ui/logger';
+import type { createDeploymentProviderDomainSettlementForHost } from '../contributedDomainActionsForHost';
 
 type DomainAction = DeploymentDomainChildActionIdV1;
 // The Domain mode owner presents native setup decisions without reading or
@@ -90,6 +95,7 @@ async function readOwnServerDomainDestinations(request: Readonly<{
     if (!link) return failure('target_mismatch');
     const resolved = resolveDomainIngress(request.content, environment.content.ingress);
     if (resolved.status === 'unavailable') return failure(resolved.reason, resolved.details);
+    if (resolved.temporary) return failure('temporary_domain_origin_unavailable');
     const ingress = resolved.ingress;
     const collectorMachineId = request.content.target.kind === 'telemetry' ? environment.environment.telemetryMachineId : undefined;
     if (request.content.target.kind === 'telemetry' && !collectorMachineId) return failure('collector_unavailable');
@@ -228,7 +234,7 @@ export async function prepareOwnServerMembershipDomainReviewedChildren(
     const lineage = getDeploymentTargetLinkLineageV1(link, environment.targetLinks.map(item => item.targetLink));
     const children: HostReviewedChildrenPlanV1['children'][number][] = [];
     for await (const domain of readEnvironmentDomainsForHost(input.environmentId, context, host)) {
-        if (!lineage.has(domain.targetLinkId)) continue;
+        if (domain.provider || !lineage.has(domain.targetLinkId)) continue;
         const plan = await prepareOwnServerDomainReviewedChildren({ actionId: 'deployments.domains.add', context,
             input: { serverId: host.serverId, environmentId: input.environmentId, domainId: domain.id,
                 targetLinkId: link.id, expectedDomainRevision: domain.revision, expectedTargetLinkRevision: link.revision,
@@ -265,8 +271,9 @@ export async function prepareOwnServerTeardownDomainReviewedChildren(
         const removal = { ...request, actionId: 'deployments.domains.remove' as const,
             input: { serverId: input.serverId, environmentId: input.environmentId, domainId: domain.id,
                 expectedDomainRevision: domain.revision, expectedRevision: input.expectedRevision, requestKey: input.requestKey } };
-        if (domain.provider && !host.prepareProviderDomain) return failure('unsupported_action');
-        const plan = domain.provider ? await host.prepareProviderDomain!(removal)
+        const contributed = domain.provider && !domain.providerPlacement?.workload;
+        if (contributed && !host.prepareProviderDomain) return failure('unsupported_action');
+        const plan = contributed ? await host.prepareProviderDomain!(removal)
             : await prepareOwnServerDomainReviewedChildren(removal, host);
         if (isActionExecuteFailure(plan)) return plan;
         // Keeps the pre-existing uncoded failure when a provider settles instead of planning.
@@ -322,6 +329,16 @@ export async function prepareOwnServerDomainReviewedChildren(
     if (add && !environment?.targetLinks.some(item => item.targetLink.id === add.targetLinkId)) return failure('target_mismatch');
     const resolved = resolveDomainIngress(content, environment?.content.ingress, add !== undefined);
     if (resolved.status === 'unavailable') return failure(resolved.reason, resolved.details);
+    if (resolved.temporary) {
+        const { machineId, audience, testOnly } = resolved.temporary;
+        if (add && (!('content' in add) || content.hostname !== null || !environment?.targetLinks.some(item =>
+            item.targetLink.id === add.targetLinkId && item.targetLink.targetKind === 'ownServer'
+            && item.targetLink.members.some(member => member.state === 'active' && member.machineId === machineId))))
+            return failure('temporary_domain_origin_unavailable');
+        return { children: [], ...(add ? { requiredByPolicy: true as const } : {}),
+            approvalPreview: { deploymentReview: { temporaryDomain: { machineId, audience, testOnly,
+                ...(content.hostname ? { hostname: content.hostname } : {}) } } } };
+    }
     const preview = add && environment && !request.approvalReplay && host.reviewNativeSetup
         && environment.targetLinks.some(item => item.targetLink.id === add.targetLinkId && item.targetLink.targetKind === 'ownServer')
         ? await reviewOwnServerDomainSetup(add, environment, content, request.context, host, host.reviewNativeSetup) : undefined;
@@ -454,7 +471,8 @@ export function createOwnServerDomainActions(host: Readonly<{
     installedCredentials?: StoredCredentials;
     serverHttpBaseUrl: string;
     storage: NonNullable<ActionExecutorDeps['deploymentAction']>;
-    dispatch(job: DeploymentDomainChildRpcV1 | DeploymentDomainDiscoverChildRpcV1 | DeploymentDomainDnsChildRpcV1, context: ActionExecutorContext): Promise<unknown>;
+    dispatch(job: DeploymentDomainChildRpcV1 | DeploymentDomainDiscoverChildRpcV1 | DeploymentDomainDnsChildRpcV1
+        | DeploymentDomainTemporaryChildRpcV1, context: ActionExecutorContext): Promise<unknown>;
     readEnvironment: OwnServerDeploymentTargetHostInput['readEnvironment'];
     readReceipt: OwnServerDeploymentTargetHostInput['readReceipt'];
     readInstallation(machineId: string, context: ActionExecutorContext): Promise<string>;
@@ -464,12 +482,58 @@ export function createOwnServerDomainActions(host: Readonly<{
         owner: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readEnvironment']>>['environment']['owner'],
         context: ActionExecutorContext): Promise<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>;
     persistPreparedContent: ReturnType<typeof createOwnServerDomainContentWriter>;
+    settleProviderDomain?: ReturnType<typeof createDeploymentProviderDomainSettlementForHost>;
     retireProviderDomain?(request: Readonly<{ domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1;
         context: ActionExecutorContext }>): Promise<Awaited<ReturnType<NonNullable<ActionExecutorDeps['deploymentAction']>>>>;
     headers(context: ActionExecutorContext, actionId: string,
         request: Readonly<{ method: string; path: string; body?: unknown }>): Promise<Readonly<Record<string, string>>>;
 }>) {
     type Execute = NonNullable<ActionExecutorDeps['deploymentAction']>;
+    async function settleTemporary(actionId: DomainAction, domain: DeploymentDomainHeaderV1, content: DeploymentDomainContentV1,
+        serverId: string, context: ActionExecutorContext) {
+        const workload = domain.providerPlacement?.workload;
+        if (!workload || !host.settleProviderDomain) return failure('temporary_domain_origin_unavailable');
+        const selected = resolveDomainIngress(content);
+        if (selected.status !== 'ready' || !selected.temporary || selected.temporary.machineId !== workload.machineId
+            || content.target.service === undefined || content.target.containerPort === undefined) return failure('target_mismatch');
+        const provider = selected.temporary.provider;
+        const job = DeploymentDomainTemporaryChildRpcV1Schema.parse({ v: 1, kind: 'domainTemporary', actionId,
+            input: { serverId, environmentId: domain.environmentId, domainId: domain.id }, ...workload,
+            expectedDomainRevision: domain.revision, providerPlacement: domain.providerPlacement,
+            ...(isDeploymentDomainAddActionIdV1(actionId) ? {
+                origin: { provider, target: { service: content.target.service, containerPort: content.target.containerPort } },
+            } : {}) });
+        const raw = await host.dispatch(job, context);
+        if (isActionExecuteFailure(raw)) return raw;
+        const observed = DeploymentDomainTemporaryChildResultV1Schema.safeParse(raw);
+        if (!observed.success) return failure('invalid_action_transport_output');
+        const result = observed.data;
+        const settlement = { domain, content, serverId, actionId, context };
+        if (result.kind === 'removed') return host.settleProviderDomain({ ...settlement, state: 'removed' });
+        if (result.kind === 'unavailable' || result.kind === 'stopped' && content.hostname === null) {
+            if (isDeploymentDomainAddActionIdV1(actionId)) {
+                try {
+                    const recorded = await host.settleProviderDomain({ ...settlement, state: 'failed' });
+                    if (!recorded.ok) logger.debug('[Deployment] Temporary Domain failure settlement refused');
+                } catch {
+                    logger.debug('[Deployment] Temporary Domain failure settlement did not complete');
+                }
+            }
+            return failure(result.reason, result.kind === 'unavailable' && result.approvalUrl ? { approvalUrl: result.approvalUrl } : undefined);
+        }
+        const { audience, testOnly } = selected.temporary;
+        if (result.kind === 'stopped') {
+            if (!content.hostname) return failure(result.reason);
+            return host.settleProviderDomain({ ...settlement, temporary: { audience, testOnly, stoppedReason: result.reason },
+                observation: { v: 1, state: 'failed', hostname: content.hostname, dns: [] } });
+        }
+        if (!accessProviderRefsEqualV1(result.route.provider, provider) || result.route.audience !== audience
+            || result.route.testOnly !== testOnly) return failure('target_mismatch');
+        const hostname = readDeploymentDomainHostnameV1(new URL(result.route.url).hostname);
+        if (!hostname) return failure('invalid_action_transport_output');
+        return host.settleProviderDomain({ ...settlement, temporary: { audience, testOnly },
+            observation: { v: 1, state: 'active', hostname, dns: [] } });
+    }
     const execute = async (actionId: Parameters<Execute>[0], raw: Parameters<Execute>[1], context: ActionExecutorContext,
         admitted?: Readonly<{ domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1 }>,
         reconcileTunnelConnectorsOnly?: true):
@@ -493,6 +557,25 @@ export function createOwnServerDomainActions(host: Readonly<{
                         targetLinkId: original.targetLinkId, targetLinkScope: 'selected', context });
                     const link = environment.targetLinks.find(item => item.targetLink.id === original.targetLinkId)?.targetLink;
                     if (!link) return failure('target_mismatch');
+                    if ('content' in original) {
+                        const selected = resolveDomainIngress(original.content, environment.content.ingress, true);
+                        if (selected.status === 'unavailable') return failure(selected.reason, selected.details);
+                        if (selected.temporary) {
+                            if (link.source.kind !== 'host' || link.targetKind !== 'ownServer' || original.content.hostname !== null
+                                || original.placements?.length || original.telemetryMachineId || original.membershipDeploymentId
+                                || !host.settleProviderDomain) return failure('target_mismatch');
+                            const member = link.members.find(item => item.state === 'active' && item.machineId === selected.temporary?.machineId);
+                            if (!member) return failure('temporary_domain_origin_unavailable');
+                            const { content, ...metadata } = original;
+                            const reference = await host.createContent(content, environment.environment.owner, context);
+                            const accepted = await host.storage(actionId, { ...metadata, ...reference, provider: true, placements: [],
+                                temporaryOrigin: { machineId: member.machineId, installationId: member.installationId } }, context);
+                            if ('errorCode' in accepted || !('ok' in accepted) || !accepted.ok) return accepted;
+                            const loaded = DeploymentDomainMutationResultV1Schema.parse(accepted);
+                            if (!loaded.ok || loaded.domain.state === 'active') return loaded;
+                            return await settleTemporary(actionId, loaded.domain, content, input.serverId, context);
+                        }
+                    }
                     // Authored content (app, CLI and agent adds alike) gets its default outside check here, once.
                     let preparedInput: DeploymentDomainAddPreparedInputV1;
                     let content: DeploymentDomainContentV1;
@@ -561,6 +644,14 @@ export function createOwnServerDomainActions(host: Readonly<{
                 }
                 if (actionId === 'deployments.domains.verify' && domain.revision !== input.expectedDomainRevision)
                     return failure('deployment_conflict');
+                if (domain.providerPlacement?.workload) {
+                    if (!privateContent) {
+                        const opened = readDeploymentDomainArtifactV1(domain, await host.open(domain.contentArtifactId, context));
+                        if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
+                        privateContent = opened.content;
+                    }
+                    return await settleTemporary(actionId, domain, privateContent, input.serverId, context);
+                }
                 let captures = domain.placements ?? [];
                 if (!captures.length) return failure('native_route_unavailable');
                 const actionOperationId = context.operationAcceptance?.operationId;
@@ -696,7 +787,7 @@ export function createOwnServerDomainActions(host: Readonly<{
             ?? DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE;
         let revision = environment.environment.revision;
         for await (const domain of readEnvironmentDomainsForHost(input.environmentId, context, host)) {
-            if (!lineage.has(domain.targetLinkId)) continue;
+            if (domain.provider || !lineage.has(domain.targetLinkId)) continue;
             context.signal?.throwIfAborted();
             if (input.reconcileTunnelConnectorsOnly) {
                 if (domain.provider || domain.state === 'removing') continue;
@@ -749,7 +840,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                     if (!opened.ok) result = failure(opened.error, undefined, opened.failureCause);
                     else {
                         hostname = opened.content.hostname ?? undefined;
-                        result = domain.provider ? host.retireProviderDomain
+                        result = domain.provider && !domain.providerPlacement?.workload ? host.retireProviderDomain
                             ? await host.retireProviderDomain({ domain, content: opened.content, context }) : failure('unsupported_action')
                             : await execute('deployments.domains.remove', { serverId: host.serverId,
                             environmentId, domainId: domain.id, expectedDomainRevision: domain.revision, expectedRevision, requestKey }, context,

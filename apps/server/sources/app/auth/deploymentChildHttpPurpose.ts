@@ -78,6 +78,10 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
             ...('deploymentId' in selected.value ? { deploymentId: routing.deploymentId } : {}),
             contentCustody: true } } : false;
     }
+    if (routing.kind === 'domainTemporary') {
+        return method === 'GET' && proof.body === undefined && proof.nativeIncumbentSource === undefined
+            && (proof.path === '/v1/account/encryption/currentness' || proof.path === '/v1/features/authenticated');
+    }
     if (routing.kind === 'domain' || routing.kind === 'domainDiscover' || routing.kind === 'domainReview' || routing.kind === 'domainDns') {
         if (method === 'POST' && routing.kind === 'domain' && !proof.nativeIncumbentSource) {
             const domainAdmission = admittedChild?.domainAdmission;

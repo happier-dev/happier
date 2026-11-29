@@ -21,12 +21,14 @@ import { DeploymentRestartInputV1Schema } from './deploymentRestartV1.js';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '../local/services/actionIdsV1.js';
 import { defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
+import { readDeploymentDomainTemporaryMachineIdV1 } from './deploymentDomainContentV1.js';
 
 /** Home needs only this non-content Environment fact from an encrypted native root. */
 export const DeploymentDomainNativeAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('domain'), actionId: z.enum(['deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.verify']),
   environmentId: id, domainId: id, inputDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
   authoredMetadataDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
+  temporaryOriginMachineId: z.optional(id),
   maintenanceSource: z.optional(z.strictObject({
     ...DeploymentArtifactContentReferenceV1Schema.shape, expectedDomainRevision: revision, targetLinkId: id,
   })),
@@ -35,6 +37,7 @@ export type DeploymentDomainNativeAdmissionV1 = z.infer<typeof DeploymentDomainN
 export const DeploymentDomainDnsNativeAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('domainDns'), actionId: z.literal('deployments.domains.verify'),
   ...z.omit(DeploymentDomainPreviewInputV1Schema, { serverId: true, mode: true, content: true }).shape,
+  temporaryOriginMachineId: z.optional(id),
 }));
 export type DeploymentDomainDnsNativeAdmissionV1 = z.infer<typeof DeploymentDomainDnsNativeAdmissionV1Schema>;
 export const DeploymentRestartNativeAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -180,13 +183,16 @@ export function projectDeploymentNativeAdmissionV1(actionId: string, input: unkn
       machineId: value.machineId, installationId: value.installationId });
   }
   if (actionId === 'deployments.domains.verify' && readRecord(input).mode === 'preview') {
-    const { serverId: _serverId, mode: _mode, content: _content, ...references } = DeploymentDomainPreviewInputV1Schema.parse(input);
-    return DeploymentDomainDnsNativeAdmissionV1Schema.parse({ kind: 'domainDns', actionId, ...references });
+    const { serverId: _serverId, mode: _mode, content, ...references } = DeploymentDomainPreviewInputV1Schema.parse(input);
+    const temporaryOriginMachineId = readDeploymentDomainTemporaryMachineIdV1(content);
+    return DeploymentDomainDnsNativeAdmissionV1Schema.parse({ kind: 'domainDns', actionId, ...references,
+      ...(temporaryOriginMachineId ? { temporaryOriginMachineId } : {}) });
   }
   if (isDeploymentDomainChildActionIdV1(actionId)) {
     const schema = actionId === 'deployments.domains.add' ? DeploymentDomainAddInputV1Schema
       : actionId === 'deployments.domains.remove' ? DeploymentDomainRemoveInputV1Schema : DeploymentDomainAttachedVerifyInputV1Schema;
     const value = schema.parse(input);
+    const temporaryOriginMachineId = 'content' in value ? readDeploymentDomainTemporaryMachineIdV1(value.content) : undefined;
     const maintenance = 'maintenancePage' in value ? DeploymentDomainMaintenanceReplaceInputV1Schema.parse(value) : undefined;
     const maintenanceSource = maintenance ? {
       contentArtifactId: maintenance.contentArtifactId, contentHeaderVersion: maintenance.contentHeaderVersion,
@@ -195,6 +201,7 @@ export function projectDeploymentNativeAdmissionV1(actionId: string, input: unkn
     } : undefined;
     return DeploymentDomainNativeAdmissionV1Schema.parse({ kind: 'domain', actionId, environmentId: value.environmentId,
       domainId: value.domainId,
+      ...(temporaryOriginMachineId ? { temporaryOriginMachineId } : {}),
       ...('content' in value || maintenanceSource ? { authoredMetadataDigest: computeDeploymentDomainAuthoredMetadataDigestV1(value) } : {}),
       ...(maintenanceSource ? { maintenanceSource } : {}),
       inputDigest: computeCanonicalDomainSeparatedDigest('happier-deployment-domain-input-v1',
@@ -306,7 +313,8 @@ export function matchesDeploymentDomainPreparedInputV1(input: Readonly<Record<st
     || input.environmentId !== native.environmentId || input.domainId !== native.domainId
     || input.contentArtifactId !== createDeploymentDomainContentArtifactIdV1(publication)
     || input.contentHeaderVersion !== 1 || input.contentBodyVersion !== 1) return false;
-  const { actionOperationId: _operation, requestId: _request, telemetryMachineId: _selectedCollector, ...original } = input;
+  const { actionOperationId: _operation, requestId: _request, telemetryMachineId: _selectedCollector, temporaryOrigin, ...original } = input;
+  if (native.temporaryOriginMachineId !== readRecord(temporaryOrigin).machineId) return false;
   if (computeDeploymentDomainAuthoredMetadataDigestV1(original) === native.authoredMetadataDigest) return true;
   if (!('placements' in original)) return false;
   const { placements: _derivedPlacements, provider: _derivedProvider, ...withoutPlacements } = original;
