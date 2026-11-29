@@ -542,16 +542,16 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError || !params.success || !query.success) return fail(reply, "invalid_resource_input");
         const queryData = query.data;
         if (queryData.view === "census" || queryData.view === "readiness") {
-            const result = await inTx(async tx => queryData.view === "readiness" ? await readTeamCredentialPreparationInTx(tx, {
+            const result = await inReadSnapshot(async tx => queryData.view === "readiness" ? readTeamCredentialPreparationInTx(tx, {
                 actorAccountId: request.userId,
                 ...params.data,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
-            }) : await readTeamCredentialDirectMaterialCensusInTx(tx, {
+            }) : readTeamCredentialDirectMaterialCensusInTx(tx, {
                 actorAccountId: request.userId,
                 ...params.data,
                 cursor: queryData.cursor ?? null,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
-            }), { isolationLevel: "Serializable" /* Credential preparation and direct-material census must share one authority snapshot. */ });
+            }));
             if (!result.ok) {
                 if (result.reason === "team_authentication_required"
                     || result.reason === "team_authentication_policy_unavailable") return fail(reply, result.reason);
@@ -811,10 +811,8 @@ export function registerTeamCredentialResourceRoutes(
         schema: { body: TeamCredentialResourceListInputV1Schema, response: { 200: TeamCredentialResourcePageV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_resource_input");
-        const body = TeamCredentialResourceListInputV1Schema.safeParse(request.body);
-        if (!body.success) return fail(reply, "invalid_resource_input");
         const authentication = readTeamOperationAuthenticationFromRequest(request);
-        const selection = body.data;
+        const selection = request.body;
         const result = await inReadSnapshot(tx => 'scope' in selection ? readTeamCredentialCustodianResourcePageInTx(tx, {
                 actorAccountId: request.userId, authentication, cursor: selection.cursor, limit: selection.limit, projection: selection.projection,
             }) : readTeamCredentialResourcePageInTx(tx, {
@@ -833,7 +831,7 @@ export function registerTeamCredentialResourceRoutes(
                 result.page.resources,
                 new Map(result.readinessResources.map(resource => [resource.id, resource])),
             );
-            if (body.data.filter !== 'needs_attention') {
+            if ('scope' in selection || selection.filter !== 'needs_attention') {
                 return reply.send({ ...result.page, resources: enriched });
             }
             const attention = enriched.filter(resource => resource.readiness.kind !== 'available');
@@ -1168,22 +1166,21 @@ export function registerTeamCredentialResourceRoutes(
         schema: { body: TeamCredentialResourceReadInputV1Schema, response: { 200: TeamCredentialResourceEntitledPageV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_resource_input");
-        const body = TeamCredentialResourceReadInputV1Schema.safeParse(request.body);
-        if (!body.success) return fail(reply, "invalid_resource_input");
+        const body = request.body;
         const result = await inReadSnapshot(tx => readTeamCredentialCatalogInTx(tx, {
-            teamId: body.data.teamId,
+            teamId: body.teamId,
             actorAccountId: request.userId,
-            ...(body.data.resourceId ? { resourceId: body.data.resourceId } : {}),
-            ...(body.data.application ? { application: body.data.application } : {}),
-            ...(body.data.executionMachineId ? { executionMachineId: body.data.executionMachineId } : {}),
-            ...(body.data.cursor ? { cursor: body.data.cursor } : {}),
-            limit: body.data.limit,
+            ...(body.resourceId ? { resourceId: body.resourceId } : {}),
+            ...(body.application ? { application: body.application } : {}),
+            ...(body.executionMachineId ? { executionMachineId: body.executionMachineId } : {}),
+            ...(body.cursor ? { cursor: body.cursor } : {}),
+            limit: body.limit,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }));
         if (!result.ok) return fail(reply, result.error);
         const current = await projectTeamCredentialCatalogBrokerReadiness(app, result);
-        if (!body.data.application || current.projectionRequests.length === 0) return reply.send(current.page);
-        return reply.send(await projectTeamCredentialCatalogModels(app, current, body.data.application));
+        if (!body.application || current.projectionRequests.length === 0) return reply.send(current.page);
+        return reply.send(await projectTeamCredentialCatalogModels(app, current, body.application));
     });
 
     routes.post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
@@ -1191,17 +1188,16 @@ export function registerTeamCredentialResourceRoutes(
         schema: { body: TeamCredentialResourceDiscoverInputV1Schema, response: { 200: TeamCredentialResourceDiscoveryPageV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_resource_input");
-        const body = TeamCredentialResourceDiscoverInputV1Schema.safeParse(request.body);
-        if (!body.success) return fail(reply, "invalid_resource_input");
+        const body = request.body;
         const result = await inReadSnapshot(tx => readTeamCredentialDiscoveryInTx(tx, {
-            ...body.data,
+            ...body,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }));
         if (!result.ok) return fail(reply, result.error);
         const current = await projectTeamCredentialCatalogBrokerReadiness(app, result);
-        if (body.data.applications) {
-            const applicationPages = await Promise.all(body.data.applications.map(application => {
+        if (body.applications) {
+            const applicationPages = await Promise.all(body.applications.map(application => {
                 // The application projector owns its mutable rows and per-application refusals.
                 const page = { nextCursor: current.page.nextCursor, resources: current.page.resources.map(resource => ({
                     ...resource,
@@ -1217,8 +1213,8 @@ export function registerTeamCredentialResourceRoutes(
             }));
             return reply.send({ ...current.page, failures: result.page.failures, applicationPages });
         }
-        const page = body.data.application && current.projectionRequests.length > 0
-            ? await projectTeamCredentialCatalogModels(app, current, body.data.application) : current.page;
+        const page = body.application && current.projectionRequests.length > 0
+            ? await projectTeamCredentialCatalogModels(app, current, body.application) : current.page;
         return reply.send({ ...page, failures: result.page.failures });
     });
 
