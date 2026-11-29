@@ -60,17 +60,18 @@ export function createOpenSshHappierJsonExecutor(params: Readonly<{
   knownHostsMode: 'app' | 'system';
   channel?: PublicReleaseRingId;
   enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
+  installedBinaryPath?: string;
   happierCommand?: string;
   runRemoteText: OpenSshRunRemoteText;
 }>): HappierJsonExecutor {
   const channel = params.channel ?? 'stable';
   const dedicated = params.enrollmentIdentity?.kind === 'dedicatedDaemonUser';
-  const remoteHappier = dedicated ? resolveRemoteInstalledFirstPartyBinaryPath({
+  const remoteHappier = params.installedBinaryPath ?? (dedicated ? resolveRemoteInstalledFirstPartyBinaryPath({
     componentId: 'happier-cli', channel, remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME,
   }) : String(params.happierCommand ?? '').trim() || resolveRemoteInstalledFirstPartyBinaryPath({
     componentId: 'happier-cli',
     channel,
-  });
+  }));
 
   return createHappierJsonExecutorFromTextRunner(async (args, opts) => {
       const remoteCommand = buildRemoteHappierInvocationCommand({ binaryPath: remoteHappier, args, channel });

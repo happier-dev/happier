@@ -3928,7 +3928,12 @@ The shared preparation installer gives the CLI supplier a temporary Happier home
 and discards its startup state when the installer exits. The supplier still
 installs to the provisioner's selected image path. In Lima, the bootstrap user
 can create its own `.happier` directory after cloning and run the shared CLI
-from `/opt/happier`. [Shared installer](../packages/plugin-sdk/src/machine-provisioners/guestShell.ts)
+from `/opt/happier`. The privileged Setup interpreter also uses disposable
+Happier runtime state during image preparation, dedicated daemon bootstrap and
+bound guest Setup. A directly elevated interpreter without an explicit Happier
+home allocates its own temporary directory before loading CLI configuration.
+Enrollment runs the daemon with its own account and home.
+[Shared installer](../packages/plugin-sdk/src/machine-provisioners/guestShell.ts)
 
 The shared preset owner compares authored launch, setup and source-review content,
 and the required captured Connected Account configuration revisions. Names and
@@ -3938,8 +3943,10 @@ preparation, an unsupported variant, or a native observation that confirms
 absence or failure takes the ordinary cold launch path. The preset's Rebuild
 action remains available. Pending or unknown inspections and typed refusals
 stop acquisition with the existing error. A supplier CLI identity change alone
-keeps the physical launch warm and selects CLI replacement at Session start
-through the existing installer.
+keeps the physical launch warm and selects CLI replacement through the existing
+installer. Fresh Session and standalone Create machine consume the same prepared
+execution decision. Standalone enrollment reuses the matching executable when
+present and still prepares the daemon account, pairs and verifies the service.
 The retained build identity is provenance, not image freshness. The encrypted
 preset's `preparation.whenHappierUpdates` defaults to `update-at-start`. With
 `rebuild-automatically`, first use after a CLI identity change runs the existing

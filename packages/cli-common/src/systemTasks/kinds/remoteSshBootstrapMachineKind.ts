@@ -266,6 +266,8 @@ export async function preflightRemoteBackgroundServiceReplacement(params: Readon
 }
 
 export interface RemoteBootstrapMachineParams {
+  /** Internal result of transport installation. The request parser never reads this field. */
+  installedBinaryPath?: string;
   guestCli?: import('@happier-dev/protocol/features').GuestCliIdentityV1;
   ssh: SystemTaskSshConnectionConfig;
   identityPrivateKey?: string;
@@ -344,7 +346,7 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
     knownHostsMode: 'app' | 'system';
     context?: Pick<InteractiveSystemTaskContext, 'taskId' | 'emit' | 'prompt'>;
     signal?: AbortSignal;
-  }>) => Promise<void>;
+  }>) => Promise<void | Readonly<{ binaryPath: string }>>;
   approveLocalAuthRequest: (params: Readonly<{
     publicKey: string;
     homeServerIdentityId: string;
@@ -407,7 +409,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
       };
       const installRemoteCli: RemoteSshBootstrapMachineDeps['installRemoteCli'] = async (params) => {
         ctx.signal?.throwIfAborted();
-        await deps.installRemoteCli({ ...params, signal: ctx.signal, context: ctx });
+        return await deps.installRemoteCli({ ...params, signal: ctx.signal, context: ctx });
       };
       let cleanupTempIdentityFile: (() => Promise<void>) | null = null;
       try {
@@ -475,7 +477,8 @@ export function createRemoteSshBootstrapMachineTaskKind(
             stepId: 'ssh.installCli',
             message: 'Ensuring Happier is installed on the remote machine',
           });
-          await installRemoteCli({ parsed: parsedRemote, auth, knownHostsMode });
+          const installed = await installRemoteCli({ parsed: parsedRemote, auth, knownHostsMode });
+          if (installed) parsedRemote = { ...parsedRemote, installedBinaryPath: installed.binaryPath };
           ctx.emit({ type: 'progress', stepId: 'ssh.payload.ready', message: 'Remote Happier payload ready' });
         }
 

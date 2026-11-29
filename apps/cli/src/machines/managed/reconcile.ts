@@ -867,6 +867,8 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
     const reportsSignIn = operationId && (params.action === MANAGED_ACQUIRE_ACTION_ID_V1 || params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
     let enrollmentLifetime: HomeOperationRetry | undefined;
     let enrollmentAttempted = false;
+    const preset = params.hydrator?.readPresetDefinition(machine);
+    const preparation = preset?.preparationExecution;
     try {
         const enrollment = await runManagedMachineEnrollment({ correlation, homeCorrelation, target, carrier, signal: params.options.signal,
             supportsAgentNativeSandbox: readMachineProvisionerAgentNativeSandboxSupportV1(contribution.definition, machine.launch.choices),
@@ -891,7 +893,8 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                     });
                 }
             } } : {}),
-            presetCredentialBroker: params.hydrator?.readPresetDefinition(machine)?.credentialBroker,
+            presetCredentialBroker: preset?.credentialBroker,
+            preparedCliPath: preparation?.updateCli ? undefined : preparation?.binaryPath,
             ...createManagedBootstrapProgress(params, machine, () => { enrollmentAttempted = true; }),
         }, {
             onEnrollmentLifetime: lifetime => {

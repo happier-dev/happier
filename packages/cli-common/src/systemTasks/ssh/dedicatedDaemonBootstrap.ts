@@ -7,7 +7,7 @@ import type { MachineSetupBootstrapBasisV1, MachineRecipeStepV1 } from '@happier
 import { ManagedBootstrapFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { ManagedMachineControllerError } from '../../machines/managed/controllerErrors.js';
 export { ManagedMachineControllerError } from '../../machines/managed/controllerErrors.js';
-import { buildBootstrapRootCommand, buildDedicatedDaemonInvocationCommand, buildRemoteHappierInvocationCommand, DEDICATED_DAEMON_INSTALL_HOME } from './remoteBootstrapCommandBuilder.js';
+import { buildBootstrapRootCommand, buildDedicatedDaemonInvocationCommand, buildRemoteMachineEffectInvocationCommand, DEDICATED_DAEMON_INSTALL_HOME } from './remoteBootstrapCommandBuilder.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import type { InteractiveSystemTaskContext } from '../interactiveTaskKinds.js';
 import { createDockerEngineSetupSteps, dockerEnginePresenceCheck } from '../../machineSetup/dockerEngine.js';
@@ -120,9 +120,8 @@ export async function prepareDedicatedDaemonBootstrap(input: DedicatedDaemonBoot
         lineBuffer = '';
       }
     };
-    const response = await input.exec({ command: buildBootstrapRootCommand(buildRemoteHappierInvocationCommand({
-      binaryPath: input.binaryPath, channel: input.channel,
-      args: ['machine', 'effect-internal', `--operation-id=${operationId}`],
+    const response = await input.exec({ command: buildBootstrapRootCommand(buildRemoteMachineEffectInvocationCommand({
+      binaryPath: input.binaryPath, channel: input.channel, operationId,
     })), input: JSON.stringify(MachineEffectInternalRequestSchema.parse(request)) + '\n'
       + (establishment ? JSON.stringify(establishment) + '\n' : ''), signal: input.signal,
       onStdoutChunk: chunk => {

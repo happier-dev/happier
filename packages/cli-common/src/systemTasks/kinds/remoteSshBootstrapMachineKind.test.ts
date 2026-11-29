@@ -589,8 +589,9 @@ it.each(['acquire', 'retry', 'wrong-machine', 'confirmed', 'ready-wrong-machine'
   let serviceActive = false;
   const confirmsReadiness = action === 'confirmed' || action === 'ready-wrong-machine';
   const enrolling = action === 'acquire' || confirmsReadiness;
+  const preparedCliPath = '/opt/prepared/happier';
   const steps: string[] = [];
-  const installRemoteCli = vi.fn(async () => {});
+  const installRemoteCli = vi.fn(async () => ({ binaryPath: preparedCliPath }));
   const status = async ({ label, parsed, timeoutMs, signal }: Parameters<RemoteSshBootstrapMachineDeps['runRemoteCommand']>[0]) => {
     expect(label).toBe('daemon.status');
     expect(parsed.enrollmentIdentity).toEqual(enrollmentIdentity);
@@ -610,7 +611,7 @@ it.each(['acquire', 'retry', 'wrong-machine', 'confirmed', 'ready-wrong-machine'
     assertManagedEnrollmentCurrent: async () => {},
     ...(enrolling ? {} : { resumeMachineId: machineId }),
     approveLocalAuthRequest: async () => {},
-    createRemoteEnrollmentExecutor: () => ({
+    createRemoteEnrollmentExecutor: ({ parsed }) => ({
       runHappierJson: async (args) => {
         expect(args).toEqual(['server', 'list', '--json']);
         return { ok: true, data: { activeServerId: profileId, profiles: [{ id: profileId,
@@ -618,6 +619,7 @@ it.each(['acquire', 'retry', 'wrong-machine', 'confirmed', 'ready-wrong-machine'
       },
       runHappierText: async (_args, options) => {
         if (!enrolling) throw new Error('Registered Machine must not pair again');
+        expect(parsed).toMatchObject({ installedBinaryPath: preparedCliPath });
         const request = { kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1,
           publicKey: Buffer.alloc(32, 1).toString('base64'), homeServerIdentityId: correlation.homeId,
           pairing: { secretB64Url: Buffer.alloc(32, 2).toString('base64url'), createdAtMs: Date.now(), expiresAtMs: Date.now() + 15 * 60_000 },
@@ -630,6 +632,7 @@ it.each(['acquire', 'retry', 'wrong-machine', 'confirmed', 'ready-wrong-machine'
       },
     }),
     runRemoteCommand: async params => {
+      if (enrolling) expect(params.parsed).toMatchObject({ installedBinaryPath: preparedCliPath });
       if (params.label === 'daemon.status') return status(params);
       if (params.label === 'daemon.service.list') return { ok: true, data: { services: [] } };
       if (params.label === 'daemon.service.install') { serviceActive = true; return { ok: true, data: {} }; }

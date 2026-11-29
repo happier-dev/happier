@@ -2,6 +2,7 @@ export {
   buildRemoteBootstrapCommand,
   buildDedicatedDaemonInvocationCommand,
   buildBootstrapRootCommand,
+  buildRemoteMachineEffectInvocationCommand,
   buildDedicatedDaemonAccountCommand,
   DEDICATED_DAEMON_INSTALL_HOME,
   type RemoteBootstrapCommandLabel,

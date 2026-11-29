@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
-import { buildBootstrapRootCommand, type ManagedNativeBootstrapIO } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import { buildBootstrapRootCommand, buildRemoteMachineEffectInvocationCommand, type ManagedNativeBootstrapIO } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { MachineEffectInternalRecordSchema } from './effectInternalProtocol';
 import type { MachineSetupBoundTargetBasisV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
@@ -39,8 +39,9 @@ async function invokeBoundMachineSetup(input: BoundInterpreter, request: Machine
       }
     } catch { invalidResponse = true; pending = ''; }
   };
-  const response = await input.transport.exec({ command: buildBootstrapRootCommand([input.binaryPath, 'machine', 'effect-internal',
-    `--operation-id=${input.operationId}`].map(safeBashSingleQuote).join(' ')),
+  const response = await input.transport.exec({ command: buildBootstrapRootCommand(buildRemoteMachineEffectInvocationCommand({
+    binaryPath: input.binaryPath, operationId: input.operationId,
+  })),
     input: JSON.stringify(request) + '\n', signal,
     onStdoutChunk: chunk => { if (chunk) { streamed = true; consume(chunk); } } });
   if (!streamed) consume(response.stdout);

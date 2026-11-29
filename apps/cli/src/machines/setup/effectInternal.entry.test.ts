@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,8 @@ describe('actual CLI source process effect entry', () => {
         try {
             const options = {
                 cwd: packageRoot,
-                env: { ...process.env, HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: 'http://127.0.0.1:1', HAPPIER_WEBAPP_URL: 'http://127.0.0.1:1',
+                env: { ...process.env, HOME: cliHome, USERPROFILE: cliHome, HAPPIER_HOME_DIR: undefined, SUDO_USER: undefined, SUDO_UID: undefined,
+                    HAPPIER_SERVER_URL: 'http://127.0.0.1:1', HAPPIER_WEBAPP_URL: 'http://127.0.0.1:1',
                     HAPPIER_TOKEN: 'invalid-test-token', HAPPIER_CLI_API_TOKEN_HANDOFF_V1: 'invalid-test-token' },
                 encoding: 'utf8' as const,
                 signal: controller.signal,
@@ -69,6 +70,7 @@ describe('actual CLI source process effect entry', () => {
             } } });
             expect(stdout + stderr).not.toContain('invalid-test-token');
             expect(stderr).toBe('');
+            expect(await readdir(cliHome)).toEqual([]);
         } finally {
             await rm(cliHome, { recursive: true, force: true });
         }

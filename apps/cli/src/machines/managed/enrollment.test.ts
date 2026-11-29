@@ -354,6 +354,8 @@ describe('runManagedMachineEnrollment', () => {
 
   it.each([
     { applyStatus: 'applied', adminAccessAtCreation: 'preauthorized', multiFragment: true, streamProgress: true },
+    { applyStatus: 'applied', adminAccessAtCreation: 'preauthorized', preparedCli: 'present' },
+    { applyStatus: 'applied', adminAccessAtCreation: 'preauthorized', preparedCli: 'missing' },
     { applyStatus: 'plan_changed', adminAccessAtCreation: 'preauthorized' },
     { applyStatus: 'outcome_unknown', adminAccessAtCreation: 'preauthorized', streamProgress: true },
     { applyStatus: 'applied', adminAccessAtCreation: 'preauthorized', streamProgress: true, afterTerminal: true },
@@ -365,7 +367,7 @@ describe('runManagedMachineEnrollment', () => {
     { applyStatus: 'applied', adminAccessAtCreation: 'preauthorized', interpreterFailure: 'missing_result' },
     { applyStatus: 'applied', adminAccessAtCreation: 'preauthorized', interpreterFailure: 'invalid_response' },
     { applyStatus: 'unavailable', adminAccessAtCreation: 'preauthorized', interpreterFailure: 'result' },
-  ] as const)('consumes the reviewed dedicated root window ($adminAccessAtCreation/$applyStatus) through the installed interpreter before sign-in or first daemon, regardless of carrier guestHome', async ({ applyStatus, adminAccessAtCreation, ...scenario }) => {
+  ] as const)('consumes the reviewed dedicated root window ($adminAccessAtCreation/$applyStatus/$preparedCli) through the installed interpreter before sign-in or first daemon, regardless of carrier guestHome', async ({ applyStatus, adminAccessAtCreation, ...scenario }) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-dedicated-bootstrap-'));
     const payloadRoot = join(root, 'payload');
     const requests: { command: string; input?: string }[] = [];
@@ -388,6 +390,7 @@ describe('runManagedMachineEnrollment', () => {
         async exec(request) {
           requests.push(request);
           const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
+          if (request.command.includes('test -x ')) return { ...ok(), status: 'preparedCli' in scenario && scenario.preparedCli === 'present' ? 0 : 1 };
           if (request.command.includes('managed_guest_cli_absent')) return ok('managed_guest_cli_absent\n');
           if (request.command.includes('uname -s') && !request.command.includes('uname -m')) return ok('Linux\n');
           if (request.command.includes('uname -m')) return ok('Linux\naarch64\n/home/bootstrap\n');
@@ -395,7 +398,7 @@ describe('runManagedMachineEnrollment', () => {
           if (request.command === 'id -u happier') return ok('1001\n');
           if (request.command === 'which dockerd') return { status: 1, stdout: '', stderr: '' };
           if (request.command === "id -u 'operator.name'") return ok('1002\n');
-          if (request.command.includes('mktemp')) return ok('/tmp/happier-bootstrap-transfer.123\n');
+          if (request.command.startsWith('mktemp /tmp/happier-bootstrap-transfer.')) return ok('/tmp/happier-bootstrap-transfer.123\n');
           if (request.command.includes('effect-internal')) {
             if ('interpreterFailure' in scenario && scenario.interpreterFailure !== 'result') {
               return { status: 127, stdout: scenario.interpreterFailure === 'invalid_response' ? 'private-invalid-output' : '',
@@ -457,6 +460,7 @@ describe('runManagedMachineEnrollment', () => {
               expectedPromptId: prompt.promptId, answer: { password } });
           });
         },
+        ...('preparedCli' in scenario ? { preparedCliPath: '/opt/happier/cli-preview/current/happier' } : {}),
         carrier: { ...carrier, guestHome: { homeDir: '/persistent/bootstrap', happyHomeDir: '/persistent/bootstrap/.happier', daemonStartup: 'native-process' } },
       }, { native, readCurrentManagedRow: async () => ({ ...machine, enrollmentIdentity: {
         kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'deployTarget', adminAccessAtCreation,
@@ -515,11 +519,15 @@ describe('runManagedMachineEnrollment', () => {
         expect(requests[signIn]!.command).toContain('runuser -u happier');
         expect(requests[signIn]!.command).toContain('/opt/happier/cli-preview/current/happier');
       } else expect(signIn).toBe(-1);
+      if ('preparedCli' in scenario) {
+        expect(fragments > 0).toBe(scenario.preparedCli === 'missing');
+        expect(requests.some(request => request.command.includes('__install-payload'))).toBe(scenario.preparedCli === 'missing');
+      }
       if ('multiFragment' in scenario) {
         expect(fragments).toBeGreaterThan(1);
         // The serial native delivery owner can reuse one private transfer
         // file for the archive, rather than spawning mktemp per fragment.
-        expect(requests.filter(request => request.command.includes('mktemp'))).toHaveLength(1);
+        expect(requests.filter(request => request.command.startsWith('mktemp /tmp/happier-bootstrap-transfer.'))).toHaveLength(1);
       }
       if (adminAccessAtCreation === 'ask') {
         expect(plan.steps).toContainEqual({ id: 'bootstrap-administrator', kind: 'user', username: 'operator.name' });
@@ -559,7 +567,7 @@ describe('runManagedMachineEnrollment', () => {
           }) };
           const stdout = command.includes('uname -m') ? 'Linux\naarch64\n/home/bootstrap\n'
             : command === 'uname -s' ? 'Linux\n' : command.includes('/etc/os-release') ? 'ubuntu\nnoble\narm64\n'
-              : command === 'id -u happier' ? '1001\n' : command.includes('mktemp') ? '/tmp/happier-bootstrap-transfer.123\n' : '';
+              : command === 'id -u happier' ? '1001\n' : command.startsWith('mktemp /tmp/happier-bootstrap-transfer.') ? '/tmp/happier-bootstrap-transfer.123\n' : '';
           return { status: 0, stdout, stderr: '' };
         }, async putFile() {} },
       });

@@ -67,6 +67,21 @@ export function buildRemoteHappierInvocationCommand(params: Readonly<{ binaryPat
     : argvCommand;
 }
 
+/** The private interpreter may load CLI startup code while running as root.
+ * Give it disposable runtime state even when sudo can resolve the invoker's home. */
+export function buildRemoteMachineEffectInvocationCommand(params: Readonly<{
+  binaryPath: string; operationId: string; channel?: string;
+}>): string {
+  const command = buildRemoteHappierInvocationCommand({ binaryPath: params.binaryPath, channel: params.channel,
+    args: ['machine', 'effect-internal', `--operation-id=${params.operationId}`] });
+  return [
+    'set -eu',
+    'effect_home="$(mktemp -d /tmp/happier-machine-effect.XXXXXXXX)"',
+    'trap \'rm -rf -- "$effect_home" || :\' EXIT',
+    `HAPPIER_HOME_DIR="$effect_home" ${command}`,
+  ].join('; ');
+}
+
 type JsonRecord = Record<string, unknown>;
 
 function buildRemoteRelayHostCliInvocation(params: Readonly<{
@@ -159,6 +174,7 @@ export function buildRemoteBootstrapCommand(params: Readonly<{
   daemonServiceMode?: 'none' | 'user' | 'system';
   enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
   remoteHomeDir?: string;
+  installedBinaryPath?: string;
   data?: JsonRecord;
 }>): string {
   if (params.enrollmentIdentity?.kind === 'dedicatedDaemonUser') {
@@ -166,7 +182,7 @@ export function buildRemoteBootstrapCommand(params: Readonly<{
       ...params, enrollmentIdentity: undefined, daemonServiceMode: 'user', remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME,
     }));
   }
-  const happier = quoteRemotePathWithHomeExpansion(resolveRemoteInstalledFirstPartyBinaryPath({
+  const happier = quoteRemotePathWithHomeExpansion(params.installedBinaryPath ?? resolveRemoteInstalledFirstPartyBinaryPath({
     componentId: 'happier-cli',
     channel: params.channel,
     remoteHomeDir: params.remoteHomeDir,

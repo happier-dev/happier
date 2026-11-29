@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -151,9 +151,10 @@ describe('portable dedicated daemon bootstrap', () => {
 
   it.each([
     { state: 'cold or partial bootstrap without completion', bootstrapInstalled: undefined, enrolledMachineId: undefined, prepare: true },
+    { state: 'admitted matching prepared CLI', bootstrapInstalled: undefined, enrolledMachineId: undefined, prepare: true, prepared: true },
     { state: 'completed bootstrap awaiting enrollment', bootstrapInstalled: true as const, enrolledMachineId: undefined, prepare: false },
     { state: 'enrolled retained machine', bootstrapInstalled: undefined, enrolledMachineId: 'retained-machine', prepare: false },
-  ])('refreshes the payload for $state and prepares only unfinished creation', async scenario => {
+  ])('selects the payload for $state and prepares only unfinished creation', async scenario => {
     const identity = ManagedMachineEnrollmentIdentityV1Schema.parse({ kind: 'dedicatedDaemonUser', username: 'happier',
       serviceMode: 'user', role: 'server', adminAccessAtCreation: 'ask', administrator: { username: 'operator' } });
     const phases: string[] = [];
@@ -163,6 +164,7 @@ describe('portable dedicated daemon bootstrap', () => {
       apply: async () => { throw new Error('Satisfied native state needs no mutation'); },
     };
     await installRemoteCli({ channel: 'stable', bootstrap: {
+      ...('prepared' in scenario ? { preparedCliPath: '/opt/happier/cli/current/happier' } : {}),
       parsed: { relay: { relayUrl: 'https://home.example' }, enrollmentIdentity: identity,
         ssh: { target: 'happier@server', auth: 'agent' } },
       bootstrapInstalled: scenario.bootstrapInstalled, enrolledMachineId: scenario.enrolledMachineId,
@@ -181,6 +183,7 @@ describe('portable dedicated daemon bootstrap', () => {
         if (request.command.includes('useradd')) { phases.push('account'); return { status: 0, stdout: '', stderr: '' }; }
         if (request.command.includes('/etc/os-release')) return { status: 0, stdout: 'ubuntu\n', stderr: '' };
         if (request.command === 'id -u happier') return { status: 0, stdout: '1001\n', stderr: '' };
+        if (request.command.includes('test -x ')) return { status: 0, stdout: '', stderr: '' };
         const frame = bootstrap.MachineEffectInternalRequestSchema.parse(JSON.parse(request.input!.trim()));
         phases.push(frame.mode);
         if (frame.mode === 'check' && 'steps' in frame) {
@@ -192,7 +195,50 @@ describe('portable dedicated daemon bootstrap', () => {
         return { status: 0, stdout: JSON.stringify({ type: 'result', result }), stderr: '' };
       },
     } });
-    expect(phases).toEqual(scenario.prepare ? ['account', 'install', 'check', 'apply'] : ['install']);
+    expect(phases).toEqual('prepared' in scenario ? ['account', 'check', 'apply']
+      : scenario.prepare ? ['account', 'install', 'check', 'apply'] : ['install']);
+  });
+
+  it.skipIf(process.platform !== 'linux')('keeps privileged enrollment CLI startup state out of the bootstrap user home', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mach-bootstrap-root-home-'));
+    try {
+      const binaryPath = join(root, 'happier');
+      const invokerHome = join(root, 'bootstrap');
+      const recordedHome = join(root, 'recorded-home');
+      await mkdir(invokerHome);
+      // The subprocess fixture stands in for a shipped CLI whose startup
+      // resolves its Happier home from the sudo invoker when no override exists.
+      await writeFile(binaryPath, `#!/bin/sh
+set -eu
+state=\"\${HAPPIER_HOME_DIR:-$INVOKER_HOME/.happier}\"
+mkdir -p -- \"$state\"
+printf '%s' \"$state\" > \"$RECORDED_HOME\"
+`, { mode: 0o755 });
+      for (const [name, body] of [['id', 'echo 1000'], ['sudo', 'shift 2; exec "$@"']]) {
+        await writeFile(join(root, name!), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      }
+      await expect(bootstrap.prepareDedicatedDaemonBootstrap({
+        task: { taskId: 'prepared-clone', enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier',
+          serviceMode: 'user', role: 'server', adminAccessAtCreation: 'none' },
+          sshTarget: 'happier-bootstrap@guest', relayUrl: 'https://home.example' },
+        binaryPath, channel: 'dev', createPromptId: () => 'unused', emit: () => {},
+        prompt: async () => { throw new Error('No prompt expected'); },
+        exec: async request => {
+          if (request.command.includes('/etc/os-release')) return { status: 0, stdout: 'ubuntu\n', stderr: '' };
+          if (request.command === 'id -u happier') return { status: 0, stdout: '1001\n', stderr: '' };
+          // Only the OS privilege and guest interpreter are substituted.
+          await promisify(execFile)('/bin/sh', ['-c', request.command], {
+            env: { PATH: `${root}:/usr/bin:/bin`, INVOKER_HOME: invokerHome, RECORDED_HOME: recordedHome, TMPDIR: root },
+          });
+          return { status: 0, stdout: '', stderr: '' };
+        },
+      })).rejects.toMatchObject({ code: 'bootstrap_effect_unconfirmed' });
+      const writtenHome = await readFile(recordedHome, 'utf8');
+      expect(writtenHome).not.toBe(join(invokerHome, '.happier'));
+      await expect(stat(writtenHome)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('uses an existing administrator without an establishment question, credential frame, or password-state declaration', async () => {

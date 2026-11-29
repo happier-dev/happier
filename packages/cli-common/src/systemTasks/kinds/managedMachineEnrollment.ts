@@ -67,6 +67,8 @@ export type ManagedMachineEnrollmentInput = Readonly<{
   operationId?: string;
   /** Explicit Retry install replaces the payload; ordinary boot recovery reuses it. */
   replacePayload?: boolean;
+  /** Host-private path selected by the retained prepared-preset execution. */
+  preparedCliPath?: string;
   /** Home-issued snapshot from this Retry root's admission; Create uses its retained row. */
   guestCli?: GuestCliIdentityV1;
   /** Persist successful installation before ordinary Account pairing starts. */
@@ -121,6 +123,7 @@ export type ManagedMachineEnrollmentDependencies = Readonly<{
     carrier: Extract<import('@happier-dev/protocol/machines/managed/providerFactsV1').ManagedBootstrapCarrierV1, { kind: 'ssh' }>;
     trustedHostKey?: string;
     resumeMachineId?: string;
+    preparedCliPath?: string;
     prepareDedicatedBootstrap: PrepareManagedDedicatedBootstrap;
     deliverAuthApproval?: NativeTaskOptions['deliverAuthApproval'];
     onEnrollmentDeadline(deadlineMs: number): void;
@@ -182,6 +185,7 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
   }
   const dedicatedIdentity = row.enrollmentIdentity?.kind === 'dedicatedDaemonUser' ? row.enrollmentIdentity : undefined;
   const guestCli = input.replacePayload ? input.guestCli : row.guestCli;
+  const preparedCliPath = input.replacePayload || row.enrolledMachineId ? undefined : input.preparedCliPath;
   if (input.replacePayload && row.guestCli?.payloads && !guestCli) {
     throw new SystemTaskExecutionError('guest_payload_missing', 'Update requires the Home payload captured by its admission.');
   }
@@ -216,6 +220,7 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     return await deps.runSshTask({ configuration, reviewedChild: input.reviewedChild, carrier, assertCurrent, deliverAuthApproval, onEnrollmentDeadline,
       ...(row.enrolledMachineId && !input.replacePayload ? { resumeMachineId: row.enrolledMachineId } : {}),
       ...(trustedHostKey === undefined ? {} : { trustedHostKey }),
+      preparedCliPath,
       prepareDedicatedBootstrap: async ({ exec, binaryPath, context, channel }) => {
         await prepareDedicatedDaemonBootstrap({ row, correlation, binaryPath, channel, exec,
           emit: context.emit, prompt: context.prompt, signal: input.signal, createPromptId: deps.createPromptId });
@@ -273,9 +278,9 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
   let binaryPath = '';
   const installRemoteCli = async (signal?: AbortSignal, context?: Pick<InteractiveSystemTaskContext, 'taskId' | 'emit' | 'prompt'>) => {
     const emit = context?.emit ?? input.onEvent;
-    await installSharedRemoteCli({ channel: configuration.channel, signal,
+    const installed = await installSharedRemoteCli({ channel: configuration.channel, signal,
       bootstrap: { parsed: configuration, context, enrolledMachineId: row.enrolledMachineId,
-        bootstrapInstalled: row.bootstrapInstalled, createPromptId: deps.createPromptId,
+        bootstrapInstalled: row.bootstrapInstalled, preparedCliPath, createPromptId: deps.createPromptId,
         prepareManagedBootstrap: async ({ exec, binaryPath, context, channel }) => {
           await prepareDedicatedDaemonBootstrap({ row, correlation, binaryPath, channel, exec,
             emit: context.emit, prompt: context.prompt, signal, createPromptId: deps.createPromptId });
@@ -299,11 +304,10 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
               message: `Copying Happier to this machine: ${Math.floor(transferredBytes / 1048576)} of ${Math.max(1, Math.ceil(totalBytes / 1048576))} MB` });
           } };
         if (!deps.installNativePayload) throw new SystemTaskExecutionError('guest_payload_missing', 'This app cannot read the Home guest CLI payload. Choose a connected controller to install this machine, then retry.');
-        const installed = await deps.installNativePayload(installation);
-        binaryPath = installed.binaryPath;
-        return installed;
+        return await deps.installNativePayload(installation);
       } },
     });
+    binaryPath = installed.binaryPath;
     await input.onInstalled?.();
   };
   const executor = createHappierJsonExecutorFromTextRunner(async (args, options) => {

@@ -17,9 +17,23 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'machine' && readCliProcessArgs()[1] === 'effect-internal') {
   // The already admitted root process consumes only its closed stdin plan. It
   // must not initialize Account state, update itself or start another daemon.
-  void import('./machines/setup/effectInternal').then(async ({ runMachineSetupEffectInternal }) => {
+  void (async () => {
+    if (process.getuid?.() === 0 && !process.env.HAPPIER_HOME_DIR?.trim()) {
+      // Older guest executables are scoped by their remote launcher. A direct
+      // sudo invocation also needs its own state before imports resolve the invoker's home.
+      const { mkdtempSync, rmSync, writeSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const home = mkdtempSync(join(tmpdir(), 'happier-machine-effect-'));
+      process.env.HAPPIER_HOME_DIR = home;
+      process.once('exit', () => {
+        try { rmSync(home, { recursive: true, force: true }); }
+        catch { try { writeSync(2, 'machine_effect_home_cleanup_failed\n'); } catch { /* The result has already settled. */ } }
+      });
+    }
+    const { runMachineSetupEffectInternal } = await import('./machines/setup/effectInternal');
     process.exitCode = await runMachineSetupEffectInternal(readCliProcessArgs().slice(2));
-  }).catch(() => {
+  })().catch(() => {
     // Even an unavailable module graph settles the private protocol without
     // exposing loader errors or announcing readiness to receive the plan.
     const record: MachineEffectInternalRecord = { type: 'result', result: {

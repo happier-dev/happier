@@ -1,9 +1,10 @@
 import { stripAnsi } from '../../output/stripAnsi.js';
+import { quoteRemotePathWithHomeExpansion } from '../../ssh/shellQuote.js';
 import type { InteractiveSystemTaskContext } from '../interactiveTaskKinds.js';
 import type { RemoteBootstrapMachineParams } from '../kinds/remoteSshBootstrapMachineKind.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { prepareDedicatedDaemonBootstrap, type DedicatedDaemonBootstrapExec } from './dedicatedDaemonBootstrap.js';
-import { buildDedicatedDaemonAccountCommand, buildRemoteHappierInvocationCommand, DEDICATED_DAEMON_INSTALL_HOME } from './remoteBootstrapCommandBuilder.js';
+import { buildDedicatedDaemonAccountCommand, buildDedicatedDaemonInvocationCommand, buildRemoteHappierInvocationCommand, DEDICATED_DAEMON_INSTALL_HOME } from './remoteBootstrapCommandBuilder.js';
 import { buildEnsureCurrentUserLingerCommand, readCurrentUserLingerOutcome } from '../../machineSetup/userLinger.js';
 
 /** Installation placement is selected once here; platform adapters supply only IO. */
@@ -36,11 +37,13 @@ export async function installRemoteCli(input: Readonly<{
     parsed: Omit<RemoteBootstrapMachineParams, 'ssh'> & { ssh?: RemoteBootstrapMachineParams['ssh'] };
     enrolledMachineId?: string;
     bootstrapInstalled?: true;
+    /** Selected by the admitted preset execution when its CLI identity matches. */
+    preparedCliPath?: string;
     context?: BootstrapContext;
     createPromptId: () => string;
     prepareManagedBootstrap?: PrepareManagedDedicatedBootstrap;
   }>;
-}>): Promise<void> {
+}>): Promise<Readonly<{ binaryPath: string }>> {
   const { transport, bootstrap } = input;
   const managedEnrollment = bootstrap?.parsed.managedEnrollment;
   const homeTarget = bootstrap?.parsed.homeTarget;
@@ -81,7 +84,19 @@ export async function installRemoteCli(input: Readonly<{
   const sourcePlacement: RemoteCliInstallation = homeUrl
     ? { requireHomePayload: true, homeUrl,
       ...(managedEnrollment && bootstrap?.parsed.guestCli ? { guestCli: bootstrap.parsed.guestCli } : {}) } : {};
-  const installed = await transport.install({
+  const preparedCliPath = bootstrap?.preparedCliPath;
+  let inherited: Readonly<{ binaryPath: string }> | undefined;
+  if (preparedCliPath) {
+    const path = quoteRemotePathWithHomeExpansion(preparedCliPath);
+    const probe = `test -f ${path} && test -x ${path}`;
+    const result = await transport.exec({
+      command: identity?.kind === 'dedicatedDaemonUser' ? buildDedicatedDaemonInvocationCommand(probe) : probe,
+      signal: input.signal,
+    });
+    input.signal?.throwIfAborted();
+    if (result.status === 0) inherited = { binaryPath: preparedCliPath };
+  }
+  const installed = inherited ?? await transport.install({
     ...sourcePlacement,
     ...(identity?.kind === 'dedicatedDaemonUser' ? {
       remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME, daemonUsername: 'happier' as const,
@@ -111,4 +126,5 @@ export async function installRemoteCli(input: Readonly<{
         + 'Run "sudo loginctl enable-linger <user>" on the machine, or enroll with a dedicated daemon user.');
     }
   }
+  return installed;
 }

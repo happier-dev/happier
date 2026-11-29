@@ -746,9 +746,10 @@ export function createLiveRemoteSshManageHostTaskKind() {
         shellCommand: 'true', timeoutMs: 15_000, signal,
       });
     },
-    installRemoteCli: async ({ ssh, auth, knownHostsMode, channel, purpose, signal }) => await installRemoteCli({
-      channel, purpose, signal, transport: createLiveRemoteCliTransport({ ssh, auth: auth as SshAuth, knownHostsMode, channel, signal }),
-    }),
+    installRemoteCli: async ({ ssh, auth, knownHostsMode, channel, purpose, signal }) => {
+      await installRemoteCli({ channel, purpose, signal,
+        transport: createLiveRemoteCliTransport({ ssh, auth: auth as SshAuth, knownHostsMode, channel, signal }) });
+    },
     runDaemonServiceCommand: async () => {
       throw new systemTasks.SystemTaskExecutionError('unsupported', 'Remote daemon management is not available through this coordinator yet.');
     },
@@ -902,6 +903,7 @@ export function createLiveRemoteSshManageHostTaskKind() {
 
 export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.RemoteSshBootstrapMachineDeps, 'reviewedChild' | 'assertManagedEnrollmentCurrent' | 'onEnrollmentDeadline' | 'deliverAuthApproval' | 'resumeMachineId'> & Readonly<{
   approveLocalAuthRequest?: systemTasks.RemoteSshBootstrapMachineDeps['approveLocalAuthRequest'];
+  preparedCliPath?: string;
   prepareDedicatedBootstrap?: (input: Readonly<{ binaryPath: string; exec: ManagedNativeBootstrapIO['exec'];
     context: Pick<systemTasks.InteractiveSystemTaskContext, 'emit' | 'prompt'>; channel: 'stable' | 'preview' | 'dev' }>) => Promise<void>;
 }> = {}) {
@@ -911,9 +913,9 @@ export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.R
     resolveHostTrust: resolveLiveRemoteHostTrust,
     installRemoteCli: async ({ parsed, auth, knownHostsMode, signal, context }) => {
       const channel = parsed.channel ?? 'stable';
-      await installRemoteCli({ channel, signal,
+      return await installRemoteCli({ channel, signal,
         transport: createLiveRemoteCliTransport({ ssh: parsed.ssh, auth: auth as SshAuth, knownHostsMode, channel, signal, emit: context?.emit }),
-        bootstrap: { parsed, context, createPromptId: randomUUID,
+        bootstrap: { parsed, context, createPromptId: randomUUID, preparedCliPath: options.preparedCliPath,
           ...(options.prepareDedicatedBootstrap && options.assertManagedEnrollmentCurrent
             ? { prepareManagedBootstrap: options.prepareDedicatedBootstrap } : {}) },
       });
@@ -924,6 +926,7 @@ export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.R
       knownHostsMode,
       channel: parsed.channel ?? 'stable',
       enrollmentIdentity: parsed.enrollmentIdentity,
+      installedBinaryPath: parsed.installedBinaryPath,
       signal,
     }),
     approveLocalAuthRequest: options.approveLocalAuthRequest ?? (async ({ publicKey, pairing, supportsTokenOnly, parsed, signal }) => {
@@ -1051,6 +1054,7 @@ export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.R
               : parsed.relay.webappUrl,
             daemonServiceMode: parsed.serviceMode,
             enrollmentIdentity: parsed.enrollmentIdentity,
+            installedBinaryPath: parsed.installedBinaryPath,
             data,
           });
         })(),
@@ -1074,6 +1078,7 @@ export function createLiveRemoteEnrollmentExecutor(params: Readonly<{
   knownHostsMode: 'app' | 'system';
   channel?: PublicReleaseRingLabel;
   enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
+  installedBinaryPath?: string;
   happierCommand?: string;
   signal?: AbortSignal;
 }>): systemTasks.HappierJsonExecutor {
@@ -1083,6 +1088,7 @@ export function createLiveRemoteEnrollmentExecutor(params: Readonly<{
     knownHostsMode: params.knownHostsMode,
     channel: resolvePublicReleaseRingIdForLabel(params.channel ?? 'stable'),
     enrollmentIdentity: params.enrollmentIdentity,
+    installedBinaryPath: params.installedBinaryPath,
     ...(params.happierCommand ? { happierCommand: params.happierCommand } : {}),
     runRemoteText: async ({
       remoteCommand,

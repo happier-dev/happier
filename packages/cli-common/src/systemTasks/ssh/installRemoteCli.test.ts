@@ -26,7 +26,7 @@ describe('personal Home SSH CLI admission', () => {
     };
     const result = installRemoteCli(plan);
     if (supportsHome) {
-      await expect(result).resolves.toBeUndefined();
+      await expect(result).resolves.toEqual({ binaryPath: '/home/qa user/.happier/cli-preview/current/happier' });
     } else {
       await expect(result).rejects.toMatchObject({ code: 'remote_cli_update_required' });
     }
@@ -114,7 +114,7 @@ describe('SSH bootstrap keeps the enrolling user service alive after the session
 
   it('enables linger for the enrolling user before a user-mode service is installed', async () => {
     const { run, commands } = enroll({ status: 0, stdout: 'linger_enabled\n' });
-    await expect(run).resolves.toBeUndefined();
+    await expect(run).resolves.toEqual({ binaryPath: '/home/bl2ssh/.happier/cli/current/happier' });
     expect(commands).toHaveLength(1);
     expect(commands[0]).toContain('/var/lib/systemd/linger/');
   });
@@ -128,9 +128,10 @@ describe('SSH bootstrap keeps the enrolling user service alive after the session
   });
 
   it('accepts hosts without systemd and skips the step when no service is installed', async () => {
-    await expect(enroll({ status: 0, stdout: 'linger_not_applicable\n' }).run).resolves.toBeUndefined();
+    await expect(enroll({ status: 0, stdout: 'linger_not_applicable\n' }).run)
+      .resolves.toEqual({ binaryPath: '/home/bl2ssh/.happier/cli/current/happier' });
     const none = enroll({ status: 1, stdout: 'linger_refused\n' }, 'none');
-    await expect(none.run).resolves.toBeUndefined();
+    await expect(none.run).resolves.toEqual({ binaryPath: '/home/bl2ssh/.happier/cli/current/happier' });
     expect(none.commands).toEqual([]);
   });
 });
