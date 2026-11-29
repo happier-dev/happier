@@ -102,7 +102,7 @@ describe('canonical Review Comment client transport', () => {
       context: { accountId: context.accountId, mode: 'plain', material: null, resource },
       input: { reviewId: resource.reviewId, commentIds: previous.map(item => item.structural.id),
         expectedServerRevisions: Object.fromEntries(previous.map(item => [item.structural.id, 1])),
-        expectedState: 'open', toState: 'resolved', clientMutationId: 'parallel-bulk' },
+        expectedState: 'open', toState: 'resolved', reason: 'Reviewed and fixed', clientMutationId: 'parallel-bulk' },
       randomBytes: length => new Uint8Array(length), request: async ({ path, body }) => {
         if (path.endsWith('/prepare')) {
           const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);

@@ -163,13 +163,13 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
                     ...(publicFilters.workspace ? { workspace: JSON.stringify(publicFilters.workspace) } : {}),
                     ...(serverCursor ? { cursor: serverCursor } : {}),
                 } }));
-            for (const record of page.items) {
+            const opened = await Promise.all(page.items.map(async (record) => {
                 const recordContext = await resolveContext(parsed.reviewId ?? record.structural.reviewId);
                 if ('resolveContext' in params) assertInputContext(recordContext, parsed.reviewId ?? record.structural.reviewId);
                 const comment = await open(record, recordContext);
-                if (matches(comment))
-                    items.push(comment);
-            }
+                return comment;
+            }));
+            items.push(...opened.filter(matches));
             if (page.cursor && page.cursor === serverCursor)
                 fail('review_comment_invalid_filter');
             serverCursor = page.cursor ?? undefined;
@@ -214,8 +214,7 @@ async function sealPreparedMutation(params: MutationParams, state: ReturnType<ty
         fail('review_comment_content_binding_mismatch');
     }
     let parent: ReviewCommentV1 | undefined;
-    const records = [];
-    for (const record of prepared.records) {
+    const sealedRecords = await Promise.all(prepared.records.map(async (record) => {
         const semanticReplay = prepared.replayed && mutation.actionId === 'reviews.comments.create'
             && sameFindingScope(record.structural, { ...mutation.input,
                 sessionId: params.actor.kind === 'workflow' && mutation.input.sessionId === undefined
@@ -245,24 +244,26 @@ async function sealPreparedMutation(params: MutationParams, state: ReturnType<ty
         if (actionId === 'reviews.comments.reply')
             parent = previous;
         if (!record.event)
-            continue; // Equivalent-create replay uses the existing bound ciphertext, not a resealed event.
+            return undefined; // Equivalent-create replay uses the existing bound ciphertext, not a resealed event.
         const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: logicalInput, prepared: record, previous });
         const resource = params.context.resource;
         const plainSensitive = resource ? sealReviewCommentSensitiveEnvelopeV1({ structural: record.structural, sensitive, mode: 'plain' }) : null;
         const plainEvent = resource ? buildReviewCommentMutationEventEnvelopeV1({ accountId: params.context.accountId,
             actor: params.actor, actionId, input: logicalInput, event: record.event, mode: 'plain' }) : null;
-        records.push({ commentId: record.structural.id,
-            sensitiveEnvelope: resource && plainSensitive?.t === 'plain' ? await resource.seal(plainSensitive.v)
+        const [sensitiveEnvelope, eventEnvelope] = await Promise.all([
+            resource && plainSensitive?.t === 'plain' ? resource.seal(plainSensitive.v)
                 : sealReviewCommentSensitiveEnvelopeV1({ structural: record.structural, sensitive,
                     ...(params.context.mode === 'plain' ? { mode: 'plain' as const }
                         : { mode: 'e2ee' as const, material: params.context.material!, randomBytes: params.randomBytes }) }),
-            eventEnvelope: resource && plainEvent?.t === 'plain' ? await resource.seal(plainEvent.v)
+            resource && plainEvent?.t === 'plain' ? resource.seal(plainEvent.v)
                 : buildReviewCommentMutationEventEnvelopeV1({ accountId: params.context.accountId,
                     actor: params.actor, actionId, input: logicalInput,
                     ...(params.context.mode === 'plain' ? { mode: 'plain' as const }
                         : { mode: 'e2ee' as const, material: params.context.material!, randomBytes: params.randomBytes }) }),
-        });
-    }
+        ]);
+        return { commentId: record.structural.id, sensitiveEnvelope, eventEnvelope };
+    }));
+    const records = sealedRecords.filter(record => record !== undefined);
     const commit = ReviewCommentCommitMutationRequestV1Schema.parse({ v: 1, receipt: prepared.receipt, records });
     return { prepared, commit, parent };
 }
@@ -358,26 +359,26 @@ export async function executeReviewCommentCreateBatchTransportV1(params: Readonl
             path: '/v1/reviews/comments/mutations/prepare', body: state.request, contentCommitment: state.contentCommitment })),
     }));
     if (prepared.items.length !== pending.length) fail('review_comment_content_binding_mismatch');
-    const commits: Array<typeof pending[number] & { sealed: Awaited<ReturnType<typeof sealPreparedMutation>> }> = [];
-    for (const [offset, item] of pending.entries()) {
+    const sealedItems = await Promise.all(pending.map(async (item, offset) => {
         const response = prepared.items[offset]!;
-        if (!response.ok) { results[item.index] = response; continue; }
-        try { commits.push({ ...item, sealed: await sealPreparedMutation(item.params, item.state, response.value) }); }
-        catch (error) { results[item.index] = mutationFailure(error); }
-    }
+        if (!response.ok) { results[item.index] = response; return undefined; }
+        try { return { ...item, sealed: await sealPreparedMutation(item.params, item.state, response.value) }; }
+        catch (error) { results[item.index] = mutationFailure(error); return undefined; }
+    }));
+    const commits = sealedItems.filter(item => item !== undefined);
     if (!commits.length) return results;
     const committed = parseClassic(ReviewCommentCommitMutationBatchResponseV1Schema, await params.request({
         path: '/v1/reviews/comments/mutations/commitBatch', items: commits.map(({ state, sealed, index }) => ({ itemIndex: index, method: 'post',
             path: '/v1/reviews/comments/mutations/commit', body: sealed.commit, contentCommitment: state.contentCommitment })),
     }));
     if (committed.items.length !== commits.length) fail('review_comment_content_binding_mismatch');
-    for (const [offset, item] of commits.entries()) {
+    await Promise.all(commits.map(async (item, offset) => {
         const response = committed.items[offset]!;
-        if (!response.ok) { results[item.index] = response; continue; }
+        if (!response.ok) { results[item.index] = response; return; }
         try {
             const output = await openCommittedMutation(item.params, item.state, item.sealed, response.value);
             results[item.index] = { ok: true, comment: output.comment, replayed: output.replayed ?? false };
         } catch (error) { results[item.index] = mutationFailure(error); }
-    }
+    }));
     return results;
 }
