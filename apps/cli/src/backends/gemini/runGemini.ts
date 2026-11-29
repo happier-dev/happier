@@ -515,6 +515,7 @@ export async function runGemini(opts: {
   let providerInputConsumer: SessionProviderInputConsumer<GeminiMode, string> | null = null;
   let providerInputAdmissionClosed = false;
   let providerInputDispatchDrain: Promise<void> = Promise.resolve();
+  let firstInputAdmission: AbortController | null = null;
   const closeProviderInputAdmission = (): Promise<void> => {
     providerInputAdmissionClosed = true;
     if (providerInputConsumer) {
@@ -533,6 +534,10 @@ export async function runGemini(opts: {
 
   function handleAbort(): Promise<boolean> {
     if (explicitAbortPromise) return explicitAbortPromise;
+    if (firstInputAdmission) {
+      firstInputAdmission.abort();
+      return Promise.resolve(true);
+    }
     if (!turnMessageState.thinking && !turnMessageState.isResponseInProgress) {
       logger.debug('[Gemini] Abort requested with no active turn; ignoring stale abort');
       return Promise.resolve(false);
@@ -828,7 +833,18 @@ export async function runGemini(opts: {
       if (providerInputAdmissionClosed) {
         providerInputDispatchDrain = inputConsumer.closeProviderInputAdmissionAndWaitForDispatches();
       }
-      await initializedSession.commitPendingFirstInputAfterRuntimeReady?.();
+      const commitFirstInput = initializedSession.commitPendingFirstInputAfterRuntimeReady;
+      if (commitFirstInput) {
+        const admission = new AbortController();
+        firstInputAdmission = admission;
+        try {
+          await commitFirstInput(admission.signal);
+        } catch (error) {
+          if (!admission.signal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+        } finally {
+          firstInputAdmission = null;
+        }
+      }
 
     while (!shouldExit) {
       // ACP can settle the active response before cancellation finishes. Wait for the

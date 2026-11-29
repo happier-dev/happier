@@ -2131,7 +2131,11 @@ export async function runCodex(opts: {
         }
     }
 
-    await initializedSession.commitPendingFirstInputAfterRuntimeReady?.();
+    const firstInputSignal = startOrLoadAbortController.signal;
+    await initializedSession.commitPendingFirstInputAfterRuntimeReady?.(firstInputSignal).catch((error) => {
+        if (!firstInputSignal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+    });
+    if (session.hasRuntimeTerminationStarted?.()) return;
 
     const callbackMetadata = session.getMetadataSnapshot?.();
     if ((!useCodexAppServer || startedInLocalMode) && callbackMetadata && session.sessionId?.trim()) {

@@ -2087,7 +2087,9 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                 }
 
                 await wireServerSession(initialized.session);
-                await initialized.commitPendingFirstInputAfterRuntimeReady?.();
+                await initialized.commitPendingFirstInputAfterRuntimeReady?.(signal).catch((error) => {
+                    if (!signal.aborted) throw error;
+                });
             },
             spawnLoop: async ({ artifacts, signal }) => {
                 if (signal.aborted) return 0;

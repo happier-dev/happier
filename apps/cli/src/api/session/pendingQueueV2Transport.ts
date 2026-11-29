@@ -1,8 +1,9 @@
-import axios from 'axios';
+import axios, { type AxiosResponse } from 'axios';
+import { computeManagedConnectionBackoffMs } from '@happier-dev/connection-supervisor';
 import type { Socket } from 'socket.io-client';
 
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { isAuthenticationError } from '@/api/client/httpStatusError';
+import { createInvalidResponseShapeError, isAuthenticationError, isPermanentRequestError } from '@/api/client/httpStatusError';
 import type { ClientToServerEvents, ServerToClientEvents } from '../types';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
@@ -27,6 +28,9 @@ import {
 import { SessionMessageContentSchema, type SessionMessageContent } from '../types';
 import { readKnownPendingQueueState, type KnownPendingQueueState } from './pendingQueueState';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
+import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
+import { delayUnrefAbortable } from '@/utils/time';
+import { logger } from '@/ui/logger';
 
 export type PendingMaterializationDeliveryState = Readonly<{
     mode: 'provider';
@@ -142,7 +146,7 @@ export class PendingQueueMaterializationTransportAmbiguousError extends Error {
     }
 }
 
-type PendingQueueWriteBody = Readonly<(
+export type PendingQueueWriteBody = Readonly<(
     | { localId: string; ciphertext: string; messageRole?: SessionMessageRole; requestedAction: PendingRequestedActionV1 }
     | { localId: string; content: { t: 'plain'; v: unknown }; messageRole?: SessionMessageRole; requestedAction: PendingRequestedActionV1 }
 ) & Readonly<{
@@ -219,10 +223,7 @@ function buildSessionRunnerHttpHeaders(token: string, contentType?: 'application
     };
 }
 
-/**
- * Reads the accepted-settlement overload contract without turning ordinary endpoint failures into
- * retry cadence. The typed response delay is authoritative; Retry-After is a compatibility fallback.
- */
+/** Reads the retry directive from accepted-settlement socket and HTTP overload responses. */
 export function readAcceptedPendingQueueV2DeliveryRetryDirective(
     error: unknown,
 ): AcceptedPendingQueueV2DeliveryRetryDirective | null {
@@ -238,6 +239,13 @@ export function readAcceptedPendingQueueV2DeliveryRetryDirective(
             ...(error.correlationId ? { correlationId: error.correlationId } : {}),
         };
     }
+    return readPendingQueueTransactionUnavailableRetryDirective(error);
+}
+
+/** Reads Pending's typed HTTP overload delay, with Retry-After for older responses. */
+function readPendingQueueTransactionUnavailableRetryDirective(
+    error: unknown,
+): AcceptedPendingQueueV2DeliveryRetryDirective | null {
     if (!error || typeof error !== 'object' || Array.isArray(error)) return null;
     const response = (error as { response?: unknown }).response;
     if (!response || typeof response !== 'object' || Array.isArray(response)) return null;
@@ -823,27 +831,104 @@ export async function discardPendingQueueV2Messages(params: {
     return discarded;
 }
 
+const PENDING_ENQUEUE_TIMEOUT_MS = 10_000;
+// The server can spend 10 seconds per transaction attempt, with up to three retries.
+// Three minutes leaves room for several such windows and proxy/network recovery.
+const DEFAULT_FIRST_INPUT_ADMISSION_BUDGET_MS = 180_000;
+
+/** Reads the delay hint for an ambiguous enqueue, or null for a definitive failure. */
+function readFirstInputEnqueueRetryAfterMs(error: unknown): number | null {
+    if (isPermanentRequestError(error) || !axios.isAxiosError<Record<string, unknown>>(error)) return null;
+    const { kind, statusCode, retryAfterMs } = classifyServerEndpointError(error);
+    if (kind === 'timeout' || kind === 'network' || kind === 'rate_limited') return retryAfterMs ?? 0;
+    // Axios's Node adapter uses ERR_BAD_RESPONSE for a truncated HTTP body, without an HTTP status.
+    if (statusCode === undefined && error.code === 'ERR_BAD_RESPONSE' && error.message === 'stream has been aborted') return 0;
+    if (statusCode === undefined || statusCode < 500 || statusCode >= 600) return null;
+
+    const data = error.response?.data;
+    if (statusCode === 503 && data?.error === 'transaction-unavailable') {
+        return readPendingQueueTransactionUnavailableRetryDirective(error)?.retryAfterMs ?? 0;
+    }
+    // The Pending route's generic `internal` can hide a committed write or an
+    // exhausted database retry. A specific rejection code cannot be repaired by replaying bytes.
+    if (typeof data?.code === 'string' && data.code.length > 0) return null;
+    if (typeof data?.error === 'string' && data.error.length > 0 && data.error !== 'internal'
+        && data.error !== error.response?.statusText) return null;
+    return retryAfterMs ?? 0;
+}
+
+/** Retries only the prepared POST, sharing a hard deadline across requests and waits. */
+async function postPendingFirstInputWithinBudget(
+    post: (timeoutMs: number, signal: AbortSignal) => Promise<AxiosResponse<unknown>>,
+    lifecycleSignal: AbortSignal,
+): Promise<AxiosResponse<unknown>> {
+    lifecycleSignal.throwIfAborted();
+    // Larger delays overflow the runtime's signed 32-bit timer range.
+    const budgetMs = Math.min(2 ** 31 - 1, readPositiveIntEnv(
+        'HAPPIER_FIRST_INPUT_ADMISSION_BUDGET_MS', DEFAULT_FIRST_INPUT_ADMISSION_BUDGET_MS,
+    ));
+    const deadline = performance.now() + budgetMs;
+    const budget = new AbortController();
+    const signal = AbortSignal.any([lifecycleSignal, budget.signal]);
+    const timer = setTimeout(() => budget.abort(), budgetMs);
+    const exhausted = () => {
+        const message = `First input acknowledgement unconfirmed within the ${budgetMs} ms admission budget`;
+        logger.warnFile(`[pendingQueue] ${message}`);
+        return new Error(message);
+    };
+
+    try {
+        logger.infoFile('[pendingQueue] first input awaiting acknowledgement');
+        for (let attempt = 1; ; attempt++) {
+            lifecycleSignal.throwIfAborted();
+            const remaining = Math.ceil(deadline - performance.now());
+            if (remaining <= 0 || budget.signal.aborted) throw exhausted();
+            try {
+                const response = await post(Math.min(PENDING_ENQUEUE_TIMEOUT_MS, remaining), signal);
+                signal.throwIfAborted();
+                return response;
+            } catch (error) {
+                lifecycleSignal.throwIfAborted();
+                if (budget.signal.aborted) throw exhausted();
+                const retryAfterMs = readFirstInputEnqueueRetryAfterMs(error);
+                if (retryAfterMs === null) throw error;
+                const delayMs = Math.max(retryAfterMs, computeManagedConnectionBackoffMs({
+                    attempt, minMs: 500, maxMs: PENDING_ENQUEUE_TIMEOUT_MS, jitterRatio: 0.2,
+                }));
+                if (delayMs >= deadline - performance.now()) throw exhausted();
+                await delayUnrefAbortable(delayMs, signal);
+            }
+        }
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** Posts a Pending write and validates any terminal rejoin evidence returned by the server. */
 export async function enqueuePendingQueueV2MessageViaHttp(params: {
     token: string;
     sessionId: string;
     body: PendingQueueWriteBody;
+    firstInput?: Readonly<{ signal: AbortSignal }>;
 }): Promise<Readonly<{ didWrite: boolean | null; terminal: boolean; suppressed: boolean }>> {
     const localId = requirePendingLocalId(params.body.localId);
     const serverUrl = resolveServerHttpBaseUrl();
-    const response = await axios.post(
+    const post = (timeout: number, signal?: AbortSignal) => axios.post<unknown>(
         `${serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending`,
         params.body,
         {
             headers: buildSessionRunnerHttpHeaders(params.token, 'application/json'),
-            timeout: 10_000,
+            timeout,
+            ...(signal ? { signal } : {}),
         },
     );
-    const data = response?.data;
-    const terminal = data && typeof data === 'object' && (data as { terminal?: unknown }).terminal === true;
+    const response = params.firstInput
+        ? await postPendingFirstInputWithinBudget(post, params.firstInput.signal)
+        : await post(PENDING_ENQUEUE_TIMEOUT_MS);
+    const data = response?.data && typeof response.data === 'object' ? response.data as Record<string, unknown> : null;
+    const terminal = data?.terminal === true;
     if (terminal) {
-        const message = data && typeof data === 'object'
-            ? (data as { message?: unknown }).message
-            : null;
+        const message = data.message;
         const record = message && typeof message === 'object' && !Array.isArray(message)
             ? message as Record<string, unknown>
             : null;
@@ -858,15 +943,13 @@ export async function enqueuePendingQueueV2MessageViaHttp(params: {
             || !proofAction.success
             || proofAction.data.kind !== params.body.requestedAction.kind
         ) {
-            throw new Error('Invalid Pending enqueue terminal proof');
+            throw createInvalidResponseShapeError('Invalid Pending enqueue terminal proof');
         }
     }
     return {
-        didWrite: data && typeof data === 'object' && typeof (data as { didWrite?: unknown }).didWrite === 'boolean'
-            ? (data as { didWrite: boolean }).didWrite
-            : null,
+        didWrite: typeof data?.didWrite === 'boolean' ? data.didWrite : null,
         terminal,
-        suppressed: data && typeof data === 'object' && (data as { suppressed?: unknown }).suppressed === true,
+        suppressed: data?.suppressed === true,
     };
 }
 

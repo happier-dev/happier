@@ -94,7 +94,7 @@ export interface InitializeBackendRunSessionResult {
   reportedSessionId: string | null
   attachedToExistingSession: boolean
   disposeRuntimeActivity?: () => Promise<void>
-  commitPendingFirstInputAfterRuntimeReady?: (() => Promise<void>) | null
+  commitPendingFirstInputAfterRuntimeReady?: ((signal?: AbortSignal) => Promise<void>) | null
 }
 
 type DaemonReportMode = 'await' | 'background'
@@ -229,21 +229,20 @@ export async function initializeBackendRunSession(
     )
   const startupSideEffectsOrder = opts.startupSideEffectsOrder ?? 'report-first'
   const pendingFirstInputCommitter = createPendingFirstInputCommitter()
-  let commitPendingFirstInputAfterRuntimeReady: (() => Promise<void>) | null = null
+  const initialPendingFirstInputSession = pendingFirstInputCommitter.hasPendingInput ? new AbortController() : null
+  let commitPendingFirstInputAfterRuntimeReady: InitializeBackendRunSessionResult['commitPendingFirstInputAfterRuntimeReady'] = null
   const deferOrCommitPendingFirstInput = async (session: ApiSessionClient): Promise<void> => {
-    if (
-      !opts.deferPendingFirstInputCommitUntilRuntimeReady
-      || !pendingFirstInputCommitter.hasPendingInput
-    ) {
-      await pendingFirstInputCommitter.commit(session)
+    if (!initialPendingFirstInputSession || !pendingFirstInputCommitter.hasPendingInput) return
+    if (!opts.deferPendingFirstInputCommitUntilRuntimeReady) {
+      await pendingFirstInputCommitter.commit(session, initialPendingFirstInputSession.signal)
       return
     }
 
-    let commitPromise: Promise<void> | null = null
-    commitPendingFirstInputAfterRuntimeReady = () => {
-      commitPromise ??= pendingFirstInputCommitter.commit(session)
-      return commitPromise
-    }
+    // The committer already shares the active attempt and clears it after rejection.
+    commitPendingFirstInputAfterRuntimeReady = (signal) => pendingFirstInputCommitter.commit(
+      session,
+      signal ? AbortSignal.any([signal, initialPendingFirstInputSession.signal]) : initialPendingFirstInputSession.signal,
+    )
   }
 
   try {
@@ -411,6 +410,7 @@ export async function initializeBackendRunSession(
     configureSessionClient: opts.configureSessionClient,
     onNotify: opts.offlineNotify,
     onSessionSwap: async (newSession) => {
+      initialPendingFirstInputSession?.abort()
       await preparedRuntimeActivity.attachSession(newSession)
       if (opts.onSessionSwap) {
         try {
