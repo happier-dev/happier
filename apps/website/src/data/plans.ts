@@ -1,5 +1,5 @@
 import { plansRelease } from './plansRelease';
-import { DOCS_URL } from './downloads';
+import { DOCS_URL, WEB_APP_URL } from './downloads';
 
 export const PLANS_TITLE = 'Plans & Supporter';
 
@@ -54,6 +54,13 @@ export type PlanCardCopy = {
 
 const kept = (days: number) => (days >= 365 ? 'a year' : `${days} days`);
 
+/**
+ * Where a paid card goes once purchases are live: Plans & Supporter in the web app, where the
+ * account is (it asks the visitor to sign in first). `offer=supporter` opens the Supporter offer.
+ */
+const WEB_PLAN_URL = new URL('settings/plan', WEB_APP_URL).toString();
+const purchaseHref = (query = '') => (plansRelease.purchasesLive ? `${WEB_PLAN_URL}${query}` : null);
+
 /** Shown on a paid card while plansRelease.purchasesLive is false. */
 export const PURCHASES_PENDING = 'Purchases coming soon';
 
@@ -77,7 +84,7 @@ const cloudCard = (plan: (typeof CLOUD_PLANS)[number]): PlanCardCopy => {
         includesPack: plan.includesSupporter,
         note: null,
         cta: free ? 'Install Happier' : `Get ${plan.name}`,
-        href: free ? '/download' : null,
+        href: free ? '/download' : purchaseHref(),
         featured: free,
     };
 };
@@ -115,7 +122,7 @@ export const PLAN_GROUPS = [
                 includesPack: false,
                 note: SUPPORTER_PACK.cloudNote,
                 cta: 'Support Happier',
-                href: null,
+                href: purchaseHref('?offer=supporter'),
                 featured: false,
             },
         ],

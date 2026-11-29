@@ -98,6 +98,22 @@ export function Nav({ variant = 'overlay', isHome = true }: NavProps) {
                         className="hidden text-[14px] font-medium transition-opacity hover:opacity-100 md:inline-flex"
                         style={{ color: 'var(--fg)', opacity: 0.85 }}
                     >{rich(PAGE_PROSE.nav.p3)}</a>
+                    {/* Philosophy (/open: how Happier stays free) and Support (/plans)
+                        are what a visitor who already likes it looks for next. They
+                        join at lg, not md: at a tablet width the row would otherwise
+                        crowd the install CTA. Below that they stay in the footer,
+                        which carries both on every page, so the phone nav keeps its
+                        two links. */}
+                    <a
+                        href={localeHref('/open')}
+                        className="hidden text-[14px] font-medium transition-opacity hover:opacity-100 lg:inline-flex"
+                        style={{ color: 'var(--fg)', opacity: 0.85 }}
+                    >{rich(PAGE_PROSE.nav.p6)}</a>
+                    <a
+                        href={localeHref('/plans')}
+                        className="hidden text-[14px] font-medium transition-opacity hover:opacity-100 lg:inline-flex"
+                        style={{ color: 'var(--fg)', opacity: 0.85 }}
+                    >{rich(PAGE_PROSE.nav.p7)}</a>
                     <a
                         href="https://docs.happier.dev"
                         target="_blank"
