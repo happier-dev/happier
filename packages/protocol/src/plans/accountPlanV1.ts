@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { lazySchema } from '../lazySchema.js';
+import { SupporterKindV1Schema } from './supporterV1.js';
 
 /**
  * Per-Account limits. `null` means no limit (or keep forever).
@@ -70,7 +71,10 @@ export const SupporterOfferV1Schema = lazySchema(() => z.object({
 }));
 export type SupporterOfferV1 = z.infer<typeof SupporterOfferV1Schema>;
 
-const StrictPlanPriceV1Schema = lazySchema(() => z.strictObject(planPriceShape()));
+const StrictPlanPriceV1Schema = lazySchema(() => z.strictObject({
+  ...planPriceShape(),
+  polarProductId: z.uuid().optional(),
+}));
 
 /**
  * The value of `HAPPIER_PLANS__CONFIG`. Closed: an operator's typo must surface.
@@ -94,6 +98,7 @@ export const PlansConfigV1Schema = lazySchema(() => z.strictObject({
   }).nullable(),
   supporter: z.strictObject({
     ...supporterOfferShape(),
+    polarProductIds: z.strictObject({ monthly: z.uuid().optional(), once: z.uuid().optional() }).optional(),
     presets: z.strictObject(supporterPresetsShape()),
   }).nullable(),
   /** Public URL for Polar’s email-code customer portal. */
@@ -142,6 +147,13 @@ export const AccountPlanResponseV1Schema = lazySchema(() => z.object({
     recurringSince: z.number().int().nullable(),
   }),
   supporterRing: z.boolean(),
+  /** Edition of the active Supporter pass. Missing on older servers. */
+  supporterKind: SupporterKindV1Schema.nullable().optional(),
+  /**
+   * Whether this server can link a supporter's Discord account (its Discord OAuth app is
+   * configured). Missing on older servers, which reads as no: the app offers no Link Discord.
+   */
+  discordAvailable: z.boolean().optional(),
   /** Absent parts follow the `plans` and `supporter` bits. */
   offers: z.object({
     /** The base tier (no plan), so a plan ladder can show it to people on a plan. Null with `plans` off. */

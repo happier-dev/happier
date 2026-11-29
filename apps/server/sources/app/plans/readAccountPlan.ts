@@ -1,8 +1,9 @@
-import type { AccountPlanResponseV1 } from "@happier-dev/protocol";
+import { PlanDefinitionV1Schema, SupporterKindV1Schema, SupporterOfferV1Schema, type AccountPlanResponseV1 } from "@happier-dev/protocol";
 
 import { readPolarConfig } from "@/app/billing/polarClient";
 import { readRevenueCatConfig } from "@/app/billing/revenueCatClient";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
+import { readDiscordConfig } from "@/app/supporter/supporterDiscord";
 import type { Tx } from "@/storage/inTx";
 
 import { resolveAccountPlan, resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
@@ -30,7 +31,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         countAccountPinsInTx(tx, params.accountId),
         tx.supporterRecord.findUnique({
             where: { accountId: params.accountId },
-            select: { number: true, grantedAt: true, revokedAt: true, recurringSince: true },
+            select: { number: true, kind: true, grantedAt: true, revokedAt: true, recurringSince: true },
         }),
     ]);
     if (!account) return null;
@@ -69,12 +70,14 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             recurringSince: supporterActive ? record.recurringSince?.getTime() ?? null : null,
         },
         supporterRing: account.supporterRing,
+        supporterKind: supporterActive ? SupporterKindV1Schema.safeParse(record.kind).data ?? null : null,
+        discordAvailable: readDiscordConfig(params.env) !== null,
         offers: {
             baseLimits: params.bits.plans && table.ok ? table.base : null,
             graceDays: table.ok ? table.graceDays : 0,
-            plans: params.bits.plans ? (config?.plans ?? []) : [],
+            plans: params.bits.plans ? (config?.plans ?? []).map((plan) => PlanDefinitionV1Schema.parse(plan)) : [],
             teams: null,
-            supporter: supporterOffer,
+            supporter: supporterOffer ? SupporterOfferV1Schema.parse(supporterOffer) : null,
             portalUrl: config?.portalUrl ?? (supporterOffer && publicSupporterCheckout ? PUBLIC_SUPPORTER_PORTAL_URL : null),
             billingReference,
         },

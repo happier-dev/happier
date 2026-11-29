@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /** Polar answers webhooks within 10 s; a provider read must never hold a delivery past that. */
-const POLAR_READ_TIMEOUT_MS = 10_000;
+const POLAR_REQUEST_TIMEOUT_MS = 10_000;
 /** Polar's documented page-size maximum for list endpoints. */
 const POLAR_PAGE_LIMIT = 100;
 
@@ -13,7 +13,7 @@ export type PolarConfig = Readonly<{
 
 /**
  * Billing is configured on this server when a Polar server token is present (Happier Cloud).
- * Absent env is the off switch: no billing route is registered and nothing calls out.
+ * Absent env disables requests to Polar.
  */
 export function readPolarConfig(env: NodeJS.ProcessEnv): PolarConfig | null {
     const accessToken = env.POLAR_ACCESS_TOKEN?.trim();
@@ -23,7 +23,7 @@ export function readPolarConfig(env: NodeJS.ProcessEnv): PolarConfig | null {
     return { accessToken, webhookSecret, baseUrl };
 }
 
-/** A provider read that did not complete. Callers write nothing and answer non-2xx. */
+/** A provider request that did not complete. */
 export class PolarRequestError extends Error {
     readonly status: number | null;
 
@@ -72,25 +72,44 @@ export type PolarClient = Readonly<{
     listOrdersForRef(ref: string): Promise<PolarOrder[]>;
 }>;
 
-export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch): PolarClient {
-    async function request(path: string): Promise<unknown> {
-        let response: Response;
-        let body: unknown;
+const CheckoutUrlSchema = z.object({ url: z.url({ protocol: /^https$/ }) });
+const PortalUrlSchema = z.object({ customer_portal_url: z.url({ protocol: /^https$/ }) });
+const MissingCustomerError = z.object({
+    detail: z.array(z.object({
+        loc: z.tuple([z.literal("body"), z.literal("external_customer_id")]),
+        msg: z.literal("Customer does not exist."),
+    })),
+});
+
+export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch) {
+    async function request(path: string, payload?: object): Promise<unknown> {
         try {
-            response = await fetchImpl(`${config.baseUrl}${path}`, {
+            const response = await fetchImpl(`${config.baseUrl}${path}`, {
+                ...(payload ? { method: "POST", body: JSON.stringify(payload) } : {}),
                 headers: {
                     authorization: `Bearer ${config.accessToken}`,
                     accept: "application/json",
+                    ...(payload ? { "content-type": "application/json" } : {}),
                 },
-                signal: AbortSignal.timeout(POLAR_READ_TIMEOUT_MS),
+                redirect: "error",
+                signal: AbortSignal.timeout(POLAR_REQUEST_TIMEOUT_MS),
             });
-            body = await response.json();
+            if (!response.ok) {
+                // Polar currently reports a missing external customer as a field validation error.
+                if (path === "/v1/customer-sessions/" && response.status === 422) {
+                    const parsed = MissingCustomerError.safeParse(await response.json());
+                    if (parsed.success && parsed.data.detail.length > 0) {
+                        throw new PolarRequestError("Polar customer not found", 404);
+                    }
+                }
+                throw new PolarRequestError(`Polar answered ${response.status}`, response.status);
+            }
+            return await response.json();
         } catch (error) {
+            if (error instanceof PolarRequestError) throw error;
             const name = error instanceof Error ? error.name : "Error";
             throw new PolarRequestError(`Polar request failed (${name})`, null);
         }
-        if (!response.ok) throw new PolarRequestError(`Polar answered ${response.status}`, response.status);
-        return body;
     }
 
     async function listAll<T extends z.ZodType>(path: string, ref: string, item: T): Promise<z.infer<T>[]> {
@@ -106,7 +125,23 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
     }
 
     return {
-        listSubscriptionsForRef: async (ref) => await listAll("/v1/subscriptions/", ref, PolarSubscriptionSchema),
-        listOrdersForRef: async (ref) => await listAll("/v1/orders/", ref, PolarOrderSchema),
+        listSubscriptionsForRef: async (ref: string) => await listAll("/v1/subscriptions/", ref, PolarSubscriptionSchema),
+        listOrdersForRef: async (ref: string) => await listAll("/v1/orders/", ref, PolarOrderSchema),
+        async createCheckout(params: { accountId: string; productId: string; successUrl: string; amountCents?: number }) {
+            const parsed = CheckoutUrlSchema.safeParse(await request("/v1/checkouts/", {
+                products: [params.productId],
+                external_customer_id: params.accountId,
+                metadata: { reference_id: params.accountId },
+                success_url: params.successUrl,
+                amount: params.amountCents,
+            }));
+            if (!parsed.success) throw new PolarRequestError("Polar checkout response did not contain a valid URL", null);
+            return parsed.data.url;
+        },
+        async createCustomerSession(accountId: string) {
+            const parsed = PortalUrlSchema.safeParse(await request("/v1/customer-sessions/", { external_customer_id: accountId }));
+            if (!parsed.success) throw new PolarRequestError("Polar customer session did not contain a valid URL", null);
+            return parsed.data.customer_portal_url;
+        },
     };
 }

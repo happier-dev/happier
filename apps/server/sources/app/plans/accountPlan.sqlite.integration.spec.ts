@@ -108,6 +108,23 @@ describe("Account plan state on a real database", () => {
         });
     });
 
+    it("reports Discord availability only for valid Linked Roles OAuth configuration", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const readDiscordAvailable = async () => AccountPlanResponseV1Schema.parse((await getPlan(account.id)).json()).discordAvailable;
+        delete process.env.DISCORD_CLIENT_ID;
+        delete process.env.DISCORD_CLIENT_SECRET;
+        delete process.env.DISCORD_REDIRECT_URL;
+        expect(await readDiscordAvailable()).toBe(false);
+
+        process.env.DISCORD_CLIENT_ID = "123456789";
+        process.env.DISCORD_CLIENT_SECRET = "discord-test-secret";
+        process.env.DISCORD_REDIRECT_URL = "https://api.happier.dev/wrong-path";
+        expect(await readDiscordAvailable()).toBe(false);
+
+        process.env.DISCORD_REDIRECT_URL = "https://api.happier.dev/v1/supporter/discord/callback";
+        expect(await readDiscordAvailable()).toBe(true);
+    });
+
     it("reports whether the active server reconciles purchases against its own accounts", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         delete process.env.POLAR_ACCESS_TOKEN;

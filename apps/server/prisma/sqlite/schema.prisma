@@ -119,14 +119,17 @@ model SupporterRecord {
     number          Int?      @unique
     accountId       String?   @unique
     account         Account?  @relation(fields: [accountId], references: [id], onDelete: SetNull)
-    /// supporter_once | supporter_monthly | plan | github_sponsor; null while pending.
+    /// supporter_once | supporter_monthly | plan | github_sponsor | contributor; null while pending.
     kind            String?
+    /// A verified merged-PR grant survives changes in paid status.
+    contributor     Boolean   @default(false)
     grantedAt       DateTime?
     recurringActive Boolean   @default(false)
     recurringSince  DateTime?
     /// Derived at each re-read: a refund leaving nothing paid. Never set by hand.
     revokedAt       DateTime?
     publicName      String?
+    publicNameSource String?
     publicLink      String?
     githubLogin     String?
     discordUserId   String?   @unique

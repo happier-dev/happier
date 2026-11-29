@@ -27,8 +27,8 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
         preHandler: app.authenticate,
         schema: { response: { 200: AccountSupporterResponseV1Schema } },
     }, async (request, reply) => {
-        const record = await db.supporterRecord.findUnique({ where: { accountId: request.userId }, select: SUPPORTER_RECORD_SELECT });
-        return reply.send({ record: record ? { ...toSupporterFactsV1(record), code: record.code } : null });
+        const record = await db.supporterRecord.findUnique({ where: { accountId: request.userId }, select: { ...SUPPORTER_RECORD_SELECT, publicName: true } });
+        return reply.send({ record: record ? { ...toSupporterFactsV1(record), code: record.code, publicName: record.publicName } : null });
     });
 
     // Self-hosted only: the app stores a minted code, then the facts Happier Cloud's lookup returned.

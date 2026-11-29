@@ -19,13 +19,16 @@ export const SupporterKindV1Schema = lazySchema(() => z.enum([
   'supporter_monthly',
   'plan',
   'github_sponsor',
+  'contributor',
 ]));
 export type SupporterKindV1 = z.infer<typeof SupporterKindV1Schema>;
 
 /** Public facts about a supporter record. `number` null = pending (code minted, nothing paid yet). */
 export const SupporterRecordFactsV1Schema = lazySchema(() => z.object({
   number: z.number().int().min(1).nullable(),
-  kind: SupporterKindV1Schema.nullable(),
+  // Older clients parse this field as a closed enum. Carry contributor grants beside it.
+  kind: SupporterKindV1Schema.exclude(['contributor']).nullable(),
+  contributor: z.literal(true).optional(),
   grantedAt: z.number().int().nullable(),
   recurringActive: z.boolean(),
   /** Older lookup and self-hosted clients can omit the current recurring purchase date. */
@@ -55,7 +58,10 @@ export const SupporterLookupResponseV1Schema = SupporterRecordFactsV1Schema;
 
 /** `GET /v1/account/supporter`: the session's own record, including its code. Not an Action. */
 export const AccountSupporterResponseV1Schema = lazySchema(() => z.object({
-  record: SupporterRecordFactsV1Schema.extend({ code: SupporterCodeV1Schema }).nullable(),
+  record: SupporterRecordFactsV1Schema.extend({
+    code: SupporterCodeV1Schema,
+    publicName: z.string().nullable().optional(),
+  }).nullable(),
 }));
 export type AccountSupporterResponseV1 = z.infer<typeof AccountSupporterResponseV1Schema>;
 

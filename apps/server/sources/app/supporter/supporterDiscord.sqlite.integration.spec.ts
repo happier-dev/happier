@@ -89,7 +89,10 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
 
         try {
             expect((await app.inject({ method: "POST", url: START })).statusCode).toBe(401);
-            const start = await app.inject({ method: "POST", url: START, payload: { code: record.code } });
+            expect((await app.inject({
+                method: "POST", url: START, payload: { code: record.code, returnUrl: "https://app.happier.dev.example.test/settings/plan" },
+            })).statusCode).toBe(400);
+            const start = await app.inject({ method: "POST", url: START, payload: { code: record.code, returnUrl: "happier://settings/plan?from=discord" } });
             expect(start.statusCode).toBe(200);
             const authorize = new URL(start.json().url);
             expect(authorize.origin).toBe("https://discord.com");
@@ -98,12 +101,13 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
             expect(authorize.href).not.toContain(record.code);
             const state = authorize.searchParams.get("state")!;
             const token = (await auth.verifyOauthStateToken(state))!;
+            expect(token.returnUrl).toBe("happier://settings/plan?from=discord");
             const foreignState = await auth.createOauthStateToken({ flow: "supporter", provider: "github", sid: token.sid });
             expect((await finish(foreignState)).headers.location).toBe(RESULT + "error&via=discord");
             expect((await finish(state + "tampered")).headers.location).toBe(RESULT + "error&via=discord");
             expect(exchanges).toBe(0);
 
-            expect((await finish(state)).headers.location).toBe(RESULT + "supporter&via=discord");
+            expect((await finish(state)).headers.location).toBe("happier://settings/plan?from=discord&linked=supporter&via=discord&discord=linked");
             expect(metadata.at(-1)).toEqual({
                 platform_name: "Happier", platform_username: "Supporter No. 42", metadata: { supporter: "1", contributor: "1" },
             });
@@ -115,7 +119,7 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
             const staleStart = await app.inject({ method: "POST", url: START, payload: { code: record.code } });
             const staleState = new URL(staleStart.json().url).searchParams.get("state")!;
             expect(await inTx((tx) => transferSupporterRecordInTx(tx, record.code, randomBytes(16).toString("hex")))).toBe(true);
-            expect((await finish(staleState)).headers.location).toBe(RESULT + "error&via=discord");
+            expect((await finish(staleState)).headers.location).toBe("https://cloud.happier.dev/settings/plan?linked=error&via=discord&discord=error");
             expect(metadata).toHaveLength(1);
 
             const other = await db.supporterRecord.create({
@@ -123,7 +127,7 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
             });
             const otherStart = await app.inject({ method: "POST", url: START, payload: { code: other.code } });
             const otherState = new URL(otherStart.json().url).searchParams.get("state")!;
-            expect((await finish(otherState)).headers.location).toBe(RESULT + "error&via=discord");
+            expect((await finish(otherState)).headers.location).toBe("https://cloud.happier.dev/settings/plan?linked=error&via=discord&discord=error");
             expect(metadata).toHaveLength(1);
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id: other.id } })).discordUserId).toBeNull();
 
@@ -151,7 +155,7 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
             const attachedState = new URL(attachedStart.json().url).searchParams.get("state")!;
             linkedDiscordUserId = "456789";
             verified = false;
-            expect((await finish(attachedState)).headers.location).toBe(RESULT + "supporter&via=discord");
+            expect((await finish(attachedState)).headers.location).toBe("https://cloud.happier.dev/settings/plan?linked=supporter&via=discord&discord=linked");
             expect(metadata.at(-1)).toMatchObject({ platform_username: "Supporter No. 44", metadata: { supporter: "1", contributor: "0" } });
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id: attached.id } })).discordUserId).toBe(linkedDiscordUserId);
         } finally {

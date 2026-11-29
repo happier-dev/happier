@@ -158,6 +158,28 @@ describe("Polar billing end to end on a real database", () => {
         await app.close();
     });
 
+    it.each([
+        { kind: "supporter_once", number: 701 },
+        { kind: "contributor", number: 702 },
+        { kind: "plan", number: 703 },
+    ])("keeps the original number when a $kind supporter buys another pack", async ({ kind, number }) => {
+        const polar = createFakePolar();
+        const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
+        try {
+            const { accountId } = await createAccountWithSessions(0);
+            const original = await db.supporterRecord.create({
+                data: { accountId, code: randomUUID().replaceAll("-", ""), grantedAt: new Date(), kind, number, contributor: kind === "contributor" },
+            });
+            polar.state.orders.push(order(accountId, "supporter", "paid"));
+            const refresh = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": accountId } });
+            expect(refresh.statusCode).toBe(200);
+            expect(await db.supporterRecord.findMany({ where: { accountId }, select: { id: true, number: true } }))
+                .toEqual([{ id: original.id, number: original.number }]);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("keeps recurring Supporter tenure through renewal and past due, then resets it after a real end", async () => {
         const polar = createFakePolar();
         const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
@@ -322,11 +344,12 @@ describe("Polar billing end to end on a real database", () => {
         expect((await app.inject({ method: "POST", url: "/v1/billing/portal", headers })).statusCode).toBe(404);
         const plan = AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json());
         expect(plan.offers?.portalUrl).toBe(PUBLIC_PORTAL_URL);
-        expect(polar.state.calls).toBe(providerCalls);
+        // Portal checks the account's external customer ID once. Gift metadata cannot authorize it.
+        expect(polar.state.calls).toBe(providerCalls + 1);
         await app.close();
     });
 
-    it("a self-hosted server registers no billing route, calls out to nobody and stores its own supporter record", async () => {
+    it("a self-hosted server calls out to nobody and stores its own supporter record", async () => {
         const polar = createFakePolar();
         const app = await buildApp(BASE_ENV, polar.fetchImpl);
         const { accountId } = await createAccountWithSessions(0);
@@ -339,11 +362,12 @@ describe("Polar billing end to end on a real database", () => {
         expect(AccountSupporterResponseV1Schema.parse(pending.json()).record).toMatchObject({ code, number: null });
         const settled = await app.inject({
             method: "PUT", url: "/v1/account/supporter", headers,
-            payload: { code, facts: { number: 42, kind: "supporter_once", grantedAt: Date.now(), recurringActive: false, revokedAt: null } },
+            payload: { code, facts: { number: 42, kind: null, contributor: true, grantedAt: Date.now(), recurringActive: false, revokedAt: null } },
         });
         expect(settled.statusCode).toBe(200);
         const plan = AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json());
         expect(plan.supporter).toMatchObject({ active: true, number: 42 });
+        expect(plan.supporterKind).toBe("contributor");
         const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json()).supporter;
         const grantedAt = plan.supporter.since;
         const monthlyFacts = { number: 42, kind: "supporter_monthly", grantedAt, recurringActive: true, revokedAt: null };

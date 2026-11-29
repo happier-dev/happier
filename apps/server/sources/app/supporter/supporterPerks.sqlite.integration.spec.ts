@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerOAuthCallbackRoute } from "@/app/api/routes/connect/oauthExternal/registerOAuthCallbackRoute";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
+import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
@@ -22,9 +23,84 @@ describe("Cloud supporter perks on SQLite", () => {
             },
         });
     }, 120_000);
+    beforeEach(async () => { await db.supporterRecord.deleteMany(); });
     afterAll(async () => { await harness?.close(); });
 
-    it("claims an inactive one-time sponsorship and publishes only consented public facts", async () => {
+    it("grants a permanent Contributor pass for a merged PR and keeps its number through a purchase and refund", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        let orderStatus: "paid" | "refunded" = "paid";
+        let sponsoring = false;
+        const github = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/login/oauth/access_token") return Response.json({ access_token: "github-user-token" });
+            if (url.pathname === "/user") return Response.json({ id: 43, login: "ContributorOne" });
+            if (url.pathname === "/graphql") return Response.json({
+                data: { viewer: { login: "ContributorOne", sponsorshipsAsSponsor: {
+                    nodes: sponsoring ? [{ isActive: true, isOneTimePayment: false, privacyLevel: "PRIVATE", sponsorable: { login: "happier-dev" } }] : [],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                } } },
+            });
+            if (url.pathname === "/search/issues") {
+                expect(url.searchParams.get("q")).toBe("repo:happier-dev/happier is:pr is:merged author:ContributorOne");
+                return Response.json({ total_count: 1 });
+            }
+            if (url.hostname === "api.polar.sh") {
+                const items = url.pathname === "/v1/orders/" ? [{
+                    id: "contributor-order", status: orderStatus, created_at: "2026-11-29T00:00:00.000Z",
+                    product: { metadata: { happier_kind: "supporter" } },
+                }] : [];
+                return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
+            }
+            throw new Error(`Unexpected request: ${url.pathname}`);
+        });
+        try {
+            await withAuthenticatedTestApp((app) => {
+                billingRoutes(app);
+                registerOAuthCallbackRoute(app);
+                registerAccountPlanRoute(app);
+            }, async (app) => {
+                const headers = { "x-test-user-id": account.id };
+                const claim = async (result = "supporter") => {
+                    const start = await app.inject({ method: "POST", url: "/v1/supporter/github/start", headers, payload: {} });
+                    expect(start.statusCode).toBe(200);
+                    const state = new URL(start.json().url).searchParams.get("state") ?? "";
+                    const callback = await app.inject({ url: `/v1/oauth/github/callback?code=test&state=${encodeURIComponent(state)}` });
+                    expect(new URL(callback.headers.location).searchParams.get("linked")).toBe(result);
+                };
+                await claim();
+                const grant = await db.supporterRecord.findUniqueOrThrow({ where: { accountId: account.id } });
+                expect(grant).toMatchObject({ kind: "contributor", githubLogin: null, publicName: null });
+
+                const readPlan = async () => {
+                    const response = await app.inject({ url: "/v1/account/plan", headers });
+                    expect(response.statusCode).toBe(200);
+                    return response.json();
+                };
+                const expectPass = async (supporterKind: string) => expect(await readPlan()).toMatchObject({
+                    supporterKind, plan: null, supporter: { number: grant.number, active: true },
+                });
+                const refresh = async () => {
+                    expect((await app.inject({ method: "POST", url: "/v1/billing/refresh", headers })).statusCode).toBe(200);
+                };
+                await expectPass("contributor");
+                await claim();
+                await refresh();
+                await expectPass("supporter_once");
+                orderStatus = "refunded";
+                await refresh();
+                await expectPass("contributor");
+                sponsoring = true;
+                await claim("sponsor");
+                await expectPass("github_sponsor");
+                await refresh();
+                await expectPass("github_sponsor");
+            });
+        } finally {
+            github.mockRestore();
+        }
+    });
+
+    it("claims a lapsed public sponsorship and honors a later wall opt-out", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const github = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
             const path = new URL(String(input)).pathname;
@@ -39,7 +115,7 @@ describe("Cloud supporter perks on SQLite", () => {
                 return Response.json({ data: {
                     viewer: { login: "SponsorOne", sponsorshipsAsSponsor: {
                         nodes: qualifyingPage && variables.after === "next-page"
-                            ? [{ isActive: false, isOneTimePayment: true, sponsorable: { login: "leeroybrun" } }]
+                            ? [{ isActive: false, isOneTimePayment: false, privacyLevel: "PUBLIC", sponsorable: { login: "leeroybrun" } }]
                             : [],
                         pageInfo: { hasNextPage: firstPage, endCursor: firstPage ? "next-page" : null },
                     } },
@@ -53,17 +129,25 @@ describe("Cloud supporter perks on SQLite", () => {
                 registerOAuthCallbackRoute(app);
             }, async (app) => {
                 const headers = { "x-test-user-id": account.id };
-                const start = await app.inject({
-                    method: "POST", url: "/v1/supporter/github/start", headers, payload: { publishGitHubLogin: true },
-                });
-                expect(start.statusCode).toBe(200);
-                const state = new URL(start.json().url).searchParams.get("state");
-                expect(state).toBeTruthy();
-                const callback = await app.inject({ url: `/v1/oauth/github/callback?code=test&state=${encodeURIComponent(state ?? "")}` });
-                expect(new URL(callback.headers.location).searchParams.get("linked")).toBe("sponsor");
+                const claim = async () => {
+                    const start = await app.inject({
+                        method: "POST", url: "/v1/supporter/github/start", headers,
+                        payload: { publishGitHubLogin: true, returnUrl: "https://app.happier.dev/settings/plan?from=github" },
+                    });
+                    expect(start.statusCode).toBe(200);
+                    const state = new URL(start.json().url).searchParams.get("state");
+                    expect(state).toBeTruthy();
+                    const callback = await app.inject({ url: `/v1/oauth/github/callback?code=test&state=${encodeURIComponent(state ?? "")}` });
+                    const redirect = new URL(callback.headers.location);
+                    expect(redirect.origin + redirect.pathname).toBe("https://app.happier.dev/settings/plan");
+                    expect(redirect.searchParams.get("github")).toBe("claimed");
+                    expect(redirect.searchParams.get("from")).toBe("github");
+                };
+                await claim();
 
                 const record = await db.supporterRecord.findUniqueOrThrow({ where: { accountId: account.id } });
                 expect(record.kind).toBe("github_sponsor");
+                expect(record.publicName).toBe("SponsorOne");
                 expect(record.number).toBeGreaterThan(0);
                 const patch = await app.inject({
                     method: "PATCH", url: "/v1/supporter/profile", headers,
@@ -77,8 +161,18 @@ describe("Cloud supporter perks on SQLite", () => {
                 };
                 expect(await readWall()).toEqual({
                     total: 1,
-                    entries: [{ number: record.number, name: "Sponsor One", link: "https://example.test", since: record.grantedAt?.getUTCFullYear() }],
+                    entries: [{ number: record.number, name: "Sponsor One" }],
                     githubLabels: ["sponsorone"],
+                });
+                const optOut = await app.inject({
+                    method: "PATCH", url: "/v1/supporter/profile", headers, payload: { publicName: null },
+                });
+                expect(optOut.statusCode).toBe(200);
+                await claim();
+                const owner = await app.inject({ url: "/v1/account/supporter", headers });
+                expect(owner.json()).toMatchObject({ record: { publicName: null } });
+                expect(await readWall()).toEqual({
+                    total: 1, entries: [{ number: record.number, name: null }], githubLabels: [],
                 });
                 await db.supporterRecord.update({ where: { id: record.id }, data: { revokedAt: new Date() } });
                 expect(await readWall()).toEqual({ total: 0, entries: [], githubLabels: [] });
@@ -88,23 +182,23 @@ describe("Cloud supporter perks on SQLite", () => {
         }
     });
 
-    it("keeps sponsorship claims idempotent and leaves the GitHub login private without consent", async () => {
-        const sponsor = await db.account.create({ data: { publicKey: randomUUID() } });
+    it("lets a self-hoster claim a private past sponsorship by code without publishing their identity", async () => {
+        const code = randomUUID().replaceAll("-", "");
         const other = await db.account.create({ data: { publicKey: randomUUID() } });
         let result: "sponsor" | "none" | "error" = "sponsor";
         const github = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
             const path = new URL(String(input)).pathname;
             if (path === "/login/oauth/access_token") return Response.json({ access_token: "github-user-token" });
             if (path === "/user") return Response.json({ id: 42, login: "PrivateSponsor" });
+            if (path === "/search/issues") return Response.json({ total_count: 0 });
             if (path !== "/graphql") throw new Error(`Unexpected GitHub request: ${path}`);
             if (result === "error") return new Response(null, { status: 502 });
             return Response.json({ data: {
                 viewer: { login: "PrivateSponsor", sponsorshipsAsSponsor: {
                     nodes: result === "sponsor"
-                        ? [{ isActive: true, isOneTimePayment: false, sponsorable: { login: "happier-dev" } }]
+                        ? [{ isActive: false, isOneTimePayment: true, privacyLevel: "PRIVATE", sponsorable: { login: "happier-dev" } }]
                         : [
-                            { isActive: false, isOneTimePayment: false, sponsorable: { login: "happier-dev" } },
-                            { isActive: false, isOneTimePayment: true, sponsorable: { login: "other-maintainer" } },
+                            { isActive: false, isOneTimePayment: true, privacyLevel: "PUBLIC", sponsorable: { login: "other-maintainer" } },
                         ],
                     pageInfo: { hasNextPage: false, endCursor: null },
                 } },
@@ -115,21 +209,30 @@ describe("Cloud supporter perks on SQLite", () => {
                 billingRoutes(app);
                 registerOAuthCallbackRoute(app);
             }, async (app) => {
-                const claim = async (accountId: string) => {
+                const claim = async (accountId?: string) => {
                     const start = await app.inject({
                         method: "POST", url: "/v1/supporter/github/start",
-                        headers: { "x-test-user-id": accountId }, payload: {},
+                        headers: accountId ? { "x-test-user-id": accountId } : {},
+                        payload: { code: accountId ? undefined : code, publishGitHubLogin: true },
                     });
                     expect(start.statusCode).toBe(200);
                     const state = new URL(start.json().url).searchParams.get("state");
                     const callback = await app.inject({ url: `/v1/oauth/github/callback?code=test&state=${encodeURIComponent(state ?? "")}` });
                     return new URL(callback.headers.location).searchParams.get("linked");
                 };
-                expect(await claim(sponsor.id)).toBe("sponsor");
-                const first = await db.supporterRecord.findUniqueOrThrow({ where: { accountId: sponsor.id } });
+                expect(await claim()).toBe("sponsor");
+                const first = await db.supporterRecord.findUniqueOrThrow({ where: { code } });
+                expect(first.accountId).toBeNull();
                 expect(first.githubLogin).toBeNull();
-                expect(await claim(sponsor.id)).toBe("sponsor");
-                expect(await db.supporterRecord.findUniqueOrThrow({ where: { accountId: sponsor.id } })).toEqual(first);
+                expect(first.publicName).toBeNull();
+                const lookup = await app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } });
+                expect(lookup.statusCode).toBe(200);
+                expect(lookup.json()).toMatchObject({ number: first.number, kind: "github_sponsor", revokedAt: null });
+                expect((await app.inject({ url: "/v1/supporters/public" })).json()).toEqual({
+                    total: 1, entries: [{ number: first.number, name: null }], githubLabels: [],
+                });
+                expect(await claim()).toBe("sponsor");
+                expect(await db.supporterRecord.findUniqueOrThrow({ where: { code } })).toEqual(first);
                 result = "none";
                 expect(await claim(other.id)).toBe("none");
                 result = "error";

@@ -12,7 +12,7 @@ import type { Tx } from "@/storage/inTx";
 /**
  * Owner of `SupporterRecord`, the one supporter fact (plans-and-support PROGRAM, State).
  *
- * On Happier Cloud the only writer is billing reconciliation; on other servers it is the
+ * On Happier Cloud the sources are billing reconciliation and verified GitHub claims. On other servers the writer is the
  * Account's own `PUT /v1/account/supporter`. `supporter.active` = a record with `number` set and
  * `revokedAt` null. A lapse never revokes; a refund leaving nothing paid does, and a later paid
  * purchase clears it with the same number.
@@ -22,6 +22,7 @@ type SupporterRecordRow = Readonly<{
     code: string;
     number: number | null;
     kind: string | null;
+    contributor: boolean;
     grantedAt: Date | null;
     recurringActive: boolean;
     recurringSince: Date | null;
@@ -32,6 +33,7 @@ export const SUPPORTER_RECORD_SELECT = {
     code: true,
     number: true,
     kind: true,
+    contributor: true,
     grantedAt: true,
     recurringActive: true,
     recurringSince: true,
@@ -52,10 +54,10 @@ export async function transferSupporterRecordInTx(tx: Tx, from: string, to: stri
     const sourceWhere = isSupporterCode(from) ? { code: from } : { accountId: from };
     const targetWhere = isSupporterCode(to) ? { code: to } : { accountId: to };
     const [source, target] = await Promise.all([
-        tx.supporterRecord.findUnique({ where: sourceWhere, select: { id: true, number: true } }),
+        tx.supporterRecord.findUnique({ where: sourceWhere, select: { id: true, number: true, contributor: true } }),
         tx.supporterRecord.findUnique({ where: targetWhere, select: { id: true, number: true } }),
     ]);
-    if (!source || source.number === null || (target && target.number !== null)) return false;
+    if (!source || source.contributor || source.number === null || (target && target.number !== null)) return false;
     const toCode = isSupporterCode(to);
     if (!toCode && !await tx.account.findUnique({ where: { id: to }, select: { id: true } })) return false;
     if (target) await tx.supporterRecord.delete({ where: { id: target.id } });
@@ -70,7 +72,8 @@ export function toSupporterFactsV1(record: SupporterRecordRow): SupporterRecordF
     const kind = SupporterKindV1Schema.safeParse(record.kind);
     return {
         number: record.number,
-        kind: kind.success ? kind.data : null,
+        kind: kind.success && kind.data !== "contributor" ? kind.data : null,
+        ...(record.contributor && { contributor: true as const }),
         grantedAt: record.grantedAt?.getTime() ?? null,
         recurringActive: record.recurringActive,
         recurringSince: record.recurringSince?.getTime() ?? null,
@@ -98,8 +101,8 @@ export type SupporterPurchaseFacts = Readonly<{
 }>;
 
 /**
- * Applies reconciled provider facts to the record for one `ref` (Cloud only). Creates the record
- * on first sight of a purchase, assigns its number then, and derives `revokedAt` from the facts.
+ * Applies reconciled provider facts or a verified GitHub grant to one record (Cloud only).
+ * Assigns its number once and retains a permanent contributor grant through purchase refunds.
  * Returns whether anything was written.
  */
 export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
@@ -114,17 +117,22 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
         ? await tx.supporterRecord.findUnique({ where: { accountId: params.accountId }, select: { id: true, ...SUPPORTER_RECORD_SELECT } })
         : await tx.supporterRecord.findUnique({ where: { code: params.code ?? "" }, select: { id: true, ...SUPPORTER_RECORD_SELECT } });
     const { facts } = params;
-    // A refunded purchase was still a purchase: it reserves the number, shown again if paid later.
-    const purchased = facts.earned || facts.revoked;
-    if (!existing && !purchased) return { changed: false, revokedNow: false };
+    // A refunded purchase still reserves its number, shown again if paid later.
+    const hasEvidence = facts.earned || facts.revoked;
+    if (!existing && !hasEvidence) return { changed: false, revokedNow: false };
+    const contributorGrant = facts.kind === "contributor" && facts.earned;
+    const contributor = contributorGrant || existing?.contributor === true;
     // An empty provider read cannot restore a refunded purchase. Keep its revocation until
     // there is positive purchase evidence again.
     let revokedAt = existing?.revokedAt ?? null;
-    if (facts.revoked) revokedAt ??= params.now;
-    else if (facts.earned) revokedAt = null;
+    if (contributor || facts.earned) revokedAt = null;
+    else if (facts.revoked) revokedAt ??= params.now;
+    let kind: string = facts.kind;
+    if (contributorGrant && existing && !existing.revokedAt) kind = existing.kind ?? kind;
+    if (facts.revoked && contributor) kind = existing?.kind === "github_sponsor" ? "github_sponsor" : "contributor";
     const grantedAt = facts.firstPurchaseAt ?? params.now;
-    const recurringActive = facts.recurringActive && revokedAt === null;
-    const recurringSince = recurringActive ? facts.latestRecurringPurchaseAt ?? null : null;
+    const recurringActive = (contributorGrant ? existing?.recurringActive === true : facts.recurringActive) && revokedAt === null;
+    const recurringSince = recurringActive ? (contributorGrant ? existing?.recurringSince : facts.latestRecurringPurchaseAt) ?? null : null;
 
     if (!existing) {
         await tx.supporterRecord.create({
@@ -132,7 +140,8 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
                 code: params.code ?? generateSupporterCode(),
                 accountId: params.accountId,
                 number: await allocateSupporterNumberInTx(tx),
-                kind: facts.kind,
+                kind,
+                contributor,
                 grantedAt,
                 recurringActive,
                 recurringSince,
@@ -145,14 +154,16 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     const data: {
         number?: number;
         kind?: string;
+        contributor?: boolean;
         grantedAt?: Date;
         recurringActive?: boolean;
         recurringSince?: Date | null;
         revokedAt?: Date | null;
     } = {};
-    if (purchased && existing.number === null) data.number = await allocateSupporterNumberInTx(tx);
-    if (purchased && existing.kind !== facts.kind) data.kind = facts.kind;
-    if (purchased && existing.grantedAt === null) data.grantedAt = grantedAt;
+    if (hasEvidence && existing.number === null) data.number = await allocateSupporterNumberInTx(tx);
+    if (hasEvidence && existing.kind !== kind) data.kind = kind;
+    if (contributor !== existing.contributor) data.contributor = contributor;
+    if (hasEvidence && existing.grantedAt === null) data.grantedAt = grantedAt;
     if (existing.recurringActive !== recurringActive) {
         data.recurringActive = recurringActive;
         data.recurringSince = recurringSince;
@@ -184,10 +195,13 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
         if (facts.recurringSince === undefined && existing?.code === params.code) recurringSince = existing.recurringSince;
         else if (facts.recurringSince != null) recurringSince = new Date(facts.recurringSince);
     }
+    const sameCode = existing?.code === params.code;
+    const contributor = facts?.contributor === true || (sameCode && existing.contributor);
     const next = {
         code: params.code,
         number: facts?.number ?? null,
-        kind: facts?.kind ?? null,
+        kind: facts?.kind ?? (contributor ? "contributor" : null),
+        contributor,
         grantedAt: facts?.grantedAt != null ? new Date(facts.grantedAt) : null,
         recurringActive,
         recurringSince,
@@ -206,6 +220,7 @@ function sameSupporterRow(left: SupporterRecordRow, right: SupporterRecordRow): 
     return left.code === right.code
         && left.number === right.number
         && left.kind === right.kind
+        && left.contributor === right.contributor
         && (left.grantedAt?.getTime() ?? null) === (right.grantedAt?.getTime() ?? null)
         && left.recurringActive === right.recurringActive
         && (left.recurringSince?.getTime() ?? null) === (right.recurringSince?.getTime() ?? null)

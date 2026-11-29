@@ -37,9 +37,11 @@ Self-hosted servers can leave all Polar settings unset. Set these on the server 
 | `POLAR_WEBHOOK_SECRET` | Verifies Standard Webhooks signatures at `POST /v1/billing/polar`. The webhook route requires both this secret and the access token. |
 | `POLAR_SERVER` | Set to `sandbox` to use the Polar test environment. Omit it for production. |
 
-Set the top-level `portalUrl` in `HAPPIER_PLANS__CONFIG` to your organization's public Polar customer portal. The Manage button opens that page and Polar verifies the customer's email before granting access to subscriptions and receipts.
+In 0.2.25, Happier can open a signed-in Polar portal session for accounts that Polar recognizes by their Happier account ID. Set the top-level `portalUrl` in `HAPPIER_PLANS__CONFIG` to your organization's public Polar customer portal. **Manage** uses this fallback when a session is unavailable, including for legacy purchases made through checkout links. Polar verifies the customer's email on that page.
 
-On a server with Polar billing configured, checkout uses the account on that server, including in the sandbox. On a server without Polar billing, the app uses a supporter code for the Supporter Pack.
+To enable server-created checkout in 0.2.25, add the Polar product UUID as `plans[].prices[].polarProductId` for each plan interval. For the Supporter Pack, set `supporter.polarProductIds.monthly` and `supporter.polarProductIds.once` to the corresponding product UUIDs. Use the product IDs for the configured Polar environment. The token needs permission to write checkout and customer sessions as well as read orders and subscriptions.
+
+Checkout on a server with Polar billing uses the account on that server, including in the sandbox. The app can fall back to an existing checkout link if the server cannot create a session. On a server without Polar billing, the app uses a supporter code for the Supporter Pack.
 
 In development builds with the public Supporter checkout, a self-hosted server using supporter codes falls back to Happier's monthly and one-time checkout links when you leave the Supporter offer unset. The plan response also supplies Happier's customer portal unless you configure a portal URL.
 

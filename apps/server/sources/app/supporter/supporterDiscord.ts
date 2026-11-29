@@ -8,7 +8,9 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { auth } from "@/app/auth/auth";
 import { db, isPrismaErrorCode } from "@/storage/db";
 
-import { findPerkRecord, readSupporterProof, supporterProofSchema } from "./supporterPerks";
+import { readGitHubContributor } from "./readGitHubContributor";
+import { DEFAULT_PLAN_RETURN_URL, supporterOAuthStartSchema } from "./supporterOAuthReturn";
+import { findPerkRecord, readSupporterProof } from "./supporterPerks";
 
 const startPath = "/v1/supporter/discord/start";
 const callbackPath = "/v1/supporter/discord/callback";
@@ -23,7 +25,7 @@ const attemptSchema = z.object({
 
 type Binding = NonNullable<z.infer<typeof attemptSchema>["supporterDiscord"]>;
 
-function readDiscordConfig(env: NodeJS.ProcessEnv) {
+export function readDiscordConfig(env: NodeJS.ProcessEnv) {
     const clientId = env.DISCORD_CLIENT_ID?.trim();
     const clientSecret = env.DISCORD_CLIENT_SECRET?.trim();
     const redirect = z.url({ protocol: /^https$/ }).safeParse(env.DISCORD_REDIRECT_URL?.trim());
@@ -34,8 +36,13 @@ function readDiscordConfig(env: NodeJS.ProcessEnv) {
     return { clientId, clientSecret, redirectUrl: redirectUrl.href };
 }
 
-function resultUrl(result: "supporter" | "contributor" | "none" | "error", retry = false): string {
-    return `https://happier.dev/supporters?linked=${result}&via=discord${retry ? "&retry=1" : ""}`;
+function resultUrl(result: "supporter" | "contributor" | "none" | "error", returnUrl?: string, retry = false): string {
+    const url = new URL(returnUrl ?? "https://happier.dev/supporters");
+    url.searchParams.set("linked", result);
+    url.searchParams.set("via", "discord");
+    if (returnUrl) url.searchParams.set("discord", result === "supporter" || result === "contributor" ? "linked" : result);
+    if (retry) url.searchParams.set("retry", "1");
+    return url.href;
 }
 
 function digestProof(code: string): string {
@@ -81,18 +88,19 @@ async function readAttempt(state: string) {
     const consumed = await db.repeatKey.deleteMany({
         where: { key: stored.key, value: stored.value, expiresAt: { gt: new Date() } },
     });
-    return consumed.count === 1 ? attempt : null;
+    return consumed.count === 1 ? { ...attempt, returnUrl: token.returnUrl } : null;
 }
 
 /** App starts bind a proven Supporter record. Discord starts can only re-verify by Discord identity. */
 export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch): void {
     const config = readDiscordConfig(env);
     if (!config) return;
-    const authorize = (supporterDiscord: Binding | null) => createExternalAuthorizeUrl({
+    const authorize = (supporterDiscord: Binding | null, returnUrl?: string) => createExternalAuthorizeUrl({
         flow: "supporter",
         providerId: "discord",
         env,
         supporterDiscord,
+        returnUrl,
         scope: discordScope,
         provider: {
             async resolveAuthorizeUrl({ state, scope, codeChallenge }) {
@@ -116,7 +124,7 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
             503: z.object({ error: z.literal("oauth_unavailable") }),
         } },
     }, async (request, reply) => {
-        const payload = supporterProofSchema.strict().optional().safeParse(request.body);
+        const payload = supporterOAuthStartSchema.strict().optional().safeParse(request.body);
         if (!payload.success) return reply.code(400).send({ error: "invalid_payload" });
         const proof = await readSupporterProof(() => app.authenticate(request, reply), () => request.userId, payload.data?.code);
         if (!proof || reply.sent) return;
@@ -128,7 +136,7 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
             id: record.id,
             accountId: record.accountId,
             codeDigest: record.accountId === null ? digestProof(record.code) : null,
-        });
+        }, payload.data?.returnUrl ?? DEFAULT_PLAN_RETURN_URL);
         return url ? reply.send({ url }) : reply.code(503).send({ error: "oauth_unavailable" });
     });
 
@@ -142,7 +150,7 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
     }, async (request, reply) => {
         const { state, code, error } = request.query;
         const attempt = await readAttempt(state);
-        if (!attempt || error || !code) return reply.redirect(resultUrl("error"));
+        if (!attempt || error || !code) return reply.redirect(resultUrl("error", attempt?.returnUrl));
 
         const callDiscord = async (path: string, init: RequestInit) => {
             const response = await fetchImpl(`${discordApi}${path}`, { ...init, redirect: "error" });
@@ -177,10 +185,10 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
                     ? bindDiscordSupporter(attempt.supporterDiscord, id)
                     : db.supporterRecord.findUnique({ where: { discordUserId: id, revokedAt: null }, select: { number: true } })
                         .then((record) => record?.number ?? null),
-                githubLogin ? readContributor(githubLogin, fetchImpl) : false,
+                githubLogin ? readGitHubContributor(githubLogin, fetchImpl) : false,
             ]);
             const supporter = number !== null;
-            if (attempt.supporterDiscord && !supporter) return reply.redirect(resultUrl("error"));
+            if (attempt.supporterDiscord && !supporter) return reply.redirect(resultUrl("error", attempt.returnUrl));
             const contributor = contribution === true;
             await callDiscord(`/users/@me/applications/${config.clientId}/role-connection`, {
                 method: "PUT",
@@ -191,25 +199,9 @@ export function registerSupporterDiscordLinks(app: Fastify, env: NodeJS.ProcessE
                     metadata: { supporter: supporter ? "1" : "0", contributor: contributor ? "1" : "0" },
                 }),
             });
-            return reply.redirect(resultUrl(supporter ? "supporter" : contributor ? "contributor" : "none", contribution === null));
+            return reply.redirect(resultUrl(supporter ? "supporter" : contributor ? "contributor" : "none", attempt.returnUrl, contribution === null));
         } catch {
-            return reply.redirect(resultUrl("error"));
+            return reply.redirect(resultUrl("error", attempt.returnUrl));
         }
     });
-}
-
-/** A provider error remains distinguishable from a successful search with zero merged pull requests. */
-async function readContributor(login: string, fetchImpl: typeof fetch): Promise<boolean | null> {
-    const url = new URL("https://api.github.com/search/issues");
-    url.search = new URLSearchParams({ q: `repo:happier-dev/happier is:pr is:merged author:${login}`, per_page: "1" }).toString();
-    try {
-        const response = await fetchImpl(url, {
-            headers: { accept: "application/vnd.github+json", "user-agent": "Happier" },
-            redirect: "error",
-        });
-        if (!response.ok) return null;
-        return z.object({ total_count: z.number().int().nonnegative() }).parse(await response.json()).total_count > 0;
-    } catch {
-        return null;
-    }
 }

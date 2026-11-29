@@ -97,15 +97,15 @@ export function registerOAuthCallbackRoute(app: Fastify) {
             const proof = attemptParsed.data.supporter;
             if (providerId !== "github" || !supporterPerksConfigured(process.env) || !proof
                 || proof.accountId !== oauthState.userId || Boolean(proof.accountId) === Boolean(proof.code) || oauthError || !code) {
-                return reply.redirect(supporterGitHubResult("error"));
+                return reply.redirect(supporterGitHubResult("error", oauthState.returnUrl));
             }
             try {
                 const { accessToken } = await provider.exchangeCodeForAccessToken({
                     env: process.env, code, state, pkceCodeVerifier: attemptParsed.data.pkceCodeVerifier,
                 });
-                return reply.redirect(supporterGitHubResult(await claimGitHubSupporter(proof, accessToken)));
+                return reply.redirect(supporterGitHubResult(await claimGitHubSupporter(proof, accessToken), oauthState.returnUrl));
             } catch {
-                return reply.redirect(supporterGitHubResult("error"));
+                return reply.redirect(supporterGitHubResult("error", oauthState.returnUrl));
             }
         }
         const authMode = flow === "auth" && oauthState.publicKey ? "keyed" : flow === "auth" ? "keyless" : null;
