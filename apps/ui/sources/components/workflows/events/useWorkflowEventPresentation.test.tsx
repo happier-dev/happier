@@ -191,7 +191,7 @@ it('settles the first Events history failure and recovers to an empty feed on Re
     expect(actionId).toBe('workflow.run.list');
     await history.promise;
     if (failing) throw new Error('Events history request unavailable');
-    return { ok: true, result: { runs: [], metadataByRunId: {}, projection: 'membership' } };
+    return { ok: true, result: { runs: [], metadataByRunId: {}, projection: 'activity' } };
   };
   function Events() {
     const { feed, scope } = useWorkflowEventsFeed(true);
@@ -218,14 +218,17 @@ it('settles the first Events history failure and recovers to an empty feed on Re
   } finally { history.resolve(); await screen.unmount(); }
 });
 
-it('names unselected Events Sessions in one display batch and deduplicates repeated occurrences', async () => {
+it('batches cold Events Session display demand for the viewport and pinned row only', async () => {
   const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+  const { HAPPIER_COLLECTION_LIST_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+  const { getVisibleSessionListSurfaces, subscribeSessionSurfaceVisibility } = await import('@/sync/domains/session/sessionSurfaceVisibility');
   const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
   const { createCompactSessionListFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
   const { createWorkflowActivityProjection } = await import('@/sync/engine/workflows/workflowActivityProjection');
   const { WorkflowEventsRows } = await import('./WorkflowEventsList');
   const { SessionReadBatchRequestV1Schema } = await import('@happier-dev/protocol/sessions/read/sessionReadBatchV1');
-  const sessionIds = ['cold-event-session-a', 'cold-event-session-b'];
+  const sessionIds = Array.from({ length: 240 }, (_, index) => `cold-event-session-${String(index).padStart(3, '0')}`);
   const sessions = sessionIds.map((id, index) => createPlainSessionWithDisplayRecordFixture({ id, metadata: {
     path: '/repo', host: 'fixture', flavor: 'claude', summary: { text: `Inspected worktree ${index}`, updatedAt: 1 },
   } }));
@@ -243,21 +246,44 @@ it('names unselected Events Sessions in one display batch and deduplicates repea
   };
   const projection = createWorkflowActivityProjection();
   const now = Date.now();
-  const keys = ['finished-0', 'finished-1', 'started-0'];
-  projection.apply(keys.map((key, index): WorkflowActivityFact => ({ key, kind: 'session', sessionId: sessionIds[index % 2]!,
-    event: 'parentTurnCompleted', turnId: `turn-${index}`, coverage: 'live', occurredAt: now - index, sourceRevision: index + 1 })));
-  await vi.waitFor(() => expect(projection.getKeys()).toHaveLength(3));
-  const screen = await renderScreen(<WorkflowEventsRows
+  const keys = Array.from({ length: 240 }, (_, index) => `event-${index}`);
+  for (let start = 0; start < keys.length; start += 60) {
+    projection.apply(keys.slice(start, start + 60).map((key, offset): WorkflowActivityFact => {
+      const index = start + offset;
+      return { key, kind: 'session', sessionId: sessionIds[index === 2 ? 0 : index]!,
+        event: 'parentTurnCompleted', turnId: `turn-${index}`, coverage: 'live', occurredAt: now - index, sourceRevision: index + 1 };
+    }));
+    await vi.waitFor(() => expect(projection.getKeys()).toHaveLength(start + 60));
+  }
+  const height = HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight;
+  let top = 0;
+  const listeners = new Set<() => void>();
+  const tracker = {
+    onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {}, getLayoutRevision: () => 0,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    getWindow: () => ({ top, bottom: top + 2.5 * height }),
+    measureSpan: async (node: unknown) => typeof node === 'number' ? { top: node * height, height } : null,
+  };
+  const render = (filter: 'all' | 'machine' = 'all', scope = lifetime.scope) => <PluginUiScrollActivityProvider tracker={tracker}><WorkflowEventsRows
     feed={{ projection, keys, getKeys: projection.getKeys, getRow: projection.getRow, subscribeRow: projection.subscribeRow,
       error: null, loadingMore: false, loadMoreError: null, async loadMore() {}, async readPage() { return null; }, async retry() {},
       status: 'live', listeningSince: now, retained: null, historyError: null }}
-    scope={lifetime.scope} filter="all" selectedKey={null} onSelect={() => {}} surface="plane" active testID="test-events" />);
+    scope={scope} filter={filter} selectedKey={keys.at(-1)!} onSelect={() => {}} surface="plane" active testID="test-events" />
+  </PluginUiScrollActivityProvider>;
+  const screen = await renderScreen(render(), { createNodeMock: ({ props }) => {
+    const id = props.testID;
+    return typeof id === 'string' && id.startsWith('test-events:window:event-') ? Number(id.split('-').at(-1)) : null;
+  } });
+  const demanded = () => getVisibleSessionListSurfaces().map(address => address.sessionId).filter(id => sessionIds.includes(id)).sort();
+  const firstDemand = [sessionIds[0]!, sessionIds[1]!, sessionIds.at(-1)!];
   await vi.waitFor(() => {
     expect(screen.getTextContent()).toContain('Inspected worktree 0');
     expect(screen.getTextContent()).toContain('Inspected worktree 1');
     expect(screen.getTextContent()).toContain(resolveAgentCatalogTitle('claude'));
   });
-  expect(batches).toEqual([sessionIds]);
+  expect({ demanded: demanded().length, hydrated: batches.flat().length }).toEqual({ demanded: 3, hydrated: 3 });
+  expect(demanded()).toEqual(firstDemand);
+  expect(batches).toEqual([firstDemand]);
   expect(exactReads).toEqual([]);
 
   const title = 'Named after the first turn';
@@ -278,8 +304,39 @@ it('names unselected Events Sessions in one display batch and deduplicates repea
   await vi.waitFor(() => expect(screen.getTextContent().split(title)).toHaveLength(3));
   expect(screen.getTextContent()).not.toContain('Inspected worktree 0');
   expect(screen.getTextContent()).toContain('Inspected worktree 1');
-  expect(batches).toEqual([sessionIds, [sessionIds[0]]]);
+  expect(batches).toEqual([firstDemand, [sessionIds[0]]]);
   expect(exactReads).toEqual([]);
+
+  await act(async () => {
+    top = 30.5 * height;
+    for (const listener of [...listeners]) listener();
+  });
+  const scrolled = sessionIds.slice(30, 34);
+  await vi.waitFor(() => expect(batches.at(-1)).toEqual(scrolled));
+  expect(demanded()).toEqual([...scrolled, sessionIds.at(-1)]);
+  await act(async () => { screen.update(render('machine')); });
+  expect(demanded()).toEqual([]);
+  top = 0;
+  await act(async () => { screen.update(render()); });
+  expect(demanded()).toEqual(firstDemand);
+  expect(batches).toEqual([firstDemand, [sessionIds[0]], scrolled]);
+
+  // A cold row from the previous Account must never enter the next Account's display batch.
+  await act(async () => { screen.update(render('machine', { ...lifetime.scope, accountId: 'previous-account' })); });
+  top = 60.5 * height;
+  await act(async () => { screen.update(render('all', { ...lifetime.scope, accountId: 'previous-account' })); });
+  expect(demanded()).toEqual([]);
+  const publishedDemand: string[] = [];
+  const unsubscribe = subscribeSessionSurfaceVisibility(() => { publishedDemand.push(...demanded()); });
+  try {
+    await act(async () => { screen.update(render('machine')); });
+  } finally {
+    unsubscribe();
+  }
+  expect(publishedDemand).toEqual([]);
+  expect(batches).toEqual([firstDemand, [sessionIds[0]], scrolled]);
+  await screen.unmount();
+  expect(demanded()).toEqual([]);
 });
 
 it('keeps one checked subject when moving between Session, Machine and Project rows', async () => {
@@ -334,7 +391,7 @@ it('waits for the selected event read despite a connected socket, then distingui
     expect(actionId).toBe('workflow.run.list');
     await page.promise;
     if (failed) throw new Error('fixture activity read unavailable');
-    return { ok: true, result: { runs: [], metadataByRunId: {}, projection: 'membership' } };
+    return { ok: true, result: { runs: [], metadataByRunId: {}, projection: 'activity' } };
   };
   const lifetime = captureActiveServerAccountScopeLifetime()!;
   const { storage } = await import('@/sync/domains/state/storageStore');

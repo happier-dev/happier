@@ -108,7 +108,12 @@ function withStoredRoot(runId: string, execute: Parameters<typeof createRunOwner
     const response = await execute(operation, options);
     if (operation.operation !== 'invocations.list' || !response || typeof response !== 'object'
       || !('invocations' in response) || !Array.isArray(response.invocations)) return response;
-    return { ...response, invocations: [index, ...response.invocations] };
+    const pageEnvelopes = 'progressEnvelopesByInvocationId' in response ? response.progressEnvelopesByInvocationId : undefined;
+    return { ...response, invocations: [index, ...response.invocations],
+      ...(operation.progressEnvelopes === true ? { progressEnvelopesByInvocationId: {
+        ...(typeof pageEnvelopes === 'object' && pageEnvelopes !== null ? pageEnvelopes : {}),
+        [index.id]: contentEnvelope,
+      } } : {}) };
   };
 }
 
@@ -1413,6 +1418,11 @@ describe('workflow Run Actions', () => {
         : { run: runRow, acceptedEnvelope, checkpointEnvelope: checkpoint, resultEnvelope: null,
           keyCensus: plainRunKeyCensus(runId, accountCurrentness.version) };
       if (operation.operation === 'invocations.list') return {
+        parentRevision: committedRetry ? 2 : 1,
+        progressEnvelopesByInvocationId: {
+          [priorId]: provenStopped ? priorProgressEnvelope : possiblyActiveProgressEnvelope,
+          ...(committedRetry ? { [String(committedRetry.newInvocationId)]: committedRetry.contentEnvelope } : {}),
+        },
         invocations: [
           { ...priorIndex, ...(committedRetry ? { contentRevision: (BigInt(priorIndex.contentRevision) + 1n).toString() } : {}),
             lifecycle: committedRetry ? 'superseded' : provenStopped ? 'needs_attention' : 'outcome_uncertain' },
@@ -1547,7 +1557,8 @@ describe('workflow Run Actions', () => {
           keyCensus: plainRunKeyCensus(runId, accountCurrentness.version) }
         : { run: runRow, acceptedEnvelope, checkpointEnvelope: checkpoint, resultEnvelope: null,
           keyCensus: plainRunKeyCensus(runId, accountCurrentness.version) };
-      if (operation.operation === 'invocations.list') return { invocations: [{ ...priorIndex,
+      if (operation.operation === 'invocations.list') return { parentRevision: committedRecovery ? 3 : 2,
+        progressEnvelopesByInvocationId: { [priorId]: priorProgressEnvelope }, invocations: [{ ...priorIndex,
         ...(committedRecovery ? { lifecycle: 'superseded', contentRevision: (BigInt(priorIndex.contentRevision) + 1n).toString() } : {}),
       }] };
       if (operation.operation === 'invocations.get') {
@@ -1627,7 +1638,8 @@ describe('workflow Run Actions', () => {
     const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
       if (operation.operation === 'get') return { run: runRow, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null };
       if (operation.operation === 'invocations.get') return { invocation: { index: priorIndex, contentEnvelope: priorProgressEnvelope, parentRevision: 2 } };
-      if (operation.operation === 'invocations.list') return { invocations: [priorIndex] };
+      if (operation.operation === 'invocations.list') return { invocations: [priorIndex], parentRevision: 2,
+        progressEnvelopesByInvocationId: { [priorId]: priorProgressEnvelope } };
       throw new Error(`unexpected:${String(operation.operation)}`);
     });
     const owner = createWorkflowRunActionOwner({
@@ -1710,7 +1722,8 @@ describe('workflow Run Actions', () => {
       if (operation.operation === 'invocations.get') return {
         invocation: { index: priorIndex, contentEnvelope: priorProgressEnvelope, parentRevision: 2 },
       };
-      if (operation.operation === 'invocations.list') return { invocations: [priorIndex] };
+      if (operation.operation === 'invocations.list') return { invocations: [priorIndex], parentRevision: 2,
+        progressEnvelopesByInvocationId: { [priorId]: priorProgressEnvelope } };
       if (operation.operation === 'invocations.recover') {
         effects.push('publish');
         return { run: { ...runRow, state: 'running', revision: 3 } };
@@ -1878,7 +1891,8 @@ describe('workflow Run Actions', () => {
       },
       storage: { execute: async operation => {
         if (operation.operation === 'get') return { run, acceptedEnvelope, checkpointEnvelope: checkpointEnvelope(runId, ids[0]!, '4'), resultEnvelope: null };
-        if (operation.operation === 'invocations.list') return { invocations: indices };
+        if (operation.operation === 'invocations.list') return { invocations: indices, parentRevision: 2,
+          progressEnvelopesByInvocationId: Object.fromEntries(ids.map((id, position) => [id, envelopes[position]])) };
         if (operation.operation === 'invocations.get') {
           const position = ids.indexOf(String(operation.invocationId));
           if (position < 0) throw new Error('missing invocation');
@@ -2103,7 +2117,8 @@ describe('workflow Run Actions', () => {
     let recoverOperation: Readonly<Record<string, unknown>> | null = null;
     const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
       if (operation.operation === 'get') return { run, acceptedEnvelope, checkpointEnvelope: checkpointEnvelope(runId, parentId, '5'), resultEnvelope: null };
-      if (operation.operation === 'invocations.list') return { invocations: rows.map((row) => row.index) };
+      if (operation.operation === 'invocations.list') return { invocations: rows.map((row) => row.index), parentRevision: 1,
+        progressEnvelopesByInvocationId: Object.fromEntries([...details].map(([id, row]) => [id, row.invocation.contentEnvelope])) };
       if (operation.operation === 'invocations.get') return details.get(String(operation.invocationId));
       if (operation.operation === 'invocations.recover') {
         recoverOperation = operation;

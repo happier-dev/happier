@@ -1014,7 +1014,12 @@ describe('shared Account workflow run owner', () => {
             rows.set(root.index.id, { ...rows.get(root.index.id)!, index: { ...root.index, lifecycle: 'cancelled' } });
             return { run: snapshot.run, intent: 'cancel_requested' };
           }
-          if (operation.operation === 'invocations.list') return { invocations: [...rows.values()].map(row => row.index), nextCursor: null };
+          if (operation.operation === 'invocations.list') return {
+            invocations: [...rows.values()].map(row => row.index),
+            parentRevision: snapshot.run.revision,
+            keyCensus: snapshot.keyCensus,
+            progressEnvelopesByInvocationId: Object.fromEntries([...rows].map(([id, row]) => [id, row.contentEnvelope])),
+          };
           if (operation.operation === 'invocations.get') {
             return { invocation: { ...rows.get(String(operation.invocationId)), parentRevision: snapshot.run.revision } };
           }
@@ -4123,7 +4128,7 @@ describe('shared Account workflow run owner', () => {
         profileSourceCustody: { kind: 'development', registeredRootId: 'free-root' }, options: { effort: 'low' } },
     ] };
     const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshotResult.snapshot,
-      definition: rounds, authoredDefinition: rounds, inputs: { reviewInput } });
+      definition: rounds, authoredDefinition: rounds, inputs: { reviewInput }, metadata: { title: 'Code review · Repository' } });
     const original = { ...runSnapshot(), run: { ...runSnapshot().run, state: 'succeeded' },
       acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: accepted,
@@ -4169,7 +4174,7 @@ describe('shared Account workflow run owner', () => {
         profileSourceCustody: { kind: 'development', registeredRootId: 'free-root' }, options: { effort: 'low' } },
     ] };
     const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshotResult.snapshot,
-      definition: rounds, authoredDefinition: rounds, inputs: { reviewInput }, metadata: { title: 'Code review · Repository' } });
+      definition: rounds, authoredDefinition: rounds, inputs: { reviewInput } });
     const original = { ...runSnapshot(), run: { ...runSnapshot().run, state: 'succeeded' },
       acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: accepted,
@@ -4249,15 +4254,14 @@ describe('shared Account workflow run owner', () => {
         if (committed && operation.runId === nextId) return committed;
         throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
       }
-      if (operation.operation === 'invocations.list') return operation.runId === runId
-        ? { invocations: operation.cursor ? [rows[1]!.index] : [root.index, rows[0]!.index], ...(operation.cursor ? {} : { nextCursor: 'second-page' }) }
-        : { invocations: [] };
-      if (operation.operation === 'invocations.get') {
+      if (operation.operation === 'invocations.list') {
+        if (operation.runId !== runId) return { invocations: [] };
         if (priorContext === 'revoked') throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
-        const row = [root, ...rows].find(candidate => candidate.index.id === operation.invocationId);
-        if (!row) throw new Error('unknown_invocation');
-        return { invocation: { ...row, parentRevision: 1,
-          ...(priorContext === 'misbound' ? { contentEnvelope: rows.find(candidate => candidate !== row)!.contentEnvelope } : {}) } };
+        const page = operation.cursor ? [rows[1]!] : [root, rows[0]!];
+        return { invocations: page.map(row => row.index), parentRevision: 1, keyCensus: original.keyCensus,
+          ...(operation.cursor ? {} : { nextCursor: 'second-page' }),
+          progressEnvelopesByInvocationId: Object.fromEntries(page.map(row => [row.index.id, priorContext === 'misbound'
+            ? rows.find(candidate => candidate !== row)!.contentEnvelope : row.contentEnvelope])) };
       }
       if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
       writes++;
@@ -4705,7 +4709,9 @@ describe('shared Account workflow run owner', () => {
         return { ...snapshot, checkpointEnvelope };
       }
       if (operation.operation === 'invocations.get') return { invocation: rows.get(String(operation.invocationId)) };
-      if (operation.operation === 'invocations.list') return { invocations: [...rows.values()].map(row => row.index), nextCursor: null };
+      if (operation.operation === 'invocations.list') return { invocations: [...rows.values()].map(row => row.index),
+        parentRevision: 2, keyCensus: snapshot.keyCensus,
+        progressEnvelopesByInvocationId: Object.fromEntries([...rows.values()].map(row => [row.index.id, row.contentEnvelope])) };
       if (operation.operation !== 'invocations.recover') throw new Error('unexpected_storage_operation');
       recoveryIssued = true;
       if (rejoinFailure) throw Object.assign(new Error('connection_lost'), { code: 'ECONNRESET' });
@@ -4800,7 +4806,7 @@ describe('shared Account workflow run owner', () => {
     { activity: 'active', lifecycle: 'failed', same: false, fresh: false, reattach: false, continuation: true },
     { activity: 'not_active', lifecycle: 'failed', same: true, fresh: true, reattach: false, continuation: true },
     { activity: 'not_active', lifecycle: 'failed', same: false, fresh: true, reattach: false, continuation: false },
-    { activity: 'not_active', lifecycle: 'failed', same: false, fresh: true, reattach: false, continuation: true, noExecution: true },
+    { activity: 'not_active', lifecycle: 'failed', same: false, fresh: true, reattach: false, continuation: true, noExecution: true, largeHistory: true },
     { activity: 'unknown', lifecycle: 'needs_attention', same: false, fresh: false, reattach: true, continuation: true },
     { activity: 'active', lifecycle: 'cancel_requested', same: false, fresh: false, reattach: true, continuation: true },
     { activity: 'unknown', lifecycle: 'failed', same: false, fresh: false, reattach: false, continuation: false },
@@ -4844,6 +4850,19 @@ describe('shared Account workflow run owner', () => {
       progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'work', scope: [] },
         blockKind: 'step', attempt: '1', logicalInvocationRecordId: recordId, previousAttemptRecordId: recordId },
     }));
+    const history = Array.from({ length: 'largeHistory' in scenario ? 128 : 0 }, (_, offset) => {
+      const id = `55555555-5555-4555-8555-${String(offset).padStart(12, '0')}`;
+      const historical = { ...index, id, lifecycle: 'completed', sequence: String(offset + 2), memberOrdinal: String(offset + 1) };
+      const { sequence, parentRecordId, memberOrdinal, attempt } = historical;
+      return { index: historical, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+          recordId: id, sequence, parentRecordId, memberOrdinal, attempt },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'work', scope: [] },
+          blockKind: 'step', attempt, logicalInvocationRecordId: id },
+      })) };
+    });
+    const rows = [root, { index, contentEnvelope }, ...('stale' in scenario ? [{ index: latestIndex, contentEnvelope: latestEnvelope }] : []), ...history];
+    const reads = { exact: 0, indexPages: 0, contentPages: 0 };
     let reattachments = 0;
     let replacements = 0;
     let observations = 0;
@@ -4851,10 +4870,19 @@ describe('shared Account workflow run owner', () => {
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async (operation) => {
         if (operation.operation === 'get') return snapshot;
-        if (operation.operation === 'invocations.get' && operation.invocationId === root.index.id) return { invocation: { ...root, parentRevision: 2 } };
-        if (operation.operation === 'invocations.get') return { invocation: operation.invocationId === latestId
-          ? { index: latestIndex, contentEnvelope: latestEnvelope, parentRevision: 2 } : { index, contentEnvelope, parentRevision: 2 } };
-        if (operation.operation === 'invocations.list') return { invocations: [root.index, index, ...('stale' in scenario ? [latestIndex] : [])], nextCursor: null };
+        if (operation.operation === 'invocations.get') {
+          reads.exact++;
+          return { invocation: { ...rows.find(row => row.index.id === operation.invocationId), parentRevision: 2 } };
+        }
+        if (operation.operation === 'invocations.list') {
+          reads[operation.progressEnvelopes ? 'contentPages' : 'indexPages']++;
+          const start = Number(operation.cursor ?? 0);
+          const page = rows.slice(start, start + 64);
+          return { invocations: page.map(row => row.index), parentRevision: 2, keyCensus: snapshot.keyCensus,
+            ...(start + page.length < rows.length ? { nextCursor: String(start + page.length) } : {}),
+            ...(operation.progressEnvelopes ? { progressEnvelopesByInvocationId:
+              Object.fromEntries(page.map(row => [row.index.id, row.contentEnvelope])) } : {}) };
+        }
         replacements += 1;
         throw new Error('unexpected_replacement');
       } }),
@@ -4872,6 +4900,13 @@ describe('shared Account workflow run owner', () => {
       retry: { kind: scenario.fresh ? 'available' : 'unavailable' },
       ...('restore' in scenario ? { restoreWorkspace: { kind: scenario.restore ? 'available' : 'unavailable' } } : {}),
     } } });
+    if ('largeHistory' in scenario) {
+      expect(reads).toEqual({ exact: 1, indexPages: 0, contentPages: 3 });
+      const ineligible = await owner.execute({ actionId: 'workflow.run.invocations.get',
+        input: { runId, invocationId: history.at(-1)!.index.id }, context: {} });
+      expect(ineligible).toMatchObject({ invocation: { recoveryAvailability: { retry: { kind: 'unavailable' } } } });
+      expect(reads).toEqual({ exact: 2, indexPages: 0, contentPages: 3 });
+    }
     if ('workspace' in scenario && scenario.restore) {
       // The SCM boundary remains unavailable; reaching it proves admission
       // agrees with the offer without manufacturing an unavailable choice.

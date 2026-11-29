@@ -15,7 +15,7 @@ import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useWorkflowActivityFeed } from '@/sync/domains/workflows/useWorkflowActivityFeed';
 import type { WorkflowActivityProjection } from '@/sync/engine/workflows/workflowActivityProjection';
@@ -160,7 +160,12 @@ export const WorkflowEventsFilters = React.memo(function WorkflowEventsFilters(
  * and how long ago, or the amber mark while it needs you. Each row reads its own fact; only rows near the
  * viewport are built.
  */
-export const WorkflowEventsRows = React.memo(function WorkflowEventsRows(
+export function WorkflowEventsRows(props: React.ComponentProps<typeof ScopedWorkflowEventsRows>) {
+  // A newly active Account starts with its own mounted row membership.
+  return <ScopedWorkflowEventsRows key={props.scope ? serverAccountScopeKeySuffix(props.scope) : ''} {...props} />;
+}
+
+const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
   props: Readonly<{
     feed: WorkflowEventsFeed;
     scope: ServerAccountScope | null;
@@ -189,21 +194,67 @@ export const WorkflowEventsRows = React.memo(function WorkflowEventsRows(
   );
   const lifetime = useActiveServerAccountScopeLifetime();
   const serverId = props.scope?.serverId;
-  const sessionAddresses = React.useMemo(() => {
-    if (!serverId) return [];
-    const ids = new Set<string>();
-    for (const key of keys) {
-      const sessionId = readWorkflowEventSessionId(feed.projection.getRow(key));
-      if (sessionId !== null) ids.add(sessionId);
-    }
-    return [...ids].map(sessionId => ({ serverId, sessionId }));
-  }, [keys, feed.projection, serverId]);
+  const [visibleSessions, setVisibleSessions] = React.useState<ReadonlyMap<string, number>>(() => new Map());
+  const retainSession = React.useCallback((sessionId: string) => {
+    setVisibleSessions(current => new Map(current).set(sessionId, (current.get(sessionId) ?? 0) + 1));
+    return () => setVisibleSessions(current => {
+      const next = new Map(current);
+      const count = next.get(sessionId);
+      if (count === 1) next.delete(sessionId);
+      else if (count !== undefined) next.set(sessionId, count - 1);
+      return next;
+    });
+  }, []);
+  const sessionAddresses = React.useMemo(() => serverId
+    ? [...visibleSessions.keys()].sort().map(sessionId => ({ serverId, sessionId }))
+    : [], [serverId, visibleSessions]);
   useSessionContentDemand(sessionAddresses, {
     tag: 'workflow-events-session-display',
     hydrate: 'unsettled',
     contentDemand: 'list-display',
     active: props.active && areServerAccountScopesEqual(props.scope, lifetime?.scope),
   });
+  const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight;
+  // Membership changes should not rebuild the offscreen shells.
+  const windows = React.useMemo(() => (
+    <>
+      {keys.map((key, index) => (
+        <NearViewportWindow
+          key={key}
+          id={key}
+          testID={`${props.testID}:window:${key}`}
+          pinned={key === props.selectedKey}
+          estimatedTop={index * rowHeight}
+          estimatedHeight={rowHeight}
+        >
+          {/* An expanded event is one card: the row and what it discloses share one selection fill, on the rows'
+              gutter (lab companion-v-open). The wrapper stays mounted either way so the row never remounts. */}
+          <View
+            style={key === props.selectedKey && props.renderExpanded ? styles.expandedCard : null}
+            testID={key === props.selectedKey && props.renderExpanded ? `${props.testID}:card:${key}` : undefined}
+          >
+            <View style={key === props.selectedKey && props.renderExpanded ? styles.expandedCardContent : null}>
+              <WorkflowEventRow
+                projection={feed.projection}
+                retainSession={retainSession}
+                eventKey={key}
+                scope={props.scope}
+                surface={props.surface}
+                selected={key === props.selectedKey}
+                selectedFill={!(key === props.selectedKey && props.renderExpanded)}
+                onSelect={props.onSelect}
+                active={props.active}
+                testID={props.testID}
+              />
+              {key === props.selectedKey && props.renderExpanded
+                ? props.renderExpanded(key)
+                : null}
+            </View>
+          </View>
+        </NearViewportWindow>
+      ))}
+    </>
+  ), [feed.projection, keys, props, retainSession, rowHeight]);
   if (keys.length === 0) {
     // With no retained page, the listening line presents the failure and its Retry.
     if (feed.keys.length === 0 && (feed.status === 'failed' || feed.status === 'offline'
@@ -231,50 +282,13 @@ export const WorkflowEventsRows = React.memo(function WorkflowEventsRows(
       </View>
     );
   }
-  const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight;
-  return (
-    <>
-      {keys.map((key, index) => (
-        <NearViewportWindow
-          key={key}
-          id={key}
-          testID={`${props.testID}:window:${key}`}
-          pinned={key === props.selectedKey}
-          estimatedTop={index * rowHeight}
-          estimatedHeight={rowHeight}
-        >
-          {/* An expanded event is one card: the row and what it discloses share one selection fill, on the rows'
-              gutter (lab companion-v-open). The wrapper stays mounted either way so the row never remounts. */}
-          <View
-            style={key === props.selectedKey && props.renderExpanded ? styles.expandedCard : null}
-            testID={key === props.selectedKey && props.renderExpanded ? `${props.testID}:card:${key}` : undefined}
-          >
-            <View style={key === props.selectedKey && props.renderExpanded ? styles.expandedCardContent : null}>
-              <WorkflowEventRow
-                projection={feed.projection}
-                eventKey={key}
-                scope={props.scope}
-                surface={props.surface}
-                selected={key === props.selectedKey}
-                selectedFill={!(key === props.selectedKey && props.renderExpanded)}
-                onSelect={props.onSelect}
-                active={props.active}
-                testID={props.testID}
-              />
-              {key === props.selectedKey && props.renderExpanded
-                ? props.renderExpanded(key)
-                : null}
-            </View>
-          </View>
-        </NearViewportWindow>
-      ))}
-    </>
-  );
+  return windows;
 });
 
 const WorkflowEventRow = React.memo(function WorkflowEventRow(
   props: Readonly<{
     projection: WorkflowActivityProjection;
+    retainSession: (sessionId: string) => () => void;
     eventKey: string;
     scope: ServerAccountScope | null;
     surface: 'plane' | 'page';
@@ -287,6 +301,9 @@ const WorkflowEventRow = React.memo(function WorkflowEventRow(
   }>,
 ) {
   const fact = useWorkflowEventFact(props.projection, props.eventKey);
+  const sessionId = readWorkflowEventSessionId(fact);
+  const { retainSession } = props;
+  React.useEffect(() => sessionId === null ? undefined : retainSession(sessionId), [retainSession, sessionId]);
   const presentation = useWorkflowEventPresentation(fact, props.scope, undefined, props.active);
   const occurredAt = fact?.occurredAt ?? null;
   const readNextRefresh = React.useCallback(

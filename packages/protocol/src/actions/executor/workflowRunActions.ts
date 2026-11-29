@@ -1864,17 +1864,31 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const body = record(detail);
     const invocation = record(body.invocation);
     const index = WorkflowRunInvocationIndexV1Schema.parse(invocation.index);
-    const parentRevision = invocation.parentRevision;
-    if (!Number.isSafeInteger(parentRevision) || Number(parentRevision) < 0) {
-      throw workflowError('content_unavailable');
-    }
     return {
       accountId,
       enc,
       index,
-      parentRevision: Number(parentRevision),
+      parentRevision: readProgressParentRevision(invocation.parentRevision),
       progress: openProgress(runId, index, invocation.contentEnvelope, resolvedEncryption),
     };
+  };
+
+  function readProgressParentRevision(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw workflowError('content_unavailable');
+    return value;
+  }
+
+  // The same storage-side byte budget bounds the index and private progress sidecar together.
+  const readRunInvocationProgressPage = async (runId: string, cursor: string | undefined, signal?: AbortSignal) => {
+    try {
+      return record(await deps.storage.execute({
+        operation: 'invocations.list', runId, progressEnvelopes: true,
+        ...(cursor ? { cursor } : {}),
+        pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
+      }, signal ? { signal } : {}));
+    } catch (error) {
+      translateStorageError(error);
+    }
   };
 
   const readInvocationGraph = async (
@@ -1887,18 +1901,26 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (seed) graph.set(seed.index.id, seed);
     let cursor: string | undefined;
     do {
-      const page = record(await deps.storage.execute({
-        operation: 'invocations.list',
-        runId,
-        pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
-        ...(cursor ? { cursor } : {}),
-      }, signal ? { signal } : {}));
+      const page = await readRunInvocationProgressPage(runId, cursor, signal);
       if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
+      const envelopes = page.invocations.length > 0 ? record(page.progressEnvelopesByInvocationId) : {};
       for (const raw of page.invocations) {
         const index = WorkflowRunInvocationIndexV1Schema.parse(raw);
-        const exact = graph.get(index.id) ?? await readPriorProgress(runId, index.id, resolvedEncryption, signal);
-        if (exact.index.lifecycle !== index.lifecycle) throw workflowError('currentness_conflict');
-        graph.set(index.id, exact);
+        if (index.runId !== runId) throw workflowError('content_unavailable');
+        const prior = graph.get(index.id);
+        if (prior) {
+          if (prior.index.lifecycle !== index.lifecycle || prior.index.contentRevision !== index.contentRevision) {
+            throw workflowError('currentness_conflict');
+          }
+          continue;
+        }
+        graph.set(index.id, {
+          accountId: resolvedEncryption.accountId,
+          enc: resolvedEncryption.enc,
+          index,
+          parentRevision: readProgressParentRevision(page.parentRevision),
+          progress: openProgress(runId, index, envelopes[index.id], resolvedEncryption),
+        });
       }
       cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
     } while (cursor);
@@ -2192,17 +2214,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       evidence: { ...evidence, canContinueConversation }, current, retryCausalSet: causalSet, restoreWorkspaces: recordedWorkspaces });
   };
 
-  // The storage-only `progressEnvelopes` flag returns each row's private
-  // envelope in a byte-bounded same-page sidecar, so usage costs one
-  // storage read per page instead of one detail read per invocation.
-  const readRunUsagePage = async (runId: string, cursor: string | undefined, signal?: AbortSignal) => record(await deps.storage.execute({
-    operation: 'invocations.list',
-    runId,
-    progressEnvelopes: true,
-    ...(cursor ? { cursor } : {}),
-    pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
-  }, signal ? { signal } : {}));
-
   const readRunUsage = async (
     runId: string,
     resolvedEncryption: Readonly<{
@@ -2218,7 +2229,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
 
     let pending = firstPage;
     do {
-      const page = pending ? await pending : await readRunUsagePage(runId, cursor, signal);
+      const page = pending ? await pending : await readRunInvocationProgressPage(runId, cursor, signal);
       pending = undefined;
       // A row whose envelope is absent from the sidecar fails closed below.
       const sidecar = page.progressEnvelopesByInvocationId;
@@ -3234,7 +3245,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       // leave in one storage wave. A resource-restricted caller reads no page
       // until the retained Run passes its restriction.
       const firstUsagePage = args.input.includeUsage === false || args.context.externalActionTarget !== undefined ? undefined
-        : readRunUsagePage(args.input.runId, undefined, args.context.signal);
+        : readRunInvocationProgressPage(args.input.runId, undefined, args.context.signal);
       firstUsagePage?.catch(() => undefined);
       const { accountId, enc, snapshot, accepted } = await openAccepted(args.input.runId, args.context.signal);
       assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);

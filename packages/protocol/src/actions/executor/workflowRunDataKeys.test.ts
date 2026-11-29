@@ -144,16 +144,30 @@ describe('Workflow per-run key admission', () => {
       recipients: [owner.census, viewer.census].map(item => ({ ...item,
         encryptedDataKey: item.recipientAccountId === 'owner' ? ownerEnvelope : viewerEnvelope,
         recipientContentPublicKeyFingerprint: item.contentPublicKeyFingerprint })) };
-    const readAs = (plain: boolean) => createWorkflowAccountRunActionOwner({
+    const recoveryReads: string[] = [];
+    const readAs = (plain: boolean, recoverable = false) => createWorkflowAccountRunActionOwner({
       resolveAccountId: async () => 'viewer',
       resolveEncryption: async () => plain
         ? { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }
         : { kind: 'available', witness: { mode: 'e2ee', version: 1,
           contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(viewer.material.contentPublicKeyFingerprint) }, material: viewer.material },
       storage: { execute: async operation => {
-        if (operation.operation === 'get') return { run: { ...run, state: 'waiting_for_review', revision: 6 }, acceptedEnvelope: admitted?.acceptedEnvelope,
+        if (operation.operation === 'get') return { run: { ...run, state: recoverable ? 'interrupted' : 'waiting_for_review', revision: 6 }, acceptedEnvelope: admitted?.acceptedEnvelope,
           checkpointEnvelope, resultEnvelope: null, keyCensus: census, rootProgress: { index: rootIndex, contentEnvelope: rootEnvelope } };
         if (operation.operation === 'run-key.census') return census;
+        if (recoverable) {
+          const failed = { ...index, lifecycle: 'failed' };
+          if (operation.operation === 'invocations.get' && operation.invocationId === heldId) {
+            recoveryReads.push('exact');
+            return { invocation: { index: failed, contentEnvelope, parentRevision: 6 }, keyCensus: census };
+          }
+          if (operation.operation === 'invocations.list' && operation.progressEnvelopes) {
+            recoveryReads.push('page');
+            return { invocations: [rootIndex, failed], parentRevision: 6, keyCensus: census,
+              progressEnvelopesByInvocationId: { [rootId]: rootEnvelope, [heldId]: contentEnvelope } };
+          }
+          throw new Error('Unexpected encrypted recovery history read');
+        }
         // Mirror the server's opaque storage shape, including its private key census.
         if (operation.operation === 'invocations.list') return { invocations: operation.cursor ? [] : [index], parentRevision: 6, keyCensus: census,
           ...(operation.parentRecordId && !operation.cursor ? { nextCursor: 'next-page' } : {}),
@@ -161,6 +175,7 @@ describe('Workflow per-run key admission', () => {
         if (operation.operation === 'invocations.get') return { invocation: { index, contentEnvelope, parentRevision: 6 }, keyCensus: census };
         throw new Error(`Unexpected reader operation ${String(operation.operation)}`);
       } },
+      observeRecovery: async () => ({ activity: 'not_active', canReattach: false, canContinueConversation: false }),
       definitions: { get: async () => { throw new Error('reader does not rematerialize'); } },
       normalizeAbsolutePath: path => path, randomBytes,
     });
@@ -185,6 +200,12 @@ describe('Workflow per-run key admission', () => {
     expect(await readAs(false).execute({ actionId: 'workflow.run.invocations.list', input: { runId, parentRecordId: rootId, cursor: 'next-page' }, context: {} }))
       .toEqual({ invocations: [], parentRevision: 6 });
     await expect(readAs(true).execute(request)).rejects.toMatchObject({ code: 'encryption_setup_required' });
+
+    const recovery = { actionId: 'workflow.run.invocations.get', input: { runId, invocationId: heldId }, context: {} } as const;
+    await expect(readAs(false, true).execute(recovery)).resolves.toMatchObject({ invocation: {
+      progress: { blockKind: 'wait' }, recoveryAvailability: { retry: { kind: 'available', causalInvocationIds: [heldId] } },
+    } });
+    expect(recoveryReads).toEqual(['exact', 'page']);
 
     const neighborId = '44444444-4444-4444-8444-444444444444';
     const newRecipient = recipient('new-recipient');
