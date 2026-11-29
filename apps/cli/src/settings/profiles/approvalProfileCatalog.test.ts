@@ -11,6 +11,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import * as persistence from '@/persistence';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -55,8 +56,11 @@ describe('a failed approval profile re-read never withdraws a Session profile', 
 
   /** The next Action admission, with the CLI's own approval profile reader. */
   async function deployFromSession(): Promise<Readonly<{ result: unknown; effects: number }>> {
+    const serverHttpBaseUrl = 'http://approval-refresh.test';
+    const actionsSettingsProvider = runWithServerHttpBaseUrl(serverHttpBaseUrl,
+      () => createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(credentials) }));
     const readApprovalProfile = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'session-with-team-profile',
-      serverHttpBaseUrl: 'http://approval-refresh.test' }).readApprovalProfile as ActionExecutorDeps['readApprovalProfile'];
+      serverHttpBaseUrl, actionsSettingsProvider }).readApprovalProfile as ActionExecutorDeps['readApprovalProfile'];
     let effects = 0;
     const executor = createActionExecutor({
       // The Session metadata store and the deployment provider are process boundaries.
@@ -96,9 +100,24 @@ describe('a failed approval profile re-read never withdraws a Session profile', 
     expect(await deployFromSession()).toEqual({ result: expect.objectContaining({ ok: false, errorCode: 'action_disabled' }), effects: 0 });
   });
 
+  it('opens only the bound profile on cold admission from ten readable profiles', async () => {
+    setActiveAccountSettingsSnapshot(snapshot);
+    serveHome({ rows: [teamProfileRow, ...Array.from({ length: 9 }, (_, index) => ({
+      ...teamProfileRow, id: `other-profile-${index}`,
+    }))] });
+    expect(await deployFromSession()).toEqual({
+      result: expect.objectContaining({ ok: false, errorCode: 'action_disabled' }), effects: 0,
+    });
+    const artifactPaths = vi.mocked(axios.get).mock.calls.map(([url]) => new URL(String(url)).pathname)
+      .filter(path => path.startsWith('/v1/artifacts'));
+    expect(artifactPaths).toEqual([`/v1/artifacts/${teamProfileRow.id}`]);
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(getActiveAccountSettingsSnapshot()?.approvalProfileCatalog).toBeUndefined();
+  });
+
   it('refuses admission as approval_context_unavailable when the first read fails', async () => {
     setActiveAccountSettingsSnapshot(snapshot);
-    serveHome({ rows: [teamProfileRow], listStatus: 429 });
+    serveHome({ rows: [teamProfileRow], listStatus: 429, readStatus: 429 });
     expect(await deployFromSession()).toEqual({ result: expect.objectContaining({ ok: false, errorCode: 'approval_context_unavailable' }), effects: 0 });
     expect(getActiveAccountSettingsSnapshot()?.approvalProfileCatalog).toBeUndefined();
   });

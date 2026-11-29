@@ -251,8 +251,13 @@ export async function readApprovalProfileCatalog(account: Account) {
     return entry.snapshot.rows;
 }
 
-export async function readBoundApprovalProfile(account: Account, id: string) {
-    return bindApprovalProfileV1(await readApprovalProfileCatalog(account), id);
+export async function readBoundApprovalProfile(account: Account, id: string, signal?: AbortSignal) {
+    const [opened] = await account.readArtifactContents([id], { signal });
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    if (!opened) throw new Error('approval_context_unavailable');
+    if (opened.status === 'rejected') throw opened.reason;
+    return bindApprovalProfileV1(opened.value ? listReadableApprovalProfilesV1([opened.value]) : [], id);
 }
 
 /** A write updates known display data without claiming an undemanded collection is complete. */

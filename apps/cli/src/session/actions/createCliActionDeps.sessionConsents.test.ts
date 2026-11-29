@@ -30,7 +30,7 @@ const row = {
 } as const;
 
 /** HTTP is the only replaced boundary: the Account Artifact store and the consent reader stay real. */
-function serveConsents(sessionRows: () => readonly unknown[]) {
+function serveConsents(sessionRows: () => readonly unknown[], bodyUnavailable = () => false) {
   const reads: string[] = [];
   const stored = (rows: readonly unknown[]) => ({
     id: 'consents-1',
@@ -92,12 +92,18 @@ function serveConsents(sessionRows: () => readonly unknown[]) {
       return {
         status: 200,
         data: ArtifactReadBatchResponseV1Schema.parse({
-          items: ids.map((artifactId) => ({
+          items: ids.map((artifactId) => bodyUnavailable() ? {
+            artifactId,
+            ok: false,
+            status: 500,
+            error: 'artifact_content_unavailable',
+            retryable: true,
+          } : {
             artifactId,
             ok: true,
             artifact: stored(sessionRows()),
             recipientCensus: null,
-          })),
+          }),
         }),
       };
     });
@@ -189,7 +195,7 @@ describe('Session consent binding on the Session host', () => {
     }
   });
 
-  it('applies no rows when the record cannot be read', async () => {
+  it('reports a failed consent lookup so admission cannot override an unread Session restriction', async () => {
     const get = vi
       .spyOn(axios, 'get')
       .mockRejectedValue(new Error('Home unavailable'));
@@ -202,11 +208,33 @@ describe('Session consent binding on the Session host', () => {
         mode: 'plain',
         ctx: null,
       }).readSessionApprovalConsents!;
-      expect(
-        await read({ ...agent, actionCaller: { kind: 'session', sessionId } }),
-      ).toBeNull();
+      await expect(
+        read({ ...agent, actionCaller: { kind: 'session', sessionId } }),
+      ).rejects.toThrow('Home unavailable');
     } finally {
       get.mockRestore();
+    }
+  });
+
+  it('reports an unavailable consent body and reads it again on the next admission', async () => {
+    let unavailable = true;
+    const restrict = { ...row, mode: 'ask_first' as const };
+    const http = serveConsents(() => [restrict], () => unavailable);
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, n: 4 })).toString('base64url')}.signature`;
+    try {
+      const read = createCliActionDeps({
+        token,
+        credentials: { ...credentials, token },
+        sessionId,
+        mode: 'plain',
+        ctx: null,
+      }).readSessionApprovalConsents!;
+      const context = { ...agent, actionCaller: { kind: 'session', sessionId } } satisfies ActionExecutorContext;
+      await expect(read(context)).rejects.toThrow('approval_context_unavailable');
+      unavailable = false;
+      expect(await read(context)).toEqual({ sessionId, rows: [restrict] });
+    } finally {
+      http.restore();
     }
   });
 });

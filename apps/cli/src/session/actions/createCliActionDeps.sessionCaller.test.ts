@@ -747,7 +747,11 @@ describe('daemon Account Action Session caller context', () => {
     // Only HTTP and the authenticated RPC relay are replaced. Query parsing,
     // pagination, Role resolution, receiving admission and metadata application stay real.
     const get = vi.spyOn(axios, 'get').mockImplementation(async input => {
-      const path = new URL(String(input)).pathname;
+      const url = new URL(String(input));
+      const path = url.pathname;
+      if (path === '/v1/artifacts' && url.searchParams.get('approvalSessionIds') === JSON.stringify([lead])) {
+        return { status: 200, data: artifactKindListResponse([]) };
+      }
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };

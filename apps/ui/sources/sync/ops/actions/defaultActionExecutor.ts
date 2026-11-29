@@ -2565,7 +2565,7 @@ type VoiceActionExecutorBinding = Readonly<{
         const session = (storage.getState() as any)?.sessions?.[sessionId] ?? null;
         return isSessionModeActionAvailable(session);
       },
-    readApprovalProfile: accountContext ? id => readBoundApprovalProfile(accountContext, id) : undefined,
+    readApprovalProfile: accountContext ? (id, context) => readBoundApprovalProfile(accountContext, id, context.signal) : undefined,
     readActionApprovalProfileId: async context => {
       const caller = context.actionCaller;
       const voiceBinding = context.surface === 'voice' ? opts?.admittedVoiceBinding?.sessionAddress : null;

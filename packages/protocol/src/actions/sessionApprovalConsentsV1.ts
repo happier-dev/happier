@@ -66,18 +66,18 @@ export function buildSessionApprovalConsentsHeaderV1(
   return { kind: SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1, sessionId };
 }
 
+function matchesSessionConsentArtifact(resource: ArtifactSharingResourceV1, sessionId: string): boolean {
+  return resource.header.kind === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 &&
+    resource.header.sessionId === sessionId &&
+    (resource.access === undefined || resource.access === 'owner');
+}
+
 /** Strict reader: a row that does not parse is dropped, so its Action asks. */
 export function readSessionApprovalConsentsArtifactV1(
   resource: ArtifactSharingResourceV1,
   sessionId: string,
 ): ReadableSessionApprovalConsentsV1 | null {
-  if (
-    resource.header.kind !== SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 ||
-    resource.header.sessionId !== sessionId ||
-    (resource.access !== undefined && resource.access !== 'owner') ||
-    typeof resource.body !== 'string'
-  )
-    return null;
+  if (!matchesSessionConsentArtifact(resource, sessionId) || typeof resource.body !== 'string') return null;
   const revision =
     resource.revision ??
     (resource.headerVersion !== undefined &&
@@ -247,8 +247,11 @@ export async function loadSessionApprovalConsentsV1(
       signal,
     });
     for (const item of page.items) {
+      if (!matchesSessionConsentArtifact(item, sessionId)) continue;
       const readable = readSessionApprovalConsentsArtifactV1(item, sessionId);
-      if (readable) found.push(readable);
+      // The Artifact list can retain a matched header even when its selected body could not open.
+      if (!readable) throw new Error('approval_context_unavailable');
+      found.push(readable);
     }
     cursor = page.nextCursor;
   } while (cursor);

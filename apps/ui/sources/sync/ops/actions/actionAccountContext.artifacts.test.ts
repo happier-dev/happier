@@ -150,6 +150,50 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(preview).toMatchObject({ ok: true, result: { presentation: { ownerDisplayName: 'Maya Rowan', shared: false } } });
         } finally { account.dispose(); }
     });
+    it('opens only the exact bound approval profile body from ten readable profiles', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://bound-approval-profile.test', scope: 'tab' });
+        const accountId = 'artifact-account';
+        const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const selectedId = '7e23f798-230a-42f3-931f-e38b20736333';
+        const kind = 'approval-profile.v1';
+        const rows = [selectedId, ...Array.from({ length: 9 }, (_, index) => `other-profile-${index}`)].map(id =>
+            createPlainArtifactHttpFixture({ id, title: 'Review', rawHeader: { kind, name: 'Review' },
+                header: { title: 'Review' }, body: JSON.stringify({ kind, profile: { name: 'Review' } }),
+                isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, accountId));
+        const paths: string[] = [];
+        const batches: unknown[] = [];
+        runtimeFetch.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return json({});
+            if (url.pathname === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (url.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            if (url.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
+            paths.push(url.pathname);
+            if (url.pathname === '/v1/artifacts') return createArtifactListHttpResponse(url, rows);
+            if (url.pathname === '/v1/artifacts/read') {
+                const request = JSON.parse(String(init?.body));
+                batches.push(request);
+                return createArtifactReadBatchHttpResponse(request, artifactId => {
+                    const artifact = rows.find(row => row.id === artifactId);
+                    return artifact ? { artifactId, ok: true, artifact, recipientCensus: null } : null;
+                });
+            }
+            throw new Error(`Unexpected Artifact route: ${url.pathname}`);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const { readBoundApprovalProfile } = await import('@/sync/engine/settings/approvalProfileCatalog');
+            await expect(readBoundApprovalProfile(account, selectedId)).resolves.toMatchObject({
+                profile: { id: selectedId, name: 'Review' }, resolution: { status: 'available', requestedId: selectedId },
+            });
+            expect(paths).toEqual(['/v1/artifacts/read']);
+            expect(batches).toEqual([expect.objectContaining({ artifactIds: [selectedId] })]);
+        } finally {
+            account.dispose();
+        }
+    });
+
     it('opens only the demanded collection headers in one batch without bodies', async () => {
         const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-visible-header-batch.test', scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;

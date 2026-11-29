@@ -2,8 +2,6 @@ import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistratio
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { createCliActionAutomationPortV1 } from '@/api/actionAutomations';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { refreshActiveApprovalProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import { readHeldSessionApprovalConsents } from '@/settings/profiles/sessionApprovalConsentsCatalog';
 import { loadSessionApprovalConsentsV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
@@ -231,7 +229,7 @@ import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings
 
 
 
-import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createActionSettingsProvider, readBoundCliApprovalProfile, readInvocationApprovalProfile } from '@/settings/actionsSettingsProvider';
 import { getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readPreparedAccountRoleOverrides } from '@/session/roles/sessionRoleContext';
 import type { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
@@ -344,8 +342,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const roleAccountLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const roleSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
     scopeKey: roleAccountScopeKey, credentials: params.credentials });
-  const profileSettingsProvider = roleSettingsProvider.getApprovalProfiles ? roleSettingsProvider
-    : createActionSettingsProvider({ scopeKey: roleAccountScopeKey, credentials: params.credentials });
+  const profileSettingsProvider = roleSettingsProvider.getApprovalProfiles || roleSettingsProvider.readApprovalProfile
+    ? roleSettingsProvider : createActionSettingsProvider({ scopeKey: roleAccountScopeKey, credentials: params.credentials });
+  const readColdApprovalProfile = !profileSettingsProvider.readApprovalProfile && params.credentials
+    ? createActionSettingsProvider({ scopeKey: roleAccountScopeKey, credentials: params.credentials }).readApprovalProfile
+    : undefined;
   const readAccountRoleOverrides = () => {
     if (params.savedSecretOperationContext) {
       const snapshot = params.savedSecretOperationContext.readSnapshot();
@@ -1233,21 +1234,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const approvalProfileId = resolveSessionApprovalProfileReferenceV1(caller.metadata);
       return { approvalProfileId, approvalProfileTeamOrGroupDerived: caller.metadata.approvalProfileTeamOrGroupDerived === true };
     },
-    readApprovalProfile: async (id, context) => {
-      const read = () => params.savedSecretOperationContext
-        ? params.savedSecretOperationContext.readSnapshot()?.approvalProfileCatalog
-        : profileSettingsProvider.getApprovalProfiles?.();
-      let catalog = read();
-      if (catalog === undefined && params.credentials) {
-        const activate = async () => {
-          if (params.savedSecretOperationContext) await refreshActiveApprovalProfileCatalog({ credentials: params.credentials!,
-            operationContext: params.savedSecretOperationContext, signal: context.signal });
-          else await profileSettingsProvider.prepareApprovalProfiles?.(context.signal);
-        };
-        await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, activate) : activate());
-        catalog = read();
-      }
-      return bindApprovalProfileV1(catalog ?? [], id);
+    readApprovalProfile: (id, context) => {
+      if (params.savedSecretOperationContext) return readInvocationApprovalProfile(params.savedSecretOperationContext, id, context.signal);
+      const read = () => readBoundCliApprovalProfile(profileSettingsProvider, id, context.signal, readColdApprovalProfile);
+      return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read();
     },
     readSessionApprovalConsents: async context => {
       // F-2: the rows of the Session the host stamped as this call's caller, read with that Session's

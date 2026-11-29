@@ -86,6 +86,45 @@ describe('Account approval profiles at Action admission', () => {
     expect(effects).toBe(allowed ? 1 : 0);
   });
 
+  it.each(['available', 'reference unavailable', 'consents unavailable', 'cancelled'] as const)(
+    'joins Session admission reads before binding the profile (%s)', async scenario => {
+      const events: string[] = [];
+      const controller = new AbortController();
+      const executor = createActionExecutor({
+        readActionApprovalProfileId: async () => {
+          events.push('reference start');
+          await Promise.resolve();
+          events.push('reference end');
+          if (scenario === 'reference unavailable') return {
+            ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable',
+          };
+          return { approvalProfileId: 'reviewed-deploys', approvalProfileTeamOrGroupDerived: false };
+        },
+        readSessionApprovalConsents: async () => {
+          events.push('consents start');
+          if (scenario === 'reference unavailable') return new Promise<null>(() => {});
+          if (scenario === 'consents unavailable') throw new Error('consent storage unavailable');
+          if (scenario === 'cancelled') controller.abort();
+          return null;
+        },
+        readApprovalProfile: id => {
+          events.push('profile read');
+          return bindApprovalProfileV1(profiles, id);
+        },
+        deploymentAction: async () => { throw new Error('unadmitted effect'); },
+      });
+      const result = await executor.execute('deployments.deploy', {}, {
+        surface: 'agent', authority: 'account_automation', signal: controller.signal,
+        actionCaller: { kind: 'session', sessionId: 'cmvbeu0ig0040m203zcysq5v8' },
+      });
+      expect(events).toEqual(['reference start', 'consents start', 'reference end',
+        ...(scenario === 'available' ? ['profile read'] : [])]);
+      if (scenario !== 'available') expect(result).toMatchObject({
+        ok: false, errorCode: scenario === 'cancelled' ? 'cancelled' : 'approval_context_unavailable',
+      });
+    },
+  );
+
   it('binds the calling Session profile once through composed deploy admission', async () => {
     let sessionProfile = 'reviewed-deploys';
     let reads = 0;

@@ -1,9 +1,10 @@
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { resolveProfiledActionsSettingsV1, resolveSessionApprovalProfileReferenceV1, type ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { resolveProfiledActionsSettingsV1, resolveSessionApprovalProfileReferenceV1, type BoundApprovalProfileV1, type ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { bindApprovalProfileV1, listReadableApprovalProfilesV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import type { AccountSettings, ActionsSettingsV1 } from '@happier-dev/protocol';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { StoredCredentials } from '@/persistence';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from './secrets/savedSecretOperationContext';
 
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, readActiveAccountRoleOverrides, readAccountRoleOverridesFromSnapshot, type ActiveAccountSettingsSnapshot } from './accountSettings/activeAccountSettingsSnapshot';
@@ -16,6 +17,7 @@ export type RuntimeActionSettingsProvider = Readonly<{
   getAccountRoleOverrides?: () => AccountRoleOverridesReadV1;
   getApprovalProfiles?: () => readonly ReadableApprovalProfileV1[] | undefined;
   prepareApprovalProfiles?: (signal?: AbortSignal) => Promise<void>;
+  readApprovalProfile?: (id: string, signal?: AbortSignal) => Promise<BoundApprovalProfileV1>;
 }>;
 
 export type ActionSettingsProvider = Readonly<{
@@ -24,7 +26,32 @@ export type ActionSettingsProvider = Readonly<{
   getAccountRoleOverrides: () => AccountRoleOverridesReadV1;
   getApprovalProfiles: () => readonly ReadableApprovalProfileV1[] | undefined;
   prepareApprovalProfiles?: (signal?: AbortSignal) => Promise<void>;
+  readApprovalProfile?: (id: string, signal?: AbortSignal) => Promise<BoundApprovalProfileV1>;
 }>;
+
+async function readApprovalProfileArtifact(credentials: StoredCredentials, id: string, signal?: AbortSignal) {
+  const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+  const row = await createCredentialedAccountArtifactStore(credentials).read(id, { signal, prepareRecipients: false, includeSharedAudience: false });
+  return bindApprovalProfileV1(row ? listReadableApprovalProfilesV1([row]) : [], id);
+}
+
+export function readBoundCliApprovalProfile(provider: RuntimeActionSettingsProvider, id: string, signal?: AbortSignal,
+  readColdProfile?: RuntimeActionSettingsProvider['readApprovalProfile']) {
+  if (provider.readApprovalProfile) return provider.readApprovalProfile(id, signal);
+  const catalog = provider.getApprovalProfiles?.();
+  if (catalog === undefined && readColdProfile) return readColdProfile(id, signal);
+  return bindApprovalProfileV1(catalog ?? [], id);
+}
+
+export async function readInvocationApprovalProfile(operation: SavedSecretOperationContextV1, id: string, signal?: AbortSignal) {
+  const snapshot = operation.readSnapshot();
+  if (!snapshot) throw new Error('approval_context_unavailable');
+  if (snapshot.approvalProfileCatalog !== undefined) return bindApprovalProfileV1(snapshot.approvalProfileCatalog, id);
+  const profile = await runWithServerHttpBaseUrl(operation.serverHttpBaseUrl,
+    () => readApprovalProfileArtifact(operation.credentials, id, signal));
+  if (!await operation.isCurrent(signal)) throw new Error('approval_context_unavailable');
+  return profile;
+}
 
 /** Invocation-owned policy follows its retained Account reader, never the focused host Account. */
 export function createSnapshotActionSettingsProvider(readSnapshot: () => ActiveAccountSettingsSnapshot,
@@ -34,11 +61,14 @@ export function createSnapshotActionSettingsProvider(readSnapshot: () => ActiveA
     getAccountSettings: () => readSnapshot().settings,
     getAccountRoleOverrides: () => readAccountRoleOverridesFromSnapshot(readSnapshot()),
     getApprovalProfiles: () => { const snapshot = readSnapshot(); return snapshot.source === 'none' ? undefined : snapshot.approvalProfileCatalog; },
-    ...(operationContext ? { prepareApprovalProfiles: async (signal?: AbortSignal) => {
-      if (readSnapshot().approvalProfileCatalog !== undefined) return;
-      const { refreshActiveApprovalProfileCatalog } = await import('./profiles/hydrateProfileCatalog');
-      await refreshActiveApprovalProfileCatalog({ credentials: operationContext.credentials, operationContext, signal });
-    } } : {}),
+    ...(operationContext ? {
+      readApprovalProfile: (id: string, signal?: AbortSignal) => readInvocationApprovalProfile(operationContext, id, signal),
+      prepareApprovalProfiles: async (signal?: AbortSignal) => {
+        if (readSnapshot().approvalProfileCatalog !== undefined) return;
+        const { refreshActiveApprovalProfileCatalog } = await import('./profiles/hydrateProfileCatalog');
+        await refreshActiveApprovalProfileCatalog({ credentials: operationContext.credentials, operationContext, signal });
+      },
+    } : {}),
   };
 }
 
@@ -88,21 +118,34 @@ export function createActionSettingsProvider(params: Readonly<{
       ?? params.accountSettings
       ?? null;
   };
+  const catalogLifetimeRetired = () => catalogLifetimeToken !== undefined
+    && (getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey
+      || getActiveAccountSettingsSnapshotLifetimeToken() !== catalogLifetimeToken);
+  const getApprovalProfiles = () => {
+    const current = getActiveAccountSettingsSnapshot();
+    if (catalogLifetimeToken === undefined && current?.scopeKey === scopeKey) catalogLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+    return current?.source !== 'none' && (!scopeKey || current?.scopeKey === scopeKey
+      && !catalogLifetimeRetired()) ? current?.approvalProfileCatalog : undefined;
+  };
+  const credentials = params.credentials;
   return {
     getAccountSettings,
-    getApprovalProfiles: () => {
-      const current = getActiveAccountSettingsSnapshot();
-      if (catalogLifetimeToken === undefined && current?.scopeKey === scopeKey) catalogLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-      return current?.source !== 'none' && (!scopeKey || current?.scopeKey === scopeKey
-        && getActiveAccountSettingsSnapshotLifetimeToken() === catalogLifetimeToken) ? current?.approvalProfileCatalog : undefined;
-    },
-    ...(params.credentials ? { prepareApprovalProfiles: async (signal?: AbortSignal) => {
-      if (catalogLifetimeToken !== undefined && (getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey
-        || getActiveAccountSettingsSnapshotLifetimeToken() !== catalogLifetimeToken)) return;
-      if (getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey && getActiveAccountSettingsSnapshot()?.approvalProfileCatalog !== undefined) return;
-      const { refreshActiveApprovalProfileCatalog } = await import('./profiles/hydrateProfileCatalog');
-      await refreshActiveApprovalProfileCatalog({ credentials: params.credentials!, signal });
-    } } : {}),
+    getApprovalProfiles,
+    ...(credentials ? {
+      readApprovalProfile: async (id: string, signal?: AbortSignal) => {
+        const catalog = getApprovalProfiles();
+        if (catalog !== undefined || catalogLifetimeRetired()) return bindApprovalProfileV1(catalog ?? [], id);
+        const profile = await readApprovalProfileArtifact(credentials, id, signal);
+        if (catalogLifetimeRetired()) throw new Error('approval_context_unavailable');
+        return profile;
+      },
+      prepareApprovalProfiles: async (signal?: AbortSignal) => {
+        if (catalogLifetimeRetired()) return;
+        if (getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey && getActiveAccountSettingsSnapshot()?.approvalProfileCatalog !== undefined) return;
+        const { refreshActiveApprovalProfileCatalog } = await import('./profiles/hydrateProfileCatalog');
+        await refreshActiveApprovalProfileCatalog({ credentials, signal });
+      },
+    } : {}),
     getAccountRoleOverrides: () => {
       const current = getActiveAccountSettingsSnapshot();
       const roleScope = scopeKey ?? current?.scopeKey;

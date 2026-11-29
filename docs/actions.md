@@ -10655,11 +10655,15 @@ Generic Artifact writes cannot edit this internal kind.
 Sharing uses the existing Artifact grants and encryption owner, with Account,
 Team and Group principals. Can use maps to view access; Can edit maps to edit.
 `actions.policy.get { profiles: true }` returns readable rows with their access,
-owner and revision. The host binds the selected row once from its held catalog;
-built-in and contributed Action routing consume that same bound value. Catalog refresh
-follows the existing change stream and reconnect lifecycle, including kind-filtered
-Artifact changes. The composed PostgreSQL/daemon journey is still unverified;
-source-level checks do not establish that gate.
+owner and revision. A stamped Session's profile reference and consent rows can
+load concurrently. A failed Session admission read refuses the Action before
+dispatch. For policy enforcement, the UI opens the selected Artifact by id. The
+CLI reuses an already held Account catalog when available and opens only the
+selected Artifact on cold admission. Built-in and contributed Action routing
+consume the same bound value. Consumers that need a catalog, such as the profile
+picker, retain the existing change stream and reconnect lifecycle, including
+kind-filtered Artifact changes. The composed PostgreSQL/daemon journey is still
+unverified.
 
 An Agent or MCP caller changing a child selection to a different profile, including
 explicit `null`, defaults to Ask under `session.approval_profile.set`. Run profile

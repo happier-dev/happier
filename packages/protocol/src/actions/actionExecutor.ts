@@ -2928,18 +2928,38 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const readInvocationSettings = (caller: ActionExecutorContext) => accountOnly
       ? (accountSettings ??= { settings: readHostActionsSettings(caller) }).settings
       : readHostActionsSettings(caller);
-    if (!existingAdmission && !accountOnly && ctx.approvalProfileId === undefined && deps.readActionApprovalProfileId) {
-      const reference = await deps.readActionApprovalProfileId(ctx);
+    if (!existingAdmission) {
+      const readReference = !accountOnly && ctx.approvalProfileId === undefined ? deps.readActionApprovalProfileId : undefined;
+      const readConsents = !accountOnly ? deps.readSessionApprovalConsents : undefined;
+      const parallel = ctx.actionCaller?.kind === 'session' && readConsents !== undefined;
+      let reference: Awaited<ReturnType<NonNullable<typeof readReference>>> = undefined;
+      let sessionApprovalConsents: Awaited<ReturnType<NonNullable<typeof readConsents>>> = null;
+      try {
+        if (parallel) {
+          // Consent custody comes from the stamped caller, independently of the profile reference.
+          const profileReference = readReference?.(ctx).then(value => {
+            if (value && 'ok' in value) throw createActionExecuteFailureError(value);
+            return value;
+          });
+          [reference, sessionApprovalConsents] = await Promise.all([profileReference, readConsents(ctx)]);
+        } else if (readReference) reference = await readReference(ctx);
+      } catch (error) {
+        if (ctx.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+        const refusal = parseActionExecuteFailure(error);
+        if (refusal) return refusal;
+        const errorCode = 'approval_context_unavailable';
+        return withActionFailureCauseDiagnostic({ ok: false as const, errorCode, error: errorCode }, error, 'action.approval_context.read');
+      }
+      if (ctx.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
       if (reference !== undefined) {
         if ('ok' in reference) return reference;
         ctx = { ...ctx, ...reference };
       }
-    }
-    if (!existingAdmission) {
-      // One host lookup per admission; a read failure applies no Session rows, so the Ask returns.
-      const sessionApprovalConsents = !accountOnly && deps.readSessionApprovalConsents
-        ? await deps.readSessionApprovalConsents(ctx).catch(() => null) : null;
-      if (ctx.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+      if (!parallel && readConsents) {
+        // No stamped caller: a failed lookup cannot supply any Session rows.
+        sessionApprovalConsents = await readConsents(ctx).catch(() => null);
+        if (ctx.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+      }
       ctx = { ...ctx, sessionApprovalConsents };
     }
     if (!existingAdmission && ctx.approvalProfileId && ctx.approvalProfile === undefined) {

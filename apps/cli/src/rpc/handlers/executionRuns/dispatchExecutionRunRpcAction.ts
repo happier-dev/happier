@@ -25,7 +25,6 @@ import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/executor/age
 import { AGENT_START_REFUSAL_CODES_V1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { WorkflowTargetUnavailableReasonV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
-import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import type { SimulatorPreviewRoutes } from '@/daemon/devices/simulator/previewRoutes.types';
@@ -55,11 +54,12 @@ import {
 import { VoiceAgentError } from '@/agent/voice/agent/VoiceAgentManager';
 import { resolveReviewExecutionRunIntentInput } from '@/agent/reviews/resolveReviewExecutionRunIntentInput';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
-import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
   createActionSettingsProvider,
+  readBoundCliApprovalProfile,
   type RuntimeActionSettingsProvider,
 } from '@/settings/actionsSettingsProvider';
 import type { ExecutionRunPermissionRequestStore } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
@@ -1142,16 +1142,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
 
     ...(params.approvalDeps ?? {}),
 
-    // Child Actions inherit the retained Run's profile through the same
-    // catalog owner used by ordinary Session Actions. A profile id without a
-    // bound catalog is fail-closed as a missing profile.
-    readApprovalProfile: async (id, context) => {
-      let catalog = actionsSettingsProvider.getApprovalProfiles?.();
-      if (catalog === undefined) {
-        await actionsSettingsProvider.prepareApprovalProfiles?.(context.signal);
-        catalog = actionsSettingsProvider.getApprovalProfiles?.();
-      }
-      return bindApprovalProfileV1(catalog ?? [], id);
+    // Child Actions read the retained Run's selection through the same Account policy provider.
+    readApprovalProfile: (id, context) => {
+      const read = () => readBoundCliApprovalProfile(actionsSettingsProvider, id, context.signal);
+      return params.context.serverUrl ? runWithServerHttpBaseUrl(params.context.serverUrl, read) : read();
     },
 
     isActionEnabled: (id, ctx) => isActionEnabledByActionsSettings(
