@@ -33,6 +33,7 @@ import { t } from '@/text';
 
 import { ActionApprovalLooseningNotice } from './ActionApprovalLooseningNotice';
 import { ActionMachineApprovalSection } from './ActionMachineApprovalSection';
+import { ActionShortcutSection } from './ActionShortcut';
 import { ActionSettingsTargetModeControl } from './ActionSettingsTargetModeControl';
 import { ActionSettingsToolExposureControl } from './ActionSettingsToolExposureControl';
 import {
@@ -488,6 +489,9 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                     </ItemGroup>
                 );
             })() : null}
+
+            {inProfile || parseQualifiedPluginResourcePolicyId(entry.actionId) ? null
+                : <ActionShortcutSection actionId={entry.actionId} title={entry.title} />}
 
             {machineScoped && entry.kind === 'host' ? (
                 <ActionMachineApprovalSection actionId={machineScoped} settings={settings} disabled={!entry.enabled} />

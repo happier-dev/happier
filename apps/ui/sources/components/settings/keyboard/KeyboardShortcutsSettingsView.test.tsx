@@ -280,33 +280,24 @@ describe('KeyboardShortcutsSettingsView', () => {
             .toEqual([{ binding: 'Mod+Shift+K' }]));
     });
 
-    it('shows why a non-UI Action cannot have a shortcut', async () => {
-        const { ActionsSettingsView } = await import('../actions/ActionsSettingsView');
-        const screen = await renderSettingsView(<ActionsSettingsView />);
-        const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');
-        await act(async () => { screen.findAllByType(CompactSearchField)[0]?.props.onChangeText('webhooks.call'); });
-        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
-        const shortcut = screen.findAllByType(RoundButton).find(node => node.props.testID === 'settings-actions:action:webhooks.call:shortcut');
-        expect(shortcut?.props.disabled).toBe(true);
-        expect(shortcut?.props.disabledReason).toBeTruthy();
+    it('offers no shortcut control for an Action the keyboard cannot run', async () => {
+        const { ActionSettingsDetailContent } = await import('../actions/ActionSettingsDetailView');
+        const screen = await renderSettingsView(<ActionSettingsDetailContent actionId="webhooks.call" />);
+        expect(screen.findByTestId('settings-actions:action:webhooks.call:header')).toBeTruthy();
+        expect(screen.findAllByTestId('settings-actions:action:webhooks.call:shortcut')).toHaveLength(0);
         expect(storage.getState().settings.keyboardShortcutOverridesV1['action:webhooks.call']).toBeUndefined();
     });
 
-    it('assigns a catalog Action shortcut from Actions settings through the same Keyboard preference', async () => {
+    it('assigns a catalog Action shortcut on the Action\'s page through the same Keyboard preference', async () => {
         const commandId = 'action:session.stop';
-        const { ActionsSettingsView } = await import('../actions/ActionsSettingsView');
-        const actionsScreen = await renderSettingsView(<ActionsSettingsView />);
-        const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');
-        await act(async () => { actionsScreen.findAllByType(CompactSearchField)[0]?.props.onChangeText('session.stop'); });
-        expect(actionsScreen.findByTestId('settings-actions:action:session.stop')).toBeTruthy();
-        await actionsScreen.pressByTestIdAsync('settings-actions:action:session.stop:shortcut');
+        const { ActionSettingsDetailContent } = await import('../actions/ActionSettingsDetailView');
+        const actionScreen = await renderSettingsView(<ActionSettingsDetailContent actionId="session.stop" />);
+        await actionScreen.pressByTestIdAsync('settings-actions:action:session.stop:shortcut');
         await act(async () => { capturedShortcutModalProps?.onResolve('Mod+Shift+9'); });
         await vi.waitFor(() => expect(storage.getState().settings.keyboardShortcutOverridesV1[commandId])
             .toEqual([{ binding: 'Mod+Shift+9' }]));
-        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
-        expect(actionsScreen.findAllByType(RoundButton).find(node => node.props.testID === 'settings-actions:action:session.stop:shortcut')?.props.title)
-            .toContain('9');
-        actionsScreen.unmount();
+        await vi.waitFor(() => expect(actionScreen.findAllByTestId('settings-actions:action:session.stop:shortcut:keys').length).toBeGreaterThan(0));
+        actionScreen.unmount();
         const { KeyboardShortcutsSettingsView } = await import('./KeyboardShortcutsSettingsView');
         const keyboardScreen = await renderSettingsView(<KeyboardShortcutsSettingsView />);
         await keyboardScreen.pressByTestIdAsync(`settings-keyboard-shortcut-row-${commandId}`);

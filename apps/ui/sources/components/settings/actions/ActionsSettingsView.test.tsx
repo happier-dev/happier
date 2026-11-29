@@ -513,6 +513,29 @@ describe('ActionsSettingsView', () => {
     }
   });
 
+  it('shows a row\'s keys only when the Action has some and offers no shortcut control on the row', async () => {
+    capture.reset();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { getKeyboardCommand } = await import('@/keyboard/commands');
+    expect(getKeyboardCommand('action:review.start')).toBeDefined();
+    const before = storage.getState().settings;
+    storage.setState({ settings: { ...before, keyboardShortcutOverridesV1: { 'action:review.start': [{ binding: 'mod+alt+r' }] } } });
+    try {
+      const { ActionsSettingsView } = await import('./ActionsSettingsView');
+      const screen = await renderScreen(<ActionsSettingsView />);
+      await screen.findByTestId('settings-actions:action:review.start:enabled');
+      // Assigning keys happens on the Action's page; a row is never a button for it, enabled or not.
+      expect(screen.findAllByTestId('settings-actions:action:review.start:shortcut')).toHaveLength(0);
+      expect(screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':shortcut'))).toHaveLength(0);
+      const { KeyCombinationHint } = await import('@/components/ui/keyboard/KeyHint');
+      // Only the Action with keys draws them.
+      expect(screen.findAllByType(KeyCombinationHint).map(node => node.props.testID))
+        .toEqual(['settings-actions:action:review.start:keys']);
+    } finally {
+      storage.setState({ settings: before });
+    }
+  });
+
   it('keeps the switch and settings affordance beside each action and the status in its text column', async () => {
     capture.reset();
     // An untouched row says nothing, so this row is turned off to give it a status.

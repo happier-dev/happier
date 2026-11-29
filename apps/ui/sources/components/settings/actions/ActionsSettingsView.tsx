@@ -46,9 +46,7 @@ import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseQualifiedPluginResourcePolicyId } from '@happier-dev/protocol/actions/actionSettings';
 import { getKeyboardCommand } from '@/keyboard/commands';
-import { useKeyboardShortcutAssignment } from '@/components/settings/keyboard/useKeyboardShortcutAssignment';
-import { ActionShortcutButton } from './ActionShortcutButton';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ActionShortcutKeys } from './ActionShortcut';
 
 const ACTION_SETTINGS_SEGMENT_SIZE = 8;
 
@@ -123,30 +121,19 @@ function ActionSettingsRowAccessory(props: Readonly<{
     testIDPrefix: string;
     /** Absent in a profile: profiles turn surfaces off one by one, never the whole Action. */
     onEnabledChange: ((enabled: boolean) => void) | null;
-    onAssignShortcut: ReturnType<typeof useKeyboardShortcutAssignment>['assignShortcut'] | null;
+    /** Whether the row says its keys: an Account row of an Action the keyboard can run. */
+    showsShortcut: boolean;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    // The row opens the Action's details; its shortcut and enable switch act independently.
+    // The row opens the Action's details, where its shortcut is set; the enable switch acts independently.
     // A phone omits the redundant navigation glyph, and responds to resizing in place.
     const narrowLayout = useActionSettingsNarrowLayout();
-    const keyboardCommand = props.onAssignShortcut ? getKeyboardCommand(`action:${props.entry.actionId}`) : undefined;
+    // A phone row keeps its one control beside the title; the keys stay on the Action's page there.
+    const keyboardCommand = props.showsShortcut && !narrowLayout ? getKeyboardCommand(`action:${props.entry.actionId}`) : undefined;
     return (
         <View style={styles.actionRightAccessory}>
-            {keyboardCommand && props.onAssignShortcut ? <ActionShortcutButton
-                commandId={keyboardCommand.id}
-                title={props.entry.title}
-                testID={`${props.testIDPrefix}:shortcut`}
-                onAssign={props.onAssignShortcut}
-            /> : props.onAssignShortcut ? <RoundButton
-                testID={`${props.testIDPrefix}:shortcut`}
-                size="small"
-                display="inverted"
-                title={t('settingsKeyboard.addShortcut')}
-                accessibilityLabel={t('settingsKeyboard.setCommandAccessibility', { command: props.entry.title })}
-                disabled
-                disabledReason={t('settingsKeyboard.inspectKeyReason.no-handler')}
-            /> : null}
+            {keyboardCommand ? <ActionShortcutKeys commandId={keyboardCommand.id} testID={`${props.testIDPrefix}:keys`} /> : null}
             {props.onEnabledChange ? (
                 <Switch
                     testID={`${props.testIDPrefix}:enabled`}
@@ -218,7 +205,6 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
     const targetSettings = useActionSettingsForTarget(target, { demandProfiles: true });
     const profile = targetSettings.profile;
     const writePolicy = useActionPolicyWriter(target);
-    const { assignShortcut } = useKeyboardShortcutAssignment();
     const scmRemoteConfirmPolicy = useSetting('scmRemoteConfirmPolicy');
     // Contributed actions are machine-local daemon declarations. The shared controller may
     // initialize one verified online machine, but host actions remain account-wide.
@@ -312,7 +298,7 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                         testIDPrefix={actionTestIdPrefix}
                         onEnabledChange={target.kind === 'profile' ? null
                             : (nextValue) => handleActionEnabledChange(entry.actionId, nextValue)}
-                        onAssignShortcut={target.kind === 'profile' || parseQualifiedPluginResourcePolicyId(entry.actionId) ? null : assignShortcut}
+                        showsShortcut={target.kind !== 'profile' && !parseQualifiedPluginResourcePolicyId(entry.actionId)}
                     />
                 )}
                 showChevron={false}
@@ -320,7 +306,7 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                 onPress={() => openActionDetails(entry.actionId)}
             />
         );
-    }, [assignShortcut, handleActionEnabledChange, openActionDetails, profile, scmRemoteConfirmPolicy, settings, styles.actionStatusSubtitle, target]);
+    }, [handleActionEnabledChange, openActionDetails, profile, scmRemoteConfirmPolicy, settings, styles.actionStatusSubtitle, target]);
 
     const renderSegment = React.useCallback(({ item: segment }: Readonly<{ item: ActionSettingsVirtualizedSegment }>) => {
         const pluginId = segment.first && segment.items[0]?.entry.kind !== 'host'

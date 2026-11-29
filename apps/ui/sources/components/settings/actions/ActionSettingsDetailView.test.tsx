@@ -612,6 +612,17 @@ describe('ActionSettingsDetailView', () => {
         )).toBe(true);
     });
 
+    it('sets the Action\'s keyboard shortcut on its own page, showing the keys it has', async () => {
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState(state => ({ settings: { ...state.settings,
+            keyboardShortcutOverridesV1: { 'action:review.start': [{ binding: 'mod+alt+r' }] } } }));
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="review.start" />);
+        const row = renderedProps(Item).find(item => item.testID === 'settings-actions:action:review.start:shortcut');
+        expect(row?.onPress).toEqual(expect.any(Function));
+        expect(screen.findAllByTestId('settings-actions:action:review.start:shortcut:keys').length).toBeGreaterThan(0);
+    });
+
     it('uses the action name as the route header title', async () => {
         const { ActionSettingsDetailView } = await import('./ActionSettingsDetailView');
 
