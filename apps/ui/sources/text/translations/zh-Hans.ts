@@ -8706,10 +8706,10 @@ export const zhHans: TranslationStructure = {
         to: '发送给',
         lead: '此会话',
         sendToTitle: '发送给',
+        everyone: '所有人',
         skippedGroupTitle: "已跳过",
         bulk: {
             pageTitle: "撰写",
-        everyone: '所有人',
             hero: "接下来让它们做什么？",
             placeholder: "写一条消息，或只修改设置",
             expiredTitle: "没有可撰写的内容",

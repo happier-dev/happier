@@ -7544,10 +7544,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 to: '傳送給',
                 lead: '此工作階段',
                 sendToTitle: '傳送給',
+                everyone: '所有人',
                 skippedGroupTitle: "已略過",
                 bulk: {
                     pageTitle: "撰寫",
-                everyone: '所有人',
                     hero: "接下來要它們做什麼？",
                     placeholder: "寫一則訊息，或只修改設定",
                     expiredTitle: "沒有可撰寫的內容",

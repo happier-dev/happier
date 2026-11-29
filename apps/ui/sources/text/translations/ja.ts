@@ -9327,10 +9327,10 @@ localTailscale: {
           to: '宛先',
           lead: 'このセッション',
           sendToTitle: '送信先',
+          everyone: '全員',
           skippedGroupTitle: "スキップ",
           bulk: {
               pageTitle: "作成",
-          everyone: '全員',
               hero: "次に何をさせますか？",
               placeholder: "メッセージを書くか、設定だけを変更",
               expiredTitle: "作成するものがありません",

@@ -9478,10 +9478,10 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           to: 'Кому',
           lead: 'Эта сессия',
           sendToTitle: 'Отправить',
+          everyone: 'Всем',
           skippedGroupTitle: "Пропущены",
           bulk: {
               pageTitle: "Написать",
-          everyone: 'Всем',
               hero: "Что им делать дальше?",
               placeholder: "Напишите сообщение или измените только настройки",
               expiredTitle: "Нечего писать",

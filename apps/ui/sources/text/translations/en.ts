@@ -10511,10 +10511,10 @@ const enSession = {
     to: 'To',
     lead: 'This session',
     sendToTitle: 'Send to',
+    everyone: 'Everyone',
     skippedGroupTitle: 'Skipped',
     bulk: {
         pageTitle: 'Compose',
-    everyone: 'Everyone',
         hero: 'What should they do next?',
         placeholder: 'Write a message, or change settings only',
         expiredTitle: 'Nothing to compose',
