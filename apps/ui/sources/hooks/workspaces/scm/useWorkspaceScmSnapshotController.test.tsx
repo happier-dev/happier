@@ -6,9 +6,12 @@ import { renderHook } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { hasScmEntriesDemand } from '@/scm/refresh/scmEntriesDemand';
 import { scmRepositoryService } from '@/scm/scmRepositoryService';
+import { scmStatusSync } from '@/scm/scmStatusSync';
 import { storage } from '@/sync/domains/state/storage';
+import { admitHomeCredential } from '@/sync/runtime/orchestration/homeAccountChange';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { useWorkspaceScmSnapshotController } from './useWorkspaceScmSnapshotController';
 
 type RpcRequest = Parameters<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc').machineRpcWithServerScope>[0];
@@ -281,5 +284,132 @@ describe('useWorkspaceScmSnapshotController', () => {
         expect(state.getWorkspaceScmCommitSelectionPatches(scope).map(patch => patch.path)).toEqual(['src/a.ts']);
         expect(state.getWorkspaceScmCommitSelectionPaths(other)).toEqual(['deleted.ts']);
         await hook.unmount();
+    });
+
+    it('coalesces concurrent and sequential mount refreshes on the same workspace while preserving checkout switch and explicit refresh (A4)', async () => {
+        const first = await renderHook(() => useWorkspaceScmSnapshotController(scope, { detail: 'summary' }));
+        await vi.waitFor(() => expect(first.getCurrent().snapshot?.branch.head).toBe('main'));
+        expect(rpc).toHaveBeenCalledTimes(1);
+
+        // Sequential sibling mount (e.g. Overview widget or Code tab mounting right after Header)
+        // must reuse the fresh snapshot without firing a 2nd scm.status.snapshot RPC.
+        const second = await renderHook(() => useWorkspaceScmSnapshotController(scope, { detail: 'summary' }));
+        await new Promise(resolve => setTimeout(resolve, 10));
+        expect(second.getCurrent().snapshot?.branch.head).toBe('main');
+        expect(rpc).toHaveBeenCalledTimes(1);
+
+        // Switching checkout (new rootPath) must fetch fresh for the new checkout.
+        const otherCheckout = { ...scope, rootPath: '/snapshot-repo-worktree' };
+        const switched = await renderHook(() => useWorkspaceScmSnapshotController(otherCheckout, { detail: 'summary' }));
+        await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+
+        // Explicit user refresh must always force a fresh read.
+        await second.getCurrent().refresh();
+        expect(rpc).toHaveBeenCalledTimes(3);
+
+        await switched.unmount();
+        await second.unmount();
+        await first.unmount();
+    });
+
+    it('refreshes on mount when a hidden mutation invalidated the workspace within the freshness lease (A4)', async () => {
+        const mutationScope = { serverId: 'mutation-home', machineId: 'mutation-machine', rootPath: '/mutation-repo' };
+        const initialSnapshot = {
+            ...snapshot,
+            projectKey: 'mutation-machine:/mutation-repo',
+            repo: { ...snapshot.repo, rootPath: mutationScope.rootPath },
+            branch: { ...snapshot.branch, head: 'main' },
+        };
+        const mutatedSnapshot = {
+            ...initialSnapshot,
+            fetchedAt: 2,
+            branch: { ...snapshot.branch, head: 'feature/mutated' },
+        };
+        rpc.mockResolvedValueOnce({ success: true, snapshot: initialSnapshot });
+
+        // Register a live session mapped to this workspace so unmounting the SCM view retains
+        // project freshness lease state while dropping active autoRefresh demand.
+        const sessionId = 'sess-hidden-mutation';
+        const machine = createMachineFixture({ id: mutationScope.machineId });
+        const baseSession = createSessionFixture();
+        const session = createSessionFixture({
+            id: sessionId,
+            metadata: { ...baseSession.metadata!, machineId: machine.id, path: mutationScope.rootPath },
+        });
+        storage.setState({
+            machines: { [machine.id]: machine },
+            sessions: { [session.id]: session },
+            machineListByServerId: { [mutationScope.serverId]: [machine] },
+            sessionListRowsByServerId: { [mutationScope.serverId]: { [session.id]: session } },
+        });
+        scmStatusSync.getSync(sessionId, mutationScope.serverId);
+
+        const first = await renderHook(() => useWorkspaceScmSnapshotController(mutationScope, { detail: 'summary' }));
+        await vi.waitFor(() => expect(first.getCurrent().snapshot?.branch.head).toBe('main'));
+        expect(rpc).toHaveBeenCalledTimes(1);
+        await first.unmount();
+
+        // Confirm the freshness lease is active before the hidden mutation.
+        expect(scmStatusSync.isWorkspaceSnapshotFreshForMount(mutationScope, { detail: 'summary' })).toBe(true);
+
+        // Trigger a hidden mutation while no SCM view is mounted.
+        scmStatusSync.invalidateFromMutation(sessionId, mutationScope.serverId);
+        // No live demand while hidden, so mutation marks the workspace stale without firing an RPC yet.
+        expect(rpc).toHaveBeenCalledTimes(1);
+        expect(scmStatusSync.isWorkspaceSnapshotFreshForMount(mutationScope, { detail: 'summary' })).toBe(false);
+
+        // Next mount within the 30s lease MUST treat the snapshot as stale and refresh.
+        rpc.mockResolvedValueOnce({ success: true, snapshot: mutatedSnapshot });
+        const remounted = await renderHook(() => useWorkspaceScmSnapshotController(mutationScope, { detail: 'summary' }));
+        await vi.waitFor(() => expect(remounted.getCurrent().snapshot?.branch.head).toBe('feature/mutated'));
+        expect(rpc).toHaveBeenCalledTimes(2);
+
+        await remounted.unmount();
+        scmStatusSync.clearForSession(sessionId, mutationScope.serverId);
+    });
+
+    it('scopes accountLeft cache cleanup to the departed Home while preserving unaffected Homes (A4)', async () => {
+        const homeAScope = { serverId: 'departure-home-a', machineId: 'machine-a', rootPath: '/repo-a' };
+        const homeBScope = { serverId: 'departure-home-b', machineId: 'machine-b', rootPath: '/repo-b' };
+        const snapshotA = {
+            ...snapshot,
+            projectKey: 'machine-a:/repo-a',
+            repo: { ...snapshot.repo, rootPath: homeAScope.rootPath },
+            branch: { ...snapshot.branch, head: 'branch-a' },
+        };
+        const snapshotB = {
+            ...snapshot,
+            projectKey: 'machine-b:/repo-b',
+            repo: { ...snapshot.repo, rootPath: homeBScope.rootPath },
+            branch: { ...snapshot.branch, head: 'branch-b' },
+        };
+        rpc.mockImplementation(async ({ serverId }) => ({
+            success: true,
+            snapshot: serverId === homeAScope.serverId ? snapshotA : snapshotB,
+        }));
+
+        // Establish initial credentials for Home A so replacing them later triggers accountLeft for Home A only.
+        admitHomeCredential(homeAScope.serverId, { token: 'token-home-a-1', secret: 'secret-home-a-1' });
+        admitHomeCredential(homeBScope.serverId, { token: 'token-home-b-1', secret: 'secret-home-b-1' });
+
+        const mountA = await renderHook(() => useWorkspaceScmSnapshotController(homeAScope, { detail: 'summary' }));
+        const mountB = await renderHook(() => useWorkspaceScmSnapshotController(homeBScope, { detail: 'summary' }));
+        await vi.waitFor(() => {
+            expect(mountA.getCurrent().snapshot?.branch.head).toBe('branch-a');
+            expect(mountB.getCurrent().snapshot?.branch.head).toBe('branch-b');
+        });
+        expect(rpc).toHaveBeenCalledTimes(2);
+        expect(scmStatusSync.isWorkspaceSnapshotFreshForMount(homeAScope, { detail: 'summary' })).toBe(true);
+        expect(scmStatusSync.isWorkspaceSnapshotFreshForMount(homeBScope, { detail: 'summary' })).toBe(true);
+
+        // Trigger accountLeft on Home A only.
+        admitHomeCredential(homeAScope.serverId, { token: 'token-home-a-2', secret: 'secret-home-a-2' });
+
+        // Home A's freshness lease MUST be cleared while Home B's remains fresh!
+        expect(scmStatusSync.isWorkspaceSnapshotFreshForMount(homeAScope, { detail: 'summary' })).toBe(false);
+        expect(scmStatusSync.isWorkspaceSnapshotFreshForMount(homeBScope, { detail: 'summary' })).toBe(true);
+
+        await mountA.unmount();
+        await mountB.unmount();
     });
 });

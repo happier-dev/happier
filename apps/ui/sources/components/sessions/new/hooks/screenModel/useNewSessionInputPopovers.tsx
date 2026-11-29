@@ -106,6 +106,8 @@ export function useNewSessionInputPopovers(params: Readonly<{
     onOpenMachinePresets?: () => void;
     /** Existing Add a machine route, the machine list's last row. */
     onOpenAddMachine?: () => void;
+    /** Fires when the machine picker popover opens so candidate-machine capability prefetch stays deferred until needed. */
+    onMachinePickerOpen?: () => void;
     /** The work this draft starts; each reachable Machine row says what it does there. */
     isolationWorkKind?: MachineIsolationWorkKind;
     targetServerId: string | null;
@@ -173,6 +175,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         temporaryComputers,
         onOpenMachinePresets: params.onOpenMachinePresets,
         onOpenAddMachine: params.onOpenAddMachine,
+        onOpen: params.onMachinePickerOpen,
         isolationWorkKind: params.isolationWorkKind,
     });
     const remoteWorkspaceWhere = params.remoteWorkspaceWhere;

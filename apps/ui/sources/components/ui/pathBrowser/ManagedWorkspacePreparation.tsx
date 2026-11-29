@@ -30,7 +30,7 @@ export type PreparedManagedWorkspace = Pick<
   'serverId' | 'managedId' | 'controller' | 'rootPath'
 >;
 export type ManagedWorkspacePreparationOutcome =
-  | Readonly<{ kind: 'ready'; workspace: PreparedManagedWorkspace }>
+  | Readonly<{ kind: 'ready'; workspace: PreparedManagedWorkspace; reused?: boolean }>
   | Readonly<{ kind: 'unsupported_platform' }>
   | Readonly<{ kind: 'failed'; code: string; message: string | null }>;
 
@@ -47,6 +47,7 @@ export type ManagedWorkspacePreparationRequest = Readonly<{
     input: Readonly<{
       signal: AbortSignal;
       onApprovalPending(registration: ActionApprovalRegistration): void;
+      forceAcquire?: boolean;
     }>,
   ): Promise<ManagedWorkspacePreparationOutcome>;
   /** The unsupported-platform next step (lab browse-windows). */
@@ -79,11 +80,12 @@ export function ManagedWorkspacePreparation(
     request: ManagedWorkspacePreparationRequest;
     title: string;
     setChrome: CustomModalInjectedProps['setChrome'];
-    onPrepared(workspace: PreparedManagedWorkspace): void;
+    forceAcquire?: boolean;
+    onPrepared(workspace: PreparedManagedWorkspace, meta?: Readonly<{ reused?: boolean }>): void;
     onCancel(): void;
   }>,
 ) {
-  const { request, onPrepared } = props;
+  const { request, onPrepared, forceAcquire } = props;
   const [revision, retry] = React.useReducer((value: number) => value + 1, 0);
   const [attempt, setAttempt] = React.useState<Attempt>(() => ({
     startedAt: Date.now(),
@@ -100,7 +102,11 @@ export function ManagedWorkspacePreparation(
     const startedAt = Date.now();
     setAttempt({ startedAt, outcome: null });
     void request
-      .run({ signal: lifetime.signal, onApprovalPending: requestApproval })
+      .run({
+        signal: lifetime.signal,
+        onApprovalPending: requestApproval,
+        ...(forceAcquire ? { forceAcquire: true } : {}),
+      })
       .catch((): ManagedWorkspacePreparationOutcome => ({
         kind: 'failed',
         code: 'provider_unavailable',
@@ -108,11 +114,11 @@ export function ManagedWorkspacePreparation(
       }))
       .then((outcome) => {
         if (lifetime.signal.aborted) return;
-        if (outcome.kind === 'ready') onPrepared(outcome.workspace);
+        if (outcome.kind === 'ready') onPrepared(outcome.workspace, { reused: outcome.reused });
         else setAttempt({ startedAt, outcome });
       });
     return () => lifetime.abort();
-  }, [request, revision, requestApproval, onPrepared]);
+  }, [forceAcquire, request, revision, requestApproval, onPrepared]);
 
   const outcome = attempt.outcome;
   const running = outcome === null;

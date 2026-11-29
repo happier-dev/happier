@@ -41,6 +41,10 @@ import { LocalServiceCaptureView, type LocalServiceCaptureViewId, type LocalServ
 
 type LocalServicesViewId = 'servers' | LocalServiceCaptureViewId;
 const CAPTURE_RESOURCE = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId };
+const LOCAL_SERVICES_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'resourcesById',
+] as const);
 
 export type LocalServicesSurfaceHostProps = Readonly<{
     machineId?: string | null;
@@ -122,8 +126,8 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     // ambient target lookup so an explicit unavailable projection cannot
     // subscribe to or replace the driver-owned snapshot.
     const pluginProjection = useScopedPluginUiProjection(hasAdmittedPluginProjection
-        ? { machineId: null, serverId: null, enabled: false }
-        : { machineId, serverId });
+        ? { machineId: null, serverId: null, enabled: false, sections: LOCAL_SERVICES_PROJECTION_SECTIONS }
+        : { machineId, serverId, sections: LOCAL_SERVICES_PROJECTION_SECTIONS });
     const pluginUiProjection = hasAdmittedPluginProjection
         ? props.pluginUiProjection ?? null
         : pluginProjection.pluginUiProjection;

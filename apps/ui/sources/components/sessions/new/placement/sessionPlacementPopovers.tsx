@@ -119,20 +119,6 @@ export const LARGE_PICKER_LAYOUT: Pick<
   initialVisibility: { top: true, bottom: true },
 };
 
-function buildPopoverSignature(value: unknown): string {
-  try {
-    return JSON.stringify(value) ?? 'null';
-  } catch {
-    return 'unserializable';
-  }
-}
-
-function useLatestRef<Value>(value: Value): React.MutableRefObject<Value> {
-  const ref = React.useRef(value);
-  ref.current = value;
-  return ref;
-}
-
 const NO_MACHINES: ReadonlyArray<Machine> = [];
 const NO_MACHINE_GROUPS: ReadonlyArray<ServerScopedMachineGroup> = [];
 const NO_POOL_GROUPS: ReadonlyArray<ServerScopedMachinePoolGroup> = [];
@@ -211,7 +197,212 @@ export type SessionMachineChoiceParams = Readonly<{
   leadingOptions?: MachineSelectionContentProps['leadingOptions'];
   /** The work a Session started here is; each reachable Machine row then says what it does there. */
   isolationWorkKind?: MachineIsolationWorkKind;
+  /** Fired once when the machine picker popover content mounts (used to lazily warm candidate capabilities). */
+  onOpen?: () => void;
 }>;
+
+type MachinePopoverRenderParams = Readonly<{
+  machineInventory: SessionMachineChoiceParams['machineInventory'];
+  favoriteMachineItems: ReadonlyArray<Machine>;
+  selectMachineTarget: SessionMachineChoiceParams['selectMachineTarget'];
+  toggleFavoriteMachine: SessionMachineChoiceParams['toggleFavoriteMachine'];
+  machinePopoverGroups: ReadonlyArray<ServerScopedMachineGroup>;
+  machinePoolGroups: ReadonlyArray<ServerScopedMachinePoolGroup>;
+  machinePoolSelection: ReturnType<typeof useMachinePoolSelection>;
+  onRefreshMachines: SessionMachineChoiceParams['onRefreshMachines'];
+  onRefreshMachinePools: SessionMachineChoiceParams['onRefreshMachinePools'];
+  onOpenMachinePoolSettings: SessionMachineChoiceParams['onOpenMachinePoolSettings'];
+  onOpenMachinePresets: SessionMachineChoiceParams['onOpenMachinePresets'];
+  onOpenAddMachine: SessionMachineChoiceParams['onOpenAddMachine'];
+  recentMachines: ReadonlyArray<Machine>;
+  selectedMachine: Machine | null;
+  selectedServerId: string | null;
+  useMachinePickerSearch: boolean;
+  executionTarget: SessionAuthoringExecutionTargetV2 | null;
+  temporaryComputers: SessionMachineChoiceParams['temporaryComputers'];
+  managedMachines: SessionMachineChoiceParams['managedMachines'];
+  selectedManagedMachine: SessionMachineChoiceParams['selectedManagedMachine'];
+  managedPlacementPreset: SessionMachineChoiceParams['managedPlacementPreset'];
+  managedPlacementSourceLabel: SessionMachineChoiceParams['managedPlacementSourceLabel'];
+  onSelectManagedMachine: SessionMachineChoiceParams['onSelectManagedMachine'];
+  managedMachineStartsSession: SessionMachineChoiceParams['managedMachineStartsSession'];
+  testIdPrefix: string;
+  currentUiContextCommandScope: SessionMachineChoiceParams['currentUiContextCommandScope'];
+  awayMachinesChoosable: boolean;
+  defaultChoice: SessionMachineChoiceParams['defaultChoice'];
+  leadingOptions: SessionMachineChoiceParams['leadingOptions'];
+  isolationWorkKind: SessionMachineChoiceParams['isolationWorkKind'];
+  onOpen: SessionMachineChoiceParams['onOpen'];
+}>;
+
+type MachinePopoverStore = {
+  current: MachinePopoverRenderParams;
+  listeners: Set<() => void>;
+};
+
+function SubscribedMachineSelectionContent(props: Readonly<{
+  store: MachinePopoverStore;
+  maxHeight: number;
+  requestClose: () => void;
+  inline?: boolean;
+}>) {
+  const { store, maxHeight, requestClose, inline } = props;
+  const subscribe = React.useCallback((listener: () => void) => {
+    store.listeners.add(listener);
+    return () => {
+      store.listeners.delete(listener);
+    };
+  }, [store]);
+  const getSnapshot = React.useCallback(() => store.current, [store]);
+  const renderParams = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  React.useEffect(() => {
+    store.current.onOpen?.();
+  }, [store]);
+
+  const temporary = renderParams.temporaryComputers;
+  // One shared row owner with the full-screen picker: the composer
+  // popover and the picker route must never disagree about whether
+  // Temporary computer is offerable, or why it is not.
+  const temporaryComputers = temporary
+    ? buildTemporaryComputerSelectionRows({
+        serverId: renderParams.selectedServerId,
+        availability: temporary.availability,
+        selectedTarget:
+          renderParams.executionTarget?.kind === 'temporary_computer'
+            ? renderParams.executionTarget
+            : null,
+        launchBlockText: temporary.launchBlock
+          ? describeTemporaryComputerLaunchBlock(temporary.launchBlock)
+          : null,
+        unavailableText:
+          describeTemporaryComputerUnavailability(
+            temporary.availability,
+          ) ??
+          t('newSession.temporaryComputer.unavailable.platformRetired'),
+        onSelect: (artifactTarget, workspace, packageExpiresAt) => {
+          temporary.select(artifactTarget, workspace, packageExpiresAt);
+          requestClose();
+        },
+      })
+    : undefined;
+  return (
+    <NewSessionPopoverMachineSelectionContent
+      inventory={renderParams.machineInventory}
+      groups={renderParams.machinePopoverGroups}
+      poolGroups={renderParams.machinePoolGroups}
+      poolSelectionStatus={renderParams.machinePoolSelection.status}
+      selectedMachine={renderParams.selectedMachine}
+      selectedServerId={renderParams.selectedServerId}
+      temporaryComputers={temporaryComputers}
+      managedMachines={renderParams.managedMachines}
+      selectedManagedMachine={renderParams.selectedManagedMachine}
+      managedPlacementPreset={renderParams.managedPlacementPreset}
+      managedPlacementSourceLabel={renderParams.managedPlacementSourceLabel}
+      managedMachineStartsSession={
+        renderParams.managedMachineStartsSession
+      }
+      // Managed (one-off) Machines are offered only by a host that can start one (New Session).
+      onSelectManagedMachine={renderParams.onSelectManagedMachine ? (draft, options) => {
+        renderParams.machinePoolSelection.cancelPendingSelection();
+        renderParams.onSelectManagedMachine?.(draft, options);
+        requestClose();
+      } : undefined}
+      onOpenManagedPresets={
+        renderParams.onOpenMachinePresets
+          ? () => {
+              renderParams.machinePoolSelection.cancelPendingSelection();
+              requestClose();
+              renderParams.onOpenMachinePresets?.();
+            }
+          : undefined
+      }
+      // The configurator is its own modal: the picker closes as it opens (lab m-pick).
+      onConfigureManagedMachine={renderParams.onSelectManagedMachine ? () => {
+        renderParams.machinePoolSelection.cancelPendingSelection();
+        requestClose();
+      } : undefined}
+      onConnectMachine={
+        renderParams.onOpenAddMachine
+          ? () => {
+              renderParams.machinePoolSelection.cancelPendingSelection();
+              requestClose();
+              renderParams.onOpenAddMachine?.();
+            }
+          : undefined
+      }
+      recentMachines={renderParams.recentMachines}
+      favoriteMachines={renderParams.favoriteMachineItems}
+      serverId={renderParams.selectedServerId}
+      isolationWorkKind={renderParams.isolationWorkKind}
+      onSelectMachine={(machine) => {
+        renderParams.machinePoolSelection.cancelPendingSelection();
+        renderParams.selectMachineTarget(
+          machine,
+          renderParams.selectedServerId,
+        );
+        requestClose();
+      }}
+      onSelectScopedMachine={(machine) => {
+        renderParams.machinePoolSelection.cancelPendingSelection();
+        renderParams.selectMachineTarget(machine, machine.serverId);
+        requestClose();
+      }}
+      onSelectPool={async (selection) => {
+        if (await renderParams.machinePoolSelection.selectPool(selection))
+          requestClose();
+      }}
+      onRefreshMachines={renderParams.onRefreshMachines}
+      onRefreshPools={renderParams.onRefreshMachinePools}
+      onOpenPoolSettings={
+        renderParams.onOpenMachinePoolSettings
+          ? (target) => {
+              renderParams.machinePoolSelection.cancelPendingSelection();
+              requestClose();
+              renderParams.onOpenMachinePoolSettings?.(target);
+            }
+          : undefined
+      }
+      onDismissPoolSelection={
+        renderParams.machinePoolSelection.cancelPendingSelection
+      }
+      onToggleFavorite={renderParams.toggleFavoriteMachine}
+      showSearch={renderParams.useMachinePickerSearch}
+      searchPlacement="header"
+      testIdPrefix={renderParams.testIdPrefix}
+      currentUiContextCommandScope={renderParams.currentUiContextCommandScope}
+      currentUiContextForegroundOverlay={renderParams.currentUiContextCommandScope !== undefined}
+      maxHeight={maxHeight}
+      presentation={inline ? 'inline' : undefined}
+      {...(renderParams.awayMachinesChoosable
+        ? { disableOfflineMachines: false, resolveMachineAvailability: AWAY_MACHINE_CHOOSABLE }
+        : {})}
+      leadingOptions={renderParams.leadingOptions && {
+        selectedId: renderParams.leadingOptions.selectedId,
+        options: renderParams.leadingOptions.options.map(option => ({
+          ...option,
+          onSelect: () => {
+            renderParams.machinePoolSelection.cancelPendingSelection();
+            option.onSelect();
+            requestClose();
+          },
+        })),
+      }}
+      {...(renderParams.defaultChoice
+        ? {
+            defaultOption: {
+              title: renderParams.defaultChoice.title,
+              ...(renderParams.defaultChoice.subtitle === undefined ? {} : { subtitle: renderParams.defaultChoice.subtitle }),
+              selected: renderParams.defaultChoice.selected,
+              onSelect: () => {
+                renderParams.defaultChoice?.onChoose();
+                requestClose();
+              },
+            },
+          }
+        : {})}
+    />
+  );
+}
 
 /** The Machine popover New Session's Machine chip opens; any host's Machine chip opens the same. */
 export function useSessionMachineChoicePopover(
@@ -252,7 +443,7 @@ export function useSessionMachineChoicePopover(
     scopeKey: `${params.targetServerId ?? ''}\u0000${executionTargetScopeKey}`,
     onResolved: params.selectMachinePoolTarget ?? IGNORE_POOL_TARGET,
   });
-  const machinePopoverRenderParamsRef = useLatestRef({
+  const nextRenderParams: MachinePopoverRenderParams = {
     machineInventory: params.machineInventory,
     favoriteMachineItems,
     selectMachineTarget: params.selectMachineTarget,
@@ -283,215 +474,39 @@ export function useSessionMachineChoicePopover(
     defaultChoice: params.defaultChoice,
     leadingOptions: params.leadingOptions,
     isolationWorkKind: params.isolationWorkKind,
+    onOpen: params.onOpen,
+  };
+  const storeRef = React.useRef<MachinePopoverStore | null>(null);
+  if (!storeRef.current) {
+    storeRef.current = { current: nextRenderParams, listeners: new Set() };
+  }
+  const store = storeRef.current;
+  // Commit latest params after render and notify only when the popover content is mounted (open);
+  // closed renders do zero serialization or re-render work and concurrent renders cannot tear the store.
+  React.useLayoutEffect(() => {
+    store.current = nextRenderParams;
+    if (store.listeners.size === 0) return;
+    for (const listener of store.listeners) {
+      listener();
+    }
   });
-
-  const machinePopoverSignature = React.useMemo(
-    () =>
-      buildPopoverSignature({
-        machineInventory: params.machineInventory,
-        favoriteMachineItems,
-        machinePopoverGroups,
-        machinePoolGroups,
-        machinePoolSelectionStatus: machinePoolSelection.status,
-        recentMachines,
-        selectedMachineId: params.selectedMachine?.id ?? null,
-        selectedServerId: params.selectedServerId,
-        managedMachines: params.managedMachines,
-        selectedManagedMachine: params.selectedManagedMachine,
-        managedPlacementPreset: params.managedPlacementPreset,
-        useMachinePickerSearch: params.useMachinePickerSearch === true,
-        awayMachinesChoosable: params.awayMachinesChoosable === true,
-        isolationWorkKind: params.isolationWorkKind ?? null,
-        defaultChoice: params.defaultChoice ? { title: params.defaultChoice.title, subtitle: params.defaultChoice.subtitle, selected: params.defaultChoice.selected } : null,
-        leadingOptions: params.leadingOptions,
-        temporaryComputerTargets:
-          params.temporaryComputers?.availability.status === 'available'
-            ? params.temporaryComputers.availability.artifacts.map(
-                (artifact) => artifact.identity.target,
-              )
-            : [],
-        selectedTemporaryComputer:
-          executionTarget?.kind === 'temporary_computer'
-            ? executionTarget
-            : null,
-      }),
-    [
-      machinePopoverGroups,
-      params.machineInventory,
-      favoriteMachineItems,
-      machinePoolGroups,
-      recentMachines,
-      params.selectedMachine?.id,
-      params.selectedServerId,
-      params.managedMachines,
-      params.selectedManagedMachine,
-      params.managedPlacementPreset,
-      params.managedPlacementSourceLabel,
-      executionTarget,
-      params.temporaryComputers?.availability,
-      params.useMachinePickerSearch,
-      params.awayMachinesChoosable,
-      params.isolationWorkKind,
-      params.defaultChoice?.title,
-      params.defaultChoice?.subtitle,
-      params.defaultChoice?.selected,
-      params.leadingOptions,
-      machinePoolSelection.status,
-    ],
-  );
 
   return React.useMemo<AgentInputContentPopoverConfig>(
     () => ({
-      renderContent: ({ maxHeight, requestClose, inline }) => {
-        const renderParams = machinePopoverRenderParamsRef.current;
-        const temporary = renderParams.temporaryComputers;
-        // One shared row owner with the full-screen picker: the composer
-        // popover and the picker route must never disagree about whether
-        // Temporary computer is offerable, or why it is not.
-        const temporaryComputers = temporary
-          ? buildTemporaryComputerSelectionRows({
-              serverId: renderParams.selectedServerId,
-              availability: temporary.availability,
-              selectedTarget:
-                renderParams.executionTarget?.kind === 'temporary_computer'
-                  ? renderParams.executionTarget
-                  : null,
-              launchBlockText: temporary.launchBlock
-                ? describeTemporaryComputerLaunchBlock(temporary.launchBlock)
-                : null,
-              unavailableText:
-                describeTemporaryComputerUnavailability(
-                  temporary.availability,
-                ) ??
-                t('newSession.temporaryComputer.unavailable.platformRetired'),
-              onSelect: (artifactTarget, workspace, packageExpiresAt) => {
-                temporary.select(artifactTarget, workspace, packageExpiresAt);
-                requestClose();
-              },
-            })
-          : undefined;
-        return (
-          <NewSessionPopoverMachineSelectionContent
-            inventory={renderParams.machineInventory}
-            groups={renderParams.machinePopoverGroups}
-            poolGroups={renderParams.machinePoolGroups}
-            poolSelectionStatus={renderParams.machinePoolSelection.status}
-            selectedMachine={renderParams.selectedMachine}
-            selectedServerId={renderParams.selectedServerId}
-            temporaryComputers={temporaryComputers}
-            managedMachines={renderParams.managedMachines}
-            selectedManagedMachine={renderParams.selectedManagedMachine}
-            managedPlacementPreset={renderParams.managedPlacementPreset}
-            managedPlacementSourceLabel={renderParams.managedPlacementSourceLabel}
-            managedMachineStartsSession={
-              renderParams.managedMachineStartsSession
-            }
-            // Managed (one-off) Machines are offered only by a host that can start one (New Session).
-            onSelectManagedMachine={renderParams.onSelectManagedMachine ? (draft, options) => {
-              renderParams.machinePoolSelection.cancelPendingSelection();
-              renderParams.onSelectManagedMachine?.(draft, options);
-              requestClose();
-            } : undefined}
-            onOpenManagedPresets={
-              renderParams.onOpenMachinePresets
-                ? () => {
-                    renderParams.machinePoolSelection.cancelPendingSelection();
-                    requestClose();
-                    renderParams.onOpenMachinePresets?.();
-                  }
-                : undefined
-            }
-            // The configurator is its own modal: the picker closes as it opens (lab m-pick).
-            onConfigureManagedMachine={renderParams.onSelectManagedMachine ? () => {
-              renderParams.machinePoolSelection.cancelPendingSelection();
-              requestClose();
-            } : undefined}
-            onConnectMachine={
-              renderParams.onOpenAddMachine
-                ? () => {
-                    renderParams.machinePoolSelection.cancelPendingSelection();
-                    requestClose();
-                    renderParams.onOpenAddMachine?.();
-                  }
-                : undefined
-            }
-            recentMachines={renderParams.recentMachines}
-            favoriteMachines={renderParams.favoriteMachineItems}
-            serverId={renderParams.selectedServerId}
-            isolationWorkKind={renderParams.isolationWorkKind}
-            onSelectMachine={(machine) => {
-              renderParams.machinePoolSelection.cancelPendingSelection();
-              renderParams.selectMachineTarget(
-                machine,
-                renderParams.selectedServerId,
-              );
-              requestClose();
-            }}
-            onSelectScopedMachine={(machine) => {
-              renderParams.machinePoolSelection.cancelPendingSelection();
-              renderParams.selectMachineTarget(machine, machine.serverId);
-              requestClose();
-            }}
-            onSelectPool={async (selection) => {
-              if (await renderParams.machinePoolSelection.selectPool(selection))
-                requestClose();
-            }}
-            onRefreshMachines={renderParams.onRefreshMachines}
-            onRefreshPools={renderParams.onRefreshMachinePools}
-            onOpenPoolSettings={
-              renderParams.onOpenMachinePoolSettings
-                ? (target) => {
-                    renderParams.machinePoolSelection.cancelPendingSelection();
-                    requestClose();
-                    renderParams.onOpenMachinePoolSettings?.(target);
-                  }
-                : undefined
-            }
-            onDismissPoolSelection={
-              renderParams.machinePoolSelection.cancelPendingSelection
-            }
-            onToggleFavorite={renderParams.toggleFavoriteMachine}
-            showSearch={renderParams.useMachinePickerSearch}
-            searchPlacement="header"
-            testIdPrefix={renderParams.testIdPrefix}
-            currentUiContextCommandScope={renderParams.currentUiContextCommandScope}
-            currentUiContextForegroundOverlay={renderParams.currentUiContextCommandScope !== undefined}
-            maxHeight={maxHeight}
-            presentation={inline ? 'inline' : undefined}
-            {...(renderParams.awayMachinesChoosable
-              ? { disableOfflineMachines: false, resolveMachineAvailability: AWAY_MACHINE_CHOOSABLE }
-              : {})}
-            leadingOptions={renderParams.leadingOptions && {
-              selectedId: renderParams.leadingOptions.selectedId,
-              options: renderParams.leadingOptions.options.map(option => ({
-                ...option,
-                onSelect: () => {
-                  renderParams.machinePoolSelection.cancelPendingSelection();
-                  option.onSelect();
-                  requestClose();
-                },
-              })),
-            }}
-            {...(renderParams.defaultChoice
-              ? {
-                  defaultOption: {
-                    title: renderParams.defaultChoice.title,
-                    ...(renderParams.defaultChoice.subtitle === undefined ? {} : { subtitle: renderParams.defaultChoice.subtitle }),
-                    selected: renderParams.defaultChoice.selected,
-                    onSelect: () => {
-                      renderParams.defaultChoice?.onChoose();
-                      requestClose();
-                    },
-                  },
-                }
-              : {})}
-          />
-        );
-      },
+      renderContent: ({ maxHeight, requestClose, inline }) => (
+        <SubscribedMachineSelectionContent
+          store={store}
+          maxHeight={maxHeight}
+          requestClose={requestClose}
+          inline={inline}
+        />
+      ),
       ...LARGE_PICKER_LAYOUT,
-      onRequestClose: machinePoolSelection.cancelPendingSelection,
+      onRequestClose: () => {
+        store.current.machinePoolSelection.cancelPendingSelection();
+      },
     }),
-    [machinePopoverRenderParamsRef, machinePopoverSignature],
+    [store],
   );
 }
 

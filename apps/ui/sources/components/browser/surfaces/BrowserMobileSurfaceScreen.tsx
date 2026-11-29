@@ -13,6 +13,13 @@ import { useDestinationPaneScopeId } from '@/components/appShell/workspace/Desti
 import { BrowserScopedWorkspace } from './BrowserScopedWorkspace';
 import { BrowserSurfacePaneHeader } from './browserSurfacePaneHeader';
 
+const BROWSER_MOBILE_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'familiesById.pluginBrowser',
+    'actionsById',
+    'resourcesById',
+] as const);
+
 /**
  * The session's browser host outside the desktop Details workspace: the phone cockpit's Browser tab
  * and the session right panel's Browser tab both mount this one composition.
@@ -59,6 +66,7 @@ export function BrowserMobileSurfaceScreen(props: Readonly<{
         machineId,
         serverId,
         enabled: props.pluginProjection === undefined,
+        sections: BROWSER_MOBILE_PROJECTION_SECTIONS,
     });
     const pluginProjection = props.pluginProjection ?? scopedPluginProjection;
     // Assemble the live workspace-ranked launchpad feed so the mobile new-tab page shows running

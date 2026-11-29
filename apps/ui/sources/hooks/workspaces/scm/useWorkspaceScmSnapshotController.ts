@@ -77,6 +77,21 @@ export function useWorkspaceScmSnapshotController(scope: WorkspaceScopeBase | nu
         }
     }, [normalizedScope, unreachable, waitingForLayout]);
 
+    const ensureFreshForMount = React.useCallback(async () => {
+        if (!normalizedScope || unreachable || waitingForLayout) return;
+        const mountOptions = {
+            ...(summaryOnly ? { detail: 'summary' as const } : {}),
+            ...(typeof entriesPageSize === 'number' ? { entriesPageSize } : {}),
+        };
+        if (scmStatusSync.isWorkspaceSnapshotFreshForMount(normalizedScope, mountOptions)) return;
+        setLoading(true);
+        try {
+            await scmStatusSync.ensureWorkspaceFreshForMountAndAwait(normalizedScope, mountOptions);
+        } finally {
+            setLoading(false);
+        }
+    }, [entriesPageSize, normalizedScope, summaryOnly, unreachable, waitingForLayout]);
+
     const loadEntries = React.useCallback(async (path?: string) => {
         if (!normalizedScope || unreachable || !presented || typeof entriesPageSize !== 'number') return;
         setLoadingMore(true);
@@ -115,10 +130,15 @@ export function useWorkspaceScmSnapshotController(scope: WorkspaceScopeBase | nu
         }
         if (!normalizedScope) return;
         const initialRead = refreshOnMount && didInitKeyRef.current !== initKey;
-        if (!initialRead && !readsList && !(returned && !summaryOnly)) return;
+        const returnedListRead = returned && !summaryOnly;
+        if (!initialRead && !readsList && !returnedListRead) return;
         didInitKeyRef.current = initKey;
-        void refresh();
-    }, [initKey, normalizedScope, presented, refresh, refreshOnMount, unreachable, waitingForLayout, readsList, summaryOnly]);
+        if (returnedListRead) {
+            void refresh();
+        } else {
+            void ensureFreshForMount();
+        }
+    }, [ensureFreshForMount, initKey, normalizedScope, presented, refresh, refreshOnMount, unreachable, waitingForLayout, readsList, summaryOnly]);
 
     return {
         snapshot,

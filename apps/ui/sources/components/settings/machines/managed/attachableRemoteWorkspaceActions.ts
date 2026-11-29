@@ -1,9 +1,14 @@
 import { isMachineProvisionerWorkspaceAttachmentV1, projectMachineProvisionerSelectionV1,
     type MachineProvisionerContributionV1, type MachineProvisionerOptionsResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedAcceptedV1Schema, unwrapManagedMachineReadV1, type ManagedAcceptedV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import {
+    projectRetainedManagedCredentialSelectionsV1,
+    type ManagedControllerV1,
+    type ManagedMachineV1,
+} from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { readActionOperationTaskQuestionV1 } from '@happier-dev/protocol/actions/operations/taskQuestionV1';
 import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -60,7 +65,9 @@ export async function readAttachableRemoteWorkspaces(input: AttachableRemoteWork
 
 export type AttachRemoteWorkspaceOutcome = Readonly<{ kind: 'attached'; managedId: string; controller: ManagedControllerV1;
     /** The guest's home from the attached record's platform probe, where a folder choice starts. */
-    home?: string }>
+    home?: string;
+    /** True when an already-active attached record in the current Account/Home inventory was reused directly. */
+    reused?: true }>
     | Readonly<{ kind: 'unsupported_platform' }> | RemoteWorkspaceFailure;
 
 export type AttachRemoteWorkspaceChoice = Readonly<{
@@ -68,10 +75,61 @@ export type AttachRemoteWorkspaceChoice = Readonly<{
     signal: AbortSignal;
     onApprovalPending(approval: ActionApprovalRegistration): void;
     onProgress?(progress: ManagedMachineCreationProgress): void;
+    /** Force a full `machines.managed.acquire` even when an existing attachment record matches. */
+    skipReuse?: boolean;
 }>;
+
+/**
+ * Reuse an already-attached, active, bound, running workspace record for the exact
+ * Account, Home, controller, provider, credential selection, and projected launch choices.
+ * Fails closed whenever any scope, lifecycle, power, or identity fact is missing or mismatched.
+ */
+export function findReusableAttachedWorkspace(input: Readonly<{
+    request: AttachableRemoteWorkspaceRequest;
+    selected: AttachableRemoteWorkspace;
+    launchChoices: unknown;
+    existingMachines: readonly ManagedMachineV1[];
+}>): Readonly<{ managedId: string; home: string }> | null {
+    const { request, selected, launchChoices, existingMachines } = input;
+    if (selected.status === 'stopped' || selected.status === 'starting') return null;
+    const expectedCredentials = request.credentials ?? [];
+    for (const machine of existingMachines) {
+        if (machine.homeId !== request.homeId) continue;
+        if (machine.custodianAccountId !== request.scope.accountId) continue;
+        if (machine.enrollmentAccountId !== undefined && machine.enrollmentAccountId !== request.scope.accountId) continue;
+        if (
+            machine.controller?.machineId !== request.controller.machineId
+            || machine.controller?.installationId !== request.controller.installationId
+        ) continue;
+        if (
+            machine.preset !== undefined
+            || machine.allocation !== 'bound'
+            || machine.creationState !== 'active'
+            || machine.archivedAt !== undefined
+            || machine.cleanup !== undefined
+            || machine.desired !== 'start'
+        ) continue;
+        if (machine.observation !== undefined && machine.observation.availability !== 'present') continue;
+        if (machine.observation?.power !== undefined && machine.observation.power !== 'running') continue;
+        const home = machine.workspaceAttachment?.home?.trim();
+        if (!home) continue;
+        if (!machine.launch) continue;
+        if (
+            machine.launch.provider.pluginId !== request.contribution.pluginId
+            || machine.launch.provider.localId !== request.contribution.localId
+            || machine.launch.schemaVersion !== request.descriptor.schemaVersion
+        ) continue;
+        const retainedCredentials = projectRetainedManagedCredentialSelectionsV1(machine.launch.credentials ?? []);
+        if (!sameStrictJsonValue(retainedCredentials, expectedCredentials)) continue;
+        if (!sameStrictJsonValue(machine.launch.choices, launchChoices)) continue;
+        return { managedId: machine.id, home };
+    }
+    return null;
+}
 
 export async function attachRemoteWorkspace(input: AttachRemoteWorkspaceChoice & Readonly<{
     account: AttachableRemoteWorkspaceAccount;
+    existingMachines?: readonly ManagedMachineV1[];
 }>): Promise<AttachRemoteWorkspaceOutcome> {
     const { request, options, workspaces } = input.account;
     const selected = workspaces.find(row => row.id === input.workspaceId);
@@ -81,6 +139,23 @@ export async function attachRemoteWorkspace(input: AttachRemoteWorkspaceChoice &
     if (!selected || projection.kind !== 'ready'
         || !isMachineProvisionerWorkspaceAttachmentV1(request.descriptor, projection.launch)) {
         return { kind: 'failed', code: 'invalid_parameters', message: null };
+    }
+    if (!input.skipReuse && input.existingMachines && input.existingMachines.length > 0) {
+        const reusable = findReusableAttachedWorkspace({
+            request,
+            selected,
+            launchChoices: projection.launch,
+            existingMachines: input.existingMachines,
+        });
+        if (reusable) {
+            return {
+                kind: 'attached',
+                managedId: reusable.managedId,
+                controller: request.controller,
+                home: reusable.home,
+                reused: true,
+            };
+        }
     }
     const failed = (code: string, message?: string): Exclude<AttachRemoteWorkspaceOutcome, { kind: 'attached' }> =>
         code === 'session_holder_unavailable' ? { kind: 'unsupported_platform' }

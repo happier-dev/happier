@@ -94,7 +94,7 @@ export async function warmWorkspaceRepositoryDirectoryCache(input: Readonly<{
 
     const key = getCacheKey(workspaceCacheKey, input.directoryPath);
     return await warmInFlight(workspaceRepositoryDirectoryWarmInFlight, key, signal => (
-        listWorkspaceRepositoryDirectoryEntries({ ...input, signal })
+        fetchWorkspaceRepositoryDirectoryEntries({ ...input, workspaceCacheKey, signal })
     ), input.signal);
 }
 
@@ -105,6 +105,19 @@ export async function listWorkspaceRepositoryDirectoryEntries(input: Readonly<{
 }>): Promise<ListRepositoryDirectoryEntriesResult> {
     const workspaceCacheKey = tryBuildWorkspaceCacheKey(input.scope);
     if (!workspaceCacheKey) return { ok: false, error: 'unknown_error' };
+    const key = getCacheKey(workspaceCacheKey, input.directoryPath);
+    return await warmInFlight(workspaceRepositoryDirectoryWarmInFlight, key, signal => (
+        fetchWorkspaceRepositoryDirectoryEntries({ ...input, workspaceCacheKey, signal })
+    ), input.signal);
+}
+
+async function fetchWorkspaceRepositoryDirectoryEntries(input: Readonly<{
+    scope: WorkspaceScopeBase;
+    workspaceCacheKey: string;
+    directoryPath: string;
+    signal?: AbortSignal;
+}>): Promise<ListRepositoryDirectoryEntriesResult> {
+    const { workspaceCacheKey } = input;
 
     const departures = captureDirectoryReadDepartures(input.scope.serverId);
     const response = await workspaceListDirectory(workspaceFileSystemTargetFromScope(input.scope), input.directoryPath,

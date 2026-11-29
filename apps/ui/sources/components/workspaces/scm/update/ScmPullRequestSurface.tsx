@@ -25,6 +25,8 @@ export function SessionScmPullRequestSurface(props: Readonly<{
     />;
 }
 
+const PROJECT_SCM_PULL_REQUEST_PROJECTION_SECTIONS = Object.freeze(['familiesById.pluginUi'] as const);
+
 /** A Project has no implicit Session; its admitted app surface owns link selection. */
 export function ProjectScmPullRequestSurface(props: Readonly<{
     serverId: string;
@@ -32,7 +34,11 @@ export function ProjectScmPullRequestSurface(props: Readonly<{
     pullRequest: ScmPullRequestSummary;
     fallback: React.ReactNode;
 }>) {
-    const projection = useScopedPluginUiProjection({ serverId: props.serverId, machineId: props.machineId });
+    const projection = useScopedPluginUiProjection({
+        serverId: props.serverId,
+        machineId: props.machineId,
+        sections: PROJECT_SCM_PULL_REQUEST_PROJECTION_SECTIONS,
+    });
     return <ScmPullRequestSurfaceBinding runtime={projection} targetKind="app"
         pullRequest={props.pullRequest} fallback={props.fallback} />;
 }

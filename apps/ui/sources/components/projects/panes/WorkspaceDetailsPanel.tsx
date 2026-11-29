@@ -18,8 +18,11 @@ import { PluginDetailsPaneOverlay } from '@/components/appShell/panes/details/su
 import {
     BrowserSurfaceOpenButton,
     createBrowserLaunchpadDetailsTab,
+    readBrowserViewDetailsResource,
+    readBrowserViewLaunchpadResource,
     type BrowserSurfaceProductModels,
 } from '@/components/browser/surfaces';
+import { normalizePluginDetailsDestinationResource } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
 import { resolveBrowserSurfacePlatform } from '@/components/browser/surfaces/useBrowserSurfaceHostProps';
 import { useOpenBrowserTargetInWorkspace } from '@/components/browser/surfaces/useOpenBrowserTargetInWorkspace';
 import {
@@ -57,6 +60,19 @@ import { buildProjectRouteHref } from '@/components/projects/detail/projectRoute
 import { EmptyEditorPage } from '@/components/workspaces/files/EmptyEditorPage';
 import { useWorkspaceFileWriteTabPresentation } from '@/components/workspaces/files/useWorkspaceFileWriteTabPresentation';
 import { useProjectContext } from '@/components/projects/useProjectContext';
+
+const WORKSPACE_DETAILS_PROJECTION_SECTIONS = Object.freeze(['familiesById.pluginUi'] as const);
+const WORKSPACE_DETAILS_PLUGIN_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'actionsById',
+    'resourcesById',
+] as const);
+const WORKSPACE_DETAILS_BROWSER_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'familiesById.pluginBrowser',
+    'actionsById',
+    'resourcesById',
+] as const);
 
 export type WorkspaceDetailsPanelHeaderActionRenderParams = Readonly<{
     iconButtonStyle: Readonly<Record<string, unknown>>;
@@ -127,9 +143,23 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
     // generic details surfaces. An optional explicit projection remains a
     // test/embedding override, while interaction/currentness comes from the
     // canonical scoped projection owner rather than a guessed `true` bit.
+    const detailsTabs = props.destinationTab !== undefined
+        ? (props.destinationTab ? [props.destinationTab] : [])
+        : (pane.scopeState?.details.tabs ?? []);
+    const hasBrowserDetailsTab = detailsTabs.some(
+        (tab) => readBrowserViewDetailsResource(tab.resource) !== null || readBrowserViewLaunchpadResource(tab.resource) !== null,
+    );
+    const hasPluginDetailsSurface = pane.scopeState?.details.overlay != null
+        || detailsTabs.some((tab) => normalizePluginDetailsDestinationResource(tab.resource) !== null);
+    const detailsProjectionSections = hasBrowserDetailsTab
+        ? WORKSPACE_DETAILS_BROWSER_PROJECTION_SECTIONS
+        : hasPluginDetailsSurface
+            ? WORKSPACE_DETAILS_PLUGIN_PROJECTION_SECTIONS
+            : WORKSPACE_DETAILS_PROJECTION_SECTIONS;
     const scopedPluginProjection = useScopedPluginUiProjection({
         machineId: props.workspaceRef.machineId,
         serverId: props.workspaceRef.serverId,
+        sections: detailsProjectionSections,
     });
     const pluginUiProjection = props.pluginUiProjection !== undefined
         ? props.pluginUiProjection

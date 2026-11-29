@@ -114,6 +114,8 @@ export type MachinePathBrowserViewProps = Readonly<{
     onMachineChange?: (machineId: string) => void;
     /** When provided, folders that already match a Project on the browsed machine/workspace show "Already a project · Open". */
     onOpenExistingProject?: (workspaceRef: WorkspaceRefV1) => void;
+    /** Invoked if a reused managed workspace attachment fails its root listing with target/power unavailability. */
+    onReusedAttachmentUnavailable?: () => void;
     onPickPath: (path: string) => void;
     onRequestClose?: () => void;
 }>;
@@ -388,9 +390,10 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         } as const;
     }, [props.maxHeight]);
 
+    const onReusedAttachmentUnavailable = props.onReusedAttachmentUnavailable;
     const getCachedEntries = React.useCallback((directoryPath: string) => {
-        if (workspace) return directoryPath === '' ? workspaceRootEntries : null;
-        if (usesRootsListing) {
+        if (workspace && directoryPath === '') return workspaceRootEntries;
+        if (!workspace && usesRootsListing) {
             const previewEntries = buildInitialPathPreviewEntries({
                 directoryPath,
                 initialExpandedPaths,
@@ -404,6 +407,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         }
         return getCachedMachineFileBrowserEntries({
             machineId: props.machineId,
+            workspace,
             serverId: props.serverId,
             directoryPath,
             includeFiles,
@@ -413,16 +417,18 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             type: entry.type,
             sizeBytes: entry.sizeBytes,
             modifiedMs: entry.modifiedMs,
+            source: 'remote' as const,
         })) ?? null;
     }, [includeFiles, initialExpandedPaths, props.machineId, props.serverId, usesRootsListing, workspace, workspaceRootEntries]);
 
     const getCachedDirectoryMetadata = React.useCallback((directoryPath: string) => {
-        if (workspace) return directoryPath === '' && workspaceRootEntries ? { truncated: false } : null;
-        if (usesRootsListing && directoryPath === '') {
+        if (workspace && directoryPath === '') return workspaceRootEntries ? { truncated: false } : null;
+        if (!workspace && usesRootsListing && directoryPath === '') {
             return { truncated: false };
         }
         return getCachedMachineFileBrowserDirectoryMetadata({
             machineId: props.machineId,
+            workspace,
             serverId: props.serverId,
             directoryPath,
             includeFiles,
@@ -453,7 +459,19 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             signal,
             callerContext,
         });
-        if (!result.ok) return result;
+        if (!result.ok) {
+            const refusalCode = result.errorCode ?? result.error;
+            if (
+                workspace
+                && directoryPath === rootDirectoryPath
+                && onReusedAttachmentUnavailable
+                && (refusalCode === 'target_unavailable' || refusalCode === 'managed_power_required')
+            ) {
+                clearCachedMachineFileBrowserEntries({ machineId: props.machineId, workspace, serverId: props.serverId });
+                onReusedAttachmentUnavailable();
+            }
+            return result;
+        }
         return {
             ok: true,
             entries: result.entries.map((entry) => ({
@@ -466,9 +484,10 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             })),
             truncated: result.truncated,
         };
-    }, [includeFiles, props.machineId, props.serverId, usesRootsListing, workspace, workspaceRootEntries]);
+    }, [includeFiles, onReusedAttachmentUnavailable, props.machineId, props.serverId, rootDirectoryPath, usesRootsListing, workspace, workspaceRootEntries]);
 
     const warmDirectoryEntries = React.useCallback(async (directoryPath: string, signal: AbortSignal, callerContext?: ActionExecutorContext): Promise<LazyDirectoryTreeLoadResult> => {
+        if (workspaceRootEntries && directoryPath === '') return { ok: true, entries: workspaceRootEntries };
         if (usesRootsListing && directoryPath === '') {
             const result = await warmMachineFileBrowserRoots({ machineId: props.machineId, serverId: props.serverId, signal, callerContext });
             if (!result.ok) return result;
@@ -484,6 +503,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         }
         const result = await warmMachineFileBrowserDirectoryCache({
             machineId: props.machineId,
+            workspace,
             directoryPath,
             includeFiles,
             serverId: props.serverId,
@@ -503,8 +523,10 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             })),
             truncated: result.truncated,
         };
-    }, [includeFiles, props.machineId, props.serverId, usesRootsListing]);
+    }, [includeFiles, props.machineId, props.serverId, usesRootsListing, workspace, workspaceRootEntries]);
 
+    const treeScopeKey = JSON.stringify([props.machineId, props.serverId, workspace?.controller.installationId,
+        workspace?.managedId, includeFiles, rootDirectoryPath]);
     const {
         nodes: rawNodes,
         rootLoaded,
@@ -514,8 +536,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         retryDirectory,
         toggleDirectory,
     } = useLazyDirectoryTree<ActionExecutorContext>({
-        scopeKey: JSON.stringify([props.machineId, props.serverId, workspace?.controller.installationId,
-            workspace?.managedId, includeFiles, rootDirectoryPath]),
+        scopeKey: treeScopeKey,
         enabled: true,
         rootDirectoryPath: usesRootsListing || workspaceRootEntries ? '' : rootDirectoryPath,
         expandedPaths,
@@ -525,8 +546,27 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         getCachedEntries,
         getCachedDirectoryMetadata,
         loadDirectoryEntries,
-        ...(workspace ? {} : { warmDirectoryEntries, warmChildDirectoriesLimit: 2 }),
+        warmDirectoryEntries,
+        warmChildDirectoriesLimit: 2,
     });
+
+    // Warm managed workspace reopen paints cached entries immediately while revalidating the
+    // workspace root in the background once (cold opens already load via expandedPaths).
+    const revalidatedWorkspaceRootRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (!workspace || !workspaceRootEntries || rootDirectoryPath === '') return;
+        if (revalidatedWorkspaceRootRef.current === treeScopeKey) return;
+        revalidatedWorkspaceRootRef.current = treeScopeKey;
+        if (getCachedMachineFileBrowserEntries({
+            machineId: props.machineId,
+            workspace,
+            serverId: props.serverId,
+            directoryPath: rootDirectoryPath,
+            includeFiles,
+        }) !== null) {
+            void retryDirectory(rootDirectoryPath, treeRead.callerContext);
+        }
+    }, [includeFiles, props.machineId, props.serverId, retryDirectory, rootDirectoryPath, treeRead.callerContext, treeScopeKey, workspace, workspaceRootEntries]);
 
     const canPickLoadedRoot = workspace && rootLoaded && !rootError && selectionMode === 'directory'
         && (!initialPath || initialPath === rootDirectoryPath);
@@ -711,8 +751,8 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     const refresh = React.useCallback((callerContext?: ActionExecutorContext) => {
         if (!workspace) {
             clearCachedMachineFileBrowserRoots({ machineId: props.machineId, serverId: props.serverId });
-            clearCachedMachineFileBrowserEntries({ machineId: props.machineId, serverId: props.serverId });
         }
+        clearCachedMachineFileBrowserEntries({ machineId: props.machineId, workspace, serverId: props.serverId });
         setTreeRead(previous => ({ nonce: previous.nonce + 1, callerContext }));
         setQueryRead(previous => ({ nonce: previous.nonce + 1, callerContext }));
     }, [props.machineId, props.serverId, workspace]);
@@ -1279,14 +1319,19 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
 export function MachinePathBrowserModal(props: MachinePathBrowserModalProps): React.ReactElement {
     // The Machine being browsed; it changes only for a caller that takes the Machine back.
     const [selectedMachineId, setMachineId] = React.useState(props.machineId);
-    const [prepared, setPrepared] = React.useState<ManagedWorkspaceLocatorV2 | null>(null);
+    const [prepared, setPrepared] = React.useState<Readonly<{ workspace: ManagedWorkspaceLocatorV2; reused: boolean }> | null>(null);
+    const [forceAcquire, setForceAcquire] = React.useState(false);
     const onPrepared = props.onPrepared;
-    const handlePrepared = React.useCallback((workspace: PreparedManagedWorkspace) => {
+    const handlePrepared = React.useCallback((workspace: PreparedManagedWorkspace, meta?: Readonly<{ reused?: boolean }>) => {
         const locator: ManagedWorkspaceLocatorV2 = { v: 2, kind: 'managed', ...workspace };
         onPrepared?.(locator);
-        setPrepared(locator);
+        setPrepared({ workspace: locator, reused: meta?.reused === true });
     }, [onPrepared]);
-    const workspace = props.workspace ?? prepared ?? undefined;
+    const handleReusedAttachmentUnavailable = React.useCallback(() => {
+        setPrepared(null);
+        setForceAcquire(true);
+    }, []);
+    const workspace = props.workspace ?? prepared?.workspace ?? undefined;
     const machineId = workspace?.controller.machineId ?? selectedMachineId;
     const handlePickPath = React.useCallback((path: string) => {
         props.onResolve(path, machineId);
@@ -1313,7 +1358,7 @@ export function MachinePathBrowserModal(props: MachinePathBrowserModalProps): Re
 
     if (props.prepare && !workspace) {
         return <ManagedWorkspacePreparation request={props.prepare} title={props.title ?? t('files.pane.serverFolderTitle')}
-            setChrome={props.setChrome} onPrepared={handlePrepared} onCancel={handleRequestClose} />;
+            setChrome={props.setChrome} forceAcquire={forceAcquire} onPrepared={handlePrepared} onCancel={handleRequestClose} />;
     }
     return (
         <MachinePathBrowserView
@@ -1325,6 +1370,7 @@ export function MachinePathBrowserModal(props: MachinePathBrowserModalProps): Re
             workspace={workspace}
             onMachineChange={!workspace && props.allowMachineChange ? setMachineId : undefined}
             onOpenExistingProject={handleOpenExistingProject}
+            onReusedAttachmentUnavailable={props.prepare && prepared?.reused && !forceAcquire ? handleReusedAttachmentUnavailable : undefined}
             serverId={workspace?.serverId ?? props.serverId}
             rootDirectoryPath={props.rootDirectoryPath}
             title={props.title}

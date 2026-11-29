@@ -13,6 +13,7 @@ import { useRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCa
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useManagedControllerScope } from './useManagedControllerScope';
+import { readCurrentManagedMachineInventoryMachines } from './managedMachineInventorySnapshotReader';
 import { useManagedProvisioners } from './useManagedProvisioners';
 import { attachRemoteWorkspace, readAttachableRemoteWorkspaces,
     type AttachableRemoteWorkspaceAccount, type AttachableRemoteWorkspaceRequest,
@@ -410,7 +411,16 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
                         ) {
                             return { kind: 'failed', code: 'target_unavailable', message: null };
                         }
-                        return await attachRemoteWorkspace({ ...choice, account: settled.result, signal });
+                        const existingMachines = readCurrentManagedMachineInventoryMachines(
+                            settled.result.request.scope,
+                            settled.result.request.homeId,
+                        );
+                        return await attachRemoteWorkspace({
+                            ...choice,
+                            account: settled.result,
+                            ...(existingMachines ? { existingMachines } : {}),
+                            signal,
+                        });
                     }
                     const listed = await readAttachableRemoteWorkspaces({
                         ...activeCandidate.request,
@@ -418,7 +428,16 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
                         onApprovalPending: choice.onApprovalPending,
                     });
                     if (listed.kind === 'failed') return listed;
-                    return await attachRemoteWorkspace({ ...choice, account: listed, signal });
+                    const existingMachines = readCurrentManagedMachineInventoryMachines(
+                        listed.request.scope,
+                        listed.request.homeId,
+                    );
+                    return await attachRemoteWorkspace({
+                        ...choice,
+                        account: listed,
+                        ...(existingMachines ? { existingMachines } : {}),
+                        signal,
+                    });
                 } finally {
                     cancellation.dispose();
                     retirement.dispose();
@@ -442,7 +461,13 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
             const retirement = binding.onRetire(() => retired.abort());
             const cancellation = mergeAbortSignals([choice.signal, retired.signal]);
             try {
-                return await attachRemoteWorkspace({ ...choice, account: result, signal: cancellation.signal ?? choice.signal });
+                const existingMachines = readCurrentManagedMachineInventoryMachines(result.request.scope, result.request.homeId);
+                return await attachRemoteWorkspace({
+                    ...choice,
+                    account: result,
+                    ...(existingMachines ? { existingMachines } : {}),
+                    signal: cancellation.signal ?? choice.signal,
+                });
             } finally {
                 cancellation.dispose();
                 retirement.dispose();

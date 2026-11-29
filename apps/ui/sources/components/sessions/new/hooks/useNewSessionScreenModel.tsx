@@ -2841,6 +2841,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         deleteProfile: deleteAiLaunchProfile,
     });
 
+    const [machinePickerDemanded, setMachinePickerDemanded] = React.useState(false);
+    const onMachinePickerOpen = React.useCallback(() => {
+        setMachinePickerDemanded(true);
+    }, []);
+
     const {
         refreshMachineData,
         recentMachines,
@@ -2857,6 +2862,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         sessions: targetSessions,
         favoriteMachines,
         useEnhancedSessionWizard,
+        prefetchCandidateMachines: machinePickerDemanded,
         refreshMachineEnvPresence,
     });
 
@@ -3284,6 +3290,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         onOpenMachinePoolSettings,
         onOpenMachinePresets,
         onOpenAddMachine,
+        onMachinePickerOpen,
         executionTarget,
         selectedManagedMachine: managedMachineSelection,
         onSelectManagedMachine: useManagedMachine,

@@ -58,6 +58,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
 import { resolveSessionScmScopeFromState } from '@/sync/store/domains/managedSessionScmScope';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 const DEFAULT_SCM_AUTO_REFRESH_PROJECT_MIN_INTERVAL_MS = 30_000;
 const MAX_SCM_AUTO_REFRESH_PROJECT_MIN_INTERVAL_MS = 300_000;
@@ -206,6 +207,61 @@ export class ScmStatusSync {
     private projectAutoRefreshSuspended = new Set<string>();
     // Last automatic refresh lease per project. Prevents multiple mounted views from hammering full snapshots.
     private projectLastAutoRefreshAt = new Map<string, number>();
+    private accountDepartureSubscribed = false;
+
+    private doesProjectKeyBelongToDepartedHome(projectKey: string, departedServerId: string): boolean {
+        if (!departedServerId) return true;
+        if (projectKey.startsWith('[')) {
+            try {
+                const parsed = JSON.parse(projectKey);
+                if (Array.isArray(parsed) && parsed[0] === 'managed' && typeof parsed[1] === 'string') {
+                    return areServerProfileIdentifiersEquivalent(parsed[1], departedServerId);
+                }
+            } catch {
+                // Fall through conservatively for malformed keys.
+            }
+            return true;
+        }
+        const firstColon = projectKey.indexOf(':');
+        if (firstColon <= 0) return true;
+        if (areServerProfileIdentifiersEquivalent(projectKey.slice(0, firstColon), departedServerId)) {
+            return true;
+        }
+        // Distinguish another Home's workspace cache key (`${otherServerId}:${machineId}:${rootPath}`)
+        // from a bare non-server-prefixed legacy session key (`${machineId}:${rootPath}` or `${machineId}:C:/repo`).
+        const rest = projectKey.slice(firstColon + 1);
+        const secondColon = rest.indexOf(':');
+        if (secondColon <= 0) return true;
+        const afterSecondColon = rest.slice(secondColon + 1);
+        if (
+            secondColon === 1
+            && /^[A-Za-z]$/.test(rest[0] ?? '')
+            && (afterSecondColon.startsWith('/') || afterSecondColon.startsWith('\\'))
+        ) {
+            return true;
+        }
+        return false;
+    }
+
+    private ensureAccountDepartureCleanup(): void {
+        if (this.accountDepartureSubscribed) return;
+        this.accountDepartureSubscribed = true;
+        subscribeHomeCredentialChange((event, { accountLeft }) => {
+            if (!accountLeft) return;
+            const departedServerId = event.serverId?.trim() ?? '';
+            const pruneMap = (map: Map<string, unknown>) => {
+                for (const key of [...map.keys()]) {
+                    if (this.doesProjectKeyBelongToDepartedHome(key, departedServerId)) {
+                        map.delete(key);
+                    }
+                }
+            };
+            pruneMap(this.projectLastAutoRefreshAt);
+            pruneMap(this.projectLastSnapshot);
+            pruneMap(this.projectSnapshotSignature);
+            pruneMap(this.projectLastInvalidationSource);
+        });
+    }
     // Snapshot signatures per project to detect file tree changes
     private projectSnapshotSignature = new Map<string, string>();
     // Last snapshot per project to compute changed path attribution
@@ -438,6 +494,8 @@ export class ScmStatusSync {
             const signatureChanged = previousSignature !== undefined && signature !== previousSignature;
             if (snapshotChanged) this.projectLastSnapshot.set(activeKey, snapshot);
             this.projectSnapshotSignature.set(activeKey, signature);
+            this.ensureAccountDepartureCleanup();
+            this.markAutoRefreshForProject(activeKey);
             if (requestedList) {
                 notifyScmEntriesUnheld({ kind: 'workspace', scope });
                 for (const ref of refs.values()) notifyScmEntriesUnheld(this.readEntriesDemandSlot(ref.sessionId, ref.serverId));
@@ -785,6 +843,53 @@ export class ScmStatusSync {
             sync.invalidateCoalesced();
             await sync.awaitQueue();
         }
+    }
+
+    /**
+     * Returns true when this workspace already holds a current, error-free snapshot satisfying
+     * the caller's requested detail level under an active watch or canonical freshness lease.
+     */
+    isWorkspaceSnapshotFreshForMount(
+        scope: WorkspaceScopeBase,
+        options?: Readonly<{ detail?: 'summary'; entriesPageSize?: number }>,
+    ): boolean {
+        this.ensureAccountDepartureCleanup();
+        const projectKey = this.workspaceProjectKey(scope);
+        if (!projectKey) return false;
+        if (this.projectLastInvalidationSource.get(projectKey) === 'mutation') return false;
+        const state = storage.getState();
+        if (state.getWorkspaceScmSnapshotError(scope)) return false;
+        const snapshot = state.getWorkspaceScmSnapshot(scope);
+        if (!snapshot) return false;
+        if (options?.detail !== 'summary') {
+            if (snapshot.detail) return false;
+            if (
+                typeof options?.entriesPageSize === 'number'
+                && snapshot.entriesPage?.nextCursor != null
+                && snapshot.entries.length < options.entriesPageSize
+            ) {
+                return false;
+            }
+        }
+        return this.shouldSkipAutoRefreshForProject(projectKey);
+    }
+
+    /**
+     * Mount-coalesced workspace refresh: reuses an already-fresh snapshot or joins an in-flight
+     * workspace snapshot queue instead of forcing a duplicate `scm.status.snapshot` RPC on sibling
+     * component mounts (Project Header + Overview widgets + Code tab).
+     */
+    async ensureWorkspaceFreshForMountAndAwait(
+        scope: WorkspaceScopeBase,
+        options?: Readonly<{ detail?: 'summary'; entriesPageSize?: number }>,
+    ): Promise<void> {
+        if (this.isWorkspaceSnapshotFreshForMount(scope, options)) return;
+        const projectKey = this.workspaceProjectKey(scope);
+        if (!projectKey) return;
+        this.projectAutoRefreshSuspended.delete(projectKey);
+        const sync = this.getWorkspaceSync(scope);
+        sync.invalidateCoalesced();
+        await sync.awaitQueue();
     }
 
     private mutationSync(sessionId: string, serverId?: string | null): InvalidateSync | null {

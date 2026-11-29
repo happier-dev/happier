@@ -64,6 +64,13 @@ const PROJECT_BUILTIN_DESTINATION_IDS = RIGHT_SIDEBAR_BUILTIN_TABS
     .filter((tab) => tab.scopes.includes('project'))
     .map((tab) => tab.id);
 
+const PROJECT_DETAIL_PROJECTION_SECTIONS = Object.freeze(['familiesById.pluginUi'] as const);
+const PROJECT_DETAIL_PLUGIN_PANE_PROJECTION_SECTIONS = Object.freeze([
+    'familiesById.pluginUi',
+    'actionsById',
+    'resourcesById',
+] as const);
+
 export const ProjectDetailScreen = React.memo((props: Readonly<{
     workspaceRefId: string;
     paneScopeId?: string;
@@ -95,6 +102,9 @@ export const ProjectDetailScreen = React.memo((props: Readonly<{
     const pane = useAppPaneScope(scopeId, scope => ({
         bottomTerminalActive: scope?.bottom.isOpen === true && scope.bottom.activeTabId === 'terminal',
         rightTerminalActive: scope?.right.isOpen === true && scope.right.activeTabId === 'terminal',
+        pluginPaneOpen: (scope?.right.isOpen === true && scope.right.selectedDestination?.kind === 'plugin')
+            || (scope?.bottom.isOpen === true && scope.bottom.selectedDestination?.kind === 'plugin')
+            || (props.selectedPaneTabKey !== undefined && scope?.details.overlay != null),
     }));
     const dockLocation = resolveSessionTerminalDockLocation(deviceType);
     const { bottomTerminalActive, rightTerminalActive } = pane.scopeState;
@@ -130,6 +140,9 @@ export const ProjectDetailScreen = React.memo((props: Readonly<{
     const pluginProjection = useScopedPluginUiProjection({
         machineId: workspaceRef?.machineId ?? null,
         serverId: workspaceRef?.serverId ?? null,
+        sections: pane.scopeState.pluginPaneOpen === true
+            ? PROJECT_DETAIL_PLUGIN_PANE_PROJECTION_SECTIONS
+            : PROJECT_DETAIL_PROJECTION_SECTIONS,
     });
     const [localSelection, setLocalSelection] = React.useState<Readonly<{ storageKey: string; rootPath: string }> | null>(null);
     const localActiveRootPath = localSelection?.storageKey === preferenceKeys?.storageKey ? localSelection?.rootPath ?? null : null;

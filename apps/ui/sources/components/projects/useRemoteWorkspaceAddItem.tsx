@@ -358,7 +358,7 @@ export function useRemoteWorkspaceAddItem(
             name: host.title,
             controllerMachineId: host.controller.machineId,
             onSetUpAsMachine: () => router.push(buildMachineAddHref({})),
-            attach: async ({ signal, onApprovalPending }) => {
+            attach: async ({ signal, onApprovalPending, forceAcquire }) => {
               const ready = await readyListing(signal);
               if (!ready) return { kind: 'failed', code: signal.aborted ? 'aborted' : 'target_unavailable', message: null };
               return ready.attach({
@@ -366,6 +366,7 @@ export function useRemoteWorkspaceAddItem(
                 workspaceId: host.workspaceId,
                 signal,
                 onApprovalPending,
+                ...(forceAcquire ? { skipReuse: true } : {}),
               });
             },
           })
@@ -390,7 +391,7 @@ export function useRemoteWorkspaceAddItem(
             name: workspace.name,
             controllerMachineId: account.controller.machineId,
             onSetUpAsMachine: () => router.push(buildMachineAddHref({})),
-            attach: async ({ signal, onApprovalPending }) => {
+            attach: async ({ signal, onApprovalPending, forceAcquire }) => {
               const ready = await readyListing(signal);
               if (!ready) return { kind: 'failed', code: signal.aborted ? 'aborted' : 'target_unavailable', message: null };
               return ready.attach({
@@ -398,6 +399,7 @@ export function useRemoteWorkspaceAddItem(
                 workspaceId: workspace.id,
                 signal,
                 onApprovalPending,
+                ...(forceAcquire ? { skipReuse: true } : {}),
               });
             },
           })
@@ -417,7 +419,7 @@ export function useRemoteWorkspaceAddItem(
           name: workspace.name,
           controllerMachineId: account.controller.machineId,
           onSetUpAsMachine: () => router.push(buildMachineAddHref({})),
-          attach: async ({ signal, onApprovalPending }) => {
+          attach: async ({ signal, onApprovalPending, forceAcquire }) => {
             // Preparation uses the current listing if its controller or account changed.
             const ready = await readyListing(signal);
             if (!ready) return { kind: 'failed', code: signal.aborted ? 'aborted' : 'target_unavailable', message: null };
@@ -426,6 +428,7 @@ export function useRemoteWorkspaceAddItem(
               workspaceId: workspace.id,
               signal,
               onApprovalPending,
+              ...(forceAcquire ? { skipReuse: true } : {}),
             });
           },
         })

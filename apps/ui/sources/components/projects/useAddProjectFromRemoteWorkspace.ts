@@ -25,6 +25,7 @@ export type AddProjectFromRemoteWorkspaceInput = Readonly<{
     input: Readonly<{
       signal: AbortSignal;
       onApprovalPending(registration: ActionApprovalRegistration): void;
+      forceAcquire?: boolean;
     }>,
   ): Promise<AttachRemoteWorkspaceOutcome>;
   /** The unsupported-platform next step. */
@@ -72,6 +73,7 @@ export function useAddProjectFromRemoteWorkspace() {
                     controller: outcome.controller,
                     rootPath: outcome.home ?? GUEST_ROOT,
                   },
+                  ...(outcome.reused ? { reused: true } : {}),
                 }
               : outcome;
           },

@@ -55,6 +55,8 @@ export function useNewSessionMachineRefreshState(params: Readonly<{
     sessions?: RecentPathSessionsInput;
     favoriteMachines: ReadonlyArray<string>;
     useEnhancedSessionWizard: boolean;
+    /** Only prefetch non-selected candidate machines once the machine picker opens. */
+    prefetchCandidateMachines?: boolean;
     refreshMachineEnvPresence: () => void;
 }>): Readonly<{
     refreshMachineData: () => void;
@@ -67,13 +69,25 @@ export function useNewSessionMachineRefreshState(params: Readonly<{
     // Manual refresh reads current facts at intent; a simple/hidden composer
     // has no consumer for fleet request receipts.
     const wizardPrefetchDemanded = params.useEnhancedSessionWizard && params.focused !== false;
+    const prefetchCandidateMachines = params.prefetchCandidateMachines === true;
     const { binding } = useServerCredentialAccountScopeBinding(params.capabilityServerId);
     const scope = binding?.isCurrent() ? binding.scope : null;
-    const readMachines = React.useCallback(() => wizardPrefetchDemanded ? params.machines : [], [params.machines, wizardPrefetchDemanded]);
+    const readMachines = React.useCallback(() => {
+        if (!wizardPrefetchDemanded) return [];
+        if (prefetchCandidateMachines) return params.machines;
+        const selected = params.selectedMachine === undefined
+            ? params.machines.find(machine => machine.id === params.selectedMachineId) ?? null
+            : params.selectedMachine;
+        return selected ? [selected] : [];
+    }, [params.machines, params.selectedMachine, params.selectedMachineId, prefetchCandidateMachines, wizardPrefetchDemanded]);
     const readReachability = React.useCallback((nowMs: number) => readMachines().map(machine => isMachineReachable(scope, machine, nowMs)), [readMachines, scope]);
-    const presenceTargets = React.useMemo(() => wizardPrefetchDemanded
-        ? [{ serverId: params.capabilityServerId, machineIds: params.machines.map(machine => machine.id) }] : [],
-    [params.capabilityServerId, params.machines, wizardPrefetchDemanded]);
+    const presenceTargets = React.useMemo(() => {
+        if (!wizardPrefetchDemanded) return [];
+        const machineIds = prefetchCandidateMachines
+            ? params.machines.map(machine => machine.id)
+            : (params.selectedMachineId ? [params.selectedMachineId] : []);
+        return machineIds.length > 0 ? [{ serverId: params.capabilityServerId, machineIds }] : [];
+    }, [params.capabilityServerId, params.machines, params.selectedMachineId, prefetchCandidateMachines, wizardPrefetchDemanded]);
     const reachability = useMachinePresenceSnapshot(readMachines, readReachability, presenceTargets, shallow);
     const machineReachable = React.useCallback(
         (machine: Machine) => isMachineReachable(scope, machine),
@@ -128,6 +142,7 @@ export function useNewSessionMachineRefreshState(params: Readonly<{
         favoriteMachineItems,
         recentMachines,
         selectedMachineId: params.selectedMachineId,
+        prefetchCandidateMachines,
         isMachineOnline: machineReachable,
         staleMs: 2 * 60 * 1000,
         request: CAPABILITIES_REQUEST_NEW_SESSION,

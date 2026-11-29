@@ -26,11 +26,11 @@ export type MachineFileBrowserEntry = Readonly<{
 
 type ListMachineFileBrowserRootsResult =
     | { ok: true; roots: MachineFileBrowserRoot[] }
-    | { ok: false; error: string };
+    | { ok: false; error: string; errorCode?: string };
 
 type ListMachineFileBrowserDirectoryEntriesResult =
     | { ok: true; entries: MachineFileBrowserEntry[]; truncated: boolean }
-    | { ok: false; error: string };
+    | { ok: false; error: string; errorCode?: string };
 
 type CachedDirectoryEntries = Readonly<{
     entries: MachineFileBrowserEntry[];
@@ -251,7 +251,11 @@ export async function listMachineFileBrowserRoots(input: {
     if (departures !== readHomeAccountDepartures(input.serverId)) return { ok: false, error: 'unknown_error' };
     if (!response.ok) {
         const error = typeof response.error === 'string' ? response.error.trim() : '';
-        return { ok: false, error: error || 'unknown_error' };
+        return {
+            ok: false,
+            error: error || 'unknown_error',
+            ...(typeof response.errorCode === 'string' && response.errorCode.trim().length > 0 ? { errorCode: response.errorCode.trim() } : {}),
+        };
     }
 
     const roots = response.roots
@@ -307,7 +311,11 @@ export async function listMachineFileBrowserDirectoryEntries(input: {
 
     if (!response.ok) {
         const error = typeof response.error === 'string' ? response.error.trim() : '';
-        return { ok: false, error: error || 'unknown_error' };
+        return {
+            ok: false,
+            error: error || 'unknown_error',
+            ...(typeof response.errorCode === 'string' && response.errorCode.trim().length > 0 ? { errorCode: response.errorCode.trim() } : {}),
+        };
     }
 
     const entries = sortDirectoryEntries(response.entries.flatMap((entry) => {

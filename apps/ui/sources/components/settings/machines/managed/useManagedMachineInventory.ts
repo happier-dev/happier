@@ -7,14 +7,15 @@ import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralS
 
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { registerCurrentManagedMachineInventoryReader } from './managedMachineInventorySnapshotReader';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 const execute = createFrontDoorActionExecute();
@@ -675,3 +676,46 @@ export function useManagedMachineInventory<TExecute extends InventoryExecute = F
     }
     return { entries: currentEntries, machinesByServerId, machinesByEnrolledMachineIdByServerId, refresh: refreshAll, bindings, accountScopes, loading, firstAnswerPending, executeAction };
 }
+
+/**
+ * Passive zero-RPC lookup of an already-admitted ready managed inventory for an exact Account + Home.
+ * Returns undefined whenever no current ready inventory exists for that exact scope (fail-closed).
+ */
+export function readCurrentManagedMachineInventoryMachines(
+    scope: ServerAccountScope,
+    homeId: string,
+    executeAction: InventoryExecute = execute,
+): readonly ManagedMachineV1[] | undefined {
+    const resolvedServerId = resolveServerProfileScopeIdForIdentifier(scope.serverId) || scope.serverId;
+    const demand = demandedInventories.get(executeAction);
+    if (!demand) return undefined;
+    const key = inventoryKey(resolvedServerId, scope.accountId, homeId, undefined, true);
+    const reader = demand.readers.get(key);
+    if (reader?.isCurrent()) {
+        const entry = reader.get();
+        if (entry.status === 'ready' && entry.accountId === scope.accountId && entry.homeId === homeId) {
+            return entry.machines;
+        }
+        return undefined;
+    }
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (
+        lifetime?.isCurrent()
+        && lifetime.scope.accountId === scope.accountId
+        && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, scope.serverId)
+    ) {
+        const receipt = demand.retained.get(lifetime)?.get(key);
+        if (
+            receipt
+            && receipt.observedChange === (demand.changes.get(resolvedServerId) ?? 0)
+            && receipt.entry.status === 'ready'
+            && receipt.entry.accountId === scope.accountId
+            && receipt.entry.homeId === homeId
+        ) {
+            return receipt.entry.machines;
+        }
+    }
+    return undefined;
+}
+
+registerCurrentManagedMachineInventoryReader((scope, homeId) => readCurrentManagedMachineInventoryMachines(scope, homeId));

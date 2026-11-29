@@ -145,7 +145,7 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
         scopeKey: treeKey,
         enabled: input.enabled,
         retainNodesWhenDisabled: true,
-        reuseCachedRootOnEntry: input.gallery,
+        reuseCachedRootOnEntry: true,
         rootDirectoryPath,
         expandedPaths: input.expandedPaths,
         onExpandedPathsChange: input.onExpandedPathsChange,
