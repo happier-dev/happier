@@ -1453,11 +1453,17 @@ export function createAccountArtifactStore(params: Readonly<{
       signal?.throwIfAborted();
       return ArtifactRevisionTrimResultV1Schema.parse(response.data);
     },
-    storageInventory: async (input: StorageInventoryInputV1, signal?: AbortSignal) => {
-      signal?.throwIfAborted();
-      const accept = storageInventoryAcceptV1(input);
-      const config = accessConfig(signal);
-      const response = await axios.get(`${resolveServerHttpBaseUrl()}/v1/artifacts/storage/usage?${createStorageInventoryQueryV1(input)}`, {
+    storageInventory: async (input?: StorageInventoryInputV1 | AbortSignal, signal?: AbortSignal) => {
+      const resolvedSignal = input instanceof AbortSignal ? input : signal;
+      const resolvedInput: StorageInventoryInputV1 = input instanceof AbortSignal || input === undefined ? {} : input;
+      resolvedSignal?.throwIfAborted();
+      const accept = storageInventoryAcceptV1(resolvedInput);
+      const config = accessConfig(resolvedSignal);
+      const query = createStorageInventoryQueryV1(resolvedInput);
+      const url = query
+        ? `${resolveServerHttpBaseUrl()}/v1/artifacts/storage/usage?${query}`
+        : `${resolveServerHttpBaseUrl()}/v1/artifacts/storage/usage`;
+      const response = await axios.get(url, {
         ...config, ...(accept ? { headers: { ...config.headers, Accept: accept } } : {}),
       });
       const parsed = parseStorageInventoryResultV1(response.data, accept);
