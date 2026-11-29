@@ -50,7 +50,15 @@ import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatu
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { HappierAutomationsSection, joinHappierFacts, type HappierAutomationsSectionBindings } from '@happier-dev/plugin-ui/presentation';
-import { useResourceAutomationsSection, type ResourceAutomationsSectionRead, type SelectedAutomationsSectionRead } from './useResourceAutomationsSection';
+import {
+  useResourceAutomationsSection,
+  useResourceAutomationsSectionDeferred,
+  useResourceWorkflowLinkState,
+  type ResourceAutomationsSectionDeferredRead,
+  type ResourceAutomationsSectionRead,
+  type ResourceDeferredLinkControllerInput,
+  type SelectedAutomationsSectionRead,
+} from './useResourceAutomationsSection';
 import { createWorkflowTriggerStartWhen } from './workflowTriggerStarts';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -141,8 +149,33 @@ export const SubjectTriggersSection = React.memo(function SubjectTriggersSection
 });
 
 function SubjectTriggersSectionReader(props: SubjectTriggersSectionProps & Readonly<{ subject: TriggerSubject | AutomationSubjectV1 }>) {
-  const automations = useResourceAutomationsSection(props);
+  const automations = useResourceAutomationsSectionDeferred(props);
   return <SubjectTriggersSectionContent {...props} automations={automations} />;
+}
+
+function DeferredResourceLinkWorkflowSheet(props: Readonly<{
+  anchorRef: React.RefObject<View | null>;
+  resourceName: string;
+  deferredLink: ResourceDeferredLinkControllerInput;
+  serverId: string | null;
+  machineId: string | null;
+  accountLifetime: ResourceAutomationsSectionRead['accountLifetime'];
+  onRequestClose: () => void;
+  onLinked: () => void;
+}>) {
+  const { link } = useResourceWorkflowLinkState(props.deferredLink);
+  return (
+    <ResourceLinkWorkflowSheet
+      anchorRef={props.anchorRef}
+      resourceName={props.resourceName}
+      link={link}
+      serverId={props.serverId}
+      machineId={props.machineId}
+      accountLifetime={props.accountLifetime}
+      onRequestClose={props.onRequestClose}
+      onLinked={props.onLinked}
+    />
+  );
 }
 
 type SubjectTriggersReadStateProps = Readonly<{
@@ -196,9 +229,12 @@ export function SubjectTriggersSectionReadState(props: SubjectTriggersReadStateP
 export const SubjectTriggersSectionContent = React.memo(
   function SubjectTriggersSectionContent(props: SubjectTriggersSectionProps & Readonly<{
     /** An Action's selected read has no resource Link, placement or Session intake. */
-    automations: SelectedAutomationsSectionRead & Partial<Pick<ResourceAutomationsSectionRead, 'machineId' | 'project' | 'link' | 'session'>>;
+    automations: SelectedAutomationsSectionRead & Partial<Pick<ResourceAutomationsSectionRead, 'machineId' | 'project' | 'link' | 'session'>>
+      & Partial<Pick<ResourceAutomationsSectionDeferredRead, 'setLinkOpen' | 'deferredLink'>>;
   }>) {
-    const { accountLifetime, read, editor, rows, also, skippedNotSharedCount, machineId, project, link, session } = props.automations;
+    const { accountLifetime, read, editor, rows, also, skippedNotSharedCount, machineId, project, link, session, deferredLink } = props.automations;
+    const setLinkOpen = link?.setOpen ?? props.automations.setLinkOpen;
+    const canLink = Boolean((link || deferredLink) && accountLifetime !== null);
     const presented = useLayoutPresentationActive();
     const page = useListPresentation() === 'page';
     const linkAnchor = React.useRef<View>(null);
@@ -209,14 +245,15 @@ export const SubjectTriggersSectionContent = React.memo(
     const starters = legacy ? SUBJECT_TRIGGER_STARTERS[legacy.kind] : NO_STARTERS;
     const persistentStarters = legacy ? SUBJECT_TRIGGER_PERSISTENT_STARTERS[legacy.kind] : NO_STARTERS;
     const addAnchor = React.useRef<View>(null);
-    const [opening, setOpening] = React.useState<Opening | null>(null);
+    const [opening, setOpeningState] = React.useState<Opening | null>(null);
+    const setLinkOpenRef = React.useRef(setLinkOpen);
+    setLinkOpenRef.current = setLinkOpen;
     const linkExpanded = opening?.kind === 'link';
-    const setLinkOpen = link?.setOpen;
-    React.useEffect(() => {
-        if (!linkExpanded || !setLinkOpen) return;
-        setLinkOpen(true);
-        return () => setLinkOpen(false);
-    }, [linkExpanded, setLinkOpen]);
+    const setOpening = React.useCallback((next: Opening | null) => {
+      setOpeningState(next);
+      setLinkOpenRef.current?.(next?.kind === 'link');
+    }, []);
+    React.useEffect(() => () => setLinkOpenRef.current?.(false), []);
     const starterAvailable = (starter: SubjectTriggerStarter) => starter === 'scheduledJob'
       ? props.deploymentEnvironment !== undefined : starter !== 'deployOnPush' || props.pushSetup !== undefined;
     const empty = rows.length === 0;
@@ -261,10 +298,11 @@ export const SubjectTriggersSectionContent = React.memo(
       return true;
     }, [accountLifetime, legacy, actionId, props.deploymentEnvironment, props.controllerMachineId, props.subjectName, project, session]);
     const openAutomate = React.useCallback(() => openSentence(null, addAnchor), [openSentence]);
-    const openLink = React.useCallback(() => setOpening({ kind: 'link', anchor: linkAnchor }), []);
+    const openLink = React.useCallback(() => setOpening({ kind: 'link', anchor: linkAnchor }), [setOpening]);
+    const subjectContextKey = React.useMemo(() => JSON.stringify(props.subject), [props.subject]);
     useCurrentUiContextLocalCommands([{
       key: 'automate', title: t('workflows.triggers.section.automate'), invoke: openAutomate,
-    }], { contextKey: JSON.stringify(props.subject) });
+    }], { contextKey: subjectContextKey });
     const consumedOpenNew = React.useRef<string | null>(null);
     React.useEffect(() => {
       const token = props.openNewToken;
@@ -278,11 +316,11 @@ export const SubjectTriggersSectionContent = React.memo(
         || areExactTurnAutomationPrefillsEqual(consumedExactTurn.current, prefill)) return;
       if (openSentence(null, addAnchor, { exactTurnPrefill: prefill })) consumedExactTurn.current = prefill;
     }, [presented, props.exactTurnPrefill, session, openSentence]);
-    const openStarter = (starter: SubjectTriggerStarter, anchor: React.RefObject<View | null>) => {
+    const openStarter = React.useCallback((starter: SubjectTriggerStarter, anchor: React.RefObject<View | null>) => {
       if (starter === 'scheduledJob' || starter === 'deployOnPush') setOpening({ kind: starter, anchor });
       else if (starter === 'addCheck') setOpening({ kind: 'check', anchor });
       else openSentence(starter, anchor);
-    };
+    }, [openSentence, setOpening]);
     // Nothing known yet: the section keeps its place with its header and two placeholder rows, so the
     // page does not move when the rows land. With nothing retained, a failed read says so in place, with Retry.
     const held = !empty || props.hasRetainedContent === true;
@@ -293,9 +331,10 @@ export const SubjectTriggersSectionContent = React.memo(
     const description = describeAutomationsSection(props.subject.kind, empty && !unsettled);
     const revealedRow = rows.find(row => !row.readOnly && row.automationId === props.revealAutomationId
       && (props.revealTriggerId === undefined || row.triggerId === props.revealTriggerId));
+    const openFailedRun = props.showFailedRunLinks && serverId ? openRun : undefined;
     const sectionRows = unsettled ? undefined : empty
       ? starters.filter(starterAvailable).map((starter) => (
-          <StarterRow key={starter} starter={starter} onOpen={(anchor) => openStarter(starter, anchor)} />
+          <StarterRow key={starter} starter={starter} onOpen={openStarter} />
         ))
       : rows.map((row) => row.readOnly ? (
           <ReadOnlyAutomationRow key={`${row.automationId}:${row.triggerId ?? 'manual'}`} row={row} onOpen={openReadOnly} />
@@ -305,15 +344,11 @@ export const SubjectTriggersSectionContent = React.memo(
             row={row}
             pending={editor.pending.has(row.automationId)}
             reveal={row === revealedRow}
-            onOpen={(anchor, intent) => {
-              void editor.open(row, anchor, intent);
-            }}
-            onToggle={(next) => {
-              void editor.toggle(row, next);
-            }}
+            onOpen={editor.open}
+            onToggle={editor.toggle}
             onRemove={editor.remove}
             onOpenWorkflow={openWorkflow}
-            onOpenRun={props.showFailedRunLinks && serverId ? openRun : undefined}
+            onOpenRun={openFailedRun}
           />
         ));
     // An open editor owns its draft independently of the row read's availability.
@@ -324,14 +359,14 @@ export const SubjectTriggersSectionContent = React.memo(
           controls={{
             automateLabel: t('workflows.triggers.section.automate'), linkLabel: t('workflows.triggers.section.link'),
             addAnchor, linkAnchor, onAutomate: openAutomate,
-            link: link && accountLifetime !== null ? { kind: 'offered', expanded: linkExpanded, onPress: openLink } : null,
+            link: canLink ? { kind: 'offered', expanded: linkExpanded, onPress: openLink } : null,
           }}
           leading={props.leading}
           readState={unsettled ? describeReadState({ status: status === 'failed' ? 'failed' : 'loading',
             onRetry: read.retryable === false ? undefined : read.retry }) : undefined}
           rows={sectionRows}
           persistentStarters={empty ? null : persistentStarters.filter(starterAvailable).map((starter) => (
-            <StarterRow key={starter} starter={starter} onOpen={(anchor) => openStarter(starter, anchor)} />
+            <StarterRow key={starter} starter={starter} onOpen={openStarter} />
           ))}
           emptyTitle={nothingHere ? t('workflows.triggers.section.empty') : undefined}
           notSharedTitle={skippedNotSharedCount > 0 ? t('workflows.triggers.section.skippedNotShared', { count: skippedNotSharedCount }) : undefined}
@@ -351,7 +386,12 @@ export const SubjectTriggersSectionContent = React.memo(
           <ResourceLinkWorkflowSheet anchorRef={opening.anchor} resourceName={props.subjectName} link={link}
             serverId={accountLifetime?.scope.serverId ?? props.serverId ?? null}
             machineId={machineId ?? null} accountLifetime={accountLifetime}
-            onRequestClose={close} onLinked={() => { close(); read.retry(); }} />
+            onRequestClose={close} onLinked={close} />
+        ) : opening?.kind === 'link' && deferredLink ? (
+          <DeferredResourceLinkWorkflowSheet anchorRef={opening.anchor} resourceName={props.subjectName} deferredLink={deferredLink}
+            serverId={accountLifetime?.scope.serverId ?? props.serverId ?? null}
+            machineId={machineId ?? null} accountLifetime={accountLifetime}
+            onRequestClose={close} onLinked={close} />
         ) : null}
         {opening?.kind === 'check' ? (
           <NewAccountTriggerPopover
@@ -385,11 +425,13 @@ export const SubjectTriggersSectionContent = React.memo(
 const StarterRow = React.memo(function StarterRow(
   props: Readonly<{
     starter: SubjectTriggerStarter;
-    onOpen: (anchor: React.RefObject<View | null>) => void;
+    onOpen: (starter: SubjectTriggerStarter, anchor: React.RefObject<View | null>) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
   const anchorRef = React.useRef<View>(null);
+  const { onOpen, starter } = props;
+  const handlePress = React.useCallback(() => onOpen(starter, anchorRef), [onOpen, starter]);
   return (
     <View ref={anchorRef} collapsable={false}>
       <Item
@@ -403,7 +445,7 @@ const StarterRow = React.memo(function StarterRow(
             color={theme.colors.text.secondary}
           />
         }
-        onPress={() => props.onOpen(anchorRef)}
+        onPress={handlePress}
       />
     </View>
   );
@@ -428,7 +470,8 @@ const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: R
 }>) {
   const { theme } = useUnistyles();
   const anchorRef = React.useRef<View>(null);
-  const { row } = props;
+  const { onOpen, row } = props;
+  const handlePress = React.useCallback(() => onOpen(row, anchorRef), [onOpen, row]);
   const author = row.yours ? null : t('workflows.triggers.section.setUpBy', {
     name: row.setUpBy?.displayName ?? resolveUnknownAccountActorName('sentence') });
   return (
@@ -436,7 +479,7 @@ const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: R
       <Item testID={`subject-triggers-read-only:${row.automationId}:${row.triggerId ?? 'manual'}`}
         title={row.subtitlePending ? WORKFLOW_NAME_PENDING_TITLE : row.subtitle} subtitle={joinHappierFacts(row.off ? t('workflows.triggers.row.off') : null, row.title, author)} dimmed={row.off}
         icon={<Icon name={row.glyph} color={theme.colors.text.secondary} />}
-        onPress={() => props.onOpen(row, anchorRef)} />
+        onPress={handlePress} />
     </View>
   );
 });
@@ -450,8 +493,8 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
     pending: boolean;
     /** Deep-linked: the row opens its editor once it is shown. */
     reveal?: boolean;
-    onOpen: (anchor: React.RefObject<View | null>, intent?: 'review') => void;
-    onToggle: (next: boolean) => void;
+    onOpen: (row: AccountTriggerRow, anchor: React.RefObject<View | null>, intent?: 'review') => unknown;
+    onToggle: (row: AccountTriggerRow, next: boolean) => unknown;
     /** The editor's stable remover; the Action owns its confirmation. */
     onRemove: (row: AccountTriggerRow) => unknown;
     /** Opens the saved workflow this trigger runs (the row's ⋯ → Open workflow). */
@@ -460,11 +503,12 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
   }>,
 ) {
   const anchorRef = React.useRef<View>(null);
-  const { row } = props;
-  const { onRemove, onOpenWorkflow } = props;
-  const openRef = React.useRef(props.onOpen);
-  openRef.current = props.onOpen;
-  React.useEffect(() => { if (props.reveal) openRef.current(anchorRef, 'review'); }, [props.reveal]);
+  const { onOpen, onOpenWorkflow, onRemove, onToggle, row } = props;
+  const openRef = React.useRef(onOpen);
+  openRef.current = onOpen;
+  React.useEffect(() => { if (props.reveal) void openRef.current(row, anchorRef, 'review'); }, [props.reveal, row]);
+  const handleToggle = React.useCallback((next: boolean) => { void onToggle(row, next); }, [onToggle, row]);
+  const handlePress = React.useCallback(() => { void openRef.current(row, anchorRef); }, [row]);
   // 05 S5: Open workflow, Edit trigger, then the destructive one. A saved workflow's trigger here is a link (Unlink keeps
   // the workflow); an inline one is the trigger itself.
   const workflowId = row.attachment?.workflowDefinitionId ?? null;
@@ -472,7 +516,7 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
     ...(workflowId ? [{ id: 'open', title: t('workflows.triggers.row.openWorkflow'), icon: 'arrow-square-out' as const,
       onPress: () => onOpenWorkflow(workflowId) }] : []),
     { id: 'edit', title: t('workflows.triggers.row.editTrigger'), icon: 'pencil-simple' as const,
-      onPress: () => openRef.current(anchorRef) },
+      onPress: () => { void openRef.current(row, anchorRef); } },
     { id: 'remove', title: t(workflowId ? 'workflows.triggers.row.unlink' : 'workflows.triggers.row.removeTrigger'),
       icon: workflowId ? 'link-break' as const : 'trash' as const, destructive: true, onPress: () => { void onRemove(row); } },
   ], [onOpenWorkflow, onRemove, row, workflowId]);
@@ -503,8 +547,8 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
         glyph={row.sourceGone ? 'warning' : row.glyph}
         menuActions={row.sourceGone ? undefined : menuActions}
         toggleDisabled={props.pending || props.row.sourceGone === true}
-        onToggle={props.onToggle}
-        onPress={() => props.onOpen(anchorRef)}
+        onToggle={handleToggle}
+        onPress={handlePress}
         {...(outcomeAction ? { outcomeAction } : {})}
       />
     </View>

@@ -38,6 +38,7 @@ import { deriveWorkflowDestinationsV1, resolveWorkflowDestinationsV1 } from '../
 import { resolveWorkflowDefinitionRefV1, resolveWorkflowPluginSourceV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import type { CoordinationMessageRefV1 } from '../../discussions/messageRefs.js';
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { workflowStoredContentReadErrorCodeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { admitAgentStartV1 } from '../../account/settings/admitAgentStartV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -198,9 +199,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     }
   };
   const readPluginWorkflows: WorkflowPluginSourceReaderV1 = params.readPluginWorkflows ?? (() => []);
-  const read = async ({ definitionId, signal }: Readonly<{ definitionId: string; signal?: AbortSignal }>) => {
-    const artifact = await params.artifactStore.read(definitionId, signal ? { signal } : undefined);
-    if (!artifact) throw contentUnavailable('not_found');
+  const parseReadArtifact = (definitionId: string, artifact: NonNullable<Awaited<ReturnType<Store['read']>>>) => {
     const parsedHeader = WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(artifact.header);
     if (!parsedHeader.success) throw contentUnavailable('invalid_header');
     if (!headerMatchesArtifact({
@@ -214,6 +213,11 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     return { definitionId, revision: artifact.revision, definition, metadata: parsedHeader.data.metadata, access: artifact.access,
       ...(artifact.provenance ? { savedBy: artifact.provenance.savedBy } : {}),
       ...(artifact.updatedAt === undefined ? {} : { savedAt: artifact.updatedAt }) };
+  };
+  const read = async ({ definitionId, signal }: Readonly<{ definitionId: string; signal?: AbortSignal }>) => {
+    const artifact = await params.artifactStore.read(definitionId, signal ? { signal } : undefined);
+    if (!artifact) throw contentUnavailable('not_found');
+    return parseReadArtifact(definitionId, artifact);
   };
   const destinations = (definition: WorkflowDefinitionV1, options: Readonly<{ signal?: AbortSignal }> = {}) => resolveWorkflowDestinationsV1({ definition }, async ref => {
     try {
@@ -242,8 +246,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     const result = await params.artifactStore.update({ artifactId: input.definitionId,
       expectedRevision: input.expectedRevision, header: header(input.definitionId, nextRevision, input.metadata, definition),
       body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: savedBy(caller) });
-    if (!result.ok) throw Object.assign(new Error(result.error), {
-      code: result.errorCode === 'version_mismatch' ? 'currentness_conflict' : 'content_unavailable',
+    if (!result.ok) throw createActionExecuteFailureError({
+      ok: false, error: result.error,
+      errorCode: result.errorCode === 'version_mismatch' ? 'currentness_conflict' : result.errorCode,
     });
     const actor = savedBy(caller);
     return { definitionId: input.definitionId, revision: result.revision, definition,
@@ -455,17 +460,11 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       // opaque continuation carries plugin discovery, including an empty phase.
       return { definitions, ...(exactArtifactId === undefined && params.readPluginWorkflows ? { nextCursor: `${PLUGIN_WORKFLOW_CURSOR_PREFIX}0` } : {}) };
     },
+    read,
     get,
     create: async (input: CreateInput, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
       const definition = await normalizeForSave(input, context);
       await assertWriteAllowed(definition, context, caller);
-      const existingArtifact = await params.artifactStore.read(input.definitionId);
-      if (existingArtifact) {
-        const existing = await read({ definitionId: input.definitionId });
-        if (sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition)
-          && sameStrictJsonValue(existing.metadata, input.metadata)) return receipt(existing);
-        throw Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
-      }
       const initialRevision = { headerVersion: 1, bodyVersion: 1 };
       const actor = savedBy(caller);
       try {
@@ -491,7 +490,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           }
           throw error;
         }
-        const accepted = await read({ definitionId: input.definitionId });
+        const accepted = parseReadArtifact(input.definitionId, committed);
         if (!sameWorkflowDefinitionAuthoringContentV1(accepted.definition, definition)
           || !sameStrictJsonValue(accepted.metadata, input.metadata)) {
           throw Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });

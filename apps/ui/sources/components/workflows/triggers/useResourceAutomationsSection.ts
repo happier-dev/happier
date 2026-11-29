@@ -102,6 +102,7 @@ export type ResourceAutomationsSectionRead = SelectedAutomationsSectionRead & Re
         draft: ResourceAutomationLinkDraft | null;
         setDraft(draft: ResourceAutomationLinkDraft | null, eventStart?: ResourceEventLinkStart): void;
         missingAudience: ReturnType<typeof useDocumentShareController>['missingAudience'];
+        audience?: readonly PrincipalRefV1[];
         audienceNames?: ReadonlyMap<string, string>;
         issue: ReturnType<typeof useDocumentShareController>['issue'];
         loading: boolean;
@@ -129,7 +130,11 @@ function useSelectedAutomationsProjection(read: ReturnType<typeof useWorkflowTri
     const projected = useSelectedAutomationRows(read, accountLifetime?.scope.accountId, editor);
     const rows = React.useMemo(() => projected.filter(row => row.attachment?.relation === 'direct'), [projected]);
     const also = React.useMemo(() => projectAlsoRunsHereRows(projected.filter(row => row.attachment?.relation === 'context')), [projected]);
-    return { accountLifetime, read, editor, selectedRows: projected, rows, also, skippedNotSharedCount: read.attachedPage?.skippedNotSharedCount ?? 0 };
+    const skippedNotSharedCount = read.attachedPage?.skippedNotSharedCount ?? 0;
+    return React.useMemo(
+        () => ({ accountLifetime, read, editor, selectedRows: projected, rows, also, skippedNotSharedCount }),
+        [accountLifetime, read, editor, projected, rows, also, skippedNotSharedCount],
+    );
 }
 
 type ActionTriggerPhase = NonNullable<Extract<WorkflowTriggerListRequestV1, { actionId: string }>['phase']>;
@@ -198,11 +203,68 @@ export function useResourceAutomationPreview(subject: AutomationSubjectV1, readT
     return { selectedRows, status: read.status };
 }
 
-/** Resource section data and mutations, consuming the incumbent read and presentation lifetimes. */
-export function useResourceAutomationsSection(props: LegacyResourceAutomationsSectionInput): ResourceAutomationsSectionRead & { project: WorkflowProjectTargetV1 };
-export function useResourceAutomationsSection(props: ResourceAutomationsSectionInput): ResourceAutomationsSectionRead;
-export function useResourceAutomationsSection(props: ResourceSectionInput): ResourceAutomationsSectionRead;
-export function useResourceAutomationsSection(props: ResourceSectionInput): ResourceAutomationsSectionRead {
+const EMPTY_MACHINE_IDS: readonly string[] = [];
+const IDLE_DEPLOYMENT_DEMAND = Object.freeze({ mounted: false, visible: false, focused: false });
+const ACTIVE_DEPLOYMENT_DEMAND = Object.freeze({ mounted: true, visible: true, focused: true });
+
+export type ResourceDeferredLinkControllerInput = Readonly<{
+    subject: AutomationSubjectV1 | null;
+    subjectName?: string;
+    sourceAudience?: readonly PrincipalRefV1[];
+    serverId: string | undefined;
+    contextSubjects?: readonly AutomationSubjectV1[];
+    binding: ServerAccountScopeLifetime | null | undefined;
+    accountLifetime: ServerAccountScopeLifetime | null | undefined;
+    demanded: boolean;
+    catalogDemanded: boolean;
+    actionCatalog: ReturnType<typeof useProjectedWorkflowActionCatalog>;
+    eventCatalog: ReturnType<typeof useProjectedWorkflowTriggerEventOptions>;
+    editor: SelectedAutomationsSectionRead['editor'];
+    project?: WorkflowProjectTargetV1;
+    setOpen: ResourceAutomationsSectionRead['link']['setOpen'];
+}>;
+
+/** The 9 FIN-owned Link/Sharing/Deployment hooks; mounted on demand when ResourceLinkWorkflowSheet is open. */
+export function useResourceWorkflowLinkState(input: ResourceDeferredLinkControllerInput) {
+    const { subject, subjectName, sourceAudience, serverId, contextSubjects, binding, accountLifetime,
+        demanded, catalogDemanded, actionCatalog, eventCatalog, editor, project, setOpen } = input;
+    const eventsReady = eventCatalog.status === 'ready'
+        || (eventCatalog.status === 'idle' && actionCatalog.machineId === null);
+    const catalogMachineIds = React.useMemo(
+        () => (catalogDemanded && actionCatalog.machineId ? [actionCatalog.machineId] : EMPTY_MACHINE_IDS),
+        [catalogDemanded, actionCatalog.machineId],
+    );
+    const [catalogMachine] = useMachinePresenceSummaries(serverId, catalogMachineIds, accountLifetime);
+    const whenStatus = !catalogDemanded ? 'idle'
+        : actionCatalog.phase === 'ready' && eventsReady ? 'ready'
+            : catalogMachine?.reachability === 'unreachable' ? 'machineOffline'
+                : actionCatalog.phase === 'error' || actionCatalog.phase === 'unsupported' || eventCatalog.status === 'unavailable' ? 'unavailable'
+                    : eventCatalog.status === 'idle' && !eventsReady ? 'idle' : 'loading';
+    const whenOptions = React.useMemo(() => whenStatus === 'ready' && subject
+        ? buildResourceWorkflowTriggerStartOptions({ subject, contextSubjects, actions: actionCatalog.specs,
+            events: eventCatalog.events, machineId: actionCatalog.machineId }) : EMPTY_WHEN_OPTIONS,
+    [whenStatus, subject, contextSubjects, actionCatalog.specs, eventCatalog.events, actionCatalog.machineId]);
+    const retryWhen = useEventCallback(() => {
+        if (whenStatus !== 'unavailable') return;
+        if (actionCatalog.phase === 'error' || actionCatalog.phase === 'unsupported') actionCatalog.retry();
+        else if (eventCatalog.status === 'unavailable') eventCatalog.retry();
+    });
+    // A native Source host remains the reader even while its roster is unavailable.
+    return useWorkflowLinkController({ subject, subjectName,
+        ...(sourceAudience !== undefined ? { sourceAudience } : {}),
+        binding, demanded, catalogDemanded, editor, project, setOpen, whenOptions, whenStatus, retryWhen });
+}
+
+export type ResourceAutomationsSectionDeferredRead = SelectedAutomationsSectionRead & Readonly<{
+    machineId: string | null;
+    project?: WorkflowProjectTargetV1;
+    session: ResourceAutomationsSectionRead['session'];
+    setLinkOpen: ResourceAutomationsSectionRead['link']['setOpen'];
+    deferredLink: ResourceDeferredLinkControllerInput;
+}>;
+
+/** Resource section data without eagerly mounting the 9 Link/Sharing/Deployment hooks while Link sheet is closed. */
+export function useResourceAutomationsSectionDeferred(props: ResourceSectionInput): ResourceAutomationsSectionDeferredRead {
     const { subject, serverId, legacySubject, binding, accountLifetime, demanded, read } = useResourceAutomationSelection(props);
     const sessionContext = useSessionWorkflowContext(subject?.kind === 'session' ? subject.sessionId : null,
         { demanded, accountLifetime });
@@ -229,35 +291,43 @@ export function useResourceAutomationsSection(props: ResourceSectionInput): Reso
     const catalog = useWorkflowCatalogProjection(catalogScope, WORKFLOW_LINK_CATALOG_SECTIONS);
     const actionCatalog = useProjectedWorkflowActionCatalog(catalogScope, 'automation', catalog);
     const eventCatalog = useProjectedWorkflowTriggerEventOptions(catalogScope, catalog);
-    const eventsReady = eventCatalog.status === 'ready'
-        || (eventCatalog.status === 'idle' && actionCatalog.machineId === null);
-    const [catalogMachine] = useMachinePresenceSummaries(serverId,
-        catalogDemanded && actionCatalog.machineId ? [actionCatalog.machineId] : [], accountLifetime);
-    const whenStatus = !catalogDemanded ? 'idle'
-        : actionCatalog.phase === 'ready' && eventsReady ? 'ready'
-            : catalogMachine?.reachability === 'unreachable' ? 'machineOffline'
-                : actionCatalog.phase === 'error' || actionCatalog.phase === 'unsupported' || eventCatalog.status === 'unavailable' ? 'unavailable'
-                    : eventCatalog.status === 'idle' && !eventsReady ? 'idle' : 'loading';
-    const whenOptions = React.useMemo(() => whenStatus === 'ready' && subject
-        ? buildResourceWorkflowTriggerStartOptions({ subject, contextSubjects: props.contextSubjects, actions: actionCatalog.specs,
-            events: eventCatalog.events, machineId: actionCatalog.machineId }) : EMPTY_WHEN_OPTIONS,
-    [whenStatus, subject, props.contextSubjects, actionCatalog.specs, eventCatalog.events, actionCatalog.machineId]);
-    const retryWhen = useEventCallback(() => {
-        if (whenStatus !== 'unavailable') return;
-        if (actionCatalog.phase === 'error' || actionCatalog.phase === 'unsupported') actionCatalog.retry();
-        else if (eventCatalog.status === 'unavailable') eventCatalog.retry();
-    });
-    // A native Source host remains the reader even while its roster is unavailable.
-    const { link, audience } = useWorkflowLinkController({ subject, subjectName: props.subjectName,
+    const deferredLink = React.useMemo<ResourceDeferredLinkControllerInput>(() => ({
+        subject,
+        subjectName: props.subjectName,
         ...('sourceAudience' in props ? { sourceAudience: props.sourceAudience } : {}),
-        binding, demanded, editor, project, setOpen: setLinkOpen, whenOptions, whenStatus, retryWhen });
-    return { ...selected, machineId: actionCatalog.machineId, project, audience, session, link };
+        serverId,
+        contextSubjects: props.contextSubjects,
+        binding,
+        accountLifetime,
+        demanded,
+        catalogDemanded,
+        actionCatalog,
+        eventCatalog,
+        editor,
+        project,
+        setOpen: setLinkOpen,
+    }), [subject, props.subjectName, props.sourceAudience, serverId, props.contextSubjects, binding, accountLifetime,
+        demanded, catalogDemanded, actionCatalog, eventCatalog, editor, project]);
+    return React.useMemo(
+        () => ({ ...selected, machineId: actionCatalog.machineId, project, session, setLinkOpen, deferredLink }),
+        [selected, actionCatalog.machineId, project, session, deferredLink],
+    );
+}
+
+/** Resource section data and mutations, consuming the incumbent read and presentation lifetimes. */
+export function useResourceAutomationsSection(props: LegacyResourceAutomationsSectionInput): ResourceAutomationsSectionRead & { project: WorkflowProjectTargetV1 };
+export function useResourceAutomationsSection(props: ResourceAutomationsSectionInput): ResourceAutomationsSectionRead;
+export function useResourceAutomationsSection(props: ResourceSectionInput): ResourceAutomationsSectionRead;
+export function useResourceAutomationsSection(props: ResourceSectionInput): ResourceAutomationsSectionRead {
+    const { setLinkOpen: _setLinkOpen, deferredLink, ...base } = useResourceAutomationsSectionDeferred(props);
+    const { link, audience } = useResourceWorkflowLinkState(deferredLink);
+    return { ...base, audience, link };
 }
 
 /** Resource and Action hosts link through the same trigger writer and optional grant review. */
 function useWorkflowLinkController(input: Readonly<{
     subject: AutomationSubjectV1 | null; subjectName?: string; sourceAudience?: readonly PrincipalRefV1[];
-    binding: ServerAccountScopeLifetime | null | undefined; demanded: boolean;
+    binding: ServerAccountScopeLifetime | null | undefined; demanded: boolean; catalogDemanded?: boolean;
     editor: SelectedAutomationsSectionRead['editor']; project?: WorkflowProjectTargetV1;
     setOpen: ResourceAutomationsSectionRead['link']['setOpen'];
     whenOptions: readonly WorkflowLinkTriggerStartOption[]; whenStatus: ResourceAutomationsSectionRead['link']['whenStatus'];
@@ -277,15 +347,16 @@ function useWorkflowLinkController(input: Readonly<{
 
     const workflow = linkDraft ? parseWorkflowDefinitionRefV1(linkDraft.workflow) : null;
     const needsAudience = workflow?.kind === 'artifact' && subject !== null;
+    const warmAudience = needsAudience || (input.catalogDemanded === true && subject !== null);
     const machineId = subject?.kind === 'machine' ? subject.machineId : '';
     const machineSubject = subject?.kind === 'machine';
     const machineSharing = useMachineShareController({ machineId,
         machineName: subjectName ?? machineId,
-        scope: demanded && needsAudience && machineSubject && binding ? binding.scope : null });
+        scope: demanded && warmAudience && machineSubject && binding ? binding.scope : null });
     const profileSubject = subject?.kind === 'approvalProfile';
-    const profileSharing = useDocumentShareController(demanded && needsAudience && profileSubject && binding
+    const profileSharing = useDocumentShareController(demanded && warmAudience && profileSubject && binding
         ? { scope: binding.scope, artifactId: subject.profileId, kind: 'approval-profile.v1' } : null);
-    const sessionId = demanded && binding && workflow?.kind === 'artifact' && sourceAudience === undefined
+    const sessionId = demanded && binding && (workflow?.kind === 'artifact' || input.catalogDemanded === true) && sourceAudience === undefined
         && subject?.kind === 'session' ? subject.sessionId : null;
     const sessionAvailability = useSessionCollaborationAvailabilityState(sessionId ? binding?.scope.serverId ?? '' : '');
     const sessionAudience = useScopedSharingRead(sessionAvailability === 'available' ? sessionId : null,
@@ -296,11 +367,11 @@ function useWorkflowLinkController(input: Readonly<{
         return projectSessionAccessAudience(snapshot, scope.accountId);
     });
     // A Workbench subject supplies the Environment identity. The admitted Environment supplies its Source.
-    const environmentId = demanded && needsAudience && !('sourceAudience' in input) && subject?.kind === 'database'
+    const environmentId = demanded && warmAudience && !('sourceAudience' in input) && subject?.kind === 'database'
         && (subject.target.kind === 'environment' || subject.target.kind === 'managed_deployment') && binding?.isCurrent()
         && areServerProfileIdentifiersEquivalent(subject.serverId, binding.scope.serverId) ? subject.target.environmentId : null;
     const readsEnvironment = environmentId !== null;
-    const environmentDemand = { mounted: readsEnvironment, visible: readsEnvironment, focused: readsEnvironment };
+    const environmentDemand = readsEnvironment ? ACTIVE_DEPLOYMENT_DEMAND : IDLE_DEPLOYMENT_DEMAND;
     const deployment = useDeploymentAccountController(binding ?? null, readsEnvironment, environmentDemand);
     const environment = useDeploymentEnvironmentRecord(deployment, environmentId, environmentDemand);
     const projectSourceId = environment.snapshot.status === 'ready' ? environment.snapshot.value?.environment.projectSourceId ?? null : null;
@@ -333,14 +404,17 @@ function useWorkflowLinkController(input: Readonly<{
     }, [environment.snapshot.failure, databaseSource.issue, databaseSource.audience, databaseSource.status, binding]);
     const databaseLoading = readsEnvironment && (environment.snapshot.status === 'idle' || environment.snapshot.status === 'loading'
         || (projectSourceId !== null && (databaseSource.status === 'initial' || databaseSource.status === 'loading')));
-    const sourceLoading = (linkDraft !== null && sourceSharing?.loading === true)
-        || (sessionId !== null && (sessionAvailability === 'loading' || sessionAudience.resolving)) || databaseLoading;
-    const sourceIssue = sourceSharing?.issue ?? sessionIssue ?? databaseIssue
-        ?? (needsAudience && audience === undefined && !sourceLoading
+    const sourceLoading = needsAudience && (
+        (linkDraft !== null && sourceSharing?.loading === true)
+        || (sessionId !== null && (sessionAvailability === 'loading' || sessionAudience.resolving))
+        || databaseLoading
+    );
+    const sourceIssue = !needsAudience ? undefined : (sourceSharing?.issue ?? sessionIssue ?? databaseIssue
+        ?? (audience === undefined && !sourceLoading
             ? { code: 'source_unavailable', message: describeWorkflowOperationProblem('source_unavailable').message, retryable: false }
-            : undefined);
-    const reviewIssue = sourceIssue ?? review.issue;
-    const reviewLoading = sourceLoading || review.loading;
+            : undefined));
+    const reviewIssue = needsAudience ? (sourceIssue ?? review.issue) : undefined;
+    const reviewLoading = needsAudience && (sourceLoading || review.loading);
     const retryDatabaseSource = environment.snapshot.failure?.retryable ? environment.refresh
         : databaseSource.status === 'offline' ? databaseSource.resolveSource : undefined;
     const retryReview = sourceSharing?.issue ? sourceSharing.retryContent : sessionIssue ? sessionAudience.retry
@@ -370,8 +444,8 @@ function useWorkflowLinkController(input: Readonly<{
     const missingAudience = workflow && (!needsAudience || audience?.length === 0) ? NO_SHARED_AUDIENCE : review.missingAudience;
     const audienceNames = machineSubject ? machineSharing.audienceNames : undefined;
     const link = React.useMemo<ResourceAutomationsSectionRead['link']>(() => ({ setOpen: input.setOpen, whenOptions, whenStatus, draft: linkDraft, setDraft,
-        missingAudience, audienceNames, issue: reviewIssue, loading: reviewLoading,
+        missingAudience, audience, audienceNames, issue: reviewIssue, loading: reviewLoading,
         retryReview, retryWhen, submit: submitLink }),
-    [input.setOpen, whenOptions, whenStatus, linkDraft, setDraft, missingAudience, audienceNames, reviewIssue, reviewLoading, retryReview, retryWhen, submitLink]);
-    return { link, audience };
+    [input.setOpen, whenOptions, whenStatus, linkDraft, setDraft, missingAudience, audience, audienceNames, reviewIssue, reviewLoading, retryReview, retryWhen, submitLink]);
+    return React.useMemo(() => ({ link, audience }), [link, audience]);
 }

@@ -1,5 +1,6 @@
 import * as z from '../../zodRuntimePolicy.js';
-import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '../../automations/automationApiV3.js';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '../../automations/automationApiV3.js';
+import { WORKFLOW_TRIGGER_SET_STORAGE_NAME } from '../../workflows/workflowStepLabel.js';
 import type {
   AutomationDefinitionCreateRequest,
   AutomationDefinitionDetail,
@@ -133,7 +134,7 @@ function openWorkflowEnvelope(raw: unknown, current: AvailableAutomationAccountE
 }
 
 /** Every authoring host and the one-shot migration use this same seal and relationship derivation. */
-async function sealWorkflowContext(params: WorkflowCodecParams, input: Readonly<{
+async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: Readonly<{
   templateVersion: number; context: AutomationStoredWorkflowDefinitionV2;
   caller?: ActionExecutorContext;
   deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
@@ -159,11 +160,20 @@ async function sealWorkflowContext(params: WorkflowCodecParams, input: Readonly<
       material: current.material.material, payload, randomBytes: params.randomBytes }) }
     : { t: 'plain' as const, v: payload };
   const managed = payload.inlineDefinition && readManagedMachineTriggerAction({ kind: 'inline', definition: payload.inlineDefinition });
-  return AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: input.templateVersion,
+  const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: input.templateVersion,
     workflow, triggerEvidence: null, visibleTeamId: payload.visibleTeamId ?? null,
     ...(payload.workspace === undefined ? { placement: 'action_invocation' } : {}),
     ...(deploymentEnvironment ? { deploymentEnvironment } : {}),
     managedTarget: managed ? { homeId: managed.input.homeId, managedId: managed.input.managedId } : null });
+  return { recipe, context: payload, current };
+}
+
+async function sealWorkflowContext(params: WorkflowCodecParams, input: Readonly<{
+  templateVersion: number; context: AutomationStoredWorkflowDefinitionV2;
+  caller?: ActionExecutorContext;
+  deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
+}>) {
+  return (await sealWorkflowContextWithMeta(params, input)).recipe;
 }
 
 /**
@@ -444,6 +454,10 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       }),
     });
   };
+  const sealedWorkflowRecipes = new WeakMap<AutomationStoredWorkflowDefinitionRecipeV2, Readonly<{
+    context: AutomationStoredWorkflowDefinitionV2;
+    current: AvailableAutomationAccountEncryptionV1;
+  }>>();
   const sealCreatePrivateDisplay = async (input: AutomationDefinitionCreateRequest): Promise<AutomationDefinitionCreateRequest> => {
     if (input.observationOnly) {
       return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
@@ -459,13 +473,22 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
       };
     }
     if (input.executionRecipe?.v !== 2) return input;
+    const display = { name: input.name, description: input.description ?? null };
+    const cached = sealedWorkflowRecipes.get(input.executionRecipe);
+    if (cached && cached.context.display?.name === display.name && cached.context.display?.description === display.description) {
+      return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
+    }
     return {
       ...input,
       name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1,
       description: null,
-      executionRecipe: await sealPrivateDisplay(input.executionRecipe, input.executionRecipe.templateVersion, {
-        name: input.name, description: input.description ?? null,
-      }),
+      executionRecipe: cached
+        ? await sealWorkflowContext({ ...params, resolveEncryption: sameEncryption(cached.current) }, {
+          templateVersion: input.executionRecipe.templateVersion,
+          context: { ...cached.context, display },
+          deploymentEnvironment: input.executionRecipe.deploymentEnvironment,
+        })
+        : await sealPrivateDisplay(input.executionRecipe, input.executionRecipe.templateVersion, display),
     };
   };
   const sealReconcilePrivateDisplay = async (input: AutomationDefinitionReconcileRequest,
@@ -502,8 +525,12 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     const recipe = input.executionRecipe?.v === 2 ? input.executionRecipe
       : row.executionRecipe?.v === 2 ? row.executionRecipe : null;
     if (!recipe) return input;
-    const opened = await openWorkflowDefinition(recipe);
     const display = { name: input.name, description: input.description };
+    const cached = input.executionRecipe?.v === 2 ? sealedWorkflowRecipes.get(input.executionRecipe) : undefined;
+    if (cached && cached.context.display?.name === display.name && cached.context.display?.description === display.description) {
+      return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
+    }
+    const opened = cached ?? await openWorkflowDefinition(recipe);
     if (input.executionRecipe === undefined && opened.context.display !== undefined
       && opened.context.display.name === display.name && opened.context.display.description === display.description) {
       return { ...input, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, description: null };
@@ -551,22 +578,30 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     do {
       // Source identity/config are private in E2EE Accounts. The existing
       // Account census has no source selector: inspect public Event refs first,
-      // and open only matching definitions under the current Account material.
+      // and batch-open only matching definitions under the current Account material.
       const page = await params.automations.list({ ...(cursor ? { cursor } : {}) });
+      const matchingIds: string[] = [];
       for (const summary of page.automations) {
         if (summary.id === automationId || !summary.triggers.some(trigger => trigger.kind === 'pluginEvent'
           && candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef)))) continue;
-        const raw = await params.automations.get(summary.id);
-        if (!raw) continue;
-        // Current rows intentionally retain only a neutral display marker.
-        // Source-consistency reuse must not later write that marker back over
-        // the private display when it reconciles the retained definition.
-        const row = materializePrivateDisplay(raw, current);
-        retainedDefinitions.push(row);
-        for (const trigger of row.triggers) {
-          if (trigger.kind !== 'pluginEvent' || !candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef))) continue;
-          const { definition } = readAccountStoredPluginEventTriggerV1(row, trigger.id, current);
-          retained.push({ ...definition, eventRef: trigger.eventRef, watcher: retainedWatcher(trigger) });
+        matchingIds.push(summary.id);
+      }
+      for (let offset = 0; offset < matchingIds.length; offset += AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) {
+        const batch = matchingIds.slice(offset, offset + AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS);
+        const batchSet = new Set(batch);
+        const detailsPage = await params.automations.listDetails({ automationIds: batch });
+        for (const raw of detailsPage.automations) {
+          if (!batchSet.has(raw.id)) continue;
+          // Current rows intentionally retain only a neutral display marker.
+          // Source-consistency reuse must not later write that marker back over
+          // the private display when it reconciles the retained definition.
+          const row = materializePrivateDisplay(raw, current);
+          retainedDefinitions.push(row);
+          for (const trigger of row.triggers) {
+            if (trigger.kind !== 'pluginEvent' || !candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef))) continue;
+            const { definition } = readAccountStoredPluginEventTriggerV1(row, trigger.id, current);
+            retained.push({ ...definition, eventRef: trigger.eventRef, watcher: retainedWatcher(trigger) });
+          }
         }
       }
       cursor = page.nextCursor ?? undefined;
@@ -946,16 +981,24 @@ if (trigger.kind === 'sessionLifecycle') {
         const needsPrivateWrite = input.triggers.some((item) => item.kind === 'new'
           ? isPrivateTrigger(item.trigger)
           : (item.trigger !== undefined && isPrivateTrigger(item.trigger)) || (item.enabled !== undefined && row.triggers.some((trigger) => trigger.id === item.triggerId && isPrivateTrigger(trigger))));
-        const hasRetainedEvent = input.triggers.some(item => item.kind === 'existing'
-          && row.triggers.some(trigger => trigger.id === item.triggerId && trigger.kind === 'pluginEvent'));
-        const current = needsPrivateWrite || hasRetainedEvent ? await params.resolveEncryption() : null;
+        const hasChangedPluginEvent = input.triggers.some(item => item.kind === 'new'
+          ? item.trigger.kind === 'pluginEvent'
+          : (item.trigger !== undefined && item.trigger.kind === 'pluginEvent')
+            || (item.triggerDefinitionEnvelope !== undefined && row.triggers.some(trigger => trigger.id === item.triggerId && trigger.kind === 'pluginEvent')));
         // Pausing a saved observation withdraws it from the source census. A
         // retained conflict must not prevent retiring either exact definition.
         const withdrawingObservation = row.observationOnly !== undefined
           && (!input.enabled || input.triggers.some(item => item.kind === 'existing' && item.enabled === false))
           && input.triggers.every(item => item.kind === 'existing' && item.enabled !== true
             && item.trigger === undefined && item.triggerDefinitionEnvelope === undefined);
-        if (current && !withdrawingObservation) await assertSourceConfigurations(automationId,
+        const enablingObservation = row.observationOnly !== undefined && !withdrawingObservation && (
+          (!row.enabled && input.enabled)
+          || input.triggers.some(item => item.kind === 'existing' && item.enabled === true
+            && row.triggers.some(trigger => trigger.id === item.triggerId && trigger.kind === 'pluginEvent' && !trigger.enabled))
+        );
+        const needsSourceCheck = hasChangedPluginEvent || enablingObservation;
+        const current = needsPrivateWrite || needsSourceCheck ? await params.resolveEncryption() : null;
+        if (current && needsSourceCheck) await assertSourceConfigurations(automationId,
           input.triggers.flatMap(item => {
             if (item.kind === 'new' || item.trigger !== undefined) {
               const trigger = item.kind === 'new' ? item.trigger : { ...item.trigger!, enabled: item.enabled ?? false };
@@ -1103,7 +1146,14 @@ if (trigger.kind === 'sessionLifecycle') {
       if ((context.workspace === undefined) !== (row.executionRecipe.placement === 'action_invocation')) unavailable('source_unavailable');
       return context;
     },
-    sealContext: input => sealWorkflowContext(params, input),
+    sealContext: async input => {
+      const context = input.context.display !== undefined
+        ? input.context
+        : { ...input.context, display: { name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null } };
+      const sealed = await sealWorkflowContextWithMeta(params, { ...input, context });
+      sealedWorkflowRecipes.set(sealed.recipe, { context: sealed.context, current: sealed.current });
+      return sealed.recipe;
+    },
     requiresLegacyReview: async (row) => {
       const current = await params.resolveEncryption();
       const stored = row.templateCiphertext ? readAutomationTemplateStoredEnvelopeV1(row.templateCiphertext) : null;
@@ -1173,20 +1223,26 @@ export function createAccountHealthCheckSourceReaderV1(params: HealthCheckSource
 
 export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccountHostParams): WorkflowTriggerActions {
   const actions = createAccountWorkflowTriggerActionOwner(params);
-  const readWithAccountWitness = async <Result>(read: (owner: WorkflowTriggerActions) => Promise<Result>) => {
-    // Borrow the connection witness for opening; a fresh read still fences disclosure.
+  const withAccountWitness = async <Result>(
+    run: (owner: WorkflowTriggerActions) => Promise<Result>,
+    resolve: () => Promise<AvailableAutomationAccountEncryptionV1> = params.resolveEncryption,
+  ) => {
     let encryption: Promise<AvailableAutomationAccountEncryptionV1> | undefined;
     const workflowContents = new Map<string, ReturnType<NonNullable<WorkflowTriggerAccountHostParams['resolveWorkflowContent']>>>();
     const resolveWorkflowContent = params.resolveWorkflowContent;
     const owner = createAccountWorkflowTriggerActionOwner({ ...params,
-      resolveEncryption: () => (encryption ??= (params.resolveReadEncryption ?? params.resolveEncryption)()),
+      resolveEncryption: () => (encryption ??= resolve()),
       ...(resolveWorkflowContent ? { resolveWorkflowContent: (workflowId: string) => {
         let content = workflowContents.get(workflowId);
         if (!content) { content = resolveWorkflowContent(workflowId); workflowContents.set(workflowId, content); }
         return content;
       } } : {}),
     });
-    const result = await read(owner);
+    return { result: await run(owner), encryption };
+  };
+  const readWithAccountWitness = async <Result>(read: (owner: WorkflowTriggerActions) => Promise<Result>) => {
+    // Borrow the connection witness for opening; a fresh read still fences disclosure.
+    const { result, encryption } = await withAccountWitness(read, params.resolveReadEncryption ?? params.resolveEncryption);
     if (encryption) {
       const opened = await encryption;
       // Mode and content-key identity govern disclosure, not a catalog revision.
@@ -1194,6 +1250,8 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     }
     return result;
   };
+  const writeWithAccountWitness = async <Result>(write: (owner: WorkflowTriggerActions) => Promise<Result>) =>
+    (await withAccountWitness(write, params.resolveEncryption)).result;
   return { ...actions,
     prepareActionMatching: accountId => async (selection, context) => {
       try { return await readWithAccountWitness(owner => owner.prepareActionMatching(accountId)(selection, context)); }
@@ -1201,5 +1259,8 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     },
     list: (raw, caller) => readWithAccountWitness(owner => owner.list(raw, caller)),
     listSubjects: raw => readWithAccountWitness(owner => owner.listSubjects(raw)),
+    add: (raw, caller) => writeWithAccountWitness(owner => owner.add(raw, caller)),
+    update: (raw, caller) => writeWithAccountWitness(owner => owner.update(raw, caller)),
+    remove: (raw, caller) => writeWithAccountWitness(owner => owner.remove(raw, caller)),
   };
 }

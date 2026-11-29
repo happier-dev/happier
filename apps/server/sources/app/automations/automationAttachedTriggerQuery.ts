@@ -63,21 +63,20 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 orderBy: { id: 'asc' as const },
                 take: AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS,
             } as const;
-            // Keep Account matching separate to preserve the indexed subject branches.
-            const [subjectsPage, accountPage] = await Promise.all([
-                tx.automationTrigger.findMany({
-                    where: { ...common, OR: [...subjects].map(([subjectKey, subject]) => ({ subjectKind: subject.kind, subjectKey })),
-                        automation: { deletedAt: null } },
+            // Keep Account matching separate to preserve the indexed subject branches,
+            // running sequentially inside the interactive Prisma transaction.
+            const subjectsPage = await tx.automationTrigger.findMany({
+                where: { ...common, OR: [...subjects].map(([subjectKey, subject]) => ({ subjectKind: subject.kind, subjectKey })),
+                    automation: { deletedAt: null } },
+                ...selection,
+            });
+            const accountPage = 'subject' in params && params.subject.kind === 'session'
+                ? await tx.automationTrigger.findMany({
+                    where: { ...common, kind: 'sessionLifecycle', subjectKind: null, subjectKey: null,
+                        definitionEnvelope: { not: null },
+                        automation: { accountId: params.accountId, scopeSessionId: null, deletedAt: null } },
                     ...selection,
-                }),
-                'subject' in params && params.subject.kind === 'session'
-                    ? tx.automationTrigger.findMany({
-                        where: { ...common, kind: 'sessionLifecycle', subjectKind: null, subjectKey: null,
-                            definitionEnvelope: { not: null },
-                            automation: { accountId: params.accountId, scopeSessionId: null, deletedAt: null } },
-                        ...selection,
-                    }) : [],
-            ]);
+                }) : [];
             // A trigger without a source subject (such as a schedule) attaches to its own Session lifetime.
             const lifetimePage = lifetimeSessionId === null ? [] : await tx.automationTrigger.findMany({
                 where: { ...common, subjectKind: null, subjectKey: null,
@@ -135,7 +134,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
         const workflowAccess = new Map<string, WorkflowSummaryArtifactAccess>();
         const subjectReadability = new Map<string, boolean>();
         let skippedNotSharedCount = 0;
-        let candidateCursor = 'actionId' in params ? params.cursor ?? null : null;
+        let candidateCursor = params.cursor ?? null;
         for (;;) {
           const candidates = await readCandidates(candidateCursor);
           if (candidates.length === 0) break;
@@ -174,8 +173,8 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 if (access) workflowAccess.set(row.id, access);
             }
           }
-          // Action detail has no readable-subject count to aggregate beyond its page.
-          if ('actionId' in params && page.length > limit) break;
+          // Action detail and continuation pages do not rescan beyond their page boundary.
+          if ((('actionId' in params) || params.cursor != null) && page.length > limit) break;
           if (candidates.length < AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) break;
           candidateCursor = candidates.at(-1)!.id;
         }
@@ -188,10 +187,8 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                     select: { ...summaryTriggerSelect, ...automationActionTriggerConfigurationSelect } },
                 account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });
         const sources: AutomationTriggerSummarySource[] = rows;
-        const [events, lifecycle] = await Promise.all([
-            loadAutomationEventStatusProjections({ automations: sources, tx }),
-            loadAutomationSessionLifecycleStatusProjections({ automations: sources, tx }),
-        ]);
+        const events = await loadAutomationEventStatusProjections({ automations: sources, tx });
+        const lifecycle = await loadAutomationSessionLifecycleStatusProjections({ automations: sources, tx });
         const sourcesById = new Map(sources.map(source => [source.id, source]));
         const factsById = new Map(selected.map(row => [row.id, row]));
         const attached: WorkflowAttachedTriggerPageV1['attached'] = [];

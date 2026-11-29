@@ -1,0 +1,135 @@
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mocks = vi.hoisted(() => ({
+    listWorkflowTriggerPage: vi.fn(),
+    settledFocusedRead: false,
+    activeLifetime: null as ServerAccountScopeLifetime | null,
+}));
+
+vi.mock('@/sync/domains/workflows/workflowTriggerActions', () => ({
+    listWorkflowTriggerPage: (...args: unknown[]) => mocks.listWorkflowTriggerPage(...args),
+}));
+
+vi.mock('@/sync/runtime/orchestration/homeAccountChange', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/runtime/orchestration/homeAccountChange')>()),
+    subscribeHomeAccountChange: () => () => {},
+}));
+
+vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>()),
+    areServerProfileIdentifiersEquivalent: (a: string, b: string) => a === b,
+}));
+
+vi.mock('@/components/navigation/connectionStatus/HomeReachabilityGate', () => ({
+    useActiveHomeSettling: () => false,
+}));
+
+vi.mock('@/sync/domains/state/storageStore', async () => {
+    const { create } = await import('zustand');
+    const store = create(() => ({
+        workflowTriggerSetIdsByQuery: {},
+        workflowTriggerSetsById: {},
+        selectFocusedAccountTriggerRevision: () => 1,
+        hasSettledFocusedAccountTriggerRead: () => mocks.settledFocusedRead,
+    }));
+    return { storage: store, getStorage: () => store };
+});
+
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    return {
+        getStorage,
+        useActiveServerAccountScopeLifetime: () => mocks.activeLifetime,
+    };
+});
+
+const { useWorkflowTriggerSets } = await import('./useWorkflowTriggerSets');
+
+function createLifetime(serverId: string, accountId: string): ServerAccountScopeLifetime {
+    const retireListeners = new Set<() => void>();
+    let current = true;
+    return {
+        scope: { serverId, accountId, scopeKey: `${serverId}:${accountId}` } as ServerAccountScopeLifetime['scope'],
+        isCurrent: () => current,
+        onRetire: (listener: () => void) => {
+            retireListeners.add(listener);
+            return { dispose: () => { retireListeners.delete(listener); } };
+        },
+        retire: () => {
+            current = false;
+            for (const listener of retireListeners) listener();
+            retireListeners.clear();
+        },
+    } as ServerAccountScopeLifetime;
+}
+
+describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
+    afterEach(() => {
+        standardCleanup();
+        mocks.listWorkflowTriggerPage.mockReset();
+        mocks.settledFocusedRead = false;
+    });
+
+    it('retains focused account_all settlement even when explicit accountLifetime equals the focused Account', async () => {
+        const lifetime = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = lifetime;
+        mocks.settledFocusedRead = true;
+
+        const hook = await renderHook(
+            ({ demanded }: { demanded: boolean }) => useWorkflowTriggerSets({ scope: 'account_all' }, lifetime, { demanded }),
+            { initialProps: { demanded: true } },
+        );
+        await flushHookEffects({ cycles: 3 });
+
+        expect(hook.getCurrent().status).toBe('ready');
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(0);
+
+        // Hide and re-show: still 0 redundant account_all reads
+        await hook.rerender({ demanded: false });
+        await flushHookEffects({ cycles: 2 });
+        await hook.rerender({ demanded: true });
+        await flushHookEffects({ cycles: 3 });
+
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(0);
+        await hook.unmount();
+    });
+
+    it('coalesces K co-mounted subject reads into 1 in-flight request and reuses warm attachedPage on remount', async () => {
+        const lifetime = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = lifetime;
+        let resolveFetch!: (value: unknown) => void;
+        mocks.listWorkflowTriggerPage.mockImplementation(() => new Promise(resolve => { resolveFetch = resolve; }));
+
+        const subject = { kind: 'session' as const, serverId: 'home-1', sessionId: 'sess-1' };
+        const hook = await renderHook(() => {
+            const first = useWorkflowTriggerSets({ subject }, lifetime);
+            const second = useWorkflowTriggerSets({ subject }, lifetime);
+            const third = useWorkflowTriggerSets({ subject }, lifetime);
+            return { first, second, third };
+        });
+        await flushHookEffects({ cycles: 2 });
+
+        // All 3 co-mounted surfaces share 1 in-flight HTTP request
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        resolveFetch({ sets: [], attached: [], nextCursor: null, skippedNotSharedCount: 2 });
+        await flushHookEffects({ cycles: 4 });
+
+        expect(hook.getCurrent().first.status).toBe('ready');
+        expect(hook.getCurrent().second.attachedPage?.skippedNotSharedCount).toBe(2);
+        expect(hook.getCurrent().third.attachedPage?.skippedNotSharedCount).toBe(2);
+        await hook.unmount();
+
+        // Mounting a 4th surface while lifetime is warm reuses shared attachedPage with 0 HTTP calls
+        const fourth = await renderHook(() => useWorkflowTriggerSets({ subject }, lifetime));
+        await flushHookEffects({ cycles: 3 });
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+        expect(fourth.getCurrent().attachedPage?.skippedNotSharedCount).toBe(2);
+        await fourth.unmount();
+    });
+});

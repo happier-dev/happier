@@ -63,10 +63,13 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
 
     const [definitions, setDefinitions] = React.useState<'loading' | 'loaded' | 'failed'>('loading');
     const [retryRevision, retryDefinitions] = React.useReducer((revision: number) => revision + 1, 0);
+    const lastRetryRevisionRef = React.useRef(0);
     React.useEffect(() => {
         if (!presented) return;
         let current = true;
-        void (retryRevision === 0 ? sync.ensureAutomationsRead() : sync.refreshAutomations()).then(
+        const forceRefresh = retryRevision !== lastRetryRevisionRef.current;
+        lastRetryRevisionRef.current = retryRevision;
+        void (forceRefresh ? sync.refreshAutomations() : sync.ensureAutomationsRead()).then(
             () => { if (current) setDefinitions('loaded'); },
             () => { if (current) setDefinitions('failed'); },
         );

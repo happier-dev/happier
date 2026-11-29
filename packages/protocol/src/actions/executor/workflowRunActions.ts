@@ -243,6 +243,13 @@ type DefinitionReader = Readonly<{
     metadata: ReturnType<typeof WorkflowRunAcceptedContextV1Schema.parse>['metadata'];
     savedBy?: WorkflowDefinitionSavedByV1;
   }>>;
+  read?: (input: Readonly<{ definitionId: string; signal?: AbortSignal }>) => Promise<Readonly<{
+    definitionId: string;
+    revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
+    definition: WorkflowDefinitionV1;
+    metadata: ReturnType<typeof WorkflowRunAcceptedContextV1Schema.parse>['metadata'];
+    savedBy?: WorkflowDefinitionSavedByV1;
+  }>>;
 }>;
 
 function record(value: unknown): Readonly<Record<string, unknown>> {
@@ -837,8 +844,8 @@ export async function resolveWorkflowCombinedRunPlacementV1(
   const { parent, context, orchestrationTarget } = request;
   const child = readHostAdmittedReviewedChildV1(context);
   const receiving = readHostReviewedChildReceivingAdmissionV1(context);
-  if (!child && !receiving) return { project: orchestrationTarget };
   const setup = BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply;
+  if (!receiving && child?.role !== setup.role) return { project: orchestrationTarget };
   const binding = context.externalActionExecutionAuthorization?.binding;
   if (!child || !receiving || parent.actionId !== setup.action || child.actionId !== setup.action || child.role !== setup.role
     || !binding?.environmentId || child.environmentId !== binding.environmentId
@@ -1165,7 +1172,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (inputSource.sourceArtifactId !== undefined) {
         try {
           // The authorized Artifact read binds grants; the reviewed content remains authoritative for this Run.
-          await deps.definitions.get({ definitionId: inputSource.sourceArtifactId,
+          await (deps.definitions.read ?? deps.definitions.get)({ definitionId: inputSource.sourceArtifactId,
             ...(args.context.signal ? { signal: args.context.signal } : {}) });
         } catch (sourceError) {
           args.context.signal?.throwIfAborted();
@@ -1181,7 +1188,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     } else if (inputSource.kind === 'saved') {
       let saved: Awaited<ReturnType<DefinitionReader['get']>>;
       try {
-        saved = await deps.definitions.get({ definitionId: inputSource.definitionId,
+        saved = await (deps.definitions.read ?? deps.definitions.get)({ definitionId: inputSource.definitionId,
           ...(args.context.signal ? { signal: args.context.signal } : {}) });
         if (!sameStrictJsonValue(saved.revision, inputSource.revision)) throw workflowError('currentness_conflict');
       } catch (sourceError) {
@@ -1501,37 +1508,50 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const projectTarget = admittedTarget;
     if (!projectTarget) throw workflowError('target_unavailable',
       actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details);
-    const workspaceAdmission = !replaySource && (deps.admitProjectWorkspace || projectTarget.sessionPlacement?.kind === 'in_place')
-      ? await measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
+    const needsWorkspaceAdmission = !replaySource && Boolean(deps.admitProjectWorkspace || projectTarget.sessionPlacement?.kind === 'in_place');
+    const workspaceAdmissionPromise = needsWorkspaceAdmission
+      ? measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
         deps.assertCurrent?.();
         const admitted = await deps.admitProjectWorkspace?.({ projectTarget, executionTargetKind: executionTarget.kind, accountId,
           ...(args.context.signal ? { signal: args.context.signal } : {}) });
         deps.assertCurrent?.();
         args.context.signal?.throwIfAborted();
         return admitted ?? { ok: false as const, code: 'workspace_unavailable' as const };
-      }) : null;
+      })
+      : Promise.resolve(null);
+    let agentStartContext: ReturnType<typeof resolveActionAgentStartContextV1> | undefined;
+    const readAgentStartContext = () => agentStartContext ??= resolveActionAgentStartContextV1(deps, args.context);
+    const materializationPromise = deps.resolveMaterializationContext
+      ? measureActionStartPhaseV1(args.context, 'workflow_materialization_context',
+        () => deps.resolveMaterializationContext!(args, projectTarget, readAgentStartContext))
+      : null;
+    const resolvedDefinitionPromise = inputSource.kind === 'repo_file'
+      ? workspaceAdmissionPromise.then(admission => admission?.ok === false
+        ? null
+        : readStartDefinition(args, projectTarget, ingressContext, replaySource, checkedInline,
+          projectExisting, admission?.readRepositoryWorkflow))
+      : readStartDefinition(args, projectTarget, ingressContext, replaySource, checkedInline, projectExisting);
+    // Attach rejection handlers so parallel failures never surface as unhandledRejection before ordered awaits.
+    workspaceAdmissionPromise.catch(() => {});
+    materializationPromise?.catch(() => {});
+    resolvedDefinitionPromise.catch(() => {});
+
+    const workspaceAdmission = await workspaceAdmissionPromise;
     if (workspaceAdmission?.ok === false) throw workflowError('target_unavailable', {
       ...actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details,
       errorCode: workspaceAdmission.code,
     });
-    let materialization: Awaited<ReturnType<NonNullable<WorkflowAccountRunActionDeps['resolveMaterializationContext']>>> | undefined;
-    let agentStartContext: ReturnType<typeof resolveActionAgentStartContextV1> | undefined;
-    const readAgentStartContext = () => agentStartContext ??= resolveActionAgentStartContextV1(deps, args.context);
-    if (!replaySource && inputSource.kind === 'catalog') {
-      if (!deps.resolveMaterializationContext) throw workflowError('source_unavailable');
-      materialization = await measureActionStartPhaseV1(args.context, 'workflow_materialization_context',
-        () => deps.resolveMaterializationContext!(args, projectTarget, readAgentStartContext));
+    if (!replaySource && inputSource.kind === 'catalog' && !materializationPromise) {
+      throw workflowError('source_unavailable');
     }
-    const resolvedDefinition = await readStartDefinition(args, projectTarget, ingressContext, replaySource, checkedInline,
-      projectExisting, workspaceAdmission?.readRepositoryWorkflow);
+    const resolvedDefinition = (await resolvedDefinitionPromise)!;
     if (resolvedDefinition.kind === 'existing') return resolvedDefinition.prepared;
     let { definition, definitionValidation, metadata, source } = resolvedDefinition;
-    if (!materialization) {
-      if (!deps.resolveMaterializationContext) throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
+    if (!materializationPromise) {
+      throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
         'workflow_materialization_context', 'materialization_owner_unavailable').details);
-      materialization = await measureActionStartPhaseV1(args.context, 'workflow_materialization_context',
-        () => deps.resolveMaterializationContext!(args, projectTarget, readAgentStartContext));
     }
+    let materialization = await materializationPromise;
     const readArtifactDefinition = materialization.effects.readWorkflowDefinition;
     materialization = { ...materialization, effects: { ...materialization.effects,
       readWorkflowDefinition: (ref) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
@@ -2550,17 +2570,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       ...resolvedEncryption,
       ...(signal ? { signal } : {}),
     });
-    const priors: Array<Awaited<ReturnType<typeof readPriorProgress>>> = [];
+    const priors = await Promise.all(args.input.invocations.map(choice => readPriorProgress(
+      args.input.runId,
+      choice.invocation.recordId,
+      resolvedEncryption,
+      signal,
+    )));
+    const observeCache = new Map<string, Promise<WorkflowInvocationRecoveryEvidence>>();
     let restoreGraph: Awaited<ReturnType<typeof readInvocationGraph>> | undefined;
-    for (const choice of args.input.invocations) {
-      const prior = await readPriorProgress(
-        args.input.runId,
-        choice.invocation.recordId,
-        resolvedEncryption,
-        signal,
-      );
+    for (let index = 0; index < args.input.invocations.length; index += 1) {
+      const choice = args.input.invocations[index]!;
+      const prior = priors[index]!;
       if (choice.kind === 'reattach') {
-        const availability = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal);
+        const availability = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal, undefined, restoreGraph, undefined, observeCache);
         if (availability.reattach.kind !== 'available' || !deps.reattachInvocation) throw workflowError('ineligible_state');
         deps.assertCurrent?.();
         await deps.reattachInvocation({ run: openedAccepted.snapshot.run, index: prior.index, progress: prior.progress, ...(signal ? { signal } : {}) });
@@ -2569,11 +2591,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // A committed deterministic replacement is checked below without
         // repeating observation or filesystem effects after response loss.
         if (prior.index.lifecycle === 'superseded') {
-          priors.push(prior);
           continue;
         }
         if (choice.kind === 'continue') {
-          const availability = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal);
+          const availability = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal, undefined, restoreGraph, undefined, observeCache);
           const offered = choice.conversation === 'same_conversation' ? availability.continueSameConversation : availability.continueFreshAgent;
           if (offered.kind !== 'available') throw workflowError('ineligible_state');
           // A continuation choice cannot silently omit failed/cancelled
@@ -2607,24 +2628,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             throw workflowError('workflow_workspace_restore_unavailable');
           }
           restoreGraph ??= await readInvocationGraph(args.input.runId, resolvedEncryption, signal, prior);
-          const availability = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal, undefined, restoreGraph, restoreWorkspaces);
+          const availability = await recoveryAvailability(openedAccepted.snapshot.run, prior, signal, undefined, restoreGraph, restoreWorkspaces, observeCache);
           if (availability.restoreWorkspace.kind !== 'available') throw workflowError('ineligible_state');
-          const evidence = await recoveryEvidence(openedAccepted.snapshot.run, prior, signal);
+          const evidence = await recoveryEvidence(openedAccepted.snapshot.run, prior, signal, observeCache);
           if (prior.progress.execution && choice.acknowledgeUncertainPriorEffects !== true) throw workflowError('workflow_outcome_unresolved');
           if (choice.conversation === 'same_conversation' && !evidence.canContinueConversation) throw workflowError('ineligible_state');
-          for (const workspace of restoreWorkspaces) {
-            const workspaceTarget = openedAccepted.accepted.workspaceTarget;
-            const restored = await (workspaceTarget.sessionPlacement?.kind === 'in_place'
+          const workspaceTarget = openedAccepted.accepted.workspaceTarget;
+          const restoredList = await Promise.all(restoreWorkspaces.map(async workspace =>
+            await (workspaceTarget.sessionPlacement?.kind === 'in_place'
               ? deps.restoreWorkspace?.(workspace, { workspaceTarget, executionTargetKind: openedAccepted.accepted.executionTarget.kind,
                 accountId: openedAccepted.snapshot.run.ownerAccountId,
                 ...(signal ? { signal } : {}) })
               : deps.restoreWorkspace?.(workspace))
-              ?? { ok: false as const, code: 'workflow_workspace_restore_unavailable' as const };
-            if (!restored.ok) throw workflowError(restored.code);
-          }
+              ?? { ok: false as const, code: 'workflow_workspace_restore_unavailable' as const }));
+          const failedRestore = restoredList.find(restored => !restored.ok);
+          if (failedRestore && !failedRestore.ok) throw workflowError(failedRestore.code);
         }
       }
-      priors.push(prior);
     }
     if (args.input.invocations.every((choice) => choice.kind === 'reattach')) {
       return WorkflowActionOutputSchemasV1['workflow.run.resume'].parse({
@@ -2642,7 +2662,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const closure = await deriveRetryCausalSet(graph, first.prior.index.id, openedAccepted.snapshot.run, signal, {
         kind: first.prior.index.lifecycle === 'superseded' ? 'rejoin' : 'admit',
         invocationIds: restoreChoices.map(item => item.prior.index.id),
-      });
+      }, observeCache);
       if (closure.kind !== 'available') throw workflowError('ineligible_state');
       const explicit = new Map(continuing.map(item => [item.prior.index.id, item]));
       const explicitInvocationCount = args.input.invocations.length;

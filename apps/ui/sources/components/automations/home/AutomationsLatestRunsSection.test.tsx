@@ -24,6 +24,7 @@ const server = vi.hoisted(() => ({
     fail: false,
     pending: null as null | Promise<void>,
     refreshes: 0,
+    forcedRefreshes: 0,
     runReads: [] as number[],
     pushed: [] as unknown[],
     featureState: 'enabled' as 'enabled' | 'disabled',
@@ -98,17 +99,21 @@ vi.mock('@/sync/domains/state/storage', async () => {
 });
 vi.mock('@/sync/sync', async () => {
     const { storage: store } = await import('@/sync/domains/state/storageStore');
-    const refreshAutomations = async () => {
+    const ensureAutomationsRead = async () => {
         server.refreshes += 1;
         if (server.pending) await server.pending;
         if (server.fail) throw new Error('offline');
         store.getState().applyAutomations(server.automations as AutomationDefinition[], null);
     };
+    const refreshAutomations = async () => {
+        server.forcedRefreshes += 1;
+        return ensureAutomationsRead();
+    };
     return {
         sync: {
             refreshAutomations,
             // The orchestrator's not-yet-read path; its read-once reuse is covered by the Sync composed test.
-            ensureAutomationsRead: refreshAutomations,
+            ensureAutomationsRead,
             readLatestAutomationRuns: async (_lifetime: ServerAccountScopeLifetime, limit: number) => {
                 server.runReads.push(limit);
                 if (server.fail) throw new Error('offline');
@@ -294,6 +299,16 @@ describe('Automations · Latest runs on Home', () => {
         expect(screen.findByTestId('home-automations.run.fourth')).toBeFalsy();
     });
 
+    it('opens managed history directly in the canonical Workflow Run', async () => {
+        server.automations = [automation('triage', 'Morning triage', 2_000)];
+        server.runsByAutomationId = { triage: [AutomationV3RunListItemSchema.parse({
+            ...run('managed-run', 'triage', 2_000, 'succeeded'), workflowRunState: 'succeeded',
+        })] };
+        const screen = await renderSection();
+        screen.pressByTestId('home-automations.run.managed-run');
+        expect(server.pushed).toEqual(['/workflows/runs/managed-run']);
+    });
+
     it('reserves its rows until the first read answers, then says what will appear when nothing has run', async () => {
         let release: () => void = () => {};
         server.pending = new Promise<void>((resolve) => { release = resolve; });
@@ -455,5 +470,39 @@ describe('Automations · Latest runs on Home', () => {
         const screen = await renderSection();
         expect(screen.findByTestId('home-automations')).toBeNull();
         expect(server.refreshes).toBe(0);
+    });
+
+    it('does not permanently force refreshAutomations on subsequent Home returns after one Retry (W2-15)', async () => {
+        server.forcedRefreshes = 0;
+        server.fail = true;
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const screen = await renderScreen(
+            <PluginSurfaceFocusEligibilityProvider active>
+                <AutomationsLatestRunsSection layout="stack" />
+            </PluginSurfaceFocusEligibilityProvider>,
+        );
+        await flushHookEffects({ cycles: 4 });
+        expect(server.forcedRefreshes).toBe(0);
+
+        server.fail = false;
+        serveTwoAutomations();
+        screen.pressByTestId('home-automations.error-action');
+        await flushHookEffects({ cycles: 6 });
+        expect(server.forcedRefreshes).toBe(1);
+
+        // Hide and re-present Home: should call ensureAutomationsRead, NOT refreshAutomations again.
+        await screen.update(
+            <PluginSurfaceFocusEligibilityProvider active={false}>
+                <AutomationsLatestRunsSection layout="stack" />
+            </PluginSurfaceFocusEligibilityProvider>,
+        );
+        await flushHookEffects({ cycles: 2 });
+        await screen.update(
+            <PluginSurfaceFocusEligibilityProvider active>
+                <AutomationsLatestRunsSection layout="stack" />
+            </PluginSurfaceFocusEligibilityProvider>,
+        );
+        await flushHookEffects({ cycles: 4 });
+        expect(server.forcedRefreshes).toBe(1);
     });
 });

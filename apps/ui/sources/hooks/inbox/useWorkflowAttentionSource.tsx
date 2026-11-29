@@ -86,10 +86,20 @@ function approvalOnHome(artifact: DecryptedArtifact, serverId: string): boolean 
  */
 function useApprovalHeldRunIds(window: WorkflowAttentionSource): ReadonlySet<string> {
     const { runIds, serverId } = window;
-    const select = React.useCallback((state: ReturnType<typeof storage.getState>) => {
-        if (!serverId || runIds.length === 0) return '';
-        const groups = state.artifactWorkflowPublicationArtifactsByRunId;
-        return runIds.filter(id => Object.values(groups[id] ?? {}).some(artifact => approvalOnHome(artifact, serverId))).join('\n');
+    const select = React.useMemo(() => {
+        let previousGroups: ReturnType<typeof storage.getState>['artifactWorkflowPublicationArtifactsByRunId'] | undefined;
+        let previousKey = '';
+        return (state: ReturnType<typeof storage.getState>) => {
+            if (!serverId || runIds.length === 0) return '';
+            const groups = state.artifactWorkflowPublicationArtifactsByRunId;
+            if (groups === previousGroups) return previousKey;
+            previousGroups = groups;
+            previousKey = runIds.filter(id => {
+                const group = groups[id];
+                return group !== undefined && Object.values(group).some(artifact => approvalOnHome(artifact, serverId));
+            }).join('\n');
+            return previousKey;
+        };
     }, [runIds, serverId]);
     const key = storage(select);
     return React.useMemo(() => key ? new Set(key.split('\n')) : EMPTY_OCCURRENCES, [key]);
