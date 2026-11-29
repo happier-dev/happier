@@ -2999,6 +2999,74 @@ describe('opaque managed preset admission', () => {
     });
 });
 describe('managed acquisition durable custody', () => {
+    it.each(['qualified Home', 'legacy Home', 'lost claim response', 'refused census'] as const)(
+        'waits for exact Home delivery admission and spends it once (%s)', async mode => {
+            const { createNativeCredentialComposerFixture } = await import('./nativeCredentialComposer.testkit');
+            const f = await createNativeCredentialComposerFixture();
+            onTestFinished(async () => { vi.unstubAllGlobals(); await f.cleanup(); });
+            const actionRequestId = 'native-install-action';
+            const intentRequestId = 'current-managed-intent';
+            const context = { machine: f.input.machine, requestId: intentRequestId,
+                nativeCredentialBindings: [f.binding], nativeCredentialDesiredBindingKeys: [f.binding.safeFacet.bindingKey] };
+            const calls: string[] = [];
+            const credentialsHeader = 'x-happier-managed-credential-claim-census';
+            let startClaim!: () => void;
+            let releaseClaim!: () => void;
+            const claiming = new Promise<void>(resolve => { startClaim = resolve; });
+            const held = new Promise<void>(resolve => { releaseClaim = resolve; });
+            let claimed = false;
+            vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+                const path = String(url).split('/').at(-1)!;
+                const negotiated = config?.headers?.[credentialsHeader] === '1' && mode !== 'legacy Home';
+                calls.push(path);
+                if (path === 'get') return { status: 200, data: f.input.machine };
+                if (path === 'context') return { status: 200, data: negotiated ? { requestId: intentRequestId } : context };
+                if (path !== 'report') throw new Error(`Unexpected Home call ${path}`);
+                expect(body.requestId).toBe(intentRequestId);
+                if (body.credentialDelivery.phase === 'submitted') {
+                    startClaim();
+                    await held;
+                    if (mode === 'refused census') return { status: 409, data: { code: 'credential_unavailable' } };
+                    if (claimed) return { status: 200, data: { machine: f.input.machine, submitted: false } };
+                    claimed = true;
+                    if (mode === 'lost claim response') throw new Error('Lost successful claim response');
+                    return { status: 200, data: { machine: f.input.machine, submitted: true,
+                        ...(negotiated ? { qualifiedContext: context } : {}) } };
+                }
+                expect(body.credentialDelivery.appliedPolicy).toEqual({
+                    ownedBindingKeys: [f.binding.safeFacet.bindingKey], desiredBindingKeys: [f.binding.safeFacet.bindingKey],
+                });
+                return { status: 200, data: { machine: f.input.machine, credentialDeliveryResult: body.credentialDelivery.result } };
+            });
+            f.setVendorEffect(async () => { calls.push('vendor'); });
+            const driver = createManagedMachineAcquisitionDriver({ ...f.driverInput, prepareTeamCredentialNativeSource: f.input.prepareSource });
+            const execute = () => driver.execute('machines.managed.credentials.install', f.input.request, {
+                ...f.options, requestId: actionRequestId,
+            });
+            const execution = execute();
+            try {
+                await Promise.race([claiming, execution.then(result => { throw new Error(JSON.stringify(result)); })]);
+                expect(f.handles).toHaveLength(0);
+                expect(f.native.effects()).toBe(0);
+            } finally { releaseClaim(); }
+            const result = await execution;
+            if (mode === 'lost claim response' || mode === 'refused census') {
+                expect(result).toMatchObject({ kind: mode === 'lost claim response' ? 'unknown' : 'refused' });
+                expect(f.handles).toHaveLength(0);
+                expect(f.native.effects()).toBe(0);
+                if (mode === 'lost claim response') await expect(execute()).resolves.toEqual({ kind: 'unknown', code: 'action_outcome_unknown' });
+                expect(f.native.effects()).toBe(0);
+                return;
+            }
+            expect(result).toEqual({ kind: 'confirmed', binding: f.binding.safeFacet });
+            expect(calls).toEqual(mode === 'legacy Home'
+                ? ['get', 'context', 'report', 'context', 'vendor', 'report']
+                : ['get', 'context', 'report', 'vendor', 'report']);
+            expect(f.native.effects()).toBe(1);
+            expect(await f.handles[0]!.readRenderedHeaders()).toMatchObject({ ok: false });
+        },
+    );
+
     it('refuses native delivery before effects when the exact controller census lacks binding support', async () => {
         const homeId = 'srv_native_missing_census';
         const retained = ManagedMachineV1Schema.parse({ ...machine, homeId, allocation: 'bound',

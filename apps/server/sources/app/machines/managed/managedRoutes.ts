@@ -33,6 +33,7 @@ import { readSessionTeamCredentialNativeSelectionInTx } from '@/app/teams/creden
 import { completeSessionTeamCredentialNativeDeliveryInTx, submitSessionTeamCredentialNativeDeliveryInTx,
     readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
 import { ManagedControllerCredentialDeliveryReportV1Schema, ManagedControllerCredentialDeliveryReportOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, ManagedControllerCredentialDeliverySubmitOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isManagedPresentUser, resolveSignedManagedAccountExecutorInTx } from './managedRequestAuthority';
@@ -539,6 +540,9 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             const requestId = requestAuthority === 'creation' ? row.admittedActionRequestId : readManagedCurrentRequestId(row);
             const current = await requireCurrentManagedMachineRowInTx(tx, row, { ...request.body, requestId },
                 { requestAuthority, allowInactiveCurrentIntent: requestAuthority === 'intent' });
+            if (request.body.includeNativeCredentialBindings && request.headers[MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1] === '1') {
+                return { requestId };
+            }
             const enrollmentInstallation = request.body.includeEnrollmentInstallation ? await (async () => {
                 if (!current.enrolledMachineId) throw new ManagedMachineError('permission_denied');
                 const guest = await tx.machine.findUnique({ where: { id: current.enrolledMachineId }, select: {
@@ -610,31 +614,38 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         }
         if ('credentialDelivery' in request.body) {
             const { custodianAccountId, requestId: actionRequestId } = requireManagedControllerProof(request, request.body.controller?.machineId, ['machines.managed.credentials.install']);
+            const correlation = request.body;
             const root = request.externalActionExecutionAuthorizationBinding?.managedAdmission;
-            const delivery = request.body.credentialDelivery;
+            const delivery = correlation.credentialDelivery;
             if (root?.actionId !== 'machines.managed.credentials.install'
                 || !sameManagedInput(root.input, delivery.request)
-                || root.input.homeId !== request.body.homeId || root.input.managedId !== request.body.managedId) {
+                || root.input.homeId !== correlation.homeId || root.input.managedId !== correlation.managedId) {
                 throw new ManagedMachineError('permission_denied');
             }
             return inTx(async tx => {
-                const row = await requireCurrentManagedMachineInTx(tx, request.body, { requestAuthority: 'intent', allowInactiveCurrentIntent: true });
-                if (row.custodianAccountId !== custodianAccountId) throw new ManagedMachineError('permission_denied');
-                const accepted = await readSessionTeamCredentialNativeSelectionInTx(tx, { sessionId: delivery.request.sessionId });
-                if (!accepted.ok || accepted.binding.managedId !== row.id
-                    || 'result' in delivery && delivery.result.kind === 'confirmed' && !sameManagedInput(delivery.result.binding, accepted.binding.safeFacet)) {
-                    throw new ManagedMachineError('permission_denied');
-                }
+                const authentication = readTeamOperationAuthenticationFromRequest(request);
                 const authority = {
                     ...delivery.request, accountId: request.userId, operation: delivery.request.operation ?? 'install',
                     requestId: actionRequestId, authentication: { env: process.env,
-                        authority: readTeamOperationAuthenticationFromRequest(request).authenticationAuthority,
-                        authenticationEvidence: readTeamOperationAuthenticationFromRequest(request).authenticationEvidence },
+                        authority: authentication.authenticationAuthority, authenticationEvidence: authentication.authenticationEvidence },
                 };
                 if ('phase' in delivery) {
-                    const submitted = await submitSessionTeamCredentialNativeDeliveryInTx(tx, authority);
-                    if (!submitted.ok) throw new ManagedMachineError('request_conflict');
-                    return { machine: projectManagedMachine(row), submitted: submitted.submitted };
+                    const submitted = await submitSessionTeamCredentialNativeDeliveryInTx(tx, authority, { correlation, custodianAccountId });
+                    if (!submitted.ok) throw new ManagedMachineError(submitted.code === 'credential_unavailable' ? submitted.code : 'request_conflict');
+                    const machine = projectManagedMachine(submitted.machine);
+                    const qualifiedContext = submitted.submitted && request.headers[MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1] === '1'
+                        ? { machine, requestId: correlation.requestId, nativeCredentialBindings: submitted.census.ownedBindings,
+                            nativeCredentialDesiredBindingKeys: submitted.census.desiredBindings.map(binding => binding.safeFacet.bindingKey) }
+                        : undefined;
+                    return ManagedControllerCredentialDeliverySubmitOutputV1Schema.parse({ machine, submitted: submitted.submitted,
+                        ...(qualifiedContext ? { qualifiedContext } : {}) });
+                }
+                const row = await requireCurrentManagedMachineInTx(tx, correlation, { requestAuthority: 'intent', allowInactiveCurrentIntent: true });
+                if (row.custodianAccountId !== custodianAccountId) throw new ManagedMachineError('permission_denied');
+                const accepted = await readSessionTeamCredentialNativeSelectionInTx(tx, { sessionId: delivery.request.sessionId });
+                if (!accepted.ok || accepted.binding.managedId !== row.id
+                    || delivery.result.kind === 'confirmed' && !sameManagedInput(delivery.result.binding, accepted.binding.safeFacet)) {
+                    throw new ManagedMachineError('permission_denied');
                 }
                 const completion = await completeSessionTeamCredentialNativeDeliveryInTx(tx, { ...authority,
                     outcome: delivery.result.kind, appliedPolicy: delivery.appliedPolicy });

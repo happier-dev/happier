@@ -11273,6 +11273,15 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a managed credential controller can send
+`x-happier-managed-credential-claim-census: 1` to Home on context and report
+requests. Home can return only the row's intent request ID on the initial
+context read and attach the qualified census to the accepted exact claim.
+The signed Action request ID still identifies the claim. Earlier Homes ignore
+the header, and updated controllers read the existing full context after an
+accepted claim when the census field is absent. Earlier controllers omit the
+header and receive the original strict response shape.
+
 Unreleased 0.3 Team credential broker placement responses can carry a typed
 `reason` when a Machine or Pool reports `not_verified`. The fields are optional
 so the matching readers still accept earlier replies. Earlier strict readers

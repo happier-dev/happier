@@ -48,7 +48,8 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { MachineSetupPlanResultV1Schema, MachineSetupPlanInputV1Schema, MachineSetupSourcesApplyInputV1Schema, ManagedControllerContextOutputV1Schema, ManagedEnrollmentCorrelationV1Schema,
-    ManagedControllerCredentialDeliveryReportOutputV1Schema, ManagedControllerCredentialDeliveryReportV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+    MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, ManagedControllerCredentialDeliveryReportOutputV1Schema,
+    ManagedControllerCredentialDeliveryReportV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { sealManagedCreationActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { machineRolesMetadataFieldV1, resolveManagedMachineEnrollmentRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -1327,8 +1328,9 @@ describe('ordinary Account managed Action origination', () => {
             await expect(completeAppliedNativeDelivery({ ...siblingMutation, outcome: 'confirmed' }))
                 .resolves.toEqual({ ok: true });
             const report = (body: ReturnType<typeof ManagedControllerCredentialDeliveryReportV1Schema.parse> = reportBody, privateKey = controllerKeys.secretKey,
-                authorization = root) => instance.inject({ method: 'POST',
+                authorization = root, withCensus = false) => instance.inject({ method: 'POST',
                 url: reportPath, payload: body, headers: {
+                    ...(withCensus ? { [MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1]: '1' } : {}),
                     [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
                     [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'machines.managed.credentials.install',
                     [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(authorization.binding.target),
@@ -1338,13 +1340,19 @@ describe('ordinary Account managed Action origination', () => {
                         method: 'POST', path: reportPath, body, privateKey }),
                 } });
             if (!terminalSettlement) {
-                expect((await report(submitBody, guestKeys.secretKey, sourceRoot)).statusCode).toBe(401);
+                expect((await report(submitBody, guestKeys.secretKey, sourceRoot, true)).statusCode).toBe(401);
                 return;
             }
-            const submitted = await report(submitBody);
+            const submitted = await report(submitBody, controllerKeys.secretKey, root, true);
             expect(submitted.statusCode, submitted.body).toBe(200);
-            expect(submitted.json()).toMatchObject({ submitted: true });
-            expect((await report(submitBody)).json()).toMatchObject({ submitted: false });
+            expect(submitted.json()).toMatchObject({ submitted: true, qualifiedContext: {
+                requestId: reportBody.requestId,
+                nativeCredentialBindings: expect.arrayContaining([expect.objectContaining({ safeFacet: facet })]),
+                nativeCredentialDesiredBindingKeys: expect.arrayContaining([facet.bindingKey, siblingInput.bindingKey]),
+            } });
+            const replay = (await report(submitBody, controllerKeys.secretKey, root, true)).json();
+            expect(replay).toMatchObject({ submitted: false });
+            expect(replay).not.toHaveProperty('qualifiedContext');
             // A root minted before the first submission cannot replace its
             // pending claim at the serialized native-policy mutation owner.
             await expect(inTx(tx => submitSessionTeamCredentialNativeDeliveryInTx(tx, {

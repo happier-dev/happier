@@ -136,6 +136,11 @@ function permitsTeamPresetOperation(actor: TeamActorContext, operation: PresetAc
 type PresetAccess = Readonly<{ teamArchivedAt: Date | null }>;
 type TeamPresetAuthenticationRefusal = Extract<Awaited<ReturnType<typeof qualifyTeamOperationAuthenticationInTx>>, { ok: false }>['error'];
 
+async function resolveAccountPresetAccessInTx(tx: Tx, accountId: string): Promise<PresetAccess | null> {
+    return (await tx.account.findUnique({ where: { id: accountId }, select: { status: true } }))?.status === AccountStatus.active
+        ? { teamArchivedAt: null } : null;
+}
+
 async function resolveTeamPresetAccessInTx(tx: Tx, context: PresetContext, teamId: string,
     operation: PresetAccessOperation, admittedTeamActor?: TeamActorContext): Promise<(PresetAccess & Readonly<{ error?: TeamPresetAuthenticationRefusal }>) | null> {
     const actor = admittedTeamActor ?? await resolveTeamActorContextInTx(tx, { teamId, actorAccountId: context.accountId });
@@ -152,8 +157,7 @@ async function resolvePresetAccessInTx(tx: Tx, context: PresetContext, owner: Ma
     operation: PresetAccessOperation): Promise<PresetAccess | null> {
     if (owner.kind === "account") {
         if (owner.accountId !== context.accountId) return null;
-        return (await tx.account.findUnique({ where: { id: context.accountId }, select: { status: true } }))?.status === AccountStatus.active
-            ? { teamArchivedAt: null } : null;
+        return resolveAccountPresetAccessInTx(tx, context.accountId);
     }
     const access = await resolveTeamPresetAccessInTx(tx, context, owner.teamId, operation);
     return access?.error ? null : access;
@@ -1024,7 +1028,38 @@ async function readPresetLastUsedTimesInTx(tx: Tx, homeId: string, presetIds: re
     return byPreset;
 }
 
-/** Setup consumes the same current preset reader in its exact-target transaction. */
+/** Setup reads the authorized source set without Session usage aggregation.
+ * Decode only when the caller reaches that source in its ordered validation. */
+export async function readMachinePresetSetupSourcesInTx(tx: Tx, params: PresetContext & Readonly<{
+    homeId: string; presetIds: readonly string[];
+}>) {
+    const rows: StoredPreset[] = [];
+    for (const ids of portableQueryChunks({ values: [...new Set(params.presetIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
+        rows.push(...await tx.managedMachinePreset.findMany({ where: { homeId: params.homeId, id: { in: [...ids] } } }));
+    }
+    const accountAccess = rows.some(row => row.custodianAccountId === params.accountId)
+        ? await resolveAccountPresetAccessInTx(tx, params.accountId) : null;
+    const teamIds = rows.flatMap(row => row.teamId === null ? [] : [row.teamId]);
+    const contexts = await resolveTeamActorContextsInTx(tx, { actorAccountId: params.accountId, teamIds });
+    const readableTeams = [...contexts.values()].filter(actor => permitsTeamPresetOperation(actor, 'read'));
+    const qualifications = await qualifyTeamOperationAuthenticationsInTx(tx, { ...params.authentication, contexts: readableTeams });
+    const authorized = new Map<string, StoredPreset>();
+    for (const row of rows) {
+        const owner = ownerOf(row);
+        if (owner.kind === 'account') {
+            if (accountAccess && owner.accountId === params.accountId) authorized.set(row.id, row);
+        } else if (qualifications.get(owner.teamId)?.ok) {
+            authorized.set(row.id, inheritPresetOwnerArchive(row, contexts.get(owner.teamId)?.team.archivedAt));
+        }
+    }
+    return (id: string): Pick<ManagedMachinePresetV1, 'revision' | 'archivedAt' | 'contentEncryptionMode' | 'setupRevision' | 'content' | 'recipients'> | undefined => {
+        const row = authorized.get(id);
+        if (!row) return undefined;
+        const { revision, archivedAt, contentEncryptionMode, setupRevision, content, recipients } = projectPreset(row);
+        return { revision, archivedAt, contentEncryptionMode, setupRevision, content, recipients };
+    };
+}
+
 export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetGetInputV1 }>): Promise<ManagedMachinePresetGetResultV1> {
     if (!params.presetPreparationAdmission) await requireHomeInTx(tx, params.input.homeId);
     const row = await tx.managedMachinePreset.findFirst({ where: { id: params.input.id, homeId: params.input.homeId } });

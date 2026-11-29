@@ -54,6 +54,9 @@ import { captureManagedPendingNativeIdentity, captureManagedSubmittedNativeIdent
 import { createManagedNativeInvocation, reconcileManagedMachine, resolveManagedRoleCredentialAuthorizations, resolveManagedRoleRuntime, type WorkspaceTrustTask } from './reconcile';
 import { composeManagedNativeCredentials, applyManagedNativeCredentialPolicy } from './nativeCredentialComposer';
 import { ManagedControllerCredentialDeliveryReportOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, ManagedControllerCredentialDeliveryCorrelationOutputV1Schema,
+    ManagedControllerCredentialDeliverySubmitOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedCredentialDeliveryFailureCodeV1Schema } from '@happier-dev/protocol/machines/managed/credentialDeliveryV1';
 import { reconcileManagedIntent, prepareManagedRetentionPolicy, type ManagedGuestActivityTransport } from './managedIntentReconciler';
 import { isReviewedManagedExecWake } from './managedExecWake';
 import { logger } from '@/ui/logger';
@@ -422,20 +425,20 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
         }
     }
     async function post<T>(path: string, body: unknown, schema: ManagedResponseSchema<T>, signal: AbortSignal | null | undefined = options.signal,
-        effectOverride?: typeof SESSION_SPAWN_NEW_ACTION_ID_V1): Promise<T> {
+        effectOverride?: typeof SESSION_SPAWN_NEW_ACTION_ID_V1, claimHeaders?: Readonly<Record<typeof MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, '1'>>): Promise<T> {
         const prepared = path === '/v1/machines/managed/controller/report'
             ? await hydrator.prepareControllerReport('report', body, signal ?? undefined)
             : path === '/v1/machines/managed/controller/report-intent'
                 ? await hydrator.prepareControllerReport('report-intent', body, signal ?? undefined)
                 : body;
-        const run = () => postOnce(path, prepared, schema, signal, effectOverride);
+        const run = () => postOnce(path, prepared, schema, signal, effectOverride, claimHeaders);
         // Only the repeatable authority observation is replayed. Every retry
         // obtains fresh request authorization; submit/report/native effects do not replay.
         return path === '/v1/machines/managed/controller/current' && homeRetry
             ? await retryHomeOperation({ ...homeRetry, signal: signal ?? homeRetry.signal }, run) : await run();
     }
     async function postOnce<T>(path: string, body: unknown, schema: ManagedResponseSchema<T>, signal: AbortSignal | null | undefined,
-        effectOverride?: typeof SESSION_SPAWN_NEW_ACTION_ID_V1): Promise<T> {
+        effectOverride?: typeof SESSION_SPAWN_NEW_ACTION_ID_V1, claimHeaders?: Readonly<Record<typeof MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, '1'>>): Promise<T> {
         try {
             // A preparatory row read belongs to the admitted root. Home checks
             // that root's exact managed row; `get` is not a second Action grant.
@@ -447,7 +450,7 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
                     && path === '/v1/machines/managed/controller/report-intent')) {
                 const headers = await projection.createRequestHeaders({ effectActionId, method: 'POST', path, body, signal: signal ?? undefined });
                 if (!headers) throw new ManagedMachineControllerError('admission_unavailable');
-                return await request(path, body, headers, schema, signal);
+                return await request(path, body, claimHeaders ? { ...headers, ...claimHeaders } : headers, schema, signal);
             }
             const purpose = options.policyPurpose;
             const authorization = purpose ? (() => {
@@ -475,7 +478,7 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
                 installationId: input.controller.installationId,
             });
             if (!authorization.ok) throw new ManagedMachineControllerError('admission_unavailable');
-            return await request(path, body, authorization.headers, schema, signal);
+            return await request(path, body, claimHeaders ? { ...authorization.headers, ...claimHeaders } : authorization.headers, schema, signal);
         } catch (error) {
             if (error instanceof ManagedMachineControllerError) throw error;
             throw requestFailure(path, 'currentness', undefined, undefined, readManagedId(body));
@@ -1330,32 +1333,45 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     homeId: request.homeId, managedId: request.managedId,
                 }, ManagedGetOutputV1Schema));
                 client.assertConnection(machine);
-                const retainedContext = await client.post('/v1/machines/managed/controller/context', {
+                const claimHeaders = { [MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1]: '1' } as const;
+                const contextInput = {
                     homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision,
-                    controller: input.controller, includeNativeCredentialBindings: true,
-                }, ManagedControllerContextOutputV1Schema);
-                let retained = await normalizeManagedPresetCarrier(retainedContext, hydrator, options.signal);
-                client.assertConnection(retained.machine);
-                if (!retained.nativeCredentialBindings || !retained.nativeCredentialDesiredBindingKeys) return { kind: 'refused', code: 'credential_unavailable' };
+                    controller: input.controller, includeNativeCredentialBindings: true as const,
+                };
+                const correlation = await client.post('/v1/machines/managed/controller/context', contextInput,
+                    ManagedControllerCredentialDeliveryCorrelationOutputV1Schema, options.signal, undefined, claimHeaders);
+                if ('machine' in correlation) {
+                    client.assertConnection(correlation.machine);
+                    if (!correlation.nativeCredentialBindings || !correlation.nativeCredentialDesiredBindingKeys) {
+                        return { kind: 'refused', code: 'credential_unavailable' };
+                    }
+                }
                 if (!input.prepareTeamCredentialNativeSource) return { kind: 'refused', code: 'provider_unavailable' };
-                const currentOptions = { ...options, requestId: retained.requestId };
+                const currentOptions = { ...options, requestId: correlation.requestId };
                 const currentClient = createManagedMachineControllerClient(input, currentOptions, action, hydrator);
+                let submitted: ReturnType<typeof ManagedControllerCredentialDeliverySubmitOutputV1Schema.parse>;
                 try {
-                    const submitted = await currentClient.post('/v1/machines/managed/controller/report', {
-                        ...currentClient.correlation(retained.machine), credentialDelivery: { request, phase: 'submitted' },
-                    }, ManagedControllerSubmitOutputV1Schema, null);
-                    if (!submitted.submitted) return { kind: 'unknown', code: 'action_outcome_unknown' };
-                    // The durable exact-request claim precedes every vendor
-                    // effect. Reread its complete desired census under that claim.
-                    const currentContext = await currentClient.post('/v1/machines/managed/controller/context', {
-                        homeId: retained.machine.homeId, managedId: retained.machine.id,
-                        expectedIntentRevision: retained.machine.intentRevision,
-                        controller: input.controller, includeNativeCredentialBindings: true,
-                    }, ManagedControllerContextOutputV1Schema);
-                    retained = await normalizeManagedPresetCarrier(currentContext, hydrator, options.signal);
+                    submitted = await currentClient.post('/v1/machines/managed/controller/report', {
+                        ...currentClient.correlation(machine), credentialDelivery: { request, phase: 'submitted' },
+                    }, ManagedControllerCredentialDeliverySubmitOutputV1Schema, null, undefined, claimHeaders);
+                } catch (error) {
+                    if (error instanceof ManagedMachineControllerError && error.status !== undefined
+                        && !isUncertainManagedControllerRequest(error)) {
+                        const refusal = ManagedCredentialDeliveryFailureCodeV1Schema.safeParse(error.code);
+                        if (refusal.success) return { kind: 'refused', code: refusal.data };
+                    }
+                    return { kind: 'unknown', code: 'action_outcome_unknown' };
+                }
+                if (!submitted.submitted) return { kind: 'unknown', code: 'action_outcome_unknown' };
+                const retained = await (async () => {
+                    // Pre-extension Homes still deliver the desired policy through context.
+                    const currentContext = submitted.qualifiedContext ?? await currentClient.post(
+                        '/v1/machines/managed/controller/context', contextInput, ManagedControllerContextOutputV1Schema);
+                    const retained = await normalizeManagedPresetCarrier(currentContext, hydrator, options.signal);
                     currentClient.assertConnection(retained.machine);
-                    if (!retained.nativeCredentialBindings || !retained.nativeCredentialDesiredBindingKeys) return { kind: 'unknown', code: 'action_outcome_unknown' };
-                } catch {
+                    return retained;
+                })().catch(() => null);
+                if (!retained?.nativeCredentialBindings || !retained.nativeCredentialDesiredBindingKeys) {
                     return { kind: 'unknown', code: 'action_outcome_unknown' };
                 }
                 const appliedPolicy = { ownedBindingKeys: retained.nativeCredentialBindings.map(binding => binding.safeFacet.bindingKey),

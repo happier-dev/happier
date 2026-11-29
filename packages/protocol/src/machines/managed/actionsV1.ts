@@ -718,6 +718,8 @@ export const ManagedControllerCredentialDeliveryReportV1Schema = lazyZodSchema((
 export const ManagedControllerCredentialDeliveryReportOutputV1Schema = lazyZodSchema(() => z.strictObject({
   machine: ManagedMachineV1Schema, credentialDeliveryResult: ManagedCredentialDeliveryResultV1Schema,
 }));
+/** Opt in outside the signed body so pre-extension Homes can accept the same request. */
+export const MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1 = 'x-happier-managed-credential-claim-census';
 /** Opaque preset enrollment proves only the admitted bound lifecycle; its native identity stays sealed. */
 export const ManagedEnrollmentFullCorrelationV1Schema = lazyZodSchema(() => z.strictObject({ ...current(), resource: ManagedResourceV1Schema }));
 export type ManagedEnrollmentFullCorrelationV1 = z.infer<typeof ManagedEnrollmentFullCorrelationV1Schema>;
@@ -807,6 +809,13 @@ export const ManagedControllerContextOutputV1Schema = lazyZodSchema(() => z.unio
   /** Account Retry's Home-issued snapshot; the Machine's Create pin remains immutable. */
   guestCli: z.optional(GuestCliIdentityV1Schema),
 })));
+export const ManagedControllerCredentialDeliveryCorrelationOutputV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ requestId: id() }), ManagedControllerContextOutputV1Schema,
+]));
+export const ManagedControllerCredentialDeliverySubmitOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  machine: ManagedMachineV1Schema, submitted: z.boolean(),
+  qualifiedContext: z.optional(ManagedControllerContextOutputV1Schema),
+}));
 /** Policy admission retains the same strict context variants and their restart-safe delivery. */
 export const ManagedPolicyAdmissionOutputV1Schema = lazyZodSchema(() => z.union(managedControllerContextOutputVariants({ replayed: z.boolean() })));
 export const ManagedControllerMachineOutputV1Schema = lazyZodSchema(() => z.strictObject({ machine: ManagedMachineV1Schema }));

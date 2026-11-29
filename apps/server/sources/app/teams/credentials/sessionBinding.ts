@@ -2,11 +2,12 @@ import { SessionTeamCredentialBindingIntentsV1Schema, encodeSessionTeamCredentia
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readManagedNativeCredentialTargetInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
+import { ManagedMachineError, requireCurrentManagedMachineRowInTx, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { StoredSessionTeamCredentialNativeSelectionV1Schema, readSessionTeamCredentialNativeSelectionInTx, readSessionTeamCredentialNativeDeliveryRow,
     readSessionTeamCredentialNativeDeliveryInTx, readSessionTeamCredentialNativeSelectionsForManagedMachineInTx,
     type StoredSessionTeamCredentialNativeSelectionV1,
     type SessionTeamCredentialNativeSelectionBinding, type SessionTeamCredentialNativeDeliveryBinding } from './nativeDeliveryRead';
-import type { ManagedCredentialInstallInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { ManagedControllerCurrentnessV1, ManagedCredentialInstallInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { admitTeamCredentialSourceModelRowsV1 } from '@happier-dev/protocol/rpc/providers';
 import { projectProviderBindingAuthorizationTicketReferenceV1 } from '@happier-dev/protocol/providers/grants/v1';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -336,11 +337,12 @@ type NativeDeliveryMutationInput = Readonly<{
 }>;
 type NativeDeliveryMutationRefusal = Readonly<{ ok: false; code: 'resource_unavailable' | 'resource_changed' | 'action_outcome_unknown' }>;
 
-async function readNativeDeliveryMutationInTx(tx: Tx, input: NativeDeliveryMutationInput) {
+async function readNativeDeliveryMutationInTx(tx: Tx, input: NativeDeliveryMutationInput, managedId?: string) {
     if (!input.requestId) return { ok: false, code: 'resource_changed' } as const;
     const initial = await readSessionTeamCredentialNativeSelectionInTx(tx, input);
     if (!initial.ok) return initial;
     if (initial.binding.accountId !== input.accountId) return { ok: false, code: 'resource_changed' } as const;
+    if (managedId !== undefined && initial.binding.managedId !== managedId) return { ok: false, code: 'resource_changed' } as const;
     // Whole-policy native apply uncertainty belongs to this exact managed
     // vendor resource, not to a Team credential shared across other Machines.
     const provider = getDbProviderFromEnv(process.env, 'postgres');
@@ -350,7 +352,7 @@ async function readNativeDeliveryMutationInTx(tx: Tx, input: NativeDeliveryMutat
     const read = await readSessionTeamCredentialNativeSelectionInTx(tx, input);
     if (!read.ok) return read;
     const accepted = read.binding;
-    if (accepted.accountId !== input.accountId || accepted.safeFacet.bindingKey !== input.bindingKey
+    if (accepted.managedId !== initial.binding.managedId || accepted.accountId !== input.accountId || accepted.safeFacet.bindingKey !== input.bindingKey
         || accepted.resourceRevision !== input.expectedResourceRevision
         || accepted.safeFacet.sourceRevision !== input.expectedSourceRevision
         || accepted.safeFacet.providerTicket !== input.expectedProviderTicket) return { ok: false, code: 'resource_changed' } as const;
@@ -360,7 +362,7 @@ async function readNativeDeliveryMutationInTx(tx: Tx, input: NativeDeliveryMutat
     if (!target || target.machine.id !== accepted.managedId
         || target.machine.controllerInstallationId !== accepted.safeFacet.controllerInstallationId
         || target.guest.installationId !== accepted.safeFacet.guestInstallationId) return { ok: false, code: 'resource_changed' } as const;
-    return read;
+    return { ...read, target };
 }
 
 /** Whole-policy installation waits for its incumbent outcome. Exact retries
@@ -377,33 +379,53 @@ export function hasCompetingSessionTeamCredentialNativeDelivery(
             || binding.submission.operation !== continuation.operation));
 }
 
-/** Durable pre-I/O claim using the verified ordinary Action request identity. */
-export async function submitSessionTeamCredentialNativeDeliveryInTx(tx: Tx, input: NativeDeliveryMutationInput): Promise<
-    Readonly<{ ok: true; submitted: boolean }> | NativeDeliveryMutationRefusal
-> {
-    const read = await readNativeDeliveryMutationInTx(tx, input);
+type NativeDeliveryClaimScope = Readonly<{ correlation: ManagedControllerCurrentnessV1; custodianAccountId: string }>;
+type NativeDeliverySubmitRefusal = NativeDeliveryMutationRefusal | Readonly<{ ok: false; code: 'credential_unavailable' }>;
+type NativeDeliverySubmit = Readonly<{ ok: true; submitted: boolean }>;
+type ManagedNativeDeliverySubmit = Readonly<{ ok: true; machine: StoredManagedMachine }> & (
+    Readonly<{ submitted: false }> | Readonly<{ submitted: true; census: NativeDeliveryCensus }>
+);
+
+/** The Home route consumes the target and desired policy from the same durable pre-I/O claim. */
+export function submitSessionTeamCredentialNativeDeliveryInTx(tx: Tx, input: NativeDeliveryMutationInput,
+    scope: NativeDeliveryClaimScope): Promise<ManagedNativeDeliverySubmit | NativeDeliverySubmitRefusal>;
+export function submitSessionTeamCredentialNativeDeliveryInTx(tx: Tx, input: NativeDeliveryMutationInput):
+    Promise<NativeDeliverySubmit | NativeDeliverySubmitRefusal>;
+export async function submitSessionTeamCredentialNativeDeliveryInTx(tx: Tx, input: NativeDeliveryMutationInput,
+    scope?: NativeDeliveryClaimScope): Promise<ManagedNativeDeliverySubmit | NativeDeliverySubmit | NativeDeliverySubmitRefusal> {
+    const read = await readNativeDeliveryMutationInTx(tx, input, scope?.correlation.managedId);
     if (!read.ok) return read;
+    const { machine } = read.target;
+    if (scope) {
+        if (machine.homeId !== scope.correlation.homeId || machine.custodianAccountId !== scope.custodianAccountId) {
+            throw new ManagedMachineError('permission_denied');
+        }
+        await requireCurrentManagedMachineRowInTx(tx, machine, scope.correlation, { requestAuthority: 'intent', allowInactiveCurrentIntent: true });
+    }
     const accepted = read.binding;
     if (!accepted.delivery) return { ok: false, code: 'resource_unavailable' };
     if (accepted.submission?.requestId === input.requestId && accepted.submission.operation === input.operation) {
-        return { ok: true, submitted: false };
+        return scope ? { ok: true, submitted: false, machine } : { ok: true, submitted: false };
     }
     const census = await readSessionTeamCredentialNativeSelectionsForManagedMachineInTx(tx, { managedId: accepted.managedId });
     if (!census.ok || hasCompetingSessionTeamCredentialNativeDelivery(census.bindings, input.operation)) {
         return { ok: false, code: 'resource_changed' };
     }
-    if (input.operation === 'install') {
-        const current = await validateExistingSessionTeamCredentialResourceInTx(tx, { sessionId: input.sessionId,
-            accountId: input.accountId, resourceId: accepted.resourceId, expectedResourceRevision: accepted.resourceRevision,
-            deliveryMode: 'vendor-native', authentication: input.authentication });
-        if (!current.ok) return { ok: false, code: 'resource_changed' };
-    } else if (accepted.installation === 'prepared') return { ok: false, code: 'resource_changed' };
+    const submission = { requestId: input.requestId, operation: input.operation };
+    const qualified = await validateSessionTeamCredentialNativeCensusInTx(tx, {
+        accountId: input.accountId, request: { ...input, managedId: accepted.managedId },
+        censusBindings: census.bindings.map(row => row.sessionId === accepted.sessionId ? { ...row, submission } : row),
+        authentication: input.authentication,
+    }, read.target);
+    const policy = qualified.ok ? projectQualifiedNativeDeliveryCensus(qualified) : qualified;
+    if (!policy.ok) return { ok: false, code: scope ? 'credential_unavailable' : policy.code };
     const result = await tx.sessionTeamCredentialBinding.updateMany({ where: { sessionId: input.sessionId,
         slotKind: 'provider_model:vendor-native', resourceId: accepted.resourceId, resourceRevision: accepted.resourceRevision,
         nativeManagedId: accepted.managedId, nativeDeliveryJson: read.storedJson }, data: { nativeDeliveryJson: JSON.stringify({
-            ...read.stored, submission: { requestId: input.requestId, operation: input.operation },
+            ...read.stored, submission,
         }) } });
-    return result.count === 1 ? { ok: true, submitted: true } : { ok: false, code: 'resource_changed' };
+    if (result.count !== 1) return { ok: false, code: 'resource_changed' };
+    return scope ? { ok: true, submitted: true, machine, census: policy } : { ok: true, submitted: true };
 }
 
 /** Only the exact submitted ordinary Action may settle its awaited outcome. */
@@ -486,7 +508,7 @@ export async function validateSessionTeamCredentialNativeCensusInTx(tx: Tx, inpu
     accountId: string; request: NativeCensusRequest;
     censusBindings: readonly SessionTeamCredentialNativeSelectionBinding[];
     authentication: SessionAccessAuthentication;
-}>): Promise<QualifiedNativeSelectionCensus> {
+}>, lockedTarget?: NonNullable<Awaited<ReturnType<typeof readManagedNativeCredentialTargetInTx>>>): Promise<QualifiedNativeSelectionCensus> {
     const rows = input.censusBindings;
     const rowFree = input.request.sessionId === undefined;
     if (rows.some(row => (rowFree ? row.custodianAccountId : row.accountId) !== input.accountId
@@ -505,7 +527,7 @@ export async function validateSessionTeamCredentialNativeCensusInTx(tx: Tx, inpu
         select: { enrolledMachineId: true } }) : undefined;
     const anchor = target ?? rows.find(row => row.providerModelSelection.executionMachineId === enrolled?.enrolledMachineId);
     if (!anchor) return { ok: true, desiredBindings: [], ownedBindings };
-    const currentTarget = await readManagedNativeCredentialTargetInTx(tx, { accountId: anchor.accountId,
+    const currentTarget = lockedTarget ?? await readManagedNativeCredentialTargetInTx(tx, { accountId: anchor.accountId,
         executionMachineId: anchor.providerModelSelection.executionMachineId, resourceCustodianAccountId: anchor.custodianAccountId });
     if (!currentTarget || currentTarget.machine.id !== anchor.managedId
         || !rowFree && (currentTarget.machine.controllerInstallationId !== anchor.safeFacet.controllerInstallationId
@@ -532,26 +554,31 @@ export async function validateSessionTeamCredentialNativeCensusInTx(tx: Tx, inpu
 
 /** The existing private controller projection receives only Home-qualified
  * materializable rules, never every source-ready pending sibling. */
-export async function readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx(tx: Tx, input: Readonly<{
-    accountId: string; request: NativeCensusRequest; authentication: SessionAccessAuthentication;
-}>): Promise<Readonly<{ ok: true; bindings: readonly SessionTeamCredentialNativeDeliveryBinding[];
+type NativeDeliveryCensus = Readonly<{ ok: true; bindings: readonly SessionTeamCredentialNativeDeliveryBinding[];
     desiredBindings: readonly SessionTeamCredentialNativeDeliveryBinding[];
     ownedBindings: readonly SessionTeamCredentialNativeDeliveryBinding[];
-}> | Readonly<{ ok: false; code: 'resource_unavailable' | 'resource_changed' }>> {
+}>;
+
+export async function readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx(tx: Tx, input: Readonly<{
+    accountId: string; request: NativeCensusRequest; authentication: SessionAccessAuthentication;
+}>): Promise<NativeDeliveryCensus | Readonly<{ ok: false; code: 'resource_unavailable' | 'resource_changed' }>> {
     const census = await readSessionTeamCredentialNativeSelectionsForManagedMachineInTx(tx, { managedId: input.request.managedId });
     if (!census.ok) return census;
     const qualified = await validateSessionTeamCredentialNativeCensusInTx(tx, { ...input, censusBindings: census.bindings });
-    if (!qualified.ok) return qualified;
+    return qualified.ok ? projectQualifiedNativeDeliveryCensus(qualified) : qualified;
+}
+
+function projectQualifiedNativeDeliveryCensus(qualified: Extract<QualifiedNativeSelectionCensus, { ok: true }>) {
     const bindings: SessionTeamCredentialNativeDeliveryBinding[] = [];
     const desiredBindings: SessionTeamCredentialNativeDeliveryBinding[] = [];
     const desired = new Set(qualified.desiredBindings);
     for (const row of qualified.ownedBindings) {
-        if (!row.delivery) return { ok: false, code: 'resource_unavailable' };
+        if (!row.delivery) return { ok: false, code: 'resource_unavailable' } as const;
         const binding = { ...row, delivery: row.delivery };
         bindings.push(binding);
         if (desired.has(row)) desiredBindings.push(binding);
     }
-    return { ok: true, bindings, ownedBindings: bindings, desiredBindings };
+    return { ok: true, bindings, ownedBindings: bindings, desiredBindings } as const;
 }
 
 /** Read the accepted resource/route with its current revision for a new attach.
