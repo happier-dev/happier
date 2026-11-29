@@ -2487,6 +2487,24 @@ test('source daemon rejects a broken command loader before publishing its bundle
   await assert.rejects(access(join(outputDir, 'source-bundle.json')), { code: 'ENOENT' });
 });
 
+test('source daemon rejects emitted calls to undefined in lazy chunks', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-undefined-call-' });
+  const repoDir = await createReloadDaemonRepo(fixture, 'export const load = () => import("./lazy");');
+  const lazy = join(repoDir, 'apps/cli/src/lazy.ts');
+  const env = { ...process.env, ...await installManualGuestPayloadEnv(fixture.root) };
+  const options = { repoDir, component: 'daemon', env };
+
+  await writeFile(lazy, 'export const value = 1;');
+  const built = await buildSourceRuntimeBundle({ ...options, outputDir: fixture.path('valid') });
+  const { load } = await import(pathToFileURL(built.entrypoint));
+  assert.equal((await load()).value, 1);
+
+  await writeFile(lazy, 'export const value = (void 0)(1);');
+  const outputDir = fixture.path('candidate');
+  await assert.rejects(buildSourceRuntimeBundle({ ...options, outputDir }), /emitted call to undefined.*lazy-.*\.js/);
+  await assert.rejects(access(join(outputDir, 'source-bundle.json')), { code: 'ENOENT' });
+});
+
 test('source bundle refusal identifies the compiler failing module across the finite worker', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-refusal-module-' });
   const repoDir = await createReloadDaemonRepo(fixture, 'import "./refusal-broken";');

@@ -224,10 +224,22 @@ function renderSubpaths(provided) {
 
 function renderModules(provided, candidates) {
   const fromModules = relative(dirname(HOST_PROVIDED_MODULES_FILE), 'src').replaceAll('\\', '/');
-  return `${header}
+  // The policy leaf re-exports external Zod bindings. Making it a split entry
+  // causes esbuild to drop those bindings from other chunks' namespace imports.
+  const policySource = 'zodRuntimePolicy';
+  const policyImport = provided.some(specifier => candidates.get(specifier) === policySource)
+    ? `\nimport * as zodRuntimePolicy from '${fromModules}/${policySource}.js';\n`
+    : '';
+  return `${header}${policyImport}
 export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<string, () => Promise<unknown>>> = Object.freeze({
 ${
-  provided.map(specifier => `    '${specifier}': () => import('${fromModules}/${candidates.get(specifier)}.js'),\n`).join('')}});\n`;
+  provided.map(specifier => {
+    const source = candidates.get(specifier);
+    const load = source === policySource
+      ? 'Promise.resolve(zodRuntimePolicy)'
+      : `import('${fromModules}/${source}.js')`;
+    return `    '${specifier}': () => ${load},\n`;
+  }).join('')}});\n`;
 }
 
 /**

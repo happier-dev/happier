@@ -150,11 +150,16 @@ export function describeNonAsciiCode(bytes) {
   return `byte ${at}: ${JSON.stringify(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).subarray(Math.max(0, at - 48), at + 16).toString('utf8'))}`;
 }
 
-export async function assertSourceRuntimeCodeAscii(files) {
+export async function assertSourceRuntimeCode(files) {
   const offenders = [];
   for (const file of new Set(files)) {
     if (!/\.[cm]?js$/.test(file)) continue;
-    const offender = describeNonAsciiCode(await readFile(file));
+    const bytes = await readFile(file);
+    // esbuild can emit this call when a split namespace loses an external export.
+    if (bytes.includes('(void 0)(')) {
+      throw new Error(`[source-runtime] emitted call to undefined in ${file}`);
+    }
+    const offender = describeNonAsciiCode(bytes);
     if (offender) offenders.push(`${file} (${offender})`);
   }
   if (offenders.length) {
