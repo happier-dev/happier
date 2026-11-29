@@ -198,7 +198,7 @@ function createMachineConnectionActionSpecs() {
   {
     id: MACHINE_SECURITY_INSPECT_ACTION_ID_V1, title: 'Inspect Machine security',
     description: 'Read the Machine’s observed security grade, coverage and repair hints. Open any repair through its own reviewed Action.',
-    approvalPolicy: { agentDefault: 'authority' }, approval: { result: 'required' }, approvalScope: 'machine',
+    approval: { result: 'required' }, approvalScope: 'machine',
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'machine', placements: [],
     surfaces: clientSurfaces,
     bindings: { mcpToolName: 'machines_security_inspect', rpcMethod: RPC_METHODS.MACHINES_SECURITY_INSPECT },

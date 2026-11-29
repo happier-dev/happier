@@ -4,6 +4,7 @@ import type { ActionExecutorContext } from './actionExecutor.js';
 import { getActionSpec } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 
 const corridorActionIds = ACTION_IDS.filter(id => /^machines\.(managed\.|presets\.|pools\.|access\.|provisioners\.|replacement\.|add\.ssh\.|environment\.apply$)/.test(id)
   || id.startsWith('connectedServices.authentication.'));
@@ -11,6 +12,15 @@ const corridorActionIds = ACTION_IDS.filter(id => /^machines\.(managed\.|presets
 // Contract: docs/actions.md:1132-1143, 9124-9132; 02102e614e1 separates
 // own-UI native confirmation from approval Artifacts. Automation still asks.
 describe('Corridor C approval defaults', () => {
+  it.each(['agent', 'mcp', 'cli'] as const)('reads Machine Security through %s without a default person confirmation', surface => {
+    const actionId = MACHINE_SECURITY_INSPECT_ACTION_ID_V1;
+    const args = { actionId, spec: getActionSpec(actionId), input: { machineId: 'worker' },
+      context: { surface, authority: 'account_automation' } } as const;
+    expect(resolveActionApprovalRouting({ ...args, settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(false);
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
+    expect(resolveActionApprovalRouting({ ...args, settings }).required).toBe(true);
+  });
+
   it('retains a verified controller UI invocation default across its external transport', () => {
     const actionId = 'machines.managed.acquire';
     const target = { kind: 'machine', machineId: 'controller' } as const;
