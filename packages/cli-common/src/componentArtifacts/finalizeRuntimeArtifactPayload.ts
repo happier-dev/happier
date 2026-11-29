@@ -140,6 +140,9 @@ async function projectNativePackage(directory: string, target: BinaryTarget, nod
     await rm(directory, { recursive: true, force: true });
     return false;
   }
+  if (name === 'esbuild' && parent === 'node_modules' && target.os !== 'windows') {
+    await projectDuplicateEsbuildCommand(directory, `${platform}-${target.arch}`);
+  }
   if (['bare-fs', 'bare-os', 'bare-url', 'bare-path'].includes(name) && parent === 'node_modules') {
     // These packages all use the same explicit prebuilds/<platform>-<arch> layout.
     // Package-level licenses and JavaScript loaders remain outside this directory.
@@ -485,6 +488,40 @@ async function publishProjectedPackageManifest(
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
   }
+}
+
+async function projectDuplicateEsbuildCommand(packageRoot: string, targetPackage: string): Promise<void> {
+  // On POSIX esbuild's postinstall can hardlink its command to the optional
+  // package's executable. The payload materializes that link as a second copy.
+  const command = 'bin/esbuild';
+  const targetCommand = `node_modules/@esbuild/${targetPackage}/${command}`;
+  const commandPath = join(packageRoot, command);
+  const targetPath = join(packageRoot, targetCommand);
+  const entries = await Promise.all([stat(commandPath), stat(targetPath)]).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!entries) return;
+  const [original, target] = entries;
+  if (!original.isFile() || !target.isFile() || original.mode !== target.mode || original.size !== target.size) return;
+
+  const packageJsonPath = join(packageRoot, 'package.json');
+  const manifestText = await readFile(packageJsonPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (manifestText === null) return;
+  const manifest = JSON.parse(manifestText) as Record<string, unknown>;
+  const bins = manifest?.bin;
+  if (manifest?.name !== 'esbuild' || !bins || typeof bins !== 'object' || !('esbuild' in bins) || bins.esbuild !== command) return;
+
+  const [originalBytes, targetBytes] = await Promise.all([readFile(commandPath), readFile(targetPath)]);
+  if (!originalBytes.equals(targetBytes)) return;
+  await publishProjectedPackageManifest(packageRoot, packageJsonPath, {
+    ...manifest,
+    bin: { ...bins, esbuild: targetCommand },
+  });
+  await rm(commandPath);
 }
 
 async function projectPublicSdkGovernanceFiles(payloadDir: string): Promise<void> {

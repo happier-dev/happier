@@ -1910,6 +1910,10 @@ Linux x64 workers can also build Linux ARM64 daemon support when npm, Python, ma
 packages in isolated npm CPU/OS-selected trees, cross-builds node-pty through node-gyp, and
 runs FFmpeg's installer with its target architecture. Host build dependencies remain native.
 The existing finalizer projects esbuild, Iroh and bare prebuilds as well as PTY/Sharp onto the target.
+Linux CLI artifacts retain the Sharp builds for both glibc and musl. When the
+POSIX esbuild command is a byte- and mode-identical copy of its target esbuild
+executable, the finalizer points the command in the package manifest at that
+executable and ships one copy. The Windows command shim remains available.
 Other daemon cross-target pairs still require a matching native worker. The shared support-target
 admission owner reports missing cross prerequisites before dispatch.
 Finished payloads return through the shared runtime artifact closure
