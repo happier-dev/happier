@@ -46,11 +46,16 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
                 './happier-plugin-ui/collection-migrations': './src/collectionMigrations.ts',
             },
         }), 'utf8');
+        const unrelatedActionSchema = 'unrelated Schema property '.repeat(10_000);
         const capturedManifest = {
+            schemaVersion: 2,
+            displayName: 'Fixture Collections',
+            engines: { happier: '>=0.3.0' },
+            runtime: { apiVersion: 1 },
             id: 'fixture.collections',
             version: '2.0.0',
             contributes: {
-                actions: [{ execution: { target: 'client', client: {
+                actions: [{ inputSchema: { description: unrelatedActionSchema }, execution: { target: 'client', client: {
                     artifactId: 'collection-migrations', exportName: 'default',
                 } } }],
                 accountCollections: [{
@@ -101,7 +106,16 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         const factory = module.exports.collectionMigrations;
         if (typeof factory !== 'function') throw new Error('Missing migration factory');
         const payload = factory();
-        expect(payload.manifest).toEqual(capturedManifest);
+        expect(artifact.files[0]!.byteSize).toBeLessThan(unrelatedActionSchema.length);
+        expect(payload.manifest).toEqual({
+            schemaVersion: capturedManifest.schemaVersion,
+            id: capturedManifest.id,
+            version: capturedManifest.version,
+            displayName: capturedManifest.displayName,
+            engines: capturedManifest.engines,
+            runtime: capturedManifest.runtime,
+            contributes: { accountCollections: capturedManifest.contributes.accountCollections },
+        });
         expect(payload.collectionMigrations.tasks[0].migrate({ retained: 'value' }, { currentRevision: 14 })).toEqual({
             retained: 'value', migrated: true,
         });

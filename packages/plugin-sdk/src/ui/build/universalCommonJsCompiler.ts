@@ -279,7 +279,25 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
     // Discovery supplies the same captured declaration used to select this
     // artifact. Its authored entry returns only callbacks, so portable code
     // never has to evaluate the daemon's full plugin definition.
-    const entry = input.collectionMigrationManifest
+    // The installed host parses this as a manifest, then reads only the
+    // plugin identity and Collection declarations. Preserve those declarations
+    // verbatim so their contracts and callback admission keep the same basis.
+    const migrationManifest = input.collectionMigrationManifest;
+    const contributes = migrationManifest?.contributes;
+    const portableMigrationManifest = migrationManifest && {
+        schemaVersion: migrationManifest.schemaVersion,
+        id: migrationManifest.id,
+        version: migrationManifest.version,
+        displayName: migrationManifest.displayName,
+        engines: migrationManifest.engines,
+        runtime: migrationManifest.runtime,
+        contributes: {
+            accountCollections: contributes && typeof contributes === 'object' && 'accountCollections' in contributes
+                ? contributes.accountCollections
+                : undefined,
+        },
+    };
+    const entry = portableMigrationManifest
         ? { stdin: {
             contents: [
                 `export * from ${JSON.stringify(entryPath)};`,
@@ -287,7 +305,7 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
                     ? [`export { default } from ${JSON.stringify(entryPath)};`]
                     : []),
                 `import { collectionMigrations as callbacks } from ${JSON.stringify(entryPath)};`,
-                `const manifest = JSON.parse(${JSON.stringify(JSON.stringify(input.collectionMigrationManifest))});`,
+                `const manifest = JSON.parse(${JSON.stringify(JSON.stringify(portableMigrationManifest))});`,
                 'export function collectionMigrations() { return { manifest, collectionMigrations: callbacks() }; }',
             ].join('\n'),
             resolveDir: projectRoot,

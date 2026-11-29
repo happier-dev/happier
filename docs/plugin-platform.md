@@ -7474,15 +7474,16 @@ projection: executable schemas become static schema declarations and migration
 callbacks become their declared identities. Manifest parsing remains the
 validation and admission owner.
 
-Portable Collection migration artifacts use the same captured canonical manifest
-that the Plugin UI build reads for artifact discovery. The build binds it around
-the authored zero-argument `collectionMigrations()` export, which returns only
-the Collection-id-keyed callback map. Collection definitions and that entry share
-pure migration modules; the artifact does not import the daemon plugin definition.
-The resulting payload remains `{ manifest, collectionMigrations }`, validated by
-the existing candidate loader. The universal compiler still rejects Node built-ins
-in callback dependencies. This is 0.3 development source behavior, not a released
-authoring contract or proof that an already-loaded artifact has been rebuilt.
+The Plugin UI build derives a portable Collection migration artifact from the
+captured canonical manifest. Its migration payload carries the plugin identity,
+the manifest fields required by the installed parser, and the exact Account
+Collection declarations. The build binds that projection to the authored
+zero-argument `collectionMigrations()` export, which returns the
+Collection-id-keyed callback map. Collection definitions and that entry share pure
+migration modules. The existing candidate loader validates the
+`{ manifest, collectionMigrations }` payload, including artifacts that carry the
+full manifest. The universal compiler rejects Node built-ins in callback
+dependencies. This describes unreleased 0.3 source.
 
 The CLI Account Data claim owner retains a typed
 `plugin_collection_contract_conflict` for the exact admitted manifest digest,
