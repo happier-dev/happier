@@ -309,15 +309,15 @@ export function createCodexAppServerUsageLimitRecoveryControlAdapter(deps: Reado
     // the canonical daemon quota-observation seam so the account usage store (and
     // early-recovery fan-out for other waiting sessions on this account) sees it.
     // Reporting is best-effort: the probe result must never depend on daemon reachability.
-    if (reportRateLimitSnapshot) try {
-      await reportRateLimitSnapshot({
+    if (reportRateLimitSnapshot) {
+      void Promise.resolve().then(() => reportRateLimitSnapshot({
         sessionId: params.sessionId,
         rawSnapshot: controlResult.value,
         env: resolveProcessEnv(params),
         session: { getMetadataSnapshot: () => params.metadata },
+      })).catch((error: unknown) => {
+        logger.debug('[codex-usage-limit-recovery] Failed to report rate-limit observation (non-fatal)', error);
       });
-    } catch (error) {
-      logger.debug('[codex-usage-limit-recovery] Failed to report rate-limit observation (non-fatal)', error);
     }
 
     const exhausted = isCodexRateLimitSnapshotExhausted(controlResult.value);

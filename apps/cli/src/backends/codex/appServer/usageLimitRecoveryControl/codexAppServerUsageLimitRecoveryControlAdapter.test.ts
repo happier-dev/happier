@@ -124,7 +124,7 @@ describe('codexAppServerUsageLimitRecoveryControlAdapter', () => {
     }));
   });
 
-  it('reports fresh rate-limit observations to the daemon evidence seam without failing the check', async () => {
+  it('returns the check result while the fresh daemon observation is still in flight', async () => {
     const rawSnapshot = { primary: { used_percent: 42 } };
     const runWithControlClient: RunWithControlClient = async (params) => ({
       ok: true,
@@ -135,7 +135,7 @@ describe('codexAppServerUsageLimitRecoveryControlAdapter', () => {
       rawSnapshot: unknown;
       env: NodeJS.ProcessEnv;
       session: Readonly<{ getMetadataSnapshot?: () => unknown }>;
-    }>) => {});
+    }>) => new Promise<void>(() => {}));
     const adapter = createCodexAppServerUsageLimitRecoveryControlAdapter({
       runWithControlClient,
       reportRateLimitSnapshot,
