@@ -70,6 +70,7 @@ it('uses the shared Security result for Updates and rereads only settled evidenc
   await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(projection));
   expect(hook.getCurrent().updates).toMatchObject({ status: 'unavailable', pendingAll: null, rebootNeeded: null, stale: true });
   expect(machineRpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineId: machine.id, method: RPC_METHODS.MACHINES_SECURITY_INSPECT }));
+  expect(machineRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ observation: 'settled' }) }));
   const updates = { status: 'satisfied', pendingAll: 0, pendingSecurity: 0, rebootNeeded: false } as const;
   const after = { ...projection, grade: { kind: 'graded', band: 'A' }, updates, rows: [{ check: 'osUpdates', state: 'pass' }] };
   machineRpc.mockResolvedValue(after);
@@ -81,4 +82,7 @@ it('uses the shared Security result for Updates and rereads only settled evidenc
   expect(hook.getCurrent().updates).toMatchObject({ status: 'satisfied', pendingAll: 0, rebootNeeded: false, stale: false });
   expect(machineRpc).toHaveBeenCalledTimes(2);
   expect(machineRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ observation: 'settled' }) }));
+  await act(async () => { await hook.getCurrent().refresh(); });
+  expect(machineRpc).toHaveBeenCalledTimes(3);
+  expect(machineRpc.mock.lastCall?.[0].payload).not.toHaveProperty('observation');
 });

@@ -64,8 +64,11 @@ it.skipIf(process.platform !== 'linux')('projects live SSH and firewall evidence
         rpcContext: use ? { ...context, machineAdmission: { ...context.machineAdmission!, actorAccountId: 'other', role: 'use' } } : context,
       }),
   );
+  await fixture.client.publishMachineSetupUpdates({ status: 'drifted', pendingAll: 1, pendingSecurity: 1, rebootNeeded: false });
   const homeReads = vi.mocked(axios.get).mock.calls.length;
-  const first = await inspect();
+  const first = await inspect(true);
+  expect((await fixture.readInstalled()).updatesChecks ?? 0).toBe(0);
+  expect(first.updates).toMatchObject({ pendingAll: 1, pendingSecurity: 1 });
   expect(run.mock.calls.find(([command]) => command.executable === '/usr/sbin/sshd')?.[0].args)
     .toContain('user=root,host=10.1.0.11,addr=10.1.0.11,laddr=10.1.0.10,lport=22');
   expect(first.rows).toEqual(expect.arrayContaining([

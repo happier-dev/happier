@@ -2085,18 +2085,17 @@ export class ApiMachineClient {
             const adminMode = this.machine.metadata?.adminAccess?.mode;
             const reachability = this.getMachineReachabilitySnapshot();
             const prior = this.machineSecurityHostObservation;
-            const [updates, host] = settled ? [
-                this.getMachineSetupObservationSnapshot()?.updates
-                    ?? { status: 'unavailable' as const, reason: 'required_fact_unavailable' as const },
-                prior?.transportGeneration === generation && prior.adminMode === adminMode
+            const cachedHost = settled && prior?.transportGeneration === generation && prior.adminMode === adminMode
                     && sameStrictJsonValue(prior.adminObservation, this.getMachineAdminAccessRights().observation)
-                    && sameStrictJsonValue(prior.reachability, reachability) ? prior.fact : undefined,
-            ] as const : await Promise.all([
-                this.refreshMachineSetupUpdates({ signal: context.signal }),
-                this.inspectMachineSecurityHost(context.signal),
+                    && sameStrictJsonValue(prior.reachability, reachability) ? prior.fact : undefined;
+            const [updates, host] = await Promise.all([
+                settled ? this.getMachineSetupObservationSnapshot()?.updates
+                    ?? { status: 'unavailable' as const, reason: 'required_fact_unavailable' as const }
+                    : this.refreshMachineSetupUpdates({ signal: context.signal }),
+                cachedHost ?? this.inspectMachineSecurityHost(context.signal),
             ]);
             context.signal.throwIfAborted();
-            if (!settled && host && generation === this.activeTransportGeneration) {
+            if (!cachedHost && host && generation === this.activeTransportGeneration) {
                 this.machineSecurityHostObservation = { transportGeneration: generation, adminMode,
                     adminObservation: this.getMachineAdminAccessRights().observation, reachability, fact: host };
             }

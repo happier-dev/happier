@@ -61,7 +61,7 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
             const parsed = MachineSecurityInspectResultV1Schema.safeParse(result.result);
             if (parsed.success) projection = parsed.data;
             else result = { ok: false, errorCode: 'action_invalid_output', error: 'action_invalid_output' };
-          } else if (isRpcMethodNotFoundResult(result)) {
+          } else if (!observation && isRpcMethodNotFoundResult(result)) {
             actionId = 'machines.setup.plan';
           }
         }
@@ -81,9 +81,10 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
     pending.current = { controller, promise };
     return promise;
   }, [demanded, input.serverId, input.machineId, inspectSecurity, lifetime, key]);
-  // Opening/reconnecting and explicit refresh are demand. Publications never trigger a native read.
+  const refreshOnOpen = React.useEffectEvent(() => refresh(inspectSecurity && publishedUpdates ? 'settled' : undefined));
+  // Publications supply the open request but do not repeat it.
   React.useEffect(() => {
-    void refresh();
+    void refreshOnOpen();
     return () => { pending.current?.controller.abort(); pending.current = null; };
   }, [refresh]);
   const bound = record.key === key && record.lifetime === lifetime;
