@@ -6,7 +6,7 @@ import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken'
 import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 
-import { createDeferred, createMachineFixture, createRenderCommitCounter, createSessionFixture, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createRenderCommitCounter, createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -202,7 +202,7 @@ describe('phone Work List → Map', () => {
                 }] },
             },
         } } });
-        storage.setState({ sessions: { lead } });
+        storage.getState().applySessions([lead]);
         const screen = await renderScreen(
             <AppPaneProvider>
                 <AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
@@ -216,11 +216,12 @@ describe('phone Work List → Map', () => {
             });
         try {
             await waitForHomeGovernance(() => expect(storage.getState().socketStatus).toBe('connected'));
-            await pressTestInstanceAsync(findTestInstanceByTypeContainingText(screen, 'TouchableOpacity', 'Plain text'), 'Plain text');
+            expect(screen.findHostByTestId('ask-user-question.option:0:0')?.props.accessibilityState.disabled).toBe(false);
+            await pressTestInstanceAsync(screen.findHostByTestId('ask-user-question.option:0:0'), 'Plain text');
             await pressTestInstanceAsync(screen.findByTestId('ask-user-question.submit'), 'Submit');
-            expect(answers).toEqual([expect.objectContaining({
+            await vi.waitFor(() => expect(answers).toEqual([expect.objectContaining({
                 id: requestId, turnId, requestCreatedAt: createdAt, approved: true, answers: { format: ['plain'] },
-            })]);
+            })]));
         } finally {
             await screen.unmount();
             storage.setState(initial, true);
