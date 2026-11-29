@@ -19,6 +19,7 @@ import { createDbMaintenanceClient, db, initDbMysql, initDbPostgres } from "@/st
 import { inTx, type Tx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { recordDriverStatements } from "@/testkit/driverStatements";
 
 type ContractProvider = "postgres" | "mysql" | "sqlite";
 
@@ -371,7 +372,10 @@ describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
             const transaction = db.$transaction;
             const snapshotUrl = new URL(process.env.DATABASE_URL!);
             snapshotUrl.searchParams.set("connection_limit", "1");
-            const snapshotClient = await createDbMaintenanceClient("postgres", snapshotUrl.toString());
+            let selects = 0;
+            const snapshotClient = await createDbMaintenanceClient("postgres", snapshotUrl.toString(), {
+                onDriverStatement: recordDriverStatements(({ query }) => { if (/^SELECT\b/i.test(query.trim())) selects++; }),
+            });
             let releaseWriter!: () => void;
             const writerReleased = new Promise<void>(resolve => { releaseWriter = resolve; });
             let writerReady!: () => void;
@@ -405,21 +409,27 @@ describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
             let captured = false;
             let predicateLocks = -1;
             let retainedPredicateLocks = 0;
+            let readSelects = 0;
             db.$transaction = new Proxy(snapshotClient.$transaction, { apply(target, _receiver, args: unknown[]) {
                 const callback = args[0];
                 if (typeof callback !== "function") return Reflect.apply(target, snapshotClient, args);
                 return Reflect.apply(target, snapshotClient, [async (tx: Tx) => {
+                    selects = 0;
                     const result = await callback(new Proxy(tx, { get(inner, property, innerReceiver) {
-                        if (property !== "account") return Reflect.get(inner, property, innerReceiver);
-                        return new Proxy(inner.account, { get(model, method, modelReceiver) {
-                            if (method !== "findUnique") return Reflect.get(model, method, modelReceiver);
-                            return async (...queryArgs: unknown[]) => {
-                                const result = await Reflect.apply(model.findUnique, model, queryArgs);
-                                if (!captured) { captured = true; releaseWriter(); await writer; }
-                                return result;
-                            };
-                        } });
+                        if (property !== "$queryRaw") return Reflect.get(inner, property, innerReceiver);
+                        return async (...queryArgs: unknown[]) => {
+                            const result = await Reflect.apply(inner.$queryRaw, inner, queryArgs);
+                            const sql = queryArgs[0];
+                            if (!captured && typeof sql === "object" && sql !== null && "sql" in sql
+                                && typeof sql.sql === "string" && sql.sql.includes('"AccountPluginIntent"')) {
+                                captured = true;
+                                releaseWriter();
+                                await writer;
+                            }
+                            return result;
+                        };
                     } }));
+                    readSelects = selects;
                     const [{ total, active }] = await tx.$queryRaw<Array<{ total: number; active: number }>>`
                         SELECT count(*)::int AS total,
                             count(*) FILTER (WHERE virtualtransaction IN (
@@ -442,6 +452,7 @@ describe("PluginCollectionIndexEntry binary compound-key DB contract", () => {
                     : queryPluginCollectionUiQuery({ accountId, request: { ...request, uiQueryId: "all", parameters: {} } });
             try {
                 const before = await read();
+                expect(readSelects).toBe(kind === "get" ? 4 : 5);
                 const after = await read();
                 if (kind === "get") {
                     expect(before).toMatchObject({ row: { rowId: firstRowId, revision: 1 } });

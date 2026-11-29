@@ -153,32 +153,44 @@ function canonicalizeWritableContractRefs(input: Readonly<{
     }
 }
 
-/**
- * Reads one exact immutable contract fact for Data-owned readiness and query
- * callers. It intentionally knows nothing about release selection.
- */
+const materializedContractSelect = {
+    id: true,
+    pluginId: true,
+    collectionId: true,
+    schemaVersion: true,
+    contractDigest: true,
+    normalizedSchema: true,
+    indexes: true,
+    relations: true,
+    privacyProjection: true,
+} as const;
+
+function materializedContractIdentity(ref: PluginCollectionContractRefV1) {
+    return { pluginId: ref.pluginId, collectionId: ref.collectionId,
+        schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest };
+}
+
+/** Reads one immutable contract for Data-owned readiness and query callers. */
 export async function findExactMaterializedPluginCollectionContractTx(input: Readonly<{
     tx: Pick<Tx, 'pluginCollectionContract'>;
     ref: PluginCollectionContractRefV1;
 }>): Promise<(StoredPluginCollectionContractRow & Readonly<{ id: string }>) | null> {
     return await input.tx.pluginCollectionContract.findFirst({
-        where: {
-            pluginId: input.ref.pluginId,
-            collectionId: input.ref.collectionId,
-            schemaVersion: input.ref.schemaVersion,
-            contractDigest: input.ref.contractDigest,
-        },
-        select: {
-            id: true,
-            pluginId: true,
-            collectionId: true,
-            schemaVersion: true,
-            contractDigest: true,
-            normalizedSchema: true,
-            indexes: true,
-            relations: true,
-            privacyProjection: true,
-        },
+        where: materializedContractIdentity(input.ref),
+        select: materializedContractSelect,
+    });
+}
+
+/** Capture the exact writer and, when different, its admitted reader together. */
+export async function findMaterializedPluginCollectionReadContractsTx(input: Readonly<{
+    tx: Pick<Tx, 'pluginCollectionContract'>;
+    writer: PluginCollectionContractRefV1;
+    reader?: PluginCollectionContractRefV1;
+}>) {
+    return await input.tx.pluginCollectionContract.findMany({
+        where: { OR: [materializedContractIdentity(input.writer),
+            ...(input.reader ? [materializedContractIdentity(input.reader)] : [])] },
+        select: materializedContractSelect,
     });
 }
 

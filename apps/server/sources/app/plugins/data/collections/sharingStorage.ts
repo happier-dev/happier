@@ -8,6 +8,7 @@ import { resourceGrantRelationsSelect, projectResourceGrantRows, resolveResource
     type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
+import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness, type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 
@@ -109,15 +110,20 @@ export const collectionRecipientEnvelopeStorageAdapter: ResourceRecipientEnvelop
 /** One bounded lookup supplies the owner's verified recipient wraps for an ordinary get/query page. */
 export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string; actorAccountId: string; pluginId: string; collectionId: string; rowIds: readonly string[];
+    recipient?: Readonly<{ account: AccountRecipientEnvelopeReadinessRow; readiness: AccountRecipientEnvelopeReadiness }>;
 }>) {
-    if (!input.rowIds.length) return new Map<string, string>();
+    if (!input.rowIds.length || input.recipient?.readiness.status === 'unavailable') return new Map<string, string>();
     const envelopes = await tx.pluginCollectionKeyEnvelope.findMany({ where: { recipientAccountId: input.actorAccountId,
         row: { accountId: input.ownerAccountId, pluginId: input.pluginId, collectionId: input.collectionId, rowId: { in: [...input.rowIds] } } },
         include: { row: { select: { rowId: true } } } });
     if (!envelopes.length) return new Map<string, string>();
-    const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT });
+    const account = input.recipient?.account ?? await tx.account.findUnique({
+        where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT,
+    });
+    if (!account) return new Map<string, string>();
+    const readiness = input.recipient?.readiness ?? deriveAccountRecipientEnvelopeReadinessFromRow(account);
     return new Map(envelopes.flatMap(envelope => {
-        const key = account && projectResourceRecipientEnvelope(account, envelope);
+        const key = projectResourceRecipientEnvelope(account, envelope, readiness);
         return key ? [[envelope.row.rowId, privacyKit.encodeBase64(key)] as const] : [];
     }));
 }

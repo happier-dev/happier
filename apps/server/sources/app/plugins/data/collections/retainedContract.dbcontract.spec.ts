@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PluginCollectionContractRefV1 } from "@happier-dev/protocol/plugins/data/collectionContractRefV1";
 import type { Prisma } from "@prisma/client";
 
-import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres } from "@/storage/db";
+import { createDbMaintenanceClient, db, getDbProviderFromEnv, initDbMysql, initDbPostgres, onDbClientQuery } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { materializePluginCollectionContractsFromManifestTx } from "./contracts";
@@ -105,6 +105,23 @@ describe("Collection retained-reader membership database contract", () => {
             await db.accountPluginIntent.create({ data: { accountId: account.id, pluginId, desiredVersion: "2.0.0",
                 enabled: true, offlineUiHosting: "disabled", writableCollections: asJson([writer]) } });
             const read = (ref = older) => readCurrentPluginCollectionContract({ accountId: account.id, request: { ref } });
+            if (provider === "postgres") {
+                const client = await createDbMaintenanceClient("postgres", undefined, { log: [{ emit: "event", level: "query" }] });
+                const selects: string[] = [];
+                onDbClientQuery(client, ({ query }) => { if (/^(SELECT|WITH)\b/i.test(query.trim())) selects.push(query); });
+                const transaction = db.$transaction;
+                try {
+                    db.$transaction = client.$transaction.bind(client);
+                    expect(await read(writer)).toMatchObject({ access: "writable", contract: writer });
+                    expect(selects).toHaveLength(2);
+                    selects.length = 0;
+                    expect(await read()).toMatchObject({ access: "readOnly", contract: older });
+                    expect(selects).toHaveLength(2);
+                } finally {
+                    db.$transaction = transaction;
+                    await client.$disconnect();
+                }
+            }
             const baseline = await measureRetainedRead(() => read());
             expect(baseline.result).toMatchObject({ access: "readOnly", contract: older });
             await db.accountPluginRelease.createMany({ data: [release("1.1.0", expandedOlder, expandedOlderManifest),

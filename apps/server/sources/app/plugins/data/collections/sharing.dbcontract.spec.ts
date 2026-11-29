@@ -125,7 +125,7 @@ describe('Collection sharing database contract', () => {
                     expect(second.rowId).not.toBe(first.rowId);
                     expect(second.cursor).not.toBe(first.cursor);
                     for (const page of [first, second]) {
-                        expect(page).toMatchObject({ reads: 5, rowReads: 1, bodyReads: 0 });
+                        expect(page).toMatchObject({ reads: 3, rowReads: 1, bodyReads: 0 });
                     }
                     console.info('TEAM_COLLECTION_IDENTITY_SQL', JSON.stringify({
                         pages: [first, second].map(({ reads, rowReads, bodyReads }) => ({ reads, rowReads, bodyReads })),

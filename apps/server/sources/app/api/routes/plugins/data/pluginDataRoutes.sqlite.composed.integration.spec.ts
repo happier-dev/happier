@@ -1343,12 +1343,6 @@ const ACCOUNT_MODE_CURRENTNESS_QUERY_CASES = [{
 }] as const;
 
 /**
- * A query's row snapshot commits before its required global Account
- * currentness recheck. Model a valid mode flip exactly in that gap, rather
- * than pausing a global row delegate that transaction-scoped readers no
- * longer use.
- */
-/**
  * Commit a real mutation after the query has established its read snapshot.
  * Every subsequent row/index read must still observe that same snapshot.
  */
@@ -1366,7 +1360,8 @@ function racePluginCollectionQuerySnapshot(input: Readonly<{
     let mutationPromise: Promise<void> | null = null;
     const restore = observeSqliteRequests({
         after: async (request) => {
-            if (!mutationPromise && request.model === "Account" && request.action === "findUnique") {
+            if (!mutationPromise && request.action === "queryRaw"
+                && JSON.stringify(request.args).includes("AccountPluginIntent")) {
                 mutationPromise = input.mutate();
                 await mutationPromise;
             }
