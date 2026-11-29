@@ -43,26 +43,31 @@ describe('Score tiers', () => {
           labels={labels} />,
       );
       try {
-        const marks = [...chart.container.querySelectorAll('circle')]
+        const marks = [...chart.container.querySelectorAll('rect')]
           .filter((circle) => slice.agents.some((agent) => agent.color === circle.getAttribute('fill')));
         expect(marks).toHaveLength(6);
         for (const mark of marks) {
           const drawn = mixHappierColorOverPaper(mark.getAttribute('fill')!, slice.paper, Number(mark.getAttribute('fill-opacity') ?? 1))!;
           expect(contrast(drawn, slice.paper)).toBeGreaterThanOrEqual(3);
         }
-        // Each row's three hours read as three tiers, lightest to strongest.
-        const radii = marks.slice(0, 3).map((mark) => Number(mark.getAttribute('r')));
-        expect(radii[0]).toBeLessThan(radii[1]!);
-        expect(radii[1]).toBeLessThan(radii[2]!);
-        expect(marks.slice(3).map((mark) => Number(mark.getAttribute('r')))).toEqual(radii);
-        // The key draws the same tiers the plot draws: one neutral sample at the marks' relative sizes.
+        const heights = marks.slice(0, 3).map((mark) => Number(mark.getAttribute('height')));
+        const widths = marks.slice(0, 3).map((mark) => Number(mark.getAttribute('width')));
+        const slotWidth = Number(marks[1]!.getAttribute('x')) - Number(marks[0]!.getAttribute('x'));
+        expect(widths[0]).toBeGreaterThanOrEqual(2.75);
+        expect(heights[0]).toBeGreaterThanOrEqual(2);
+        widths.forEach((size) => expect(size).toBeCloseTo(slotWidth, 2));
+        expect(heights[0]! / heights[2]!).toBeCloseTo(1 / 3);
+        expect(heights[1]! / heights[2]!).toBeCloseTo(2 / 3);
+        expect(marks.slice(3).map((mark) => Number(mark.getAttribute('height')))).toEqual(heights);
+
         const swatches = ['Light', 'Medium', 'Strong'].map((label) => {
           const text = [...chart.container.querySelectorAll<HTMLElement>('div')].find((node) => node.textContent === label && node.childElementCount === 0)!;
-          return getComputedStyle(text.previousElementSibling as HTMLElement);
+          return text.previousElementSibling!.querySelector('rect')!;
         });
-        expect(new Set(swatches.map((swatch) => swatch.backgroundColor)).size).toBe(1);
-        const sizes = swatches.map((swatch) => parseFloat(swatch.width));
-        sizes.forEach((size, index) => expect(size / sizes[2]!).toBeCloseTo(radii[index]! / radii[2]!, 2));
+        expect(new Set(swatches.map((swatch) => swatch.getAttribute('fill'))).size).toBe(1);
+        expect(new Set(swatches.map((swatch) => swatch.getAttribute('width'))).size).toBe(1);
+        const sizes = swatches.map((swatch) => Number(swatch.getAttribute('height')));
+        sizes.forEach((size, index) => expect(size / sizes[2]!).toBeCloseTo(heights[index]! / heights[2]!, 2));
       } finally {
         chart.unmount();
       }

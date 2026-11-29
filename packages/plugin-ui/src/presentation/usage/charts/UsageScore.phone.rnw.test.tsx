@@ -26,23 +26,23 @@ describe('Score on a phone', () => {
         labels={labels} />,
     );
     try {
-      const days = [...chart.container.querySelectorAll('svg')].filter((svg) => svg.querySelector('circle'));
+      const days = [...chart.container.querySelectorAll('svg')].filter((svg) => svg.getAttribute('width') === '360' && svg.querySelector('rect'));
       expect(days.length).toBe(2);
       for (const day of days) {
         const label = [...day.querySelectorAll('text')].find((text) => text.textContent?.startsWith('Wed'));
         expect(label).toBeDefined();
         const size = Number(label!.getAttribute('font-size'));
-        const dots = [...day.querySelectorAll('circle')];
-        const left = Math.min(...dots.map((dot) => Number(dot.getAttribute('cx')) - Number(dot.getAttribute('r'))));
+        const ticks = [...day.querySelectorAll('rect')];
+        const left = Math.min(...ticks.map((tick) => Number(tick.getAttribute('x'))));
         // The name sits beside its day's rows, and the gutter is at least as wide as the name.
         expect(left).toBeGreaterThanOrEqual(Number(label!.getAttribute('x')) + label!.textContent!.length * size * 0.6);
-        const top = Math.min(...dots.map((dot) => Number(dot.getAttribute('cy'))));
+        const top = Math.min(...ticks.map((tick) => Number(tick.getAttribute('y'))));
         expect(top).toBeLessThan(Number(label!.getAttribute('y')));
       }
       // The clock axis starts where the hours start, not under the gutter.
       const axis = [...chart.container.querySelectorAll('svg text')].find((text) => text.textContent === '0')!;
-      const firstDots = [...days[0]!.querySelectorAll('circle')].map((dot) => Number(dot.getAttribute('cx')));
-      expect(Number(axis.getAttribute('x'))).toBeGreaterThan(Math.min(...firstDots) - 12);
+      const firstTicks = [...days[0]!.querySelectorAll('rect')].map((tick) => Number(tick.getAttribute('x')));
+      expect(Number(axis.getAttribute('x'))).toBeCloseTo(Math.min(...firstTicks));
     } finally {
       chart.unmount();
     }
@@ -56,18 +56,18 @@ describe('Score on a phone', () => {
         model={{ weekStart: '2026-11-09', dayCount: 1, encoding, rows: [{ agentId: 'codex', hours: [read] }] }} labels={labels} />
     </ChartInteractionProvider>,
   );
-  const dotAt = (chart: ReturnType<typeof mountPhone>, hour: number) => {
-    const dots = [...chart.container.querySelectorAll('svg circle')].sort((a, b) => Number(a.getAttribute('cx')) - Number(b.getAttribute('cx')));
-    // Unread hours draw nothing, so the drawn dots are hours 1–23 in order.
-    expect(dots).toHaveLength(23);
-    return Number(dots[hour - 1]!.getAttribute('r'));
+  const tickHeightAt = (chart: ReturnType<typeof mountPhone>, hour: number) => {
+    const ticks = [...chart.container.querySelectorAll('svg[width="360"] rect')].sort((a, b) => Number(a.getAttribute('x')) - Number(b.getAttribute('x')));
+    // Unread hours draw nothing, so the drawn ticks are hours 1–23 in order.
+    expect(ticks).toHaveLength(23);
+    return Number(ticks[hour - 1]!.getAttribute('height'));
   };
 
   it('draws an idle hour at the light tier\'s size and an unread hour not at all', () => {
     const chart = mountPhone('minutes');
     try {
-      expect(dotAt(chart, 1)).toBe(dotAt(chart, 2));
-      expect(dotAt(chart, 3)).toBeGreaterThan(dotAt(chart, 2));
+      expect(tickHeightAt(chart, 1)).toBe(tickHeightAt(chart, 2));
+      expect(tickHeightAt(chart, 3)).toBeGreaterThan(tickHeightAt(chart, 2));
     } finally {
       chart.unmount();
     }
@@ -76,8 +76,8 @@ describe('Score on a phone', () => {
   it('draws every busy hour at full size under presence, keyed by one item, with idle hours not interactive', () => {
     const chart = mountPhone('presence');
     try {
-      expect(dotAt(chart, 2)).toBe(dotAt(chart, 3));
-      expect(dotAt(chart, 1)).toBeLessThan(dotAt(chart, 2));
+      expect(tickHeightAt(chart, 2)).toBe(tickHeightAt(chart, 3));
+      expect(tickHeightAt(chart, 1)).toBeLessThan(tickHeightAt(chart, 2));
       const text = chart.container.textContent ?? '';
       expect(text).toContain('Present');
       expect(text).not.toContain('Light');

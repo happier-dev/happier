@@ -76,8 +76,8 @@ describe('a large cast', () => {
       );
       try {
         const sub = new Set(
-          [...chart.container.querySelectorAll('svg circle')].map((dot) =>
-            dot.getAttribute('cy'),
+          [...chart.container.querySelectorAll(`svg[width="${width}"] rect`)].map((tick) =>
+            Number(tick.getAttribute('y')) + Number(tick.getAttribute('height')) / 2,
           ),
         );
         expect(sub.size).toBe(7);
@@ -104,12 +104,12 @@ describe('a large cast', () => {
         key: { light: 'Light', medium: 'Medium', strong: 'Strong', presence: 'Present', presenceNote: '' },
         values: { ...values, agentColumn: 'Agent', dayColumn: 'Day', hoursColumn: 'Hours', formatHours: (hours) => hours.filter(Boolean).join(', ') } }} />);
     try {
-      const dots = [...chart.container.querySelectorAll('svg circle')];
-      const bottom = Math.max(...dots.map((dot) => Number(dot.getAttribute('cy'))));
-      const other = dots.filter((dot) => Number(dot.getAttribute('cy')) === bottom);
+      const ticks = [...chart.container.querySelectorAll('svg[width="720"] rect')];
+      const bottom = Math.max(...ticks.map((tick) => Number(tick.getAttribute('y'))));
+      const other = ticks.filter((tick) => Number(tick.getAttribute('y')) === bottom);
       expect(other).toHaveLength(1);
       // The combined 50 min draws at the strong tier's size, the same as a leader's 60-min hour.
-      expect(other[0]!.getAttribute('r')).toBe(dots[0]!.getAttribute('r'));
+      expect(other[0]!.getAttribute('height')).toBe(ticks[0]!.getAttribute('height'));
     } finally { chart.unmount(); }
   });
 

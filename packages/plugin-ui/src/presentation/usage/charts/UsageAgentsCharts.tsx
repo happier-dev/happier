@@ -21,14 +21,14 @@ const shortName = (agents: readonly UsageChartAgent[], id: string | null, unknow
 const fullName = (agents: readonly UsageChartAgent[], id: string | null, unknown: string) => id === null ? unknown : agentOf(agents, id)?.name ?? id;
 const exactPercent = (share: number) => formatHappierDataExactShare(share);
 
-/* ═════ Score (new body): the selected week, a staff line per Agent, equal round dots ═════ */
+/* ═════ Score (new body): the selected week, a staff line per Agent, one tick per busy hour ═════ */
 
 export type UsageScoreModel = Readonly<{
   /** First displayed local date, or Monday for a weekday profile, as an ISO date. */
   weekStart: string;
   /** The supplied date span, including in-period days with unavailable hours. Defaults to the legacy week view. */
   dayCount?: number;
-  /** `minutes`: dot strength = busy minutes in that hour (private). `presence`: busy in the hour only. */
+  /** `minutes`: tick height = busy minutes in that hour (private). `presence`: busy in the hour only. */
   encoding: 'minutes' | 'presence';
   rows: readonly Readonly<{ agentId: string | null; hours: readonly (readonly (number | null)[])[] }>[];
 }>;
@@ -46,14 +46,17 @@ export type UsageScoreLabels = Readonly<{
 const SCORE_LEADERS = 6;
 type ScoreRow = Readonly<{ key: string; name: string; full: string; color: string; hours: readonly (readonly (number | null)[])[] }>;
 const busyTotal = (hours: readonly (readonly (number | null)[])[]) => hours.reduce((sum, day) => sum + day.reduce<number>((acc, minutes) => acc + (minutes ?? 0), 0), 0);
-/**
- * The Score's tiers, the one definition its marks and its key both draw. An hour's agent time sets the dot's size; the
- * dot always keeps the Agent's full identity hue, so the lightest hour reads at the hue's own contrast on either paper
- * (alpha tiers drew a 1–15 min hour at 1.5–1.7:1). Presence draws every busy hour at full size.
- */
-const SCORE_TIERS = [{ id: 'light', scale: 0.6 }, { id: 'medium', scale: 0.8 }, { id: 'strong', scale: 1 }] as const;
+// Height encodes the tier, leaving each tick one hour slot wide at the Agent's full hue.
+const SCORE_TIERS = [{ id: 'light', scale: 1 / 3 }, { id: 'medium', scale: 2 / 3 }, { id: 'strong', scale: 1 }] as const;
 const scoreTier = (encoding: UsageScoreModel['encoding'], minutes: number) =>
   SCORE_TIERS[encoding === 'presence' || minutes > 40 ? 2 : minutes > 15 ? 1 : 0];
+
+function ScoreTick({ x, center, width, band, scale, color }: Readonly<{
+  x: number; center: number; width: number; band: number; scale: number; color: string;
+}>) {
+  const height = band * scale;
+  return <Rect x={x} y={center - height / 2} width={width} height={height} fill={color} />;
+}
 
 export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreModel; labels: UsageScoreLabels }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
@@ -86,15 +89,17 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     value: props.model.encoding === 'presence' ? props.labels.key.presence : props.labels.values.formatHours(row.hours[day]!.map((value, index) => index === hour ? value : null)) || formatHappierDataValue(minutes),
     color: row.color,
   });
+  const keyTick = (scale: number): UsageChartKeyItem['swatch'] => ({ kind: 'mark',
+    node: <Svg width={8} height={8}><ScoreTick x={0} center={4} width={8} band={8} scale={scale} color={ink.secondary} /></Svg>,
+  });
   const keyItems: UsageChartKeyItem[] = props.model.encoding === 'presence'
-    ? [{ id: 'p', label: props.labels.key.presence, swatch: { kind: 'dot', color: ink.secondary } }]
-    // One neutral sample at each tier's size: the key says what the size means, the row names whose hue it is.
-    : SCORE_TIERS.map((tier) => ({ id: tier.id, label: props.labels.key[tier.id], swatch: { kind: 'dot', color: ink.secondary, scale: tier.scale } }));
+    ? [{ id: 'p', label: props.labels.key.presence, swatch: keyTick(1) }]
+    : SCORE_TIERS.map((tier) => ({ id: tier.id, label: props.labels.key[tier.id], swatch: keyTick(tier.scale) }));
   const table = own.flatMap((row) => row.hours.map((hours, day) => [row.full, props.labels.day(day),
     props.labels.values.formatHours(hours)] as const)).filter((row) => row[2] !== '');
   let chart: ReactNode = <View style={{ height: rows.length * 26 + 26 }} />;
   if (width !== null && !phone) {
-    const label = 92, plot = width - label, step = plot / (24 * dayCount), rowHeight = 26, height = rows.length * rowHeight + 26, radius = Math.min(2.5, step * 0.4);
+    const label = 92, plot = width - label, step = plot / (24 * dayCount), rowHeight = 26, height = rows.length * rowHeight + 26;
     chart = <ChartDrawing style={{ height }} accessibilityLabel={props.label}><Svg width={width} height={height}>
       {Array.from({ length: dayCount + 1 }, (_, day) => <Path key={`v${day}`} d={`M${r1(label + day * 24 * step)},2V${height - 18}`} stroke={ink.grid} strokeWidth={1} />)}
       {rows.map((row, index) => {
@@ -102,9 +107,10 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
         return <G key={row.key}>
           <Path d={`M${label},${y}H${width}`} stroke={ink.grid} strokeWidth={1} />
           {svgText.draw({ x: 0, y: y + 4, text: row.name, tone: 'secondary', size: 'body' })}
-          {row.hours.flatMap((hours, day) => hours.map((minutes, hour) => minutes ? <Circle key={`${day}-${hour}`} cx={r1(label + (day * 24 + hour + 0.5) * step)} cy={y}
-            // The tier scales the exact radius; rounding each tier on its own would break the sizes the key draws.
-            r={radius * scoreTier(props.model.encoding, minutes).scale} fill={row.color} /> : null))}
+          {row.hours.flatMap((hours, day) => hours.map((minutes, hour) => minutes
+            ? <ScoreTick key={`${day}-${hour}`} x={label + (day * 24 + hour) * step} center={y} width={step}
+              band={rowHeight} scale={scoreTier(props.model.encoding, minutes).scale} color={row.color} />
+            : null))}
         </G>;
       })}
       {Array.from({ length: dayCount }, (_, day) => svgText.draw({ x: label + day * 24 * step + 3, y: height - 4, text: props.labels.day(day) }, `d${day}`))}
@@ -112,7 +118,7 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
       datum={datum(row, day, hour, minutes)} testID={`${props.testID}.hour.${index}.${day}.${hour}`}
       bounds={{ x: label + (day * 24 + hour) * step, y: index * rowHeight + 2, width: step, height: rowHeight }} /> : null)))}</ChartDrawing>;
   } else if (width !== null) {
-    // A phone draws the lab's weekday × hour grid (u3ens-P): each day is a band of one dot row per Agent across 24
+    // A phone draws the lab's weekday × hour grid (u3ens-P): each day is a band of one tick row per Agent across 24
     // hours, named in a left gutter sized to the longest day name so no hour mark draws under it (native N5).
     // An explicit span keeps each in-period date. Legacy week callers omit unread days at either end.
     const read = Array.from({ length: dayCount }, (_, day) => props.model.dayCount !== undefined
@@ -125,9 +131,10 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     chart = <ChartDrawing accessibilityLabel={props.label} style={{ gap: 8 }}>
       {days.map((day) => <View key={day} style={{ height: bandHeight }}><Svg width={width} height={bandHeight}>
           {svgText.draw({ x: 0, y: size - 2, text: props.labels.day(day), tone: 'secondary', size: 'body' })}
-          {rows.map((row, index) => (row.hours[day] ?? []).map((minutes, hour) => minutes === null ? null : <Circle key={`${index}-${hour}`} cx={r1(gutter + (hour + 0.5) * step)} cy={3 + index * pitch}
-            // An idle hour's track sits at the lightest tier's size, so no busy hour draws smaller than an idle one.
-            r={1.9 * (minutes ? scoreTier(props.model.encoding, minutes) : SCORE_TIERS[0]).scale} fill={minutes ? row.color : ink.track} />))}
+          {rows.map((row, index) => (row.hours[day] ?? []).map((minutes, hour) => minutes === null ? null
+            : <ScoreTick key={`${index}-${hour}`} x={gutter + hour * step} center={3 + index * pitch} width={step}
+              band={pitch} scale={(minutes ? scoreTier(props.model.encoding, minutes) : SCORE_TIERS[0]).scale}
+              color={minutes ? row.color : ink.track} />))}
         </Svg>{rows.flatMap((row, index) => (row.hours[day] ?? []).map((minutes, hour) => minutes === null || (props.model.encoding === 'presence' && !minutes) ? null : <ChartMark key={`${index}-${hour}`}
           datum={datum(row, day, hour, minutes)} testID={`${props.testID}.hour.${index}.${day}.${hour}`}
           bounds={{ x: gutter + hour * step, y: index * pitch, width: step, height: pitch }} />))}</View>)}
