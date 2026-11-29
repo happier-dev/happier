@@ -1,5 +1,8 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Server } from 'socket.io';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { socketRpcCodec } from '@happier-dev/sync-client';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -854,5 +857,266 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       callerInputAuthorization: root,
     }, makeBoundary('custodian-owner'));
     expect(manageRelease).toMatchObject({ ok: true });
+  });
+
+  it('does not throw root_target_mismatch in callExactMachineRpc when session.handoff source root has requesterAccountProjection on BOOTSTRAP_PREPARE/RELEASE (BL221d Blocking #1)', async () => {
+    const root = makeHandoffRoot();
+    const sealSpy = vi.fn(async () => root);
+    const rootWithProjection = {
+      ...root,
+      requesterAccountProjection: {
+        sealRequesterAccountContext: sealSpy,
+      },
+    };
+    const machineKeyPair = nacl.box.keyPair();
+    const emittedMethods: string[] = [];
+    const server = createServer((req, res) => {
+      if (req.url?.includes('/v1/machines/')) {
+        const id = decodeURIComponent((req.url ?? '').split('/').pop() ?? 'machine');
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          machine: {
+            id,
+            active: true,
+            activeAt: 1,
+            createdAt: 1,
+            updatedAt: 1,
+            installationId: 'target-inst-1',
+            installationPublicKey: Buffer.from(machineKeyPair.publicKey).toString('base64'),
+            metadata: encodePlainMachineStoredContent({ host: 'h', platform: 'linux', happyCliVersion: 'test', homeDir: '/h', happyHomeDir: '/h/.happier' }),
+            metadataVersion: 1,
+            daemonState: null,
+            daemonStateVersion: 0,
+            storageMode: 'plain',
+            dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+          },
+        }));
+        return;
+      }
+      if (req.url?.includes('/account/encryption')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+        return;
+      }
+      res.writeHead(404).end('{}');
+    });
+    const io = new Server(server, { path: '/v1/updates' });
+    io.on('connection', socket => {
+      socket.on(SOCKET_RPC_EVENTS.CALL, async (req: { method: string; params: unknown }, ack: (res: unknown) => void) => {
+        emittedMethods.push(req.method);
+        const opened = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, req.params, req.method);
+        ack({ ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, { ok: true }, opened.callId) });
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => new Promise<void>(resolve => io.close(() => resolve())));
+    const homeUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const keyPair = nacl.sign.keyPair();
+
+    // 1. Valid session.handoff source root on BOOTSTRAP_PREPARE & RELEASE emits RPC cleanly without root_target_mismatch
+    const prepareRes = await callExactMachineRpc({
+      credentials: { token: 'requester-bearer-token', encryption: null },
+      serverUrl: homeUrl,
+      machineId: 'target-guest-1',
+      method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
+      request: { v: 1 },
+      timeoutMs: 2_000,
+      externalAction: {
+        context: { externalActionExecutionAuthorization: rootWithProjection as never, externalActionTarget: root.binding.target },
+        effectActionId: 'session.handoff.prepare_target',
+        installationId: 'source-inst-1',
+        privateKey: Buffer.from(keyPair.secretKey).toString('base64url'),
+      },
+    });
+    expect(prepareRes).toEqual({ ok: true });
+    const releaseRes = await callExactMachineRpc({
+      credentials: { token: 'requester-bearer-token', encryption: null },
+      serverUrl: homeUrl,
+      machineId: 'target-guest-1',
+      method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE,
+      request: { v: 1 },
+      timeoutMs: 2_000,
+      externalAction: {
+        context: { externalActionExecutionAuthorization: rootWithProjection as never, externalActionTarget: root.binding.target },
+        effectActionId: 'session.handoff.prepare_target',
+        installationId: 'source-inst-1',
+        privateKey: Buffer.from(keyPair.secretKey).toString('base64url'),
+      },
+    });
+    expect(releaseRes).toEqual({ ok: true });
+    expect(emittedMethods).toEqual([
+      `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
+      `target-guest-1:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE}`,
+    ]);
+    expect(sealSpy).not.toHaveBeenCalled();
+
+    // 2. Negative: wrong method (REPLACEMENT_PREFLIGHT) MUST still throw root_target_mismatch
+    await expect(callExactMachineRpc({
+      credentials: { token: 'requester-bearer-token', encryption: null },
+      serverUrl: homeUrl,
+      machineId: 'target-guest-1',
+      method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT,
+      request: { v: 1 },
+      timeoutMs: 2_000,
+      externalAction: {
+        context: { externalActionExecutionAuthorization: rootWithProjection as never, externalActionTarget: root.binding.target },
+        effectActionId: 'session.handoff.prepare_target',
+        installationId: 'source-inst-1',
+        privateKey: Buffer.from(keyPair.secretKey).toString('base64url'),
+      },
+    })).rejects.toMatchObject({ reason: 'root_target_mismatch' });
+
+    // 3. Negative: wrong target machine MUST still throw root_target_mismatch
+    await expect(callExactMachineRpc({
+      credentials: { token: 'requester-bearer-token', encryption: null },
+      serverUrl: homeUrl,
+      machineId: 'foreign-guest-2',
+      method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
+      request: { v: 1 },
+      timeoutMs: 2_000,
+      externalAction: {
+        context: { externalActionExecutionAuthorization: rootWithProjection as never, externalActionTarget: root.binding.target },
+        effectActionId: 'session.handoff.prepare_target',
+        installationId: 'source-inst-1',
+        privateKey: Buffer.from(keyPair.secretKey).toString('base64url'),
+      },
+    })).rejects.toMatchObject({ reason: 'root_target_mismatch' });
+  });
+
+  it('routes refreshProjectSnapshot & materializeRemoteSeed safely for owner own second machine vs shared Manage target on session.handoff source root (BL221d Blocking #2 & #3)', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bl221d-cli-'));
+    onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
+    const prevHome = process.env.HAPPIER_HOME_DIR;
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    onTestFinished(() => {
+      if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
+      else process.env.HAPPIER_HOME_DIR = prevHome;
+    });
+
+    const root = makeHandoffRoot();
+    const policy = createDefaultWorkspaceContentPolicyV1();
+    const sourceRef: WorkspaceRefV1 = { id: 'ws-src', serverId: SERVER_ID, machineId: 'source-own-local', rootPath: '/src', createdAtMs: 1 };
+    const targetRef: WorkspaceRefV1 = { id: 'ws-tgt', serverId: SERVER_ID, machineId: 'target-guest-1', rootPath: join(happyHomeDir, 'tgt'), createdAtMs: 1 };
+    const snapshot = {
+      source: 'network' as const,
+      workspaceRefs: [sourceRef, targetRef],
+      relationships: [],
+      organizations: [],
+      rows: [],
+      graphRevision: 'absent' as const,
+      loadedAtMs: 0,
+      scopeKey: 'requester-1',
+    };
+
+    const refreshCalls: Array<Record<string, unknown>> = [];
+    const rpcCalls: Array<{ machineId: string; method: string; request: unknown }> = [];
+    let capturedDeps: Parameters<typeof createWorkspaceSyncTargetAuthority>[0] | undefined;
+
+    const runtime = await createProductionDaemonWorkspaceSyncRuntime({
+      happyHomeDir,
+      activeServerDir: happyHomeDir,
+      activeServerId: SERVER_ID,
+      localMachineId: 'target-guest-1',
+      credentials: { token: 'installed-custodian-token', encryption: null },
+      openMachineCarrierTunnel: (async () => ({ localPort: 44124, observedPath: 'direct' as const, close: async () => undefined })) as never,
+      requestDirectTransferPayloadFile: async () => undefined,
+    }, {
+      getProjectSnapshot: () => snapshot,
+      subscribeProjectSnapshot: () => () => undefined,
+      refreshProjectRows: (async (args: Record<string, unknown>) => {
+        refreshCalls.push(args);
+        if ('authorization' in args && args.authorization) {
+          throw Object.assign(new Error('Requester projection unavailable for authorization'), { code: 'project_requester_authority_unavailable' });
+        }
+        return snapshot;
+      }) as never,
+      callMachineRpc: (async (req: { machineId: string; method: string; request: unknown }) => {
+        rpcCalls.push({ machineId: req.machineId, method: req.method, request: req.request });
+        if (req.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE) {
+          return {
+            success: true,
+            transferId: 'op-own-second',
+            sizeBytes: 12,
+            manifestHash: 'sha256:own',
+            endpointCandidates: [{ kind: 'http', url: 'http://exporter.invalid:9999/seed', authorizationToken: 'tok', expiresAt: Date.now() + 60_000 }],
+          };
+        }
+        return { success: true };
+      }) as never,
+      materializeSeedExport: (async () => ({ created: true, rootFingerprint: 'b'.repeat(64) })) as never,
+      createTargetAuthority: deps => {
+        capturedDeps = deps;
+        return createWorkspaceSyncTargetAuthority(deps);
+      },
+    });
+    onTestFinished(() => runtime.stop());
+    expect(capturedDeps).toBeDefined();
+
+    const ownCtx: RpcHandlerContext = {
+      signal: new AbortController().signal,
+      callerInputAuthorization: root,
+      machineAdmission: {
+        actorAccountId: 'requester-1',
+        custodianAccountId: 'requester-1',
+        machineId: 'target-guest-1',
+        installationId: 'target-inst-1',
+        encryptionMode: 'plain',
+        role: 'manage',
+      },
+    };
+    const sharedManageCtx: RpcHandlerContext = {
+      signal: new AbortController().signal,
+      callerInputAuthorization: root,
+      machineAdmission: {
+        actorAccountId: 'requester-1',
+        custodianAccountId: 'custodian-owner',
+        machineId: 'target-guest-1',
+        installationId: 'target-inst-1',
+        encryptionMode: 'plain',
+        role: 'manage',
+      },
+    };
+
+    // Blocking #2a: Owner's own second machine uses installed credentials (not refreshRows({ authorization }))
+    const ownSnap = await capturedDeps!.refreshProjectSnapshot(ownCtx.signal, ownCtx);
+    expect(ownSnap).toBe(snapshot);
+    expect(refreshCalls).toHaveLength(1);
+    expect(refreshCalls[0]).not.toHaveProperty('authorization');
+
+    // Blocking #2b: Shared Manage target fails closed without calling refreshProjectRows
+    await expect(capturedDeps!.refreshProjectSnapshot(sharedManageCtx.signal, sharedManageCtx))
+      .rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
+    expect(refreshCalls).toHaveLength(1);
+
+    // Blocking #3a: Owner's own second machine materializes remote seed AND releases export in finally
+    const materialized = await capturedDeps!.bootstrap!.materializeRemoteSeed!({
+      operationId: 'op-own-second',
+      sourceMachineId: 'source-own-local',
+      sourceWorkspaceRefId: 'ws-src',
+      canonicalRoot: targetRef.rootPath,
+      contentPolicy: policy,
+      materializationReceiptPath: join(happyHomeDir, 'receipt.json'),
+      originalTargetExists: false,
+      context: ownCtx,
+    });
+    expect(materialized).toMatchObject({ created: true });
+    expect(rpcCalls.map(c => c.method)).toEqual([
+      RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
+      RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,
+    ]);
+
+    // Blocking #3b: Shared Manage target fails closed before calling source with custodian credentials
+    rpcCalls.length = 0;
+    await expect(capturedDeps!.bootstrap!.materializeRemoteSeed!({
+      operationId: 'op-shared-manage',
+      sourceMachineId: 'source-own-local',
+      sourceWorkspaceRefId: 'ws-src',
+      canonicalRoot: targetRef.rootPath,
+      contentPolicy: policy,
+      materializationReceiptPath: join(happyHomeDir, 'receipt-2.json'),
+      originalTargetExists: false,
+      context: sharedManageCtx,
+    })).rejects.toMatchObject({ code: 'target_bootstrap_offline' });
+    expect(rpcCalls).toEqual([]);
   });
 });

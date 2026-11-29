@@ -806,6 +806,20 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         if (!snapshot) throw compositionError('project_requester_authority_unavailable', 'Requester Sync projection is unavailable');
         return snapshot;
       }
+      if (context?.callerInputAuthorization?.binding.actionId === 'session.handoff'
+        && !context.callerInputAuthorization.binding.handoffContinuation
+        && !context.callerInputAuthorization.binding.handoffPreflight
+        && context.callerInputAuthorization.binding.handoffAdmission?.targetMachineId === input.localMachineId) {
+        const callerAccountId = context.machineAdmission?.actorAccountId ?? context.callerInputAuthorization.binding.accountId;
+        const targetCustodianId = context.machineAdmission?.custodianAccountId ?? installedAccountId;
+        if (callerAccountId === context.callerInputAuthorization.binding.accountId
+          && targetCustodianId !== null
+          && callerAccountId === targetCustodianId
+          && (installedAccountId === null || callerAccountId === installedAccountId)) {
+          return await refreshInstalledProjectRows(signal);
+        }
+        throw compositionError('project_requester_authority_unavailable', 'Requester Sync projection is unavailable');
+      }
       return context?.callerInputAuthorization ? await refreshRows({
         authorization: context.callerInputAuthorization, effectActionId: context.callerInputAuthorization.binding.actionId,
         serverId: semanticServerId, ...(signal ? { signal } : {}),
@@ -957,6 +971,15 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         const seedActionId = request.context?.callerInputAuthorization?.binding.actionId;
         const seedContext = readWorkspaceSyncSeedProofKindV1(seedActionId) !== undefined
           && request.context?.workspaceSyncSourceWriterTargetRouting !== undefined ? request.context : undefined;
+        if (!seedContext) {
+          const callerAccountId = request.context?.machineAdmission?.actorAccountId
+            ?? request.context?.callerInputAuthorization?.binding.accountId;
+          const targetCustodianId = request.context?.machineAdmission?.custodianAccountId ?? installedAccountId;
+          if ((callerAccountId && targetCustodianId && callerAccountId !== targetCustodianId)
+            || (callerAccountId && installedAccountId && callerAccountId !== installedAccountId)) {
+            throw compositionError('target_bootstrap_offline', 'Requester workspace seed authority is unavailable');
+          }
+        }
         const { result: preparedRaw, tunnel: issuedTunnel } = seedContext
           ? input.callWorkspaceSeedExport
             ? await prepareSignedWorkspaceSyncSeed({ sourceMachineId: request.sourceMachineId,
@@ -994,7 +1017,17 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             materializeWorkspaceExportArtifacts: materializeWorkspaceExportArtifactsWithScmWorkspace,
           });
         } finally {
-          await issuedTunnel?.close();
+          if (issuedTunnel) {
+            await issuedTunnel.close();
+          } else {
+            await factories.callMachineRpc({
+              credentials: input.credentials,
+              machineId: request.sourceMachineId,
+              method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,
+              request: { transferId: request.operationId },
+              timeoutMs: null,
+            }).catch(() => undefined);
+          }
         }
       },
     },

@@ -268,6 +268,22 @@ function isOriginalRequesterSource(externalAction: NonNullable<Parameters<typeof
     && externalAction.installationId === source.installationId);
 }
 
+function isHandoffRootTargetBootstrap(
+  externalAction: Pick<MachineRpcExternalAction, 'effectActionId'> | undefined,
+  authorization: ExternalActionExecutionAuthorizationV1 | undefined,
+  machineId: string,
+  method: string | undefined,
+): boolean {
+  return externalAction !== undefined
+    && authorization?.binding.actionId === 'session.handoff'
+    && !authorization.binding.handoffContinuation
+    && !authorization.binding.handoffPreflight
+    && authorization.binding.handoffAdmission?.targetMachineId === machineId
+    && externalAction.effectActionId === 'session.handoff.prepare_target'
+    && (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
+      || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE);
+}
+
 async function resolveMachineRpcContentCodec(params: Readonly<{
   credentials: StoredCredentials;
   method: string;
@@ -310,14 +326,9 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
       effectActionId: params.externalAction.effectActionId,
       serverHttpBaseUrl: params.serverUrl ?? resolveServerHttpBaseUrl(), method: 'GET', path }) : undefined;
   if (referenceServiceList && !referenceHeaders) throw new MachineRpcTargetNotCurrentError(params.machineId, 'requester_unavailable');
-  const handoffRootTargetBootstrap = params.externalAction !== undefined
-    && externalAuthorization?.binding.actionId === 'session.handoff'
-    && !externalAuthorization.binding.handoffContinuation
-    && !externalAuthorization.binding.handoffPreflight
-    && externalAuthorization.binding.handoffAdmission?.targetMachineId === params.machineId
-    && params.externalAction.effectActionId === 'session.handoff.prepare_target'
-    && (params.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
-      || params.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE);
+  const handoffRootTargetBootstrap = isHandoffRootTargetBootstrap(
+    params.externalAction, externalAuthorization, params.machineId, params.method,
+  );
   const requesterProjection = !referenceServiceList && !handoffRootTargetBootstrap && params.externalAction && externalAuthorization && externalTarget
     && !params.deploymentArchiveExecution && !params.deploymentSetupExecution
     ? resolveExternalActionServerRequestHeaders({
@@ -810,7 +821,10 @@ export async function callExactMachineRpc(params: Readonly<{
           // An admitted Account template child uses native Account admission;
           // its controller root cannot be resealed as destination authority.
           let transportAuthorization = accountRpc ? undefined : externalAction?.context.externalActionExecutionAuthorization;
-          if (referenceServiceList && transportAuthorization?.requesterAccountContext) {
+          const handoffRootTargetBootstrap = isHandoffRootTargetBootstrap(
+            externalAction, transportAuthorization, machineId, params.method,
+          );
+          if ((referenceServiceList || handoffRootTargetBootstrap) && transportAuthorization?.requesterAccountContext) {
             const { requesterAccountContext: _privateCustody, ...carrier } = transportAuthorization;
             transportAuthorization = carrier;
           }
@@ -823,7 +837,7 @@ export async function callExactMachineRpc(params: Readonly<{
           if (deploymentArchive) await assertDeploymentArchiveChildCurrentForHost({ context: externalAction!.context,
             machineId: deploymentArchive.job.machineId, installationId: externalAction!.installationId });
           let foreignCustodian = false;
-          if (seal && transportAuthorization && !hasPrivateBootstrap && !deploymentArchive && !referenceServiceList) {
+          if (seal && transportAuthorization && !hasPrivateBootstrap && !deploymentArchive && !referenceServiceList && !handoffRootTargetBootstrap) {
             const encodedKey = machineTarget.installationPublicKey;
             if (!moveChild && (machineTarget.installationId !== transportAuthorization.binding.installationId
               || transportAuthorization.binding.machineId !== machineId)) {
