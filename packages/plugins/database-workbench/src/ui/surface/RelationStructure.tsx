@@ -21,7 +21,7 @@ import {
   type CollectionAnatomy,
 } from '@happier-dev/plugin-ui/components';
 import { createDatabaseMigrationHandoffControl } from '../../insights/migration.js';
-import { useStructure, useWorkbenchInstance, useWorkbenchLocation } from '../hooks.js';
+import { useStructure, useWorkbenchInstance } from '../hooks.js';
 
 type StructureColumn = ReturnType<typeof useStructure>['columns'][number];
 const EMPTY_SET: ReadonlySet<string> = new Set();
@@ -143,8 +143,16 @@ export function RelationStructure(
   props: Readonly<{ relation: DatabaseRelationV1 }>,
 ) {
   const translate = usePluginTranslation();
-  const location = useWorkbenchLocation();
   const structure = useStructure(props.relation);
+  const keyed = React.useMemo(() => new Set(structure.primaryKey), [structure.primaryKey]);
+  const references = React.useMemo(() => new Map(
+    structure.foreignKeys.flatMap((key) =>
+      key.columns.map((column, index) => [
+        column,
+        `→ ${key.target.name}.${key.targetColumns[index] ?? ''}`,
+      ] as const),
+    ),
+  ), [structure.foreignKeys]);
   if (structure.status === 'loading')
     return <LoadingState layout="line" rows={6} />;
   if (structure.status === 'unsupported') {
@@ -173,15 +181,6 @@ export function RelationStructure(
         )}
       />
     );
-  const keyed = new Set(structure.primaryKey);
-  const references = new Map(
-    structure.foreignKeys.flatMap((key) =>
-      key.columns.map((column, index) => [
-        column,
-        `→ ${key.target.name}.${key.targetColumns[index] ?? ''}`,
-      ] as const),
-    ),
-  );
   return (
     <Stack gap="large">
       {structure.viewDefinition ? (
@@ -200,7 +199,7 @@ export function RelationStructure(
               'Rows come from this query. To change what it shows, change the view in a migration.',
             )}
           />
-          <ViewMigrationAction relation={props.relation} targetKey={location.targetKey} />
+          <ViewMigrationAction relation={props.relation} targetKey={structure.targetKey} />
         </Stack>
       ) : null}
       {structure.viewDefinition ? null : (

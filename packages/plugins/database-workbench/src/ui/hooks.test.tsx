@@ -117,11 +117,15 @@ it('exposes view definitions from the same demanded Structure and does not acqui
     });
     let structure: ReturnType<typeof import('./hooks.js').useStructure> | undefined;
     const { useStructure } = await import('./hooks.js');
-    function Probe() { structure = useStructure(relation); return null; }
+    let renders = 0;
+    function Probe() { renders++; structure = useStructure(relation); return null; }
     const root = createRoot(document.createElement('div'));
     try {
         await act(async () => root.render(createElement(WorkbenchProvider, { instance }, createElement(Probe))));
         expect(structure!.viewDefinition).toBe('SELECT 1 AS id');
         expect(reads).toBe(1);
+        const settledRenders = renders;
+        await act(async () => instance.navigate({ sort: [{ column: 'id', direction: 'asc' }] }));
+        expect({ renders: renders - settledRenders, reads }).toEqual({ renders: 0, reads: 1 });
     } finally { await act(async () => root.unmount()); instance.close(); }
 });

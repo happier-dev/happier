@@ -68,6 +68,7 @@ function useLocationValue<T>(instance: WorkbenchInstance, select: (location: Wor
     return useSyncExternalStore(subscribe, get, get);
 }
 const selectLocation = (location: WorkbenchLocation) => location;
+const selectTargetKey = (location: WorkbenchLocation) => location.targetKey;
 const emptySchemas = Object.freeze([]);
 const emptyColumns = Object.freeze([]);
 const emptyRows = Object.freeze([]);
@@ -120,10 +121,10 @@ export function useRelationPage(location: WorkbenchLocation) {
 }
 export function useStructure(relation: DatabaseRelationV1) {
     const instance = useWorkbenchInstance();
-    const location = useWorkbenchLocation();
-    const resource = instance.structure(location.targetKey, relation);
+    const targetKey = useLocationValue(instance, selectTargetKey);
+    const resource = instance.structure(targetKey, relation);
     const snapshot = useResource(resource);
-    return useMemo(() => ({ columns: snapshot.data?.columns.map(column => ({ name: column.name, type: column.nativeType,
+    return useMemo(() => ({ targetKey, columns: snapshot.data?.columns.map(column => ({ name: column.name, type: column.nativeType,
         nullable: column.nullable, default: column.defaultExpression ?? null })) ?? emptyColumns,
         relationStructure: snapshot.data,
         viewDefinition: snapshot.data?.viewDefinition,
@@ -132,7 +133,7 @@ export function useStructure(relation: DatabaseRelationV1) {
         indexes: snapshot.data?.indexes.map(index => ({ ...index, method: null })) ?? emptyRows,
         status: snapshot.status === 'failed' ? 'unsupported' as const : snapshot.status === 'loading' ? 'loading' as const
             : snapshot.data?.columns.length ? 'loaded' as const : 'empty' as const,
-        error: snapshot.error, refresh: () => resource.invalidate() }), [snapshot, resource]);
+        error: snapshot.error, refresh: () => resource.invalidate() }), [snapshot, resource, targetKey]);
 }
 export function useWorkbenchLocation() {
     const instance = useWorkbenchInstance();
