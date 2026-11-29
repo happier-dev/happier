@@ -130,6 +130,15 @@ export function affectsSelectedWorkflowDefinition(event: HomeAccountChangeEvent,
         && (event.changedWorkflowDefinitionIds === undefined || event.changedWorkflowDefinitionIds.includes(definitionId));
 }
 
+/**
+ * When a push explicitly names changed workflow definitions, the selected definition is already
+ * known to have changed — skip the redundant revision-only preflight (saves 1 RTT). Check revision
+ * only on coarse non-reconnect wakes where changedWorkflowDefinitionIds is omitted.
+ */
+export function shouldCheckWorkflowDefinitionRevisionOnPush(event: Pick<HomeAccountChangeEvent, 'source' | 'changedWorkflowDefinitionIds'>): boolean {
+    return event.source !== 'connected' && event.changedWorkflowDefinitionIds === undefined;
+}
+
 function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScopeLifetime | null, addressed = false, definitionIds?: readonly string[]) {
     const definitionsCell = createCell<DefinitionsState>(INITIAL_DEFINITIONS);
     let definitionsInFlight: { lifetime: ActiveServerAccountScopeLifetime; promise: Promise<void>; kind: 'refresh' | 'more'; refreshRequested: false | 'all' | Set<string>; deletionInvalidated: boolean; controller: AbortController } | null = null;

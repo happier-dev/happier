@@ -42,6 +42,7 @@ import {
   usePluginTranslation,
   useSurfaceContext,
   type CollectionDetailRenderContext,
+  type CollectionToolbarProps,
 } from '@happier-dev/plugin-ui';
 import {
   HAPPIER_COLLECTION_WINDOW_COMPLETE,
@@ -211,6 +212,54 @@ const EMPTY_WINDOW_ROWS: readonly TriageListRowV1[] = Object.freeze([]);
 const NO_LIST_ITEMS: readonly TriageListItemV1[] = Object.freeze([]);
 const NO_EXACT_PIN_READS: ReadonlyMap<string, TriageListRowV1> = new Map();
 const readTriageListItemKey = (item: TriageListItemV1): string => item.key;
+
+function formatTriageReadAgeLabelV1(
+  readAgeAtMs: number,
+  nowMs: number,
+  locale: string,
+  text: ReturnType<typeof usePluginTranslation>,
+): string {
+  return nowMs - readAgeAtMs < 60_000
+    ? text('plugins.triage.surface.updatedJustNow', 'Updated just now')
+    : text('plugins.triage.surface.updatedAgo', 'Updated {age}', {
+      age: formatTriageTimestampV1(locale, readAgeAtMs, 'relative', nowMs),
+    });
+}
+
+function TriageReadAgeToolbar(props: Omit<CollectionToolbarProps, 'freshness'> & Readonly<{
+  freshness: CollectionToolbarProps['freshness'] | 'readAge';
+  readAgeAtMs: number | undefined;
+  active: boolean;
+  locale: string;
+  text: ReturnType<typeof usePluginTranslation>;
+}>) {
+  const { freshness, readAgeAtMs, active, locale, text, ...toolbarProps } = props;
+  const liveReadAgeAtMs = freshness === 'readAge' ? readAgeAtMs : undefined;
+  const nowMs = useTriageRefreshEligibilityNowV1(null, liveReadAgeAtMs, active);
+  const resolvedFreshness: CollectionToolbarProps['freshness'] = freshness === 'readAge'
+    ? liveReadAgeAtMs === undefined ? null : {
+      tone: 'muted' as const,
+      pulsing: false,
+      indicator: false,
+      label: formatTriageReadAgeLabelV1(liveReadAgeAtMs, nowMs, locale, text),
+    }
+    : freshness;
+  return <CollectionToolbar {...toolbarProps} freshness={resolvedFreshness} />;
+}
+
+function TriageMachineUnreachableReadAgeStatus(props: Readonly<{
+  label: string;
+  readAgeAtMs: number | undefined;
+  active: boolean;
+  locale: string;
+  text: ReturnType<typeof usePluginTranslation>;
+}>) {
+  const nowMs = useTriageRefreshEligibilityNowV1(null, props.readAgeAtMs, props.active);
+  const value = props.readAgeAtMs === undefined
+    ? undefined
+    : formatTriageReadAgeLabelV1(props.readAgeAtMs, nowMs, props.locale, props.text);
+  return <Status tone="warning" label={props.label} value={value} />;
+}
 const readTriageListItemGroup = (item: TriageListItemV1): string => item.group;
 const readTriageListItemStatusGroup = (item: TriageListItemV1): string => item.statusGroup;
 const EMPTY_BULK_KEYS: readonly string[] = Object.freeze([]);
@@ -599,7 +648,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     && (hostSpeaksForOutage ? state.window.rows.length > 0 : (!state.refreshing && !(state.showReadWarning && state.failure == null)))
     ? window.snapshot.completedAtMs
     : undefined;
-  const eligibilityNowMs = useTriageRefreshEligibilityNowV1(window.snapshot.refreshBlocked, readAgeAtMs, surfaceActivity.active);
+  // Only refresh-pacing refusal deadlines wake TriageShellRoot; the 60s read-age
+  // minute clock lives in the leaf toolbar/status components so settled idle causes 0 root renders.
+  const eligibilityNowMs = useTriageRefreshEligibilityNowV1(window.snapshot.refreshBlocked, undefined, surfaceActivity.active);
   const refreshState = resolveTriageListRefreshV1(window.snapshot, eligibilityNowMs);
 
   const selectedKey = surface.selection === null ? null : triageEntryRowKey(surface.selection.entryRef);
@@ -2305,16 +2356,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   // At rest the toolbar states the read's age, quietly and without a mark: "Up to date" stops being true the moment
   // the window ages, while "Updated 5 minutes ago" stays true and sits beside the Refresh that renews it.
   // Muted: healthy is quiet, so on a phone it folds under Refresh in ⋯ (lab `merged-list-phone` shows no age).
-  const readAge = readAgeAtMs === undefined ? null : {
-    tone: 'muted' as const,
-    pulsing: false,
-    indicator: false,
-    label: eligibilityNowMs - readAgeAtMs < 60_000
-      ? text('plugins.triage.surface.updatedJustNow', 'Updated just now')
-      : text('plugins.triage.surface.updatedAgo', 'Updated {age}', {
-        age: formatTriageTimestampV1(surfaceContext.locale, readAgeAtMs, 'relative', eligibilityNowMs),
-      }),
-  };
+  const readAge = readAgeAtMs === undefined ? null : ('readAge' as const);
   // While the host's band names the outage, retained rows keep their age in its usual place (QB-25(a)): the band says
   // why the list is read-only, the age says how old it is, and nothing above the rows comes or goes.
   const sourceFailure = (hostSpeaksForOutage && rowCount > 0) || listWindow?.sourceMachineUnavailable || listWindow?.failure == null
@@ -2413,7 +2455,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           applyLensEdit({ kind: 'taskAudienceChanged', audience: value }, 'lens'); }}
       />;
     return (
-    <CollectionToolbar
+    <TriageReadAgeToolbar
+      readAgeAtMs={readAgeAtMs}
+      active={surfaceActivity.active}
+      locale={surfaceContext.locale}
+      text={text}
       {...(slots === undefined ? {} : { slots: switchAsTitle ? { ...slots, title: pageViewSwitch } : slots })}
       // Under host chrome (a phone) the switch leads the lens, beside the saved view on both pages.
       lens={switchAsTitle ? views.control : <Row gap="small" align="center">{pageViewSwitch}{views.control}</Row>}
@@ -2777,7 +2823,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   }
   const listFailureStatus = hostSpeaksForOutage && rowCount > 0 ? null
     : listWindow?.sourceMachineUnavailable === true
-    ? <Status tone="warning" label={readTriageMachineUnreachableNoticeV1(text).title} value={readAge?.label} />
+    ? <TriageMachineUnreachableReadAgeStatus label={readTriageMachineUnreachableNoticeV1(text).title} readAgeAtMs={readAgeAtMs} active={surfaceActivity.active} locale={surfaceContext.locale} text={text} />
     : sourceFailure === null || coldMachineOutage || sourceAttention !== null ? null : (
     <TriageListFailureStatus line={sourceFailure} manageSources={sourceManagementStatusAction}
       retry={refreshState.kind === 'available' ? <TriageFailureLineAction label={retryLabel} onPress={requestRefresh} /> : null} />

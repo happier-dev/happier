@@ -228,23 +228,28 @@ export function acquireTriageListWindow(
             if (controller.signal.aborted) return;
             if (selection.kind === 'collection') void store.refresh('view');
             else if (change?.kind === 'internalTasks') {
+              const source = store.getSnapshot().configuredSources.find(source => sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1));
+              if (source === undefined || change.tasks.length === 0) return;
+              if (change.tasks.length > 1) {
+                // Batch changes (reorder, bulk status change, reconnect catch-up) coalesce into
+                // one source refresh pass (1 list read, 1 settled publication) instead of 2N exact reads.
+                void store.refreshSources([source.sourceInstanceId]);
+                return;
+              }
               const current = clients.entries().next().value;
               if (current === undefined) return;
               const [client, { scope: clientScope }] = current;
-              const source = store.getSnapshot().configuredSources.find(source => sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1));
-              if (source === undefined) return;
-              for (const task of change.tasks) {
-                const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId,
-                  task.ownerAccountId === change.accountId ? undefined : task.ownerAccountId) };
-                void reobserveTriagePostMutationRow(client, { entryRef }, store.getSnapshot().window?.lanes ?? [], source.sourceInstanceId, {
-                  // The retained window outlives its creator's mount facade.
-                  // Exact reads borrow the same live client's scope as transport.
-                  signal: controller.signal, sharedScope: clientScope,
-                  publishObservation: observation => store.publishObservation(observation, false, { reconcileMembership: true }),
-                }).catch(() => {
-                  // Keep the retained row on transport failure; explicit Refresh remains recovery.
-                });
-              }
+              const task = change.tasks[0]!;
+              const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId,
+                task.ownerAccountId === change.accountId ? undefined : task.ownerAccountId) };
+              void reobserveTriagePostMutationRow(client, { entryRef }, store.getSnapshot().window?.lanes ?? [], source.sourceInstanceId, {
+                // The retained window outlives its creator's mount facade.
+                // Exact reads borrow the same live client's scope as transport.
+                signal: controller.signal, sharedScope: clientScope,
+                publishObservation: observation => store.publishObservation(observation, false, { reconcileMembership: true }),
+              }).catch(() => {
+                // Keep the retained row on transport failure; explicit Refresh remains recovery.
+              });
             } else void store.refreshSources(store.getSnapshot().configuredSources
               .filter(source => sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1))
               .map(source => source.sourceInstanceId));

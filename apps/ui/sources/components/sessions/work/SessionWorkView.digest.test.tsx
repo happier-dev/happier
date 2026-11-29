@@ -461,4 +461,61 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
       }
     });
   });
+
+  it('keeps WorkStateSection roster prop stable for needsYou and archived across unrelated session streaming ticks (R2-UI-12)', async () => {
+    const work = await renderWork({
+      lead: { managedSessions: managed(1), receivedRuleCount: 0 },
+      worker: { archivedAt: 10_000 },
+      messages: [settledUpdate],
+    });
+    try {
+      const readSectionRoster = (key: string) =>
+        work.screen.tree.root
+          .findAll((node) => node.props?.section?.key === key && 'roster' in node.props)[0]?.props.roster;
+
+      const initialNeedsYouRoster = readSectionRoster('needsYou');
+      const initialArchivedRoster = readSectionRoster('archived');
+      expect(initialNeedsYouRoster).toBeDefined();
+      expect(initialArchivedRoster).toBeDefined();
+
+      let needsYouRosterChanges = 0;
+      let archivedRosterChanges = 0;
+      let prevNeedsYou = initialNeedsYouRoster;
+      let prevArchived = initialArchivedRoster;
+
+      for (let tick = 1; tick <= 5; tick += 1) {
+        await act(async () => {
+          const current = storage.getState().sessions;
+          storage.setState({
+            sessions: {
+              ...current,
+              lead: {
+                ...current.lead!,
+                thinking: tick % 2 === 1,
+                metadata: {
+                  ...current.lead!.metadata!,
+                  summary: { text: `Streaming tick ${tick}`, updatedAt: 100_000 + tick },
+                },
+              },
+            },
+          });
+        });
+        const nextNeedsYou = readSectionRoster('needsYou');
+        const nextArchived = readSectionRoster('archived');
+        if (nextNeedsYou !== prevNeedsYou) {
+          needsYouRosterChanges += 1;
+          prevNeedsYou = nextNeedsYou;
+        }
+        if (nextArchived !== prevArchived) {
+          archivedRosterChanges += 1;
+          prevArchived = nextArchived;
+        }
+      }
+
+      expect(needsYouRosterChanges).toBe(0);
+      expect(archivedRosterChanges).toBe(0);
+    } finally {
+      await work.dispose();
+    }
+  });
 });

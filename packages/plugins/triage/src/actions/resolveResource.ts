@@ -144,17 +144,29 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
       const configured = await readActiveConfiguredSourceRows(sourceInstances, {
         ...options, accountDataSources: readAccountDataSourceRecordsV1(sources),
       });
-      for (const row of configured.rows) {
-        throwIfAborted(context.signal);
-        const instance = row.configured;
-        const source = sources.get(renderSourceQualifiedId(instance.instance.source));
+      throwIfAborted(context.signal);
+      if (configured.rows.length > 0) {
+        const probeController = new AbortController();
+        const abortProbes = () => probeController.abort();
+        context.signal.addEventListener('abort', abortProbes, { once: true });
         try {
-          const result = await resolveConfiguredResource(source, instance, resource, context);
-          if (result.kind === 'resolved') return result;
-        } catch {
-          throwIfAborted(context.signal);
-          // Another configured connection may read the URL. Provider failures
-          // settle this connection; the walk never retries it.
+          const probeContext: SourceContext = { ...context, signal: probeController.signal };
+          const probes = configured.rows.map((row) => {
+            const instance = row.configured;
+            const source = sources.get(renderSourceQualifiedId(instance.instance.source));
+            return resolveConfiguredResource(source, instance, resource, probeContext).catch(() => undefined);
+          });
+          for (const probe of probes) {
+            const result = await probe;
+            throwIfAborted(context.signal);
+            if (result?.kind === 'resolved') {
+              probeController.abort();
+              return result;
+            }
+          }
+        } finally {
+          probeController.abort();
+          context.signal.removeEventListener('abort', abortProbes);
         }
       }
       throwIfAborted(context.signal);

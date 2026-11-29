@@ -22,6 +22,7 @@ import {
   setTriageListWindowReadiness,
   refreshTriageListWindow,
   setTriageListWindowLens,
+  subscribeToTriageListWindow,
   type TriageListWindowHostV1,
   type TriageListWindowLeaseV1,
 } from './mountedWindow.js';
@@ -783,4 +784,94 @@ it('removes a deleted source from both mounted windows on the existing collectio
     expect(reads - before).toBe(1);
   } finally { first.release(); second.release(); }
   expect(listener).toBeUndefined();
+});
+
+it('coalesces multi-task internalTasks batch pushes into one source refresh instead of N exact reobserve calls', async () => {
+  const scope = createTriageEphemeralSharedScopeFixture();
+  let listener: ((change?: { kind: 'internalTasks'; accountId: string; tasks: { ownerAccountId: string; taskId: string }[] }) => void) | undefined;
+  let listReads = 0;
+  let exactReads = 0;
+  let batchUpdated = false;
+  const taskIds = Array.from({ length: 20 }, (_, i) => `batch-task-${i}`);
+  const ref = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: id });
+  const outcome = (title: string) => ({
+    kind: 'present' as const,
+    locator: testkitLocator(),
+    snapshot: testkitSnapshot({
+      title,
+      state: { presentation: 'active', stage: 'unstarted', nativeLabel: 'To do' },
+    }),
+    viewer: testkitViewer(),
+  });
+  const host: TriageListWindowHostV1 = {
+    async executeAction(action, input) {
+      if (action === 'entries/reobserve-v1') {
+        exactReads++;
+        const id = (input as { entryRef: { entryId: string } }).entryRef.entryId;
+        return {
+          kind: 'observed',
+          entryRef: ref(id),
+          observation: { sourceInstanceId: INSTANCE_A, observedAtMs: 2, outcome: outcome(`Updated ${id}`) },
+        };
+      }
+      listReads++;
+      return TriageListEntriesResultV1Schema.parse({
+        v: 1,
+        configuredSources: [{ sourceInstanceId: INSTANCE_A, configurationRowId: INSTANCE_A, source: INTERNAL_TASK_SOURCE_V1, available: true }],
+        configuredSourcesStatus: 'complete',
+        window: {
+          v: 1,
+          coverage: 'complete',
+          assembledAtMs: listReads,
+          rows: taskIds.map(id => ({
+            entryRef: ref(id),
+            lane: '1-open',
+            sortAtMs: 1,
+            presence: { kind: 'present', observedAtMs: 1 },
+            selected: { kind: 'selected', sourceInstanceId: INSTANCE_A, reason: 'onlyPresent' },
+            observation: {
+              sourceInstanceId: INSTANCE_A,
+              observedAtMs: listReads,
+              outcome: outcome(batchUpdated ? `Updated ${id}` : `Initial ${id}`),
+            },
+            otherObservations: [],
+            observedByCount: 1,
+          })),
+          lanes: [{ sourceInstanceId: INSTANCE_A, source: INTERNAL_TASK_SOURCE_V1, health: { kind: 'walkFinished' }, exhausted: true }],
+        },
+      });
+    },
+  };
+  const data: Pick<PluginUiDataClient, 'watchAccountData'> = {
+    async watchAccountData(selection, next) {
+      if (selection.kind === 'internalTasks') listener = next;
+      return { dispose() { if (selection.kind === 'internalTasks') listener = undefined; } };
+    },
+  };
+  const lease = acquireTriageListWindow(host, scope, undefined, data);
+  let publications = 0;
+  const unsubscribe = subscribeToTriageListWindow(host, () => { publications++; }, scope);
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    const listReadsBefore = listReads;
+    const publicationsBefore = publications;
+    batchUpdated = true;
+    listener?.({
+      kind: 'internalTasks',
+      accountId: 'viewer',
+      tasks: taskIds.map(taskId => ({ ownerAccountId: 'viewer', taskId })),
+    });
+    await vi.waitFor(() => {
+      const rows = readTriageListWindowSnapshot(host, scope).window?.rows ?? [];
+      expect(rows).toHaveLength(20);
+      expect(rows.every(row => row.content?.outcome.snapshot.title.startsWith('Updated '))).toBe(true);
+    });
+    expect(exactReads).toBe(0);
+    expect(listReads - listReadsBefore).toBe(1);
+    // One coalesced source refresh publishes O(1) lifecycle transitions (<= 3), never N=20 per-task publications.
+    expect(publications - publicationsBefore).toBeLessThanOrEqual(3);
+  } finally {
+    unsubscribe();
+    lease.release();
+  }
 });

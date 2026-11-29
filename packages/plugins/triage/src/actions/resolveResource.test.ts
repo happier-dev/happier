@@ -1,5 +1,5 @@
-import { readIndexedBundledDeclarationManifest } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -102,9 +102,9 @@ it.each([
 ])('discovers the existing entry handoff from "$query"', ({ query, localId }) => {
     // Search beside the published provider catalog so provider mutations cannot
     // crowd the exact-entry prerequisite out of the first discovery page.
-    const github = PluginManifestV2Schema.parse(readIndexedBundledDeclarationManifest(new URL(
+    const github = PluginManifestV2Schema.parse(JSON.parse(readFileSync(new URL(
         '../../../../../apps/cli/assets/bundled-plugin-manifests/scm-github.json', import.meta.url,
-    )));
+    ), 'utf8')));
     const envelope = getActionDefinitionForCatalogSurface({ id: 'action.spec.search', surface: 'agent' })!;
     const definitions = [PLUGIN_MANIFEST, github].flatMap(manifest => manifest.contributes.actions.filter(action => action.surfaces.includes('agent')).map(action => ({
         ...envelope,
@@ -174,7 +174,21 @@ it('returns the same disconnected-source code and remedy to both URL callers', a
     });
 });
 
-it('continues after a failed connection and stops at the first exact resolution', async () => {
+it('returns the exact provider refusal after an applicable connection declines the URL', async () => {
+    await withSource('plain', async ({ plugin, seed, answer, requests }) => {
+        seed(1);
+        seed(2);
+        const failure = { class: 'permission', code: 'provider_private_repository', requestId: 'resolve-91' } as const;
+        answer(async () => requests.length === 1
+            ? { kind: 'unavailable', failure }
+            : { kind: 'unavailable', failure: { class: 'unsupportedContract', code: 'other_forge' } });
+        await expect(plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource }, { surface: 'ui' }))
+            .rejects.toMatchObject({ code: failure.code, details: failure });
+        expect(requests).toHaveLength(2);
+    });
+});
+
+it('continues after a failed connection and returns the highest-priority exact resolution', async () => {
     await withSource('plain', async ({ plugin, seed, answer, requests }) => {
         for (let index = 1; index <= 4; index++) seed(index);
         answer(async () => {
@@ -184,30 +198,72 @@ it('continues after a failed connection and stops at the first exact resolution'
         });
         expect(await plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource }, { surface: 'mcp' }))
             .toMatchObject({ kind: 'resolved', sourceInstance: { sourceInstanceId: '00000000-0000-4000-8000-000000000002' } });
-        expect(requests).toHaveLength(2);
+        expect(requests.length).toBeGreaterThanOrEqual(2);
     });
 });
 
-it('rejects a late provider resolution after cancellation without trying another connection', async () => {
+it('rejects a late provider resolution after cancellation and aborts all in-flight probes', async () => {
     await withSource('plain', async ({ plugin, seed, answer, requests }) => {
         seed(1); seed(2);
         const controller = new AbortController();
-        let providerSignal: AbortSignal | undefined;
+        const providerSignals: AbortSignal[] = [];
         let release!: () => void;
         const held = new Promise<void>(resolve => { release = resolve; });
         answer(async (_input, signal) => {
-            providerSignal = signal;
+            providerSignals.push(signal);
             await held;
             return { kind: 'resolved', localRef: fixture.getInput.localRef,
                 locator: fixture.getResult.kind === 'present' ? fixture.getResult.locator : {} };
         });
         const pending = plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource }, { surface: 'agent', signal: controller.signal });
         const rejected = expect(pending).rejects.toMatchObject({ code: 'plugin_action_aborted' });
-        await vi.waitFor(() => expect(providerSignal).toBeDefined());
+        await vi.waitFor(() => expect(providerSignals).toHaveLength(2));
         controller.abort();
-        expect(providerSignal?.aborted).toBe(true);
+        expect(providerSignals.every(signal => signal.aborted)).toBe(true);
         release();
         await rejected;
-        expect(requests).toHaveLength(1);
+        expect(requests).toHaveLength(2);
+    });
+});
+
+it('probes active configured connections concurrently while preserving exact resolution priority order and aborting remaining probes', async () => {
+    await withSource('plain', async ({ plugin, seed, answer }) => {
+        for (let index = 1; index <= 4; index++) seed(index);
+        const started: string[] = [];
+        const signals = new Map<string, AbortSignal>();
+        const gates = new Map<string, () => void>();
+        answer(async (input, signal) => {
+            const id = input.instance.instance.sourceInstanceId;
+            started.push(id);
+            signals.set(id, signal);
+            if (id.endsWith('000004')) {
+                // Lowest-priority connection resolves immediately.
+                return {
+                    kind: 'resolved',
+                    localRef: fixture.getInput.localRef,
+                    locator: fixture.getResult.kind === 'present' ? fixture.getResult.locator : {},
+                };
+            }
+            await new Promise<void>(resolve => { gates.set(id, resolve); });
+            if (id.endsWith('000001')) {
+                return { kind: 'unavailable', failure: { class: 'unsupportedContract', code: 'other_forge' } };
+            }
+            return {
+                kind: 'resolved',
+                localRef: fixture.getInput.localRef,
+                locator: fixture.getResult.kind === 'present' ? fixture.getResult.locator : {},
+            };
+        });
+        const pending = plugin.invokeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource }, { surface: 'mcp' });
+        // All 4 connections must start concurrently before connection #1 settles.
+        await vi.waitFor(() => expect(started).toHaveLength(4), { timeout: 500 });
+        gates.get('00000000-0000-4000-8000-000000000001')?.();
+        gates.get('00000000-0000-4000-8000-000000000002')?.();
+        // Connection #2 wins over already-resolved #4 (priority order preserved), and #3 is aborted.
+        await expect(pending).resolves.toMatchObject({
+            kind: 'resolved',
+            sourceInstance: { sourceInstanceId: '00000000-0000-4000-8000-000000000002' },
+        });
+        expect(signals.get('00000000-0000-4000-8000-000000000003')?.aborted).toBe(true);
     });
 });

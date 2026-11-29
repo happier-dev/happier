@@ -527,6 +527,85 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 expect(requests).toHaveLength(3); // Status read only; the withdrawn source is not admitted again.
             }
         });
+    it('observes TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 once concurrently with session.status.get when verifying an existing PR checkout', async () => {
+        const { collections, control } = createTestkitCorpusCollections();
+        const instance = testkitConfiguredInstance();
+        const stored = {
+            instanceTag: 'a'.repeat(43),
+            sourceQualifiedId: `${instance.instance.source.pluginId}/${instance.instance.source.localId}`,
+            lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+            configuredAtMs: 1,
+            configured: instance,
+        };
+        control.sourceInstances.seed(toCorpusStoredValue(stored));
+        const checkout = { serverId: 'server-a', workspaceId: 'workspace-a', machineId: 'machine-a', rootPath: '/workspaces/existing-pr' };
+        const snapshot = testkitReadOnlySourceSnapshot();
+        const base = await createContext(collections, undefined, undefined, false);
+        let observeCalls = 0;
+        let statusStarted = false;
+        let observeStarted = false;
+        let statusObservedOverlap = false;
+        let releaseStatus!: () => void;
+        const statusGate = new Promise<void>(resolve => { releaseStatus = resolve; });
+        const context = {
+            ...base,
+            surface: 'plugin',
+            caller: { kind: 'plugin', pluginId: 'happier.triage' },
+            services: {
+                ...base.services,
+                targetedContributions: {
+                    observeForSelf: () => {
+                        observeCalls += 1;
+                        return {
+                            readCurrent: async () => {
+                                observeStarted = true;
+                                if (statusStarted) {
+                                    statusObservedOverlap = true;
+                                    releaseStatus();
+                                }
+                                return {
+                                    contributions: snapshot.contributions.map((source) => ({
+                                        ...source,
+                                        operations: { verifyReviewWorkspace: { handle: 'source-existing-checkout-verifier' } },
+                                    })),
+                                };
+                            },
+                            dispose() {},
+                        };
+                    },
+                },
+                actions: {
+                    execute: async () => {
+                        statusStarted = true;
+                        if (observeStarted) {
+                            statusObservedOverlap = true;
+                        } else {
+                            await Promise.race([statusGate, new Promise<void>(resolve => setTimeout(resolve, 100))]);
+                        }
+                        return {
+                            session: { id: 'session-a', createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryption: null },
+                            acceptedWorkspace: { checkout },
+                        };
+                    },
+                    executeAdmittedTargetedOperation: async () => ({ kind: 'verified', pullRequest: { number: 17 } }),
+                },
+            },
+        } as unknown as PluginInvocationContext;
+        const input = TriageVerifyExistingReviewWorkspaceInputV1Schema.parse({
+            v: 1,
+            session: { serverId: 'server-a', sessionId: 'session-a' },
+            entryRef: testkitEntryRef(),
+            sourceInstanceId: instance.instance.sourceInstanceId,
+            lastKnownLocator: testkitLocator(),
+            observed: TESTKIT_OBSERVED_REVISION,
+        });
+        const result = TriageVerifyExistingReviewWorkspaceResultV1Schema.parse(
+            await registeredHandler(TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1)(input, context),
+        );
+        expect(result).toEqual({ kind: 'verified', checkout });
+        expect(observeCalls).toBe(1);
+        expect(statusObservedOverlap).toBe(true);
+    });
     it('retains selected forge evidence and the native send verdict through the new handoff adapter', async () => {
         const { collections } = createTestkitCorpusCollections();
         const receipt = { status: 'accepted' as const, localId: 'selected-input' };
@@ -1670,6 +1749,15 @@ describe('the explicit unlink Action', () => {
 });
 
 describe('the Session-start wire', () => {
+    it('admits the full canonical Session ID when starting work in an existing Session', () => {
+        const input = {
+            ...START_INPUT_BASE,
+            workspaceMode: 'reference_only',
+            destination: { kind: 'existing', sessionId: 's'.repeat(191) },
+        };
+        expect(TriageStartEntrySessionInputV1Schema.parse(input)).toEqual(input);
+    });
+
     it('carries a full canonical profile id in both launch and settled draft inputs', () => {
         const profileId = 'p'.repeat(256);
         const spawn = { ...NEW_DESTINATION.spawn, profileId };

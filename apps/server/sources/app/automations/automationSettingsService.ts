@@ -1,4 +1,8 @@
-import { AutomationV3SettingsSchema, type AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
+import {
+    AutomationV3SettingsSchema,
+    type AutomationV3RunRetention,
+    type AutomationV3Settings,
+} from '@happier-dev/protocol/automations/automationApiV3';
 import type { Prisma } from "@prisma/client";
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -16,11 +20,19 @@ type AutomationSettingsRow = Readonly<{
     automationRunRetention: string;
 }>;
 
+const VALID_RUN_RETENTIONS = new Set<string>(["sevenDays", "thirtyDays", "ninetyDays", "keepForever"]);
+
 function toAutomationSettings(row: AutomationSettingsRow): AutomationV3Settings {
-    return AutomationV3SettingsSchema.parse({
+    const runRetention = VALID_RUN_RETENTIONS.has(row.automationRunRetention)
+        ? (row.automationRunRetention as AutomationV3RunRetention)
+        : AutomationV3SettingsSchema.parse({
+            maxActiveRunsPerMachine: row.automationMaxActiveRunsPerMachine,
+            runRetention: row.automationRunRetention,
+        }).runRetention;
+    return {
         maxActiveRunsPerMachine: row.automationMaxActiveRunsPerMachine,
-        runRetention: row.automationRunRetention,
-    });
+        runRetention,
+    };
 }
 
 /** The one server-readable Account owner for Automation operational policy. */
@@ -45,7 +57,7 @@ export async function updateAutomationSettings(params: Readonly<{
     accountId: string;
     settings: AutomationV3Settings;
 }>): Promise<AutomationV3Settings | null> {
-    const settings = AutomationV3SettingsSchema.parse(params.settings);
+    const { settings } = params;
     return await inTx(async (tx) => {
         const updated = await tx.account.updateMany({
             where: {

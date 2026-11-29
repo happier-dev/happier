@@ -11,6 +11,7 @@ import {
     editWorkflowTriggerDraft,
     isWorkflowTriggerDraftDirty,
     projectWorkflowTriggerRows,
+    projectWorkflowTriggerEvents,
     restoreWorkflowTriggerSnapshot,
     saveWorkflowTriggerDraft,
     type WorkflowTriggerDraft,
@@ -60,6 +61,15 @@ describe('workflow trigger draft', () => {
         expect(restoreWorkflowTriggerSnapshot(set, snapshot)).toEqual(EMPTY_WORKFLOW_TRIGGER_DRAFT);
     });
 
+    it.each(['before', 'after'] as const)('projects the safe %s Action event declaration for a draft', phase => {
+        const draft = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: 'action',
+            trigger: { kind: 'action', phase, actionIds: ['scm.commit.create'], enabled: true } });
+        const projected = projectWorkflowTriggerEvents(null, draft);
+        expect(projected.intendedTriggers).toEqual([{ kind: 'action', phase, actionIds: ['scm.commit.create'] }]);
+        expect(projected.triggerEvents).toEqual([{ event: { kind: 'action', phase }, payloadSchema: expect.objectContaining({
+            properties: expect.objectContaining({ requestId: expect.any(Object) }),
+        }) }]);
+    });
     const nightlyId = AutomationTriggerIdSchema.parse('nightly');
     const weeklyId = AutomationTriggerIdSchema.parse('weekly');
     it('retains role and Team choices through the agent snapshot and writes them once on Save', async () => {
@@ -282,5 +292,88 @@ describe('workflow trigger draft', () => {
         const result = await saveWorkflowTriggerDraft({ workflow: 'wf-1', project: PROJECT, set: null, draft: withAdd, writer: created.writer });
         expect(result.kind).toBe('saved');
         expect(created.calls).toEqual([['add', { workflow: 'wf-1', project: other, trigger: { ...schedule('0 2 * * *'), enabled: true }, inputs: { version: '0.3' } }]]);
+    });
+
+    it('dispatches independent removes and independent adds concurrently instead of sequentially', async () => {
+        const t1 = AutomationTriggerIdSchema.parse('t1');
+        const t2 = AutomationTriggerIdSchema.parse('t2');
+        const t3 = AutomationTriggerIdSchema.parse('t3');
+        const set = triggerSet(7, [
+            savedTrigger('t1', '0 1 * * *'),
+            savedTrigger('t2', '0 2 * * *'),
+            savedTrigger('t3', '0 3 * * *'),
+        ]);
+        let draft: WorkflowTriggerDraft = EMPTY_WORKFLOW_TRIGGER_DRAFT;
+        draft = editWorkflowTriggerDraft(draft, { kind: 'remove', triggerId: t1 });
+        draft = editWorkflowTriggerDraft(draft, { kind: 'remove', triggerId: t2 });
+        draft = editWorkflowTriggerDraft(draft, { kind: 'remove', triggerId: t3 });
+        draft = editWorkflowTriggerDraft(draft, { kind: 'add', clientId: 'a1', trigger: { ...schedule('0 4 * * *'), enabled: true } });
+        draft = editWorkflowTriggerDraft(draft, { kind: 'add', clientId: 'a2', trigger: { ...schedule('0 5 * * *'), enabled: true } });
+        draft = editWorkflowTriggerDraft(draft, { kind: 'add', clientId: 'a3', trigger: { ...schedule('0 6 * * *'), enabled: true } });
+
+        let inFlightRemoves = 0;
+        let maxConcurrentRemoves = 0;
+        let inFlightAdds = 0;
+        let maxConcurrentAdds = 0;
+        let revision = 7;
+        const removeGates: Array<() => void> = [];
+        const addGates: Array<() => void> = [];
+        const writer: WorkflowTriggerWriter = {
+            remove: async () => {
+                inFlightRemoves += 1;
+                maxConcurrentRemoves = Math.max(maxConcurrentRemoves, inFlightRemoves);
+                await new Promise<void>((resolve) => {
+                    removeGates.push(resolve);
+                    if (removeGates.length === 3) removeGates.forEach((fn) => fn());
+                    else setTimeout(resolve, 25);
+                });
+                inFlightRemoves -= 1;
+                revision += 1;
+                return { set: triggerSet(revision, []) };
+            },
+            update: async () => ({ set: triggerSet(++revision, []) }),
+            add: async () => {
+                inFlightAdds += 1;
+                maxConcurrentAdds = Math.max(maxConcurrentAdds, inFlightAdds);
+                await new Promise<void>((resolve) => {
+                    addGates.push(resolve);
+                    if (addGates.length === 3) addGates.forEach((fn) => fn());
+                    else setTimeout(resolve, 25);
+                });
+                inFlightAdds -= 1;
+                revision += 1;
+                return { set: triggerSet(revision, []), triggerId: AutomationTriggerIdSchema.parse(`added-${revision}`) };
+            },
+        };
+
+        const acknowledged: string[] = [];
+        const result = await saveWorkflowTriggerDraft({
+            workflow: 'wf-1',
+            project: PROJECT,
+            set,
+            draft,
+            writer,
+            onAcknowledged: (edit) => { acknowledged.push(edit.kind); },
+        });
+        expect(result.kind).toBe('saved');
+        expect(maxConcurrentRemoves).toBe(3);
+        expect(maxConcurrentAdds).toBe(3);
+        expect(acknowledged).toEqual(['remove', 'remove', 'remove', 'add', 'add', 'add']);
+    });
+
+    it('skips the redundant revision preflight when a push explicitly names changedWorkflowDefinitionIds (R2-UI-11)', async () => {
+        const { shouldCheckWorkflowDefinitionRevisionOnPush } = await import('../library/workflowLibraryReads');
+        expect(shouldCheckWorkflowDefinitionRevisionOnPush({
+            source: 'socket',
+            changedWorkflowDefinitionIds: ['wf-1'],
+        })).toBe(false);
+        expect(shouldCheckWorkflowDefinitionRevisionOnPush({
+            source: 'socket',
+            changedWorkflowDefinitionIds: undefined,
+        })).toBe(true);
+        expect(shouldCheckWorkflowDefinitionRevisionOnPush({
+            source: 'connected',
+            changedWorkflowDefinitionIds: undefined,
+        })).toBe(false);
     });
 });

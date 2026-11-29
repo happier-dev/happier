@@ -1,6 +1,7 @@
 import { REVIEW_START_ACTION_ID } from './actionIdsReview.js';
-import { readCurrentPrepareReviewWorkspace, readCurrentVerifyReviewWorkspaceOperation, verifyTriagePullRequestReviewWorkspace } from './entryReviewWorkspace.js';
-import { readTriageAccountDataSourceOptionsV1 } from './accountDataSources.js';
+import { readCurrentPrepareReviewWorkspace, verifyTriagePullRequestReviewWorkspace } from './entryReviewWorkspace.js';
+import { readTriageAdmittedSourceIndexV1 } from './accountDataSources.js';
+import { readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 import { PluginError, type JsonValue, type PluginInvocationContext, } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionHandler } from '@happier-dev/plugin-sdk/actions';
@@ -17,7 +18,7 @@ import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollectio
 import { configuredSourceInstanceIsOwnedBy, findConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { setAdmittedReview } from '../corpus/marks/setPinned.js';
-import { sameTriageEntryReference } from '../corpus/identity/components.js';
+import { renderSourceQualifiedId, sameTriageEntryReference } from '../corpus/identity/components.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { createTriageSourceSessionRelations } from '../sessions/sourceSessionRelations.js';
 import type { TriageSessionActionInvokerV1 } from '../sessions/entrySessionOpen.js';
@@ -52,9 +53,13 @@ export function createTriageVerifyExistingReviewWorkspaceActionHandler(): Triage
         const unavailable = { kind: 'unavailable' as const };
         const options = { signal: context.signal };
         let rawStatus: unknown;
+        let sources: Awaited<ReturnType<typeof readTriageAdmittedSourceIndexV1>>;
         try {
-            rawStatus = await context.services.actions.execute('session.status.get',
-                { sessionId: input.session.sessionId, includeAcceptedWorkspace: true }, options);
+            [rawStatus, sources] = await Promise.all([
+                context.services.actions.execute('session.status.get',
+                    { sessionId: input.session.sessionId, includeAcceptedWorkspace: true }, options),
+                readTriageAdmittedSourceIndexV1(context),
+            ]);
         } catch (error) {
             if (context.signal.aborted) return unavailable;
             const failure = projectTriageNewSessionFailureV1(error);
@@ -64,12 +69,15 @@ export function createTriageVerifyExistingReviewWorkspaceActionHandler(): Triage
         if (!status.success || status.data.ok === false || status.data.session.id !== input.session.sessionId) return unavailable;
         const accepted = status.data.acceptedWorkspace;
         if (accepted === undefined || accepted.checkout.serverId !== input.session.serverId) return unavailable;
+        const operation = sources.get(renderSourceQualifiedId(input.entryRef.source))?.operations.verifyReviewWorkspace;
+        if (operation === undefined) return unavailable;
         const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
-        const row = await findConfiguredSourceInstanceRow(sourceInstances, input.sourceInstanceId, await readTriageAccountDataSourceOptionsV1(context));
+        const row = await findConfiguredSourceInstanceRow(sourceInstances, input.sourceInstanceId, {
+            signal: context.signal,
+            accountDataSources: readAccountDataSourceRecordsV1(sources),
+        });
         if (row === null || row.value.lifecycle !== CORPUS_SOURCE_INSTANCE_LIFECYCLE.active
             || !configuredSourceInstanceIsOwnedBy(row.value, input.entryRef.source)) return unavailable;
-        const operation = await readCurrentVerifyReviewWorkspaceOperation(input.entryRef.source, context);
-        if (operation === undefined) return unavailable;
         const instance = row.value.configured;
         const verified: TriageVerifyReviewWorkspaceResultV1 = await context.services.actions.executeAdmittedTargetedOperation(operation, {
             v: 1, instance, entryRef: input.entryRef, lastKnownLocator: input.lastKnownLocator, observed: input.observed,

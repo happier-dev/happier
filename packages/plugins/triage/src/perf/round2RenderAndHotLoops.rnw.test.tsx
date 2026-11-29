@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     TESTKIT_SOURCE_INSTANCE_ID,
     testkitEntryRef,
+    testkitLocator,
     testkitObservation,
     testkitSnapshot,
     testkitViewer,
@@ -23,7 +24,10 @@ import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../projection
 import { TriageListPreviewBadge, TriageListPreviewBadges } from '../ui/list/previewBadges.js';
 import { useTriageListAnatomyV1 } from '../ui/list/rows.js';
 import { planTriageListItemsV1, type TriageListItemV1 } from '../ui/list/sections.js';
-import { indexTriageListItems, resolveEffectiveConfiguredSourcesV1 } from '../ui/shell/root.js';
+import { indexTriageListItems, resolveEffectiveConfiguredSourcesV1, TriageListShell } from '../ui/shell/root.js';
+import { createTriageEphemeralSharedScopeFixture } from '../ui/window/ephemeralSharedScope.test-support.js';
+import * as windowState from '../ui/shell/windowState.js';
+import { TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1, TriageListEntriesResultV1Schema } from '../actions/listEntriesProtocol.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -340,5 +344,100 @@ describe('Round-2 Packet 2: render-storm & hot-loop cost contracts', () => {
             ['inst-1', true],
             ['inst-2', true],
         ]);
+    });
+
+    it('R2-UI-8: 60s read-age clock ticks inside the leaf toolbar with 0 TriageShellRoot re-renders at settled idle', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-11-29T12:00:00.000Z'));
+        const spy = vi.spyOn(windowState, 'resolveTriageListRefreshV1');
+        try {
+            const scope = createTriageEphemeralSharedScopeFixture();
+            const entryRef = testkitEntryRef();
+            const shellSurface = defineUiSurface(() => <TriageListShell subPath="/" />);
+            let fixture!: PluginUiTestkit;
+            await act(async () => {
+                fixture = await createPluginUiTestkit({
+                    identity: { instanceId: 'r2-ui-8-shell', mountNonce: 'r2-ui-8-shell-1' },
+                    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                    surface: shellSurface,
+                    surfaceContext: createSurfaceContextFixture(),
+                    targetedContributions: sourceFacts(),
+                    adapter: createPluginUiRnwSemanticSurfaceAdapter({
+                        ephemeralSharedScope: scope,
+                    }),
+                    handlers: {
+                        executeAction: async ({ action }) => {
+                            if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) {
+                                return TriageListEntriesResultV1Schema.parse({
+                                    v: 1,
+                                    configuredSources: [{
+                                        sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
+                                        configurationRowId: TESTKIT_SOURCE_INSTANCE_ID,
+                                        source: entryRef.source,
+                                        available: true,
+                                    }],
+                                    configuredSourcesStatus: 'complete',
+                                    window: {
+                                        v: 1,
+                                        coverage: 'complete',
+                                        assembledAtMs: Date.now(),
+                                        rows: [{
+                                            entryRef,
+                                            lane: '1-open',
+                                            sortAtMs: Date.now(),
+                                            presence: { kind: 'present', observedAtMs: Date.now() },
+                                            selected: { kind: 'selected', sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, reason: 'onlyPresent' },
+                                            observation: {
+                                                sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
+                                                observedAtMs: Date.now(),
+                                                outcome: {
+                                                    kind: 'present',
+                                                    locator: testkitLocator(),
+                                                    snapshot: testkitSnapshot({ title: 'PR #1' }),
+                                                    viewer: testkitViewer(),
+                                                },
+                                            },
+                                            otherObservations: [],
+                                            observedByCount: 1,
+                                        }],
+                                        lanes: [{
+                                            sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
+                                            source: entryRef.source,
+                                            health: { kind: 'walkFinished' },
+                                            exhausted: true,
+                                        }],
+                                    },
+                                });
+                            }
+                            if (action === 'views/read-v1') return { v: 1, views: [] };
+                            if (action === 'marks/list-pinned-v1') return { v: 1, entries: [], exhausted: true };
+                            if (action === 'actions/read-v1') return { v: 1, actions: [] };
+                            if (action === 'sources/read-configured-v1') return { v: 1, sources: [] };
+                            return { v: 1 };
+                        },
+                    },
+                });
+            });
+            mounted.push(fixture);
+            for (let tick = 0; tick < 8; tick += 1) {
+                await act(async () => {
+                    await vi.advanceTimersByTimeAsync(1);
+                });
+            }
+            expect(document.body.textContent).toContain('Updated just now');
+            spy.mockClear();
+
+            for (let minute = 1; minute <= 3; minute += 1) {
+                await act(async () => {
+                    vi.advanceTimersByTime(60_000);
+                    await Promise.resolve();
+                });
+            }
+            expect(spy).toHaveBeenCalledTimes(0);
+            expect(document.body.textContent).toMatch(/Updated 3 min/);
+        } finally {
+            spy.mockRestore();
+            vi.useRealTimers();
+        }
     });
 });

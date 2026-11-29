@@ -2,7 +2,7 @@ import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/a
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { useSession } from '@/sync/domains/state/storage';
 // Load the canonical read projection before a cold editor publishes a delete acknowledgement.
-import { affectsSelectedWorkflowDefinition } from '../library/workflowLibraryReads';
+import { affectsSelectedWorkflowDefinition, shouldCheckWorkflowDefinitionRevisionOnPush } from '../library/workflowLibraryReads';
 import * as React from 'react';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
@@ -1735,7 +1735,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         hydrationRefreshRef.current = refresh;
         const unsubscribe = accepted ? subscribeHomeAccountChange(event => {
             if (affectsSelectedWorkflowDefinition(event, lifetime, sourceDefinitionId)) {
-                refresh(event.source !== 'connected' && event.changedWorkflowDefinitionIds !== undefined);
+                refresh(shouldCheckWorkflowDefinitionRevisionOnPush(event));
             }
         }, { serverIds: [lifetime.scope.serverId], reconnect: 'refresh' }) : () => {};
         if (!accepted || agentRevision !== null || agentSeedId !== null || resumed) refresh(accepted && resumed);

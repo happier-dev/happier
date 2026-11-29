@@ -482,23 +482,37 @@ export const SessionWorkView = React.memo((props: Readonly<{
         });
         return byKey;
     }, [stateGroups]);
-    const roster = React.useMemo<WorkRoster>(() => ({
+    // Sections without agent-roster rows (Needs you, Archived, etc.) never read streaming
+    // `session` or `activityPreviewById`; keep their roster prop stable so React.memo skips them.
+    const stableRoster = React.useMemo<WorkRoster>(() => ({
         sessionId: props.sessionId,
         serverId: sessionServerId,
-        session,
-        sessionAgentId,
+        session: null,
+        sessionAgentId: null,
         rowByEntryId: agentRowByEntryId,
-        activityPreviewById,
-        originLabelById,
+        activityPreviewById: EMPTY_STRING_MAP,
+        originLabelById: EMPTY_STRING_MAP,
         onOpenItem: openItem,
         onShowItemInTranscript: showItemInTranscript,
+        onOpenPreview: NOOP_SUBAGENT,
+        onOpenFull: NOOP_SUBAGENT,
+        onOpenAdvanced: NOOP_SUBAGENT,
+        onLaunchTeammate: null,
+    }), [agentRowByEntryId, openItem, props.sessionId, sessionServerId, showItemInTranscript]);
+
+    const liveRoster = React.useMemo<WorkRoster>(() => ({
+        ...stableRoster,
+        session,
+        sessionAgentId,
+        activityPreviewById,
+        originLabelById,
         onOpenPreview: openSubagentPreview,
         onOpenFull: openSubagentFull,
         onOpenAdvanced: openSubagentAdvanced,
         onLaunchTeammate,
     }), [
-        activityPreviewById, agentRowByEntryId, onLaunchTeammate, openItem, openSubagentAdvanced, openSubagentFull,
-        openSubagentPreview, originLabelById, props.sessionId, session, sessionAgentId, sessionServerId, showItemInTranscript,
+        activityPreviewById, onLaunchTeammate, openSubagentAdvanced, openSubagentFull,
+        openSubagentPreview, originLabelById, session, sessionAgentId, stableRoster,
     ]);
 
     return (
@@ -553,7 +567,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                                 items={stateGroups[section.key]}
                                 loading={false}
                                 titleTailStartByKey={titleTailStartByKey}
-                                roster={roster}
+                                roster={sectionHasRosterSegment(stateGroups[section.key], agentRowByEntryId, section.key === 'needsYou' && sessionServerId !== null) ? liveRoster : stableRoster}
                             />
                         )) : undefined}
                             </SessionStepWork>
@@ -637,7 +651,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                                 // its place instead of claiming nothing is going.
                                 loading={section.key === 'working' && holdWorkingPlace}
                                 titleTailStartByKey={titleTailStartByKey}
-                                roster={roster}
+                                roster={sectionHasRosterSegment(stateGroups[section.key], agentRowByEntryId, section.key === 'needsYou' && sessionServerId !== null) ? liveRoster : stableRoster}
                             />
                         ))
                     ) : null}
@@ -889,3 +903,18 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
 const EMPTY_SUBAGENTS: readonly SessionSubagent[] = Object.freeze([]);
 const EMPTY_LINE: ReturnType<typeof describeWorkPaneLine> = [];
 const EMPTY_ROWS: ReturnType<typeof readSessionAgentActivityRows> = Object.freeze([]);
+const EMPTY_STRING_MAP: ReadonlyMap<string, string> = new Map();
+const NOOP_SUBAGENT = () => {};
+
+function sectionHasRosterSegment(
+    items: readonly WorkItem[],
+    rowByEntryId: ReadonlyMap<string, SessionAgentActivityRow>,
+    isNeedsYou: boolean,
+): boolean {
+    for (const item of items) {
+        if (isNeedsYou && item.open.kind === 'session') continue;
+        if (isNeedsYou && item.kind === 'background_run' && item.open.kind === 'agent_activity' && item.open.runId) continue;
+        if (item.open.kind === 'agent_activity' && rowByEntryId.has(item.open.entryId)) return true;
+    }
+    return false;
+}
