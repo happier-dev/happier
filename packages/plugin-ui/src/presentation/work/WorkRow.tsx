@@ -201,8 +201,16 @@ export type HappierWorkRowShellProps = Readonly<{
    * then: a one-line row parts from the next by its height (the one list-row rule, DESIGN.md).
    */
   multiline?: boolean;
-  onPress: () => void;
+  /**
+   * The row is one item of a multi-selection the person is building: it reads as a checkbox with this
+   * state (the selected fill shows the set), rather than as the item open beside the list.
+   */
+  checked?: boolean;
+  onPress: HappierPressableProps['onPress'];
   onLongPress?: HappierPressableProps['onLongPress'];
+  /** A selection owner's keys on the row (Space, Shift+Arrow, Escape); see `HappierPressable`. */
+  onKeyDown?: HappierPressableProps['onKeyDown'];
+  onFocusChange?: HappierPressableProps['onFocusChange'];
   onContextMenu?: HappierPressableProps['onContextMenu'];
   children: ReactNode;
   /** Omitted inside a mounted plugin surface: the environment's theme. */
@@ -217,7 +225,8 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
   const hasMetaColumn = props.trailingMeta !== undefined;
   const hasTrailing = Boolean(props.trailingAccessory) || hasMetaColumn;
   const level = props.level ?? 0;
-  const selected = props.selected === true;
+  const checkable = props.checked !== undefined;
+  const selected = checkable ? props.checked === true : props.selected === true;
   const page = props.density === 'page';
   const pageSection = useHappierPageSection();
   // The one list-row rule starts at the row's text column, as every page row's does (DESIGN.md; UI refinements O1):
@@ -291,11 +300,12 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
       <View style={hasTrailing && !stacked ? (page ? PAGE_TRAILING_ACCESSORY_ROW_STYLE : TRAILING_ACCESSORY_ROW_STYLE) : null}>
         <HappierPressable
           testID={props.testID}
-          accessibilityRole="button"
+          accessibilityRole={checkable ? 'checkbox' : 'button'}
           accessibilityLabel={props.accessibilityLabel}
-          selected={selected}
+          selected={checkable ? undefined : selected}
+          checked={checkable ? selected : undefined}
           // A selected row is the item open beside the list: the page's current one, not a toggle's pressed state.
-          current={selected ? 'page' : undefined}
+          current={selected && !checkable ? 'page' : undefined}
           expanded={props.expanded}
           controlRef={props.controlRef}
           accessibilityActions={props.accessibilityActions}
@@ -303,6 +313,8 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
           onPress={props.onPress}
           onLongPress={props.onLongPress}
           onContextMenu={props.onContextMenu}
+          onKeyDown={props.onKeyDown}
+          onFocusChange={props.onFocusChange}
           style={({ hovered, focused, pressed }) => [
             ROW_STYLE,
             page ? PAGE_ROW_STYLE : null,

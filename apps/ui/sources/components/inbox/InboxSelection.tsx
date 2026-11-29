@@ -1,12 +1,8 @@
 import * as React from 'react';
-import { I18nManager, Platform, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
-import { createHappierListMultiSelectionStore, readHappierPointerModifiers, resolveHappierListMultiSelectionKeyboardIntent,
-    resolveHappierListMultiSelectionPointerAction, resolveHappierPointerPlatform, parseHappierListMultiSelectionRowSnapshot, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { View } from 'react-native';
+import { createHappierListMultiSelectionStore, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
-import { Icon } from '@/components/ui/icons/Icon';
-import { useUnistyles } from 'react-native-unistyles';
+import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
@@ -15,8 +11,6 @@ import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import type { InboxItem } from './inboxItems';
 import { projectInboxBulkTargets } from './inboxBulkTargets';
 import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
-
-const SELECT_DATA = Object.freeze({ inboxSelect: 'true' });
 
 export function useInboxSelection(items: readonly InboxItem[], visible: readonly InboxItem[], view: string) {
     const lifetime = useActiveServerAccountScopeLifetime();
@@ -28,53 +22,23 @@ export function useInboxSelection(items: readonly InboxItem[], visible: readonly
     return store;
 }
 
-/** Rows subscribe locally; selecting one row does not rebuild the Inbox projection. */
-export function InboxSelectionRow({ item, store, children }: React.PropsWithChildren<{ item: InboxItem; store: HappierListMultiSelectionStore }>) {
-    const rowSnapshot = React.useSyncExternalStore(store.subscribe, () => store.getRowSnapshot(item.key), () => store.getRowSnapshot(item.key));
-    const { isSelected: selected, isFocused } = parseHappierListMultiSelectionRowSnapshot(rowSnapshot);
-    React.useLayoutEffect(() => {
-        if (isFocused && typeof document !== 'undefined') document.getElementById(`inbox.selection.${item.key}`)?.focus();
-    }, [isFocused, item.key]);
-    const { theme } = useUnistyles();
-    const platform = resolveHappierPointerPlatform(Platform.OS);
-    const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-        const target = event.target as HTMLElement;
-        if (!target.closest?.('[data-inbox-select]')
-            && target.closest?.('button,[role="button"],input,textarea,[contenteditable="true"]')) return;
-        const state = store.getSnapshot();
-        const entries = state.visibleOrderedKeys.map(() => ({ disabled: false }));
-        const intent = resolveHappierListMultiSelectionKeyboardIntent({ ...readHappierPointerModifiers(event),
-            key: event.key, platform, entries, currentIndex: state.visibleOrderedKeys.indexOf(item.key), rtl: I18nManager.isRTL });
-        if (!intent) return;
-        event.preventDefault(); event.stopPropagation();
-        store.setFocusedKey(item.key);
-        if (intent.kind === 'toggleFocused') store.toggle(item.key);
-        else if (intent.kind === 'exit') store.exit();
-        else if (intent.kind === 'selectAllVisible') store.selectAllVisible();
-        else {
-            const key = state.visibleOrderedKeys[intent.toIndex]!;
-            if (!state.anchorKey) store.replaceWith(item.key);
-            store.selectRange(key);
-            store.setFocusedKey(key);
-        }
-    };
-    const onClickCapture = (event: React.MouseEvent<HTMLDivElement>) => {
-        if ((event.target as HTMLElement).closest?.('[data-inbox-select],button,[role="button"],input')) return;
-        const action = resolveHappierListMultiSelectionPointerAction({ ...readHappierPointerModifiers(event), platform,
-            isSelectionMode: store.getSnapshot().isSelectionMode });
-        if (action === 'open') return;
-        event.preventDefault(); event.stopPropagation();
-        if (action === 'selectRange') store.selectRange(item.key); else store.toggle(item.key);
-    };
-    return <View testID={`inbox.selection-row.${item.key}`} style={styles.row} {...(Platform.OS === 'web' ? { onKeyDown, onClickCapture } : {})}>
-        <HappierPressable testID={`inbox.select.${item.key}`} nativeID={`inbox.selection.${item.key}`}
-            accessibilityRole="checkbox" accessibilityLabel={item.title} checked={selected}
-            dataSet={SELECT_DATA}
-            onPress={event => { store.setFocusedKey(item.key); if (readHappierPointerModifiers(event).shiftKey) store.selectRange(item.key); else store.toggle(item.key); }} style={styles.checkbox}>
-            <Icon name={selected ? 'check-square' : 'square'} size={18} color={theme.colors.text.secondary} />
-        </HappierPressable>
-        <View style={styles.content}>{children}</View>
-    </View>;
+type InboxRowSelectionBinding = Readonly<{ store: HappierListMultiSelectionStore; key: string }>;
+const InboxRowSelectionContext = React.createContext<InboxRowSelectionBinding | null>(null);
+
+/**
+ * Binds the row inside to the Inbox selection, as a Collection row is bound to its list's: the row draws
+ * the selection itself (the selected fill, a checkbox in its mark slot while a set is being built), so the
+ * scope adds no box or control of its own. Rows subscribe locally; selecting one does not rebuild the Inbox.
+ */
+export function InboxRowSelectionScope({ item, store, children }: React.PropsWithChildren<{ item: InboxItem; store: HappierListMultiSelectionStore }>) {
+    const binding = React.useMemo(() => ({ store, key: item.key }), [store, item.key]);
+    return <InboxRowSelectionContext.Provider value={binding}>{children}</InboxRowSelectionContext.Provider>;
+}
+
+/** The enclosing Inbox row's selection, through the Collection row owner; inert outside the Inbox list. */
+export function useInboxRowSelection() {
+    const binding = React.useContext(InboxRowSelectionContext);
+    return useCollectionRowSelection(binding?.store, binding?.key ?? '');
 }
 
 export function InboxSelectionBar({ store, model, placement }: { store: HappierListMultiSelectionStore; model: InboxModel; placement?: 'inline' | 'pinned' }) {
@@ -116,8 +80,3 @@ export function InboxSelectionBarReserve({ store }: { store: HappierListMultiSel
     const selecting = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys.size > 0, () => false);
     return selecting ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
 }
-const styles = StyleSheet.create(theme => ({
-    row: { flexDirection: 'row', alignItems: 'center' },
-    checkbox: { padding: theme.space.s8, minWidth: theme.space.s40, minHeight: theme.space.s40, alignItems: 'center', justifyContent: 'center' },
-    content: { flex: 1, minWidth: 0 },
-}));

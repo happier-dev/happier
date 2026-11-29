@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { HappierWorkRowShell, HappierWorkSummary, isHappierWorkSummaryMultiline, joinHappierFacts, useHappierPageSection, type HappierWorkRowShellProps, type HappierWorkSummaryProps } from '@happier-dev/plugin-ui/presentation';
 import { WORK_HOST, useWorkTheme } from '@/components/work/map/WorkMapView';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import type { HappierFocusable } from '@happier-dev/plugin-ui/presentation';
+import { useInboxRowSelection } from './InboxSelection';
 
 /**
  * Inbox binds the Work anatomy; request classification and answer controls remain with their owners.
@@ -41,13 +44,27 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
     // A failure is said once, by the row's rose mark: its state word keeps the quiet ink (UI refinements
     // ruling 2026-11-21, contrast Decision C).
     const status = props.status?.tone === 'danger' ? { word: props.status.word, tone: 'neutral' as const } : props.status;
+    // The Inbox selection draws as every Collection row's does: the selected fill, and a checkbox in the mark's
+    // slot only while a set is being built (a modifier click, a long press or Space starts one).
+    const selection = useInboxRowSelection();
+    const selecting = selection.isSelectionMode;
+    const control = React.useRef<HappierFocusable | null>(null);
+    const setControl = React.useCallback((instance: HappierFocusable | null) => { control.current = instance; }, []);
+    React.useLayoutEffect(() => {
+        // A range's moving end takes focus, so the next Shift+Arrow extends from it.
+        if (selecting && selection.isFocused) control.current?.focus();
+    }, [selecting, selection.isFocused]);
+    const onPress = (event?: unknown) => { if (!selection.selectOnPress(event)) props.onPress(); };
     return <HappierWorkRowShell testID={props.testID} accessibilityLabel={label} selected={props.selected}
-        onPress={props.onPress} trailingAccessory={props.trailingAccessory} trailingMeta={density === 'page' && !props.narrow ? props.time : undefined}
+        checked={selecting ? selection.isSelected : undefined} controlRef={setControl}
+        onLongPress={selection.onLongPress} onKeyDown={selection.onPressableKeyDown}
+        onFocusChange={focused => { if (focused) selection.onFocus(); }}
+        onPress={onPress} trailingAccessory={props.trailingAccessory} trailingMeta={density === 'page' && !props.narrow ? props.time : undefined}
         belowAccessory={props.belowAccessory} accessibilityActions={props.accessibilityActions}
         onAccessibilityAction={props.onAccessibilityAction} density={density} showDivider={props.showDivider}
         multiline={isHappierWorkSummaryMultiline({ facts, factsTail: props.narrow ? props.time : undefined, byline: props.byline })} theme={theme} host={WORK_HOST}>
         <HappierWorkSummary testID={`${props.testID}.summary`} title={props.title} phase={props.phase ?? 'attention'}
-            mark={props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={density === 'pane' && !props.narrow ? props.time : undefined}
+            mark={selecting ? <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={density === 'pane' && !props.narrow ? props.time : undefined}
             accessibilityLabel={label} accessibilityLiveRegion={props.accessibilityLiveRegion} density={density} attentionMark={false}
             titleLines={props.narrow && density === 'page' ? 2 : 1} theme={theme} host={WORK_HOST} />
     </HappierWorkRowShell>;

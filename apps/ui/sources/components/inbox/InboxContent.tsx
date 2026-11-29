@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { happierPageTextMetrics, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import { Platform, Pressable, View } from 'react-native';
-import { InboxSelectionRow, InboxSelectionBar, InboxSelectionBarReserve, useInboxSelection } from './InboxSelection';
+import { InboxRowSelectionScope, InboxSelectionBar, InboxSelectionBarReserve, useInboxSelection } from './InboxSelection';
 import { InboxDismissRowMenu } from './InboxRowMenu';
 import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -476,7 +476,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         const sectionIndex = segment.sectionIndex;
         const virtualizedSegment = segment.first && segment.last ? undefined : { first: segment.first, last: segment.last };
         const rows = segment.items.map((item, index) => {
-            const row = <InboxSelectionRow key={item.key} store={selection} item={item}>{renderRow(item, segment.start + index, segment.total)}</InboxSelectionRow>;
+            const row = <InboxRowSelectionScope key={item.key} store={selection} item={item}>{renderRow(item, segment.start + index, segment.total)}</InboxRowSelectionScope>;
             return item.source.pluginId && pluginGroupHeads.has(item.key)
                 ? <InboxPluginAvailability key={item.key} serverId={item.source.serverId} pluginId={item.source.pluginId}
                     displayName={item.source.displayName}>{row}</InboxPluginAvailability>

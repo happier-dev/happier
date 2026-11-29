@@ -1098,12 +1098,36 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
 });
 
 
+const readyRow = (id: string) => `inbox.ready_session.server-a.${id}`;
+/** Starts a selection the way a finger does (long press); a desktop modifier click reaches the same owner. */
+async function startSelection(screen: Awaited<ReturnType<typeof renderScreen>>, rowTestID: string) {
+    await act(async () => { screen.findByTestId(rowTestID)!.props.onLongPress(); });
+}
+const isChecked = (screen: Awaited<ReturnType<typeof renderScreen>>, rowTestID: string) =>
+    screen.findHostByTestId(rowTestID)?.props['aria-checked'];
+
+it('selects as Collection rows do: no checkbox at rest, then the row itself is the checkbox with the selected fill', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const { SelectionCheckGlyph } = await import('@/components/ui/selection/SelectionCheckGlyph');
+    const model = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b'] });
+    const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+    expect(screen.findAllByType(SelectionCheckGlyph)).toHaveLength(0);
+    expect(isChecked(screen, readyRow('ready-a'))).toBeUndefined();
+    await startSelection(screen, readyRow('ready-a'));
+    expect(screen.findAllByType(SelectionCheckGlyph).map(glyph => glyph.props.state)).toEqual(['checked', 'unchecked']);
+    expect(isChecked(screen, readyRow('ready-a'))).toBe(true);
+    // In a selection a plain press chooses rather than opens.
+    await screen.pressByTestIdAsync(readyRow('ready-b'));
+    expect(isChecked(screen, readyRow('ready-b'))).toBe(true);
+    expect(model.markRead).not.toHaveBeenCalled();
+});
+
 it('selects exact Inbox identities and sends selected unread Sessions to the existing batch owner once', async () => {
     const { InboxContent } = await import('./InboxContent');
     const model = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b'] });
     const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
-    await screen.pressByTestIdAsync('inbox.select.session:server-a:ready-a');
-    await screen.pressByTestIdAsync('inbox.select.session:server-a:ready-b');
+    await startSelection(screen, readyRow('ready-a'));
+    await screen.pressByTestIdAsync(readyRow('ready-b'));
     await screen.pressByTestIdAsync('inbox.selection.read');
     expect(model.markRead).toHaveBeenCalledTimes(1);
     expect(model.markRead).toHaveBeenCalledWith(model.sessionPresentation.markAllReadTargets);
@@ -1116,7 +1140,7 @@ it('offers only the verbs that apply to the selection, as plain words', async ()
     const { InboxContent } = await import('./InboxContent');
     const model = createModel({ needsYou: false, readySessionIds: ['ready-a'] });
     const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
-    await screen.pressByTestIdAsync('inbox.select.session:server-a:ready-a');
+    await startSelection(screen, readyRow('ready-a'));
     const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
     expect(screen.findByType(SelectionActionBar).props.actions.map((action: { id: string; label: string }) => [action.id, action.label]))
         .toEqual([['read', 'inbox.bulk.read']]);
@@ -1135,9 +1159,9 @@ it('confirms bulk notice dismissal and leaves approval requests out of its targe
     const model = createModel({ extraItems: [notice] });
     const dismiss = vi.fn(async () => {});
     const screen = await renderScreen(<InboxContent model={{ ...model, accountNotices: [entry], dismissAccountNotice: dismiss }} />, { wrapper: PagePresentation });
-    await screen.pressByTestIdAsync('inbox.select.notice:selected');
-    const approval = model.items.find(item => item.type === 'approval')!;
-    await screen.pressByTestIdAsync(`inbox.select.${approval.key}`);
+    await startSelection(screen, 'inbox.item.notice:selected');
+    await screen.pressByTestIdAsync('inbox.approval.approval-1');
+    expect(isChecked(screen, 'inbox.approval.approval-1')).toBe(true);
     await screen.pressByTestIdAsync('inbox.selection.dismiss');
     expect(confirm).toHaveBeenCalled();
     expect(dismiss).toHaveBeenCalledTimes(1);
@@ -1145,23 +1169,23 @@ it('confirms bulk notice dismissal and leaves approval requests out of its targe
     confirm.mockRestore();
 });
 
-it('shares checkbox and keyboard selection across a narrowed inventory and clears on a view change', async () => {
+it('shares pointer and keyboard selection across a narrowed inventory and clears on a view change', async () => {
     const { InboxContent } = await import('./InboxContent');
     const model = createModel({ needsYou: false, readySessionIds: ['ready-a', 'ready-b'] });
     const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
     const key = async (row: string, value: string, modifiers = {}) => {
-        await act(async () => screen.findHostByTestId(`inbox.selection-row.session:server-a:${row}`)!.props.onKeyDown({
-            key: value, target: { closest: () => null }, preventDefault() {}, stopPropagation() {}, ...modifiers,
+        await act(async () => screen.findHostByTestId(readyRow(row))!.props.onKeyDown({
+            key: value, preventDefault() {}, stopPropagation() {}, ...modifiers,
         }));
     };
     await key('ready-a', 'x');
     await key('ready-a', 'ArrowDown', { shiftKey: true });
-    expect(screen.findHostByTestId('inbox.select.session:server-a:ready-b')?.props['aria-checked']).toBe(true);
+    expect(isChecked(screen, readyRow('ready-b'))).toBe(true);
     await screen.update(<InboxContent model={{ ...model, items: model.items.filter(item => item.focus.id === 'ready-b') }} view="updates" />);
     await key('ready-b', 'Escape');
-    expect(screen.findHostByTestId('inbox.select.session:server-a:ready-b')?.props['aria-checked']).toBe(false);
+    expect(isChecked(screen, readyRow('ready-b'))).toBeUndefined();
     await key('ready-b', 'a', { ctrlKey: true });
-    expect(screen.findHostByTestId('inbox.select.session:server-a:ready-b')?.props['aria-checked']).toBe(true);
+    expect(isChecked(screen, readyRow('ready-b'))).toBe(true);
     await screen.update(<InboxContent model={model} view="needs_you" />);
     const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
     expect(screen.findByType(SelectionActionBar).props.visible).toBe(false);
@@ -1185,20 +1209,6 @@ it('retains eligible hidden picks while narrowing and removes them when the scop
 });
 
 
-it('leaves Space on an embedded row control to that control', async () => {
-    const { InboxContent } = await import('./InboxContent');
-    const model = createModel({ needsYou: false, readySessionIds: ['ready-a'] });
-    const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
-    const preventDefault = vi.fn();
-    await act(async () => screen.findHostByTestId('inbox.selection-row.session:server-a:ready-a')!.props.onKeyDown({
-        key: ' ', target: { closest: (selector: string) => selector.includes('button') ? {} : null },
-        preventDefault, stopPropagation() {},
-    }));
-    expect(preventDefault).not.toHaveBeenCalled();
-    expect(screen.findHostByTestId('inbox.select.session:server-a:ready-a')?.props['aria-checked']).toBe(false);
-});
-
-
 it('keeps refused notices selected, removes successes, and presents the typed refusal', async () => {
     const { InboxContent } = await import('./InboxContent');
     const { Modal } = await import('@/modal');
@@ -1218,11 +1228,11 @@ it('keeps refused notices selected, removes successes, and presents the typed re
     const dismiss = vi.fn<NonNullable<InboxModel['dismissAccountNotice']>>(async entry => { if (entry.artifact.id === 'refused') throw refusal; });
     const screen = await renderScreen(<InboxContent model={{ ...createModel({ extraItems: items }), accountNotices: notices,
         dismissAccountNotice: dismiss }} />, { wrapper: PagePresentation });
-    await screen.pressByTestIdAsync('inbox.select.notice:success');
-    await screen.pressByTestIdAsync('inbox.select.notice:refused');
+    await startSelection(screen, 'inbox.item.notice:success');
+    await screen.pressByTestIdAsync('inbox.item.notice:refused');
     await screen.pressByTestIdAsync('inbox.selection.dismiss');
-    expect(screen.findHostByTestId('inbox.select.notice:success')?.props['aria-checked']).toBe(false);
-    expect(screen.findHostByTestId('inbox.select.notice:refused')?.props['aria-checked']).toBe(true);
+    expect(isChecked(screen, 'inbox.item.notice:success')).toBe(false);
+    expect(isChecked(screen, 'inbox.item.notice:refused')).toBe(true);
     const detailButton = alert.mock.calls[0]?.[2]?.find(button => button.text === 'approvals.technicalDetails');
     expect(detailButton).toBeDefined();
     detailButton!.onPress?.();
@@ -1243,9 +1253,9 @@ it('does not dismiss or clear selected notices when destructive confirmation is 
     const dismiss = vi.fn(async () => {});
     const screen = await renderScreen(<InboxContent model={{ ...createModel({ extraItems: [item] }),
         accountNotices: [entry], dismissAccountNotice: dismiss }} />, { wrapper: PagePresentation });
-    await screen.pressByTestIdAsync('inbox.select.notice:cancelled');
+    await startSelection(screen, 'inbox.item.notice:cancelled');
     await screen.pressByTestIdAsync('inbox.selection.dismiss');
     expect(dismiss).not.toHaveBeenCalled();
-    expect(screen.findHostByTestId('inbox.select.notice:cancelled')?.props['aria-checked']).toBe(true);
+    expect(isChecked(screen, 'inbox.item.notice:cancelled')).toBe(true);
     confirm.mockRestore();
 });
