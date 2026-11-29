@@ -666,20 +666,38 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
     ...(turnId ? { turnId } : {}), ...(receiptId ? { checkpointReceiptId: receiptId } : {}),
     ...(evidenceMode ? { turnEvidenceMode: evidenceMode } : {}), contentConfidence: state === 'complete' ? 'exact' : 'unavailable', attributionScope };
   const retainedRefs: Array<{ ref: string; oid: string }> = [];
-  try {
   for (const [role, oid] of [['before', before], ['after', after], ['index', indexOid]] as const) {
     if (!oid || source.kind === 'pullRequest') continue;
     const ref = `${resolveCapturedScmComparisonRefPrefix({ comparisonId: id, sessionId })}${role}`;
-    const previous = await runGitCheckpointCommand({ cwd: rootPath, env: rangeEnvironment, args: ['rev-parse', '--verify', ref] });
-    if (previous.success && previous.stdout.trim() !== oid) throw new Error('Retained comparison endpoint conflicts with its exact identity');
-    if (!previous.success) {
-      const pinned = await runGitCheckpointCommand({ cwd: rootPath, env: rangeEnvironment, args: ['update-ref', ref, oid, ''] });
-      if (!pinned.success) {
-        const existing = await runGitCheckpointCommand({ cwd: rootPath, env: rangeEnvironment, args: ['rev-parse', '--verify', ref] });
-        if (!existing.success || existing.stdout.trim() !== oid) throw new Error(pinned.stderr || 'Comparison endpoint could not be retained');
-      }
-    }
     retainedRefs.push({ ref, oid });
+  }
+  const pinRefs = async (disposeTemporary: boolean) => {
+    const previous = await runGitCheckpointCommand({ cwd: rootPath, env: rangeEnvironment,
+      args: ['for-each-ref', '--format=%(refname) %(objectname)', resolveCapturedScmComparisonRefPrefix({ comparisonId: id, sessionId })] });
+    if (!previous.success) throw new Error(previous.stderr || 'Comparison endpoints could not be read');
+    const existing = new Map(previous.stdout.trim().split('\n').filter(Boolean).map(line => {
+      const [ref, oid] = line.split(' ');
+      return [ref, oid] as const;
+    }));
+    const commands = retainedRefs.map(({ ref, oid }) => {
+      const previousOid = existing.get(ref);
+      if (previousOid && previousOid !== oid) throw new Error('Retained comparison endpoint conflicts with its exact identity');
+      return `${previousOid ? 'verify' : 'create'} ${ref} ${oid}`;
+    });
+    if (disposeTemporary) commands.push(...temporaryRefs.map(temporary => `delete ${temporary.checkpointRef.ref} ${temporary.expectedOid}`));
+    return runGitCheckpointCommand({ cwd: rootPath, env: rangeEnvironment, args: ['update-ref', '--stdin'],
+      stdin: ['start', ...commands, 'prepare', 'commit', ''].join('\n') });
+  };
+  try {
+  if (retainedRefs.length) {
+    const pinned = await pinRefs(true);
+    if (pinned.success) temporaryRefs.length = 0;
+    else {
+      // A concurrent identical capture can win creation, or temporary cleanup can fail.
+      // Re-read once and pin without disposal; the existing cleanup path retains any refused temporary ref.
+      const recovered = await pinRefs(false);
+      if (!recovered.success) throw new Error(pinned.stderr || 'Comparison endpoint could not be retained');
+    }
   }
   await writeComparison({ comparisonId: id, sessionId }, StoredScmComparisonSchema.parse({
     ...(sessionId ? { sessionId } : {}), comparison, metadata, retainedRefs }), identity);
