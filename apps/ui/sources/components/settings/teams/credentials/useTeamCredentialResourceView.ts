@@ -19,8 +19,8 @@ import { useOpenedTeamCredentialDisplayNames } from './teamCredentialPrivateLabe
  * One resource as the detail, editor, audience and activity destinations see it.
  *
  * They all read the same exact-resource observation rather than searching the
- * first page of the administration list. The independent recipient catalog is
- * retained for least-privilege read-only detail. `resolved` distinguishes
+ * first page of the administration list. Read-only views can also request the exact row
+ * from the independent recipient catalog. `resolved` distinguishes
  * "the Home has not answered yet" from "the Home answered and this resource is
  * not there", so a deep link cannot flash a not-found while the read is open.
  */
@@ -52,8 +52,9 @@ export function useTeamCredentialResourceView(params: Readonly<{
     context: TeamSectionContext;
     resourceId: string;
     failureTestIDPrefix: string;
+    includeRecipient: boolean;
 }>): TeamCredentialResourceView {
-    const { context, resourceId, failureTestIDPrefix } = params;
+    const { context, resourceId, failureTestIDPrefix, includeRecipient } = params;
     const readFailureAction = useTeamReadFailureAction(context.address);
     const featureEnabled = useFeatureEnabled('teams.credentialResources', {
         scopeKind: 'spawn',
@@ -68,13 +69,11 @@ export function useTeamCredentialResourceView(params: Readonly<{
     const catalog = useTeamCredentialResourceCatalog({
         scope: context.scope,
         address: context.address,
-        enabled: featureEnabled,
+        resourceId,
+        enabled: featureEnabled && includeRecipient,
     });
 
-    const catalogResource = React.useMemo(
-        () => catalog.resources.find((row) => row.id === resourceId && row.teamId === context.address.teamId) ?? null,
-        [catalog.resources, context.address.teamId, resourceId],
-    );
+    const catalogResource = catalog.resources[0] ?? null;
     const labelCarrier = exact.resource ?? catalogResource;
     const openedDisplayNames = useOpenedTeamCredentialDisplayNames({
         scope: context.scope,
@@ -109,15 +108,12 @@ export function useTeamCredentialResourceView(params: Readonly<{
         catalogResource,
         displayName,
         viewer,
-        // A recipient catalog row can render read-only detail, but it cannot
-        // settle the independent administration read used by the editor and
-        // activity screens. Keep those screens loading until that read answers.
-        resolved: exact.resource !== null || (exact.resolved && catalog.resolved),
+        resolved: exact.resource !== null || (exact.resolved && (!includeRecipient || catalog.resolved)),
         canManage: context.mutationsAvailable
             && !context.archived
             && managesResources,
         writesSuspended: context.approvalPending || !exact.isCurrent,
         refusal,
         reload,
-    }), [catalog.resolved, catalogResource, context.approvalPending, context.archived, context.mutationsAvailable, displayName, exact.isCurrent, exact.resolved, exact.resource, featureEnabled, managesResources, refusal, reload, viewer]);
+    }), [catalog.resolved, catalogResource, context.approvalPending, context.archived, context.mutationsAvailable, displayName, exact.isCurrent, exact.resolved, exact.resource, featureEnabled, includeRecipient, managesResources, refusal, reload, viewer]);
 }

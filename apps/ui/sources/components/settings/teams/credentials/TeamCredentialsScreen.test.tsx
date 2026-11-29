@@ -86,6 +86,35 @@ afterEach(() => {
 });
 
 describe('TeamCredentialsScreen', () => {
+    it('keeps one live credential projection for the header and list', async () => {
+        const owner = await import('./useTeamCredentialsProjection');
+        const project = owner.useTeamCredentialsProjection;
+        let active = 0;
+        const observed = vi.spyOn(owner, 'useTeamCredentialsProjection').mockImplementation(function useObservedProjection(...args) {
+            const result = project(...args);
+            React.useEffect(() => {
+                active++;
+                return () => { active--; };
+            }, []);
+            return result;
+        });
+        try {
+            const serverId = await addHome();
+            harness.answer(serverId, CREDENTIALS_LIST_PATH, { body: {
+                resources: [teamCredentialResourceFixture()],
+                viewer: teamCredentialViewerFixture({ manageCredentials: true, offerOwnCredential: true }),
+                nextCursor: null,
+            } });
+            const screen = await renderCredentials(serverId);
+            await waitForTestId(screen, 'team-credentials-share');
+            expect(active).toBe(1);
+            await screen.unmount();
+            expect(active).toBe(0);
+        } finally {
+            observed.mockRestore();
+        }
+    });
+
     it.each([
         { status: 400, error: 'invalid_resource_input', message: 'teams.credentials.errors.invalidResourceRead', signIn: false },
         { status: 404, error: 'not_found_or_not_visible', message: 'teams.credentials.detail.notFound', signIn: false },
@@ -394,7 +423,7 @@ describe('TeamCredentialsScreen', () => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-credentials-search');
     });
 
-    it('exposes the Home-owned list filters through one SelectionList and sends the chosen filter', async () => {
+    it.each([false, true])('sends the chosen Home filter and keeps the page actions (empty=%s)', async (empty) => {
         const serverId = await addHome();
         harness.answer(serverId, CREDENTIALS_LIST_PATH, {
             body: {
@@ -402,7 +431,7 @@ describe('TeamCredentialsScreen', () => {
                     id: `resource-${index}`,
                     displayName: `Shared account ${index}`,
                 })),
-                viewer: teamCredentialViewerFixture({ manageCredentials: true }),
+                viewer: teamCredentialViewerFixture({ manageCredentials: true, offerOwnCredential: true }),
                 nextCursor: null,
             },
         });
@@ -421,14 +450,16 @@ describe('TeamCredentialsScreen', () => {
 
         harness.answer(serverId, CREDENTIALS_LIST_PATH, {
             body: {
-                resources: [teamCredentialResourceFixture({ id: 'attention', displayName: 'Needs attention' })],
-                viewer: teamCredentialViewerFixture({ manageCredentials: true }),
+                resources: empty ? [] : [teamCredentialResourceFixture({ id: 'attention', displayName: 'Needs attention' })],
+                viewer: teamCredentialViewerFixture({ manageCredentials: true, offerOwnCredential: true }),
                 nextCursor: null,
             },
         });
         config?.props.onSelect('needs_attention');
 
-        await waitForTestId(screen, 'team-credentials-row:attention');
+        await waitForTestId(screen, empty ? 'team-credentials-clear-filters' : 'team-credentials-row:attention');
+        expect(screen.findByTestId('team-credentials-share')).toBeTruthy();
+        expect(screen.findByTestId('team-credentials-usage')).toBeTruthy();
         expect(harness.requestsFor(CREDENTIALS_LIST_PATH).at(-1)?.input).toMatchObject({
             filter: 'needs_attention',
         });

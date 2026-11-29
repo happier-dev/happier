@@ -2,6 +2,7 @@ import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protoc
 import {
     TeamsPageV1Schema,
     TeamSummaryV1Schema,
+    TeamCredentialResourceEntitledPageV1Schema,
     teamDirectoryQueryKeyV1,
     teamCredentialResourcesQueryKeyV1,
     teamGroupsQueryKeyV1,
@@ -43,11 +44,9 @@ import {
 import {
     applyTeamCredentialResource,
     applyTeamCredentialResourceFailure,
-    applyTeamCredentialResourceCatalog,
-    applyTeamCredentialResourceCatalogFailure,
+    applyTeamCredentialResourceCatalogWave,
     applyTeamCredentialResourcesFailure,
     applyTeamCredentialResourcesPage,
-    beginTeamCredentialResourceCatalogLoad,
     beginTeamCredentialResourceLoad,
     beginTeamCredentialResourcesLoad,
     getTeamCredentialResourceCatalogSnapshot,
@@ -770,6 +769,7 @@ type TeamCredentialResourceCatalogTarget = ScopedLoadTarget & Readonly<{
     address: TeamAddress;
     application?: ProviderBrokerApplicationBindingV1;
     executionMachineId?: string;
+    resourceId?: string;
 }>;
 
 function credentialResourceCatalogTargetFor(
@@ -777,30 +777,51 @@ function credentialResourceCatalogTargetFor(
     address: TeamAddress,
     application?: ProviderBrokerApplicationBindingV1,
     executionMachineId?: string,
+    resourceId?: string,
 ): TeamCredentialResourceCatalogTarget | null {
     if (scope.serverId !== address.serverId) return null;
     return {
-        key: `credential-catalog:${teamCredentialResourceCatalogKey(scope, address, application, executionMachineId)}`,
+        key: `credential-catalog:${teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId)}`,
         serverId: scope.serverId,
         scope,
         address,
         ...(application ? { application } : {}),
         ...(executionMachineId ? { executionMachineId } : {}),
+        ...(resourceId ? { resourceId } : {}),
     };
 }
 
 const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentialResourceCatalogTarget>({
     // Same retention as the directory: a catalog changes only through its Teams/credential wake.
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
-    loadGroupKey: ({ scope, application, executionMachineId }) => JSON.stringify([serverAccountScopeKeySuffix(scope), application ?? null, executionMachineId ?? null]),
+    loadGroupKey: (target) => target.resourceId !== undefined ? target.key
+        : JSON.stringify([serverAccountScopeKeySuffix(target.scope), target.application ?? null, target.executionMachineId ?? null]),
     loadMany: async (loads, signal) => {
         const group = loads.filter(load => !load.context.signal.aborted);
         if (group.length === 0) return;
-        for (const load of group) {
-            const { scope, address, application, executionMachineId } = load.target;
-            beginTeamCredentialResourceCatalogLoad(scope, address, application, executionMachineId);
+        applyTeamCredentialResourceCatalogWave(group.map(({ target }) => ({ ...target, kind: 'start' })));
+        const { target, context } = group[0]!;
+        const { scope, address, application, executionMachineId, resourceId } = target;
+        if (resourceId !== undefined) {
+            // An exact recipient request is admitted by the same Action as discovery.
+            // The Home selects a single persisted resource and returns its reader envelope.
+            const outcome = await runTeamAction({
+                scope,
+                actionId: 'teams.credentials.entitled.list',
+                input: { teamId: address.teamId, resourceId },
+                parse: value => TeamCredentialResourceEntitledPageV1Schema.parse(value),
+                executorOptions: { homeDomainReadCurrentness: context.isCurrent },
+                signal,
+            }).catch(() => null);
+            if (!context.isCurrent()) return;
+            applyTeamCredentialResourceCatalogWave([outcome?.kind === 'succeeded'
+                ? { ...target, kind: 'success', observedAt: Date.now(), resources: outcome.value.resources.filter(
+                    row => row.id === resourceId && row.teamId === address.teamId,
+                ) }
+                : { ...target, kind: 'failure', error: outcome ? toSnapshotError(outcome.failure)
+                    : { kind: 'unknown', retryable: true, code: null } }]);
+            return;
         }
-        const { scope, application, executionMachineId } = group[0]!.target;
         const teamIds = [...new Set(group.map(load => load.target.address.teamId))];
         const resourcesByTeam = new Map<string, TeamCredentialResourceCatalogEntryV1[]>();
         const failures = new Map<string, HomeDomainFailure>();
@@ -832,21 +853,18 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
         } catch {
             failure = { kind: 'unknown', retryable: true, code: null };
         }
-        for (const { target: { address }, context } of group) {
-            if (!context.isCurrent()) continue;
+        const observedAt = Date.now();
+        applyTeamCredentialResourceCatalogWave(group.filter(load => load.context.isCurrent()).map(({ target }) => {
+            const teamId = target.address.teamId;
             // A later page failure cannot replace an already answered Team refusal.
-            const refused = failures.get(address.teamId) ?? failure;
-            if (refused) applyTeamCredentialResourceCatalogFailure({
-                scope, address, application, executionMachineId, error: toSnapshotError(refused),
-            });
-            else applyTeamCredentialResourceCatalog({
-                scope, address, application, executionMachineId, resources: resourcesByTeam.get(address.teamId) ?? [],
-                observedAt: Date.now(), current: context.isCurrent(),
-            });
-        }
+            const refused = failures.get(teamId) ?? failure;
+            return refused
+                ? { ...target, kind: 'failure', error: toSnapshotError(refused) }
+                : { ...target, kind: 'success', resources: resourcesByTeam.get(teamId) ?? [], observedAt };
+        }));
     },
-    shouldLoadOnObserve: ({ scope, address, application, executionMachineId }) => {
-        const current = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId);
+    shouldLoadOnObserve: ({ scope, address, application, executionMachineId, resourceId }) => {
+        const current = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId, resourceId);
         if (!current) return true;
         if (current.stale) return true;
         return current.data === null && current.status !== 'loading';
@@ -854,8 +872,8 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
     invalidateServer: (serverId) => {
         invalidateTeamsSnapshotsForServer(serverId);
     },
-    invalidateTarget: ({ scope, address, application, executionMachineId }, reason) => {
-        invalidateTeamCredentialResourceCatalog(scope, address, application, { retainSelection: reason === 'reload' }, executionMachineId);
+    invalidateTarget: ({ scope, address, application, executionMachineId, resourceId }, reason) => {
+        invalidateTeamCredentialResourceCatalog(scope, address, application, { retainSelection: reason === 'reload' }, executionMachineId, resourceId);
     },
     matchesWake: (event) => event.entityIds === undefined
         || event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
@@ -899,8 +917,9 @@ export function observeTeamCredentialResourceCatalog(
     address: TeamAddress,
     application?: ProviderBrokerApplicationBindingV1,
     executionMachineId?: string,
+    resourceId?: string,
 ): () => void {
-    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId);
+    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId, resourceId);
     return target ? credentialResourceCatalogLoader.observe(target) : () => {};
 }
 
@@ -910,8 +929,9 @@ export async function refreshTeamCredentialResourceCatalog(
     address: TeamAddress,
     application?: ProviderBrokerApplicationBindingV1,
     executionMachineId?: string,
+    resourceId?: string,
 ): Promise<void> {
-    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId);
+    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId, resourceId);
     if (!target) return;
     await credentialResourceCatalogLoader.refresh(target);
 }

@@ -172,7 +172,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
 }>) {
     const router = useRouter();
     const { context, resourceId } = props;
-    const view = useTeamCredentialResourceView({ context, resourceId, failureTestIDPrefix: 'team-credential' });
+    const view = useTeamCredentialResourceView({ context, resourceId, includeRecipient: true, failureTestIDPrefix: 'team-credential' });
     const externalApiAvailability = useTeamCredentialExternalApiAvailability(context.scope.serverId);
     const [mutating, setMutating] = React.useState(false);
     // An unresolved approval already carries this screen's last write, so every

@@ -1,6 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams';
 
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { createDeferred } from '@/dev/testkit';
@@ -19,6 +19,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const ENTITLED_PATH = '/v1/teams/credential-resources/entitled/list';
 const clipboardSet = vi.hoisted(() => vi.fn(async () => true));
 const modalConfirm = vi.hoisted(() => vi.fn<typeof import('@/modal')['Modal']['confirm']>(async () => true));
 const modalAlert = vi.hoisted(() => vi.fn<typeof import('@/modal')['Modal']['alert']>());
@@ -226,7 +227,7 @@ describe('TeamCredentialExternalApiScreen', () => {
         const serverId = await addManagedHome([pendingKey]);
         harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }) });
         harness.answer(serverId, CREDENTIAL_GET_PATH, { status: 404, body: { error: 'not_found_or_not_visible' } });
-        harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ nextCursor: null, failures: [], resources: [{
+        harness.answer(serverId, ENTITLED_PATH, { body: TeamCredentialResourceEntitledPageV1Schema.parse({ nextCursor: null, resources: [{
             id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain', v: 'Acme Provider' }, recipientEnvelope: null }, resourceRevision: 7,
             readiness: { kind: 'available' }, recoveryAction: null,
             mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
@@ -242,6 +243,10 @@ describe('TeamCredentialExternalApiScreen', () => {
         expect(screen.findByTestId('team-credential-external-create')).toBeNull();
         expect(screen.findByTestId(`team-credential-external-revoke:${CREATED_KEY_ID}`)).toBeNull();
         expect(screen.findByTestId(`team-credential-external-replace:${CREATED_KEY_ID}`)).toBeNull();
+        expect(harness.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
+        expect(harness.requestsFor(ENTITLED_PATH).map(request => request.input)).toEqual([
+            { teamId: 'team-1', resourceId: 'resource-1', limit: 50 },
+        ]);
         expect(harness.requestsFor(MEMBERS_LIST_PATH)).toHaveLength(0);
         expect(screen.getTextContent()).not.toContain('teams.unavailable.updateRequired');
         await screen.pressByTestIdAsync(`team-credential-external-authorize:${CREATED_KEY_ID}`);

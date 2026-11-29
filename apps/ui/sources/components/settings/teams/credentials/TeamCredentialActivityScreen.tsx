@@ -57,7 +57,7 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
 }>) {
     const { context, resourceId } = props;
     const readFailureAction = useTeamReadFailureAction(context.address);
-    const view = useTeamCredentialResourceView({ context, resourceId, failureTestIDPrefix: 'team-credential-activity-resource' });
+    const view = useTeamCredentialResourceView({ context, resourceId, includeRecipient: false, failureTestIDPrefix: 'team-credential-activity-resource' });
     // The Home admits the administrative history only to a viewer who
     // administers resources, so a member's screen asks for nothing at all
     // rather than opening a request it knows will be refused.

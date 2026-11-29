@@ -152,35 +152,37 @@ export type TeamCredentialResourceCatalogProjection = Readonly<{
     reload: () => Promise<void>;
 }>;
 
-/** The independent least-privilege recipient catalog used by read-only detail. */
+/** The independent least-privilege recipient catalog used by inventory and exact read-only detail. */
 export function useTeamCredentialResourceCatalog(params: Readonly<{
     scope: ServerAccountScope | null;
     address: TeamAddress | null;
     enabled: boolean;
+    /** Requires only this row and its recipient envelope. */
+    resourceId?: string;
 }>): TeamCredentialResourceCatalogProjection {
-    const { scope, address } = params;
+    const { scope, address, resourceId } = params;
     const serverId = scope?.serverId ?? '';
     const accountId = scope?.accountId ?? '';
     const addressServerId = address?.serverId ?? '';
     const teamId = address?.teamId ?? '';
-    const active = params.enabled && scope !== null && address !== null;
+    const active = params.enabled && scope !== null && address !== null && resourceId !== '';
     React.useEffect(() => {
         if (!active) return;
-        return observeTeamCredentialResourceCatalog({ serverId, accountId }, { serverId: addressServerId, teamId });
-    }, [active, serverId, accountId, addressServerId, teamId]);
+        return observeTeamCredentialResourceCatalog({ serverId, accountId }, { serverId: addressServerId, teamId }, undefined, undefined, resourceId);
+    }, [active, serverId, accountId, addressServerId, teamId, resourceId]);
     const subscribeCatalog = React.useCallback((listener: () => void) => subscribeTeamsSnapshots(listener, {
         scope: active ? { serverId, accountId } : null,
-        credentialCatalogs: [{ address: { serverId: addressServerId, teamId } }],
-    }), [active, serverId, accountId, addressServerId, teamId]);
+        credentialCatalogs: [{ address: { serverId: addressServerId, teamId }, resourceId }],
+    }), [active, serverId, accountId, addressServerId, teamId, resourceId]);
     const snapshot = React.useSyncExternalStore(
         subscribeCatalog,
-        () => (active ? getTeamCredentialResourceCatalogSnapshot(scope, address) : null),
+        () => (active ? getTeamCredentialResourceCatalogSnapshot(scope, address, undefined, undefined, resourceId) : null),
         () => null,
     );
     const reload = React.useCallback(async () => {
         if (!active) return;
-        await refreshTeamCredentialResourceCatalog({ serverId, accountId }, { serverId: addressServerId, teamId });
-    }, [active, serverId, accountId, addressServerId, teamId]);
+        await refreshTeamCredentialResourceCatalog({ serverId, accountId }, { serverId: addressServerId, teamId }, undefined, undefined, resourceId);
+    }, [active, serverId, accountId, addressServerId, teamId, resourceId]);
     return React.useMemo(() => Object.freeze({
         resources: snapshot?.data ?? NO_CATALOG,
         isCurrent: snapshot?.status === 'ready' && snapshot.stale === false,
@@ -216,7 +218,7 @@ export function useTeamCredentialResources(params: Readonly<{
     }, [active, serverId, accountId, addressServerId, teamId, filter]);
 
     const subscribe = React.useCallback((listener: () => void) =>
-        subscribeTeamsSnapshots(listener, { scopes: scope ? [scope] : [], slices: ['credentialResources'] }), [scope]);
+        active ? subscribeTeamsSnapshots(listener, { scopes: [scope], slices: ['credentialResources'] }) : () => {}, [active, scope]);
     const snapshot = React.useSyncExternalStore(
         subscribe,
         () => (active ? getTeamCredentialResourcesSnapshot(scope, address, queryKey) : null),

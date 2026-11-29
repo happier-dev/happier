@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/protocol/machines/pools/v1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceUpdateInputV1Schema } from '@happier-dev/protocol/teams';
 import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
 import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -322,7 +322,7 @@ afterEach(() => {
 });
 
 describe('TeamCredentialEditScreen broker placement', () => {
-    it.each(['succeeded', 'unreachable', 'not_visible'] as const)('waits for the exact administration read when a recipient catalog row arrives first (%s)', async (outcome) => {
+    it.each(['succeeded', 'unreachable', 'not_visible'] as const)('waits for the exact administration read without requesting the recipient catalog (%s)', async (outcome) => {
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: 'https://recipient-editor.test', accountId: 'account-maya',
             teamsEnabled: true, credentialResourcesEnabled: true,
@@ -338,22 +338,13 @@ describe('TeamCredentialEditScreen broker placement', () => {
         });
         const exactRead = createDeferred<{ status?: number; body: typeof resource | { error: string } }>();
         harness.answer(serverId, CREDENTIAL_GET_PATH, { select: () => exactRead.promise });
-        harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ nextCursor: null, failures: [], resources: [{
-            id: resource.id, teamId: resource.teamId, displayName: resource.displayName,
-            resourceRevision: resource.revision, sourcePresentation: resource.sourcePresentation,
-            readiness: resource.readiness, recoveryAction: resource.recoveryAction,
-            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
-            sessionUsePolicy: resource.sessionUsePolicy, providerModels: [], connectedServiceSelections: [],
-        }] }) });
         harness.answer(serverId, LIMITS_LIST_PATH, { body: { limits: [], nextCursor: null } });
-        const { getTeamCredentialResourceCatalogSnapshot } = await import('@/sync/store/teams/teamsSnapshots');
         const { TeamCredentialEditScreen } = await import('./TeamCredentialEditScreen');
         const screen = await renderScreen(
             <TeamCredentialEditScreen serverId={serverId} teamId="team-1" resourceId={resource.id} />,
         );
-        await vi.waitFor(() => expect(getTeamCredentialResourceCatalogSnapshot(
-            { serverId, accountId: 'account-maya' }, { serverId, teamId: 'team-1' },
-        )?.status).toBe('ready'));
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_GET_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
 
         expect(screen.findByTestId('team-credential-edit-unavailable')).toBeNull();
         expect(screen.findByTestId('team-credential-edit-loading')).not.toBeNull();
@@ -546,7 +537,6 @@ describe('TeamCredentialEditScreen broker placement', () => {
             expectedRevision: 3,
             replacement: {
                 enabled: true,
-                displayName: PrivateLabelStoredV1Schema.parse({ content: { t: 'plain', v: 'Claude Enterprise' }, recipients: [] }),
                 sessionUsePolicy: 'personal_allowed',
                 requestPolicy: null,
                 custodian: {
@@ -558,6 +548,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
         expect(modalConfirm).toHaveBeenCalledOnce();
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
         const actionArgs = lastCredentialUpdateInput();
+        expect(actionArgs.replacement).not.toHaveProperty('displayName');
         expect(actionArgs).not.toHaveProperty('source');
         expect(actionArgs).not.toHaveProperty('brokerPlacement');
     });
@@ -831,12 +822,13 @@ describe('TeamCredentialEditScreen broker placement', () => {
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
     });
 
-    it('preserves native policy order and audience allowance when saving an existing resource', async () => {
+    it.each([false, true])('preserves native policy order and migrates only a legacy label (legacy=%s)', async (legacy) => {
         const { screen, resource } = await renderEditor({
             approvalRequired: true,
             resourceOverrides: {
                 deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'brokered'] },
                 allMembersAllowedRoutes: ['vendor-native', 'brokered'],
+                ...(legacy ? { displayName: { ...teamCredentialResourceFixture().displayName, legacyPlaintext: true } } : {}),
             },
         });
         expect(findDeclaredRow(screen, 'team-credential-edit-ceiling:brokered_only')?.props.disabled).toBe(true);
@@ -847,11 +839,20 @@ describe('TeamCredentialEditScreen broker placement', () => {
         await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
         expect(modalConfirm).toHaveBeenCalledOnce();
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        expect(harness.requestsFor(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH)).toHaveLength(legacy ? 1 : 0);
         const input = lastCredentialUpdateInput();
         expect(input.replacement).toMatchObject({
             custodian: { source: resource.source, deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'brokered'] },
                 brokerPlacement: { kind: 'machine', machineId: 'machine-offline' } },
         });
+        expect(input.replacement).toMatchObject({ sessionUsePolicy: resource.sessionUsePolicy, requestPolicy: resource.requestPolicy });
+        if (legacy) {
+            expect(input.replacement).toHaveProperty('displayName', PrivateLabelStoredV1Schema.parse({
+                content: resource.displayName.content, recipients: [],
+            }));
+        } else {
+            expect(input.replacement).not.toHaveProperty('displayName');
+        }
         expect(input.replacement).not.toHaveProperty('disclosureCeiling');
         expect(input.replacement).not.toHaveProperty('allMembersDeliveryMode');
     });

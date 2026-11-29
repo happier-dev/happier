@@ -1,3 +1,4 @@
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams';
 import * as React from 'react';
 import { TeamCredentialResourceActivityPageV1Schema } from '@happier-dev/protocol/teams';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -206,6 +207,8 @@ describe('TeamCredentialActivityScreen', () => {
 
         const screen = await renderActivity(serverId);
         await waitForTestId(screen, 'team-credential-activity-resource-retry');
+        expect(harness.requestsFor(CREDENTIAL_GET_PATH)).toHaveLength(1);
+        expect(harness.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
         expect(harness.requestsFor(ACTIVITY_LIST_PATH)).toHaveLength(0);
 
         harness.answer(serverId, CREDENTIAL_GET_PATH, {

@@ -196,11 +196,16 @@ export type TeamSharedResourcesSummarySnapshot = Readonly<{
  * changing a manager's search/filter must not reopen the same entitlement
  * read, and an entitlement outage must not blank otherwise usable admin rows.
  */
-export type TeamCredentialResourceCatalogSnapshot = Readonly<{
-    scope: ServerAccountScope;
+type TeamCredentialResourceCatalogDemand = Readonly<{
     address: TeamAddress;
     application?: ProviderBrokerApplicationBindingV1;
     executionMachineId?: string;
+    resourceId?: string;
+}>;
+
+type TeamCredentialResourceCatalogAddress = TeamCredentialResourceCatalogDemand & Readonly<{ scope: ServerAccountScope }>;
+
+export type TeamCredentialResourceCatalogSnapshot = TeamCredentialResourceCatalogAddress & Readonly<{
     status: ScopedSnapshotStatus;
     data: readonly TeamCredentialResourceCatalogEntryV1[] | null;
     lastObservedAt: number | null;
@@ -430,7 +435,7 @@ function credentialSnapshotMatches(
  */
 export function subscribeTeamsSnapshots(listener: () => void, selection?: Readonly<{
     scope: ServerAccountScope | null | undefined;
-    credentialCatalogs: readonly Readonly<{ address: TeamAddress; application?: ProviderBrokerApplicationBindingV1; executionMachineId?: string }>[];
+    credentialCatalogs: readonly TeamCredentialResourceCatalogDemand[];
 }> | Readonly<{ scopes: readonly ServerAccountScope[]; slices: readonly TeamsSnapshotSlice[] }>): () => void {
     if (selection && 'slices' in selection) {
         const keys = new Set(selection.scopes.flatMap(scope => selection.slices.map(slice => sliceKey(scope, slice))));
@@ -450,7 +455,7 @@ export function subscribeTeamsSnapshots(listener: () => void, selection?: Readon
     if (selection) {
         const { scope } = selection;
         return credentialCatalogs.subscribe(scope ? selection.credentialCatalogs.map(demand =>
-            teamCredentialResourceCatalogKey(scope, demand.address, demand.application, demand.executionMachineId)) : [], listener);
+            teamCredentialResourceCatalogKey(scope, demand.address, demand.application, demand.executionMachineId, demand.resourceId)) : [], listener);
     }
     listeners.add(listener);
     return () => {
@@ -666,30 +671,58 @@ export function getTeamCredentialResourceCatalogSnapshot(
     address: TeamAddress | null | undefined,
     application?: ProviderBrokerApplicationBindingV1,
     executionMachineId?: string,
+    resourceId?: string,
 ): TeamCredentialResourceCatalogSnapshot | null {
     if (!scope || !address) return null;
-    return credentialCatalogs.get(teamCredentialResourceCatalogKey(scope, address, application, executionMachineId)) ?? null;
+    return credentialCatalogs.get(teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId)) ?? null;
+}
+
+function catalogSelectionKey(snapshots: readonly (TeamCredentialResourceCatalogSnapshot | null)[]): string {
+    return JSON.stringify(snapshots.map(snapshot => [
+        snapshotReferenceSelectionKey([snapshot?.data]), snapshot?.status ?? 'none',
+        snapshot?.stale === true, snapshot?.selectionCurrent === true, snapshot?.reachability ?? null,
+        snapshot?.error?.kind ?? null, snapshot?.error?.retryable ?? null, snapshot?.error?.code ?? null,
+    ]));
+}
+
+function readCatalogSnapshots(scope: ServerAccountScope | null | undefined, demands: readonly TeamCredentialResourceCatalogDemand[]) {
+    return demands.map(({ address, application, executionMachineId, resourceId }) =>
+        getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId, resourceId));
 }
 
 /** Picker facts exclude observation time; data identities are reconciled on admission below. */
 export function getTeamCredentialResourceCatalogsSelectionKey(
     scope: ServerAccountScope | null | undefined,
-    demands: readonly Readonly<{ address: TeamAddress; application?: ProviderBrokerApplicationBindingV1; executionMachineId?: string }>[],
+    demands: readonly TeamCredentialResourceCatalogDemand[],
 ): string {
-    return JSON.stringify(demands.map(({ address, application, executionMachineId }) => {
-        const snapshot = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId);
-        return [snapshotReferenceSelectionKey([snapshot?.data]), snapshot?.status ?? 'none',
-            snapshot?.stale === true, snapshot?.selectionCurrent === true,
-            snapshot?.error?.kind ?? null, snapshot?.error?.retryable ?? null, snapshot?.error?.code ?? null];
-    }));
+    return catalogSelectionKey(readCatalogSnapshots(scope, demands));
+}
+
+/** Each observer holds one stable catalog vector for its projection and its provider selector. */
+export function createTeamCredentialResourceCatalogSelectionReader(
+    scope: ServerAccountScope | null | undefined,
+    demands: readonly TeamCredentialResourceCatalogDemand[],
+) {
+    let selection: readonly (TeamCredentialResourceCatalogSnapshot | null)[] = Object.freeze([]);
+    let previousKey: string | undefined;
+    return () => {
+        if (!scope || demands.length === 0) return selection;
+        const snapshots = readCatalogSnapshots(scope, demands);
+        const key = catalogSelectionKey(snapshots);
+        if (key !== previousKey) {
+            previousKey = key;
+            selection = snapshots;
+        }
+        return selection;
+    };
 }
 
 /** One identity shared by the retained snapshot and its in-flight loader. */
 export function teamCredentialResourceCatalogKey(scope: ServerAccountScope, address: TeamAddress,
-    application?: ProviderBrokerApplicationBindingV1, executionMachineId?: string): string {
+    application?: ProviderBrokerApplicationBindingV1, executionMachineId?: string, resourceId?: string): string {
     return JSON.stringify([serverAccountScopedTeamKey(scope, address), application ? [application.agentTargetKey,
         application.implementationIdentity.pluginId, application.implementationIdentity.localId,
-        application.endpointTemplateId, application.protocol] : null, executionMachineId ?? null]);
+        application.endpointTemplateId, application.protocol] : null, executionMachineId ?? null, resourceId ?? null]);
 }
 
 /** Recipient-safe cached names for an exact Account; display reads confer no resource authority. */
@@ -1155,82 +1188,99 @@ export function applyTeamCredentialResourcesFailure(params: Readonly<{
     notify([sliceKey(params.scope, 'credentialResources')]);
 }
 
+type TeamCredentialResourceCatalogResult = TeamCredentialResourceCatalogAddress & Readonly<{
+    resources: readonly TeamCredentialResourceCatalogEntryV1[];
+    observedAt: number;
+    current?: boolean;
+}>;
+
+type TeamCredentialResourceCatalogRefusal = TeamCredentialResourceCatalogAddress & Readonly<{ error: ScopedSnapshotError }>;
+
+type TeamCredentialResourceCatalogUpdate =
+    | (TeamCredentialResourceCatalogAddress & Readonly<{ kind: 'start' }>)
+    | (TeamCredentialResourceCatalogResult & Readonly<{ kind: 'success' }>)
+    | (TeamCredentialResourceCatalogRefusal & Readonly<{ kind: 'failure' }>);
+
+/** Commit the complete changed subset before any selected observer can read the wave. */
+export function applyTeamCredentialResourceCatalogWave(updates: readonly TeamCredentialResourceCatalogUpdate[]): void {
+    const changedSlices = new Set<string>();
+    for (const update of updates) {
+        const { scope, address, application, executionMachineId, resourceId } = update;
+        const key = teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId);
+        const current = credentialCatalogs.get(key);
+        const target = {
+            scope,
+            address,
+            ...(application ? { application } : {}),
+            ...(executionMachineId ? { executionMachineId } : {}),
+            ...(resourceId ? { resourceId } : {}),
+        };
+        let snapshot: TeamCredentialResourceCatalogSnapshot;
+        switch (update.kind) {
+            case 'start': {
+                const status = current?.data ? 'refreshing' : 'loading';
+                if (current?.status === status && current.error === null) continue;
+                snapshot = {
+                    ...target,
+                    status,
+                    data: current?.data ?? null,
+                    lastObservedAt: current?.lastObservedAt ?? null,
+                    stale: current?.stale ?? false,
+                    selectionCurrent: current?.selectionCurrent ?? false,
+                    reachability: current?.reachability ?? 'unknown',
+                    error: null,
+                };
+                break;
+            }
+            case 'success':
+                snapshot = {
+                    ...target,
+                    status: 'ready',
+                    data: update.resources,
+                    lastObservedAt: update.observedAt,
+                    stale: update.current === false,
+                    selectionCurrent: update.current !== false,
+                    reachability: 'reachable',
+                    error: null,
+                };
+                break;
+            case 'failure': {
+                const withdrawn = isAuthoritativeScopedSnapshotRefusal(update.error);
+                snapshot = {
+                    ...target,
+                    status: 'error',
+                    data: withdrawn ? null : current?.data ?? null,
+                    lastObservedAt: withdrawn ? null : current?.lastObservedAt ?? null,
+                    stale: !withdrawn && Boolean(current?.data),
+                    // An advisory failure retains the last selection unless the owner withdrew it.
+                    selectionCurrent: update.error.kind === 'unknown' && update.error.retryable
+                        && current?.selectionCurrent === true,
+                    reachability: reachabilityForScopedSnapshotError(update.error),
+                    error: update.error,
+                };
+                break;
+            }
+        }
+        if (credentialCatalogs.set(key, snapshot)) changedSlices.add(sliceKey(scope, 'credentialCatalog'));
+    }
+    if (changedSlices.size > 0) notify([...changedSlices]);
+}
+
 export function beginTeamCredentialResourceCatalogLoad(
     scope: ServerAccountScope,
     address: TeamAddress,
     application?: ProviderBrokerApplicationBindingV1,
     executionMachineId?: string,
 ): void {
-    const current = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId);
-    const status: ScopedSnapshotStatus = current?.data ? 'refreshing' : 'loading';
-    if (current && current.status === status && current.error === null) return;
-    credentialCatalogs.set(teamCredentialResourceCatalogKey(scope, address, application, executionMachineId), Object.freeze({
-        scope,
-        address,
-        ...(application ? { application } : {}),
-        ...(executionMachineId ? { executionMachineId } : {}),
-        status,
-        data: current?.data ?? null,
-        lastObservedAt: current?.lastObservedAt ?? null,
-        stale: current?.stale ?? false,
-        selectionCurrent: current?.selectionCurrent ?? false,
-        reachability: current?.reachability ?? 'unknown',
-        error: null,
-    }));
-    notify([sliceKey(scope, 'credentialCatalog')]);
+    applyTeamCredentialResourceCatalogWave([{ kind: 'start', scope, address, application, executionMachineId }]);
 }
 
-export function applyTeamCredentialResourceCatalog(params: Readonly<{
-    scope: ServerAccountScope;
-    address: TeamAddress;
-    application?: ProviderBrokerApplicationBindingV1;
-    executionMachineId?: string;
-    resources: readonly TeamCredentialResourceCatalogEntryV1[];
-    observedAt: number;
-    current?: boolean;
-}>): void {
-    const changed = credentialCatalogs.set(teamCredentialResourceCatalogKey(params.scope, params.address, params.application, params.executionMachineId), Object.freeze({
-        scope: params.scope,
-        address: params.address,
-        ...(params.application ? { application: params.application } : {}),
-        ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
-        status: 'ready',
-        data: params.resources,
-        lastObservedAt: params.observedAt,
-        stale: params.current === false,
-        selectionCurrent: params.current !== false,
-        reachability: 'reachable',
-        error: null,
-    }));
-    if (changed) notify([sliceKey(params.scope, 'credentialCatalog')]);
+export function applyTeamCredentialResourceCatalog(params: TeamCredentialResourceCatalogResult): void {
+    applyTeamCredentialResourceCatalogWave([{ ...params, kind: 'success' }]);
 }
 
-export function applyTeamCredentialResourceCatalogFailure(params: Readonly<{
-    scope: ServerAccountScope;
-    address: TeamAddress;
-    application?: ProviderBrokerApplicationBindingV1;
-    executionMachineId?: string;
-    error: ScopedSnapshotError;
-}>): void {
-    const current = getTeamCredentialResourceCatalogSnapshot(params.scope, params.address, params.application, params.executionMachineId);
-    const withdrawn = isAuthoritativeScopedSnapshotRefusal(params.error);
-    const changed = credentialCatalogs.set(teamCredentialResourceCatalogKey(params.scope, params.address, params.application, params.executionMachineId), Object.freeze({
-        scope: params.scope,
-        address: params.address,
-        ...(params.application ? { application: params.application } : {}),
-        ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
-        status: 'error',
-        data: withdrawn ? null : current?.data ?? null,
-        lastObservedAt: withdrawn ? null : current?.lastObservedAt ?? null,
-        stale: !withdrawn && Boolean(current?.data),
-        // A transient read failure does not retract the last admitted picker choice.
-        // Preserve withdrawal from a real Home loss, refusal, mutation or observer gap.
-        selectionCurrent: params.error.kind === 'unknown' && params.error.retryable
-            && current?.selectionCurrent === true,
-        reachability: reachabilityForScopedSnapshotError(params.error),
-        error: params.error,
-    }));
-    if (changed) notify([sliceKey(params.scope, 'credentialCatalog')]);
+export function applyTeamCredentialResourceCatalogFailure(params: TeamCredentialResourceCatalogRefusal): void {
+    applyTeamCredentialResourceCatalogWave([{ ...params, kind: 'failure' }]);
 }
 
 export function invalidateTeamCredentialResourceCatalog(
@@ -1239,8 +1289,9 @@ export function invalidateTeamCredentialResourceCatalog(
     application?: ProviderBrokerApplicationBindingV1,
     options?: Readonly<{ retainSelection: boolean }>,
     executionMachineId?: string,
+    resourceId?: string,
 ): boolean {
-    const changed = markTeamCredentialResourceCatalogStale(scope, address, application, options?.retainSelection === true, executionMachineId);
+    const changed = markTeamCredentialResourceCatalogStale(scope, address, application, options?.retainSelection === true, executionMachineId, resourceId);
     if (!changed) return false;
     notify([sliceKey(scope, 'credentialCatalog')]);
     return true;
@@ -1252,8 +1303,9 @@ function markTeamCredentialResourceCatalogStale(
     application?: ProviderBrokerApplicationBindingV1,
     retainSelection = false,
     executionMachineId?: string,
+    resourceId?: string,
 ): boolean {
-    const key = teamCredentialResourceCatalogKey(scope, address, application, executionMachineId);
+    const key = teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId);
     const current = credentialCatalogs.get(key);
     if (!current || (current.stale && (retainSelection || !current.selectionCurrent))) return false;
     credentialCatalogs.set(key, Object.freeze({ ...current, stale: true,
@@ -1313,6 +1365,7 @@ export function invalidateTeamCredentialResources(
     }
     for (const [key, current] of credentialCatalogs) {
         if ((current.stale && !current.selectionCurrent) || !credentialSnapshotMatches(current, scope, address)) continue;
+        if (resourceId !== undefined && current.resourceId !== undefined && current.resourceId !== resourceId) continue;
         credentialCatalogs.set(key, Object.freeze({ ...current, stale: true, selectionCurrent: false }));
         changedKeys.add(sliceKey(current.scope, 'credentialCatalog'));
     }

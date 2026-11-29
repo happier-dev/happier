@@ -749,7 +749,7 @@ export function TeamCredentialUsageSummary(props: Readonly<{
 const ResourceUsage = React.memo(function ResourceUsage(props: Readonly<{
     context: TeamSectionContext; resourceId: string;
 }>) {
-    const view = useTeamCredentialResourceView({ ...props, failureTestIDPrefix: 'team-credential-usage-resource' });
+    const view = useTeamCredentialResourceView({ ...props, includeRecipient: true, failureTestIDPrefix: 'team-credential-usage-resource' });
     return <CredentialUsage scope={props.context.scope} address={props.context.address}
         target={{ resourceId: props.resourceId }} view={view} featureEnabled={view.featureEnabled}
         displayName={view.displayName ?? t('teams.credentials.title')} />;

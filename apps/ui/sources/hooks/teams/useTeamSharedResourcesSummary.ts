@@ -23,9 +23,14 @@ export function useTeamSharedResourcesSummary(input: Readonly<{
     const { binding, resolution } = useServerCredentialAccountScopeBinding(input.enabled ? serverId : null);
     const requested = input.enabled && scope !== null && address !== null && serverId === address.serverId;
     const enabled = requested && binding !== null && binding.isCurrent() && areServerAccountScopesEqual(binding.scope, scope);
-    const read = React.useCallback(() => requested && (enabled || resolution.kind === 'resolving')
-        ? getTeamSharedResourcesSummarySnapshot(scope, address) : null, [requested, enabled, resolution.kind, scope, address]);
-    const snapshot = React.useSyncExternalStore(subscribeTeamsSnapshots, read, read);
+    const observed = requested && (enabled || resolution.kind === 'resolving');
+    const read = React.useCallback(() => observed
+        ? getTeamSharedResourcesSummarySnapshot(scope, address) : null, [observed, scope, address]);
+    const accountId = scope?.accountId ?? '';
+    const subscribe = React.useCallback((listener: () => void) => observed
+        ? subscribeTeamsSnapshots(listener, { scopes: [{ serverId, accountId }], slices: ['sharedResources'] })
+        : () => {}, [observed, serverId, accountId]);
+    const snapshot = React.useSyncExternalStore(subscribe, read, read);
     React.useEffect(() => {
         if (enabled && scope && address && binding) return observeTeamSharedResourcesSummary({ scope, address, lifetime: binding });
     }, [enabled, scope, address, binding]);

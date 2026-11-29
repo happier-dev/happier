@@ -1,4 +1,4 @@
-import { TeamCredentialRequestPolicyModelSupportV1Schema, TeamCredentialProviderModelCatalogEntryV1Schema, type TeamCredentialRequestPolicyModelSupportV1, type TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialRequestPolicyModelSupportV1Schema, TeamCredentialProviderModelCatalogEntryV1Schema, type TeamCredentialRequestPolicyModelSupportV1, type TeamCredentialProviderModelCatalogEntryV1, type TeamCredentialResourceSourcePresentationV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { type ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { admitTeamCredentialSourceModelRowsV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema, type TeamCredentialSourceModelProjectionFailureV1, type DaemonProviderTeamCredentialRequestPolicySupportV1, type DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
@@ -49,8 +49,15 @@ function requestPolicySupportCandidateKey(model: TeamCredentialRequestPolicyMode
     ]);
 }
 
+export type TeamCredentialSourceModelObservation = ReturnType<typeof admitTeamCredentialSourceModelRowsV1>;
+type ProviderSourcePresentation = Extract<TeamCredentialResourceSourcePresentationV1, { kind: 'provider' }>;
+
 export type TeamCredentialProviderModelProjection =
-    | Readonly<{ status: 'success'; models: readonly TeamCredentialProviderModelCatalogEntryV1[] }>
+    | Readonly<{
+        status: 'success';
+        models: readonly TeamCredentialProviderModelCatalogEntryV1[];
+        sourcePresentation?: ProviderSourcePresentation;
+    }>
     | (TeamCredentialSourceModelProjectionFailureV1 & Readonly<{ models: readonly TeamCredentialProviderModelCatalogEntryV1[] }>);
 
 /**
@@ -143,9 +150,7 @@ export function selectPoolBackedTeamCredentialProviderModels(
     return selectPoolBackedModels(input, providerModelCandidateKey);
 }
 
-/** One projection policy shared by catalog display and Runner selection review. */
-export function projectTeamCredentialProviderModels(input: Readonly<{
-    response: unknown;
+type TeamCredentialProviderModelInput = Readonly<{
     resourceId: string;
     teamId: string;
     resourceRevision: number;
@@ -155,16 +160,29 @@ export function projectTeamCredentialProviderModels(input: Readonly<{
     source: TeamCredentialSourceBindingV1;
     deliveryMode: 'brokered' | 'direct' | 'vendor-native';
     directMaterialReferences?: readonly Readonly<{ sourceMemberKey: string; sourceVersion: string }>[];
-}>): TeamCredentialProviderModelProjection {
-    const admitted = admitTeamCredentialSourceModelRowsV1(input.response);
+}>;
+
+/** One projection policy shared by catalog display and Runner selection review. */
+export function projectTeamCredentialProviderModels(
+    input: TeamCredentialProviderModelInput & Readonly<{ response: unknown }>,
+): TeamCredentialProviderModelProjection {
+    return projectAdmittedTeamCredentialProviderModels(input, admitTeamCredentialSourceModelRowsV1(input.response));
+}
+
+export function projectAdmittedTeamCredentialProviderModels(
+    input: TeamCredentialProviderModelInput,
+    admitted: TeamCredentialSourceModelObservation,
+): TeamCredentialProviderModelProjection {
     if (admitted.status !== 'success') return { ...admitted, models: [] };
     const allowed = input.allowedModelIds === null ? null : new Set(input.allowedModelIds);
     let sourceRowCount = 0;
     let applicationRowCount = 0;
+    let sourcePresentation: ProviderSourcePresentation | undefined;
     const models = admitted.rows.flatMap(({ group, row, sourceRevision }) => {
+            const authority = input.source.kind === 'provider_connection' ? group.sourceAuthority : null;
             if (input.source.kind === 'provider_connection' && (
                 group.connectionId !== input.source.connectionId
-                || group.sourceAuthority?.connectionSecurityFingerprint !== input.source.connectionSecurityFingerprint
+                || authority?.connectionSecurityFingerprint !== input.source.connectionSecurityFingerprint
             )) return [];
             sourceRowCount += 1;
             if (row.application.agentTargetKey !== input.application.agentTargetKey
@@ -206,7 +224,9 @@ export function projectTeamCredentialProviderModels(input: Readonly<{
                     ? "source_owner_required"
                     : "available",
             });
-            return candidate.success ? [candidate.data] : [];
+            if (!candidate.success) return [];
+            if (authority) sourcePresentation ??= { kind: 'provider', provider: authority.provider };
+            return [candidate.data];
     });
     if (admitted.rows.length > 0 && sourceRowCount === 0) {
         return { status: 'unavailable', reason: 'response_invalid', models: [] };
@@ -214,5 +234,5 @@ export function projectTeamCredentialProviderModels(input: Readonly<{
     if (sourceRowCount > 0 && applicationRowCount === 0) {
         return { status: 'unavailable', reason: 'incompatible', models: [] };
     }
-    return { status: 'success', models };
+    return { status: 'success', models, ...(sourcePresentation ? { sourcePresentation } : {}) };
 }

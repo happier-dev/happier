@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { matchesPrivateLabelContentModeV1 } from '@happier-dev/protocol/crypto/privateLabelSchemaV1';
 import type { TeamCredentialSessionUsePolicyV1 } from '@happier-dev/protocol/teams';
 
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -8,7 +9,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { updateTeamCredentialResource } from '@/sync/ops/teams/teamCredentialOperations';
 import { teamCredentialDisplayNameBinding } from '@/sync/ops/teams/teamCredentialLabels';
-import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createPrivateLabelClientForActionAccountContext } from '@/sync/ops/privateLabels/privateLabelClient';
 import {
     useTeamCredentialRequestPolicySupport,
     useTeamCredentialSourceCandidates,
@@ -53,7 +55,30 @@ import {
 } from './TeamCredentialRequestPolicyEditorSection';
 import { TeamCredentialSourcePicker } from './TeamCredentialSourcePicker';
 
-/** The protocol's own closed policy, in the order the plan presents it. */
+async function prepareCredentialEditDisplayName(input: Readonly<{
+    scope: TeamSectionContext['scope'];
+    teamId: string;
+    resource: NonNullable<ReturnType<typeof useTeamCredentialResourceView>['resource']>;
+    currentName: string | null;
+    nextName: string;
+}>) {
+    const account = await captureLazyActionAccountContext(input.scope.serverId);
+    try {
+        if (account.accountId !== input.scope.accountId) return null;
+        const { displayName } = input.resource;
+        if (input.nextName === input.currentName?.trim()
+            && displayName.legacyPlaintext !== true
+            && matchesPrivateLabelContentModeV1(await account.resolveAccountMode(), displayName.content)) return undefined;
+        return await createPrivateLabelClientForActionAccountContext(account).seal({
+            owner: { kind: 'team', teamId: input.teamId },
+            binding: teamCredentialDisplayNameBinding(input.resource.id),
+            value: input.nextName,
+        });
+    } finally {
+        account.dispose();
+    }
+}
+
 const USE_POLICIES: readonly TeamCredentialSessionUsePolicyV1[] = Object.freeze([
     'personal_allowed',
     'team_context_required',
@@ -81,7 +106,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const router = useRouter();
     const navigation = useNavigation();
     const { context, resourceId } = props;
-    const view = useTeamCredentialResourceView({ context, resourceId, failureTestIDPrefix: 'team-credential-edit-resource' });
+    const view = useTeamCredentialResourceView({ context, resourceId, includeRecipient: false, failureTestIDPrefix: 'team-credential-edit-resource' });
     const resource = view.resource;
     const readFailureAction = useTeamReadFailureAction(context.address);
     const providerTarget = useProviderSettingsTarget({ rows: 'choices' });
@@ -532,10 +557,12 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         setNotice(null);
                         try {
                             const sealedDisplayName = resource.capabilities.managePolicy
-                                ? await createPrivateLabelClient(context.scope).seal({
-                                    owner: { kind: 'team', teamId: context.address.teamId },
-                                    binding: teamCredentialDisplayNameBinding(resourceId),
-                                    value: trimmed,
+                                ? await prepareCredentialEditDisplayName({
+                                    scope: context.scope,
+                                    teamId: context.address.teamId,
+                                    resource,
+                                    currentName: view.displayName,
+                                    nextName: trimmed,
                                 })
                                 : undefined;
                             if (sealedDisplayName === null) {
@@ -549,12 +576,12 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                                 expectedRevision: basis,
                                 ...(resourceDraft.disclosureReviewCompleted ? { confirmedByPresentUser: true } : {}),
                                 replacement: {
-                                    ...(sealedDisplayName ? {
+                                    ...(resource.capabilities.managePolicy ? {
                                         enabled: resource.enabled,
-                                        displayName: sealedDisplayName,
                                         sessionUsePolicy: usePolicy,
                                         requestPolicy,
                                     } : {}),
+                                    ...(sealedDisplayName ? { displayName: sealedDisplayName } : {}),
                                     ...(resource.capabilities.manageAudience && resourceDraft.hasAudienceChanges() ? {
                                         allMembersAllowedRoutes: audience.allMembers ? [...audience.allMembers] : null,
                                         groupGrants: [...audience.groups].map(([teamGroupId, allowedRoutes]) => ({ teamGroupId, allowedRoutes: [...allowedRoutes] })),

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialUsageQueryResultV1Schema } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialUsageQueryResultV1Schema } from '@happier-dev/protocol/teams';
 import { addUsageMeasuredTokens, aggregateUsageContributionCosts, createEmptyUsageCost, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { act } from 'react-test-renderer';
@@ -22,6 +22,7 @@ installSettingsViewCommonModuleMocks({
     }),
 });
 
+const ENTITLED_PATH = '/v1/teams/credential-resources/entitled/list';
 const { push: routerPush } = vi.hoisted(() => ({ push: vi.fn() }));
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -190,10 +191,9 @@ async function addRecipientHome(): Promise<string> {
         status: 404,
         body: { error: 'not_found_or_not_visible' },
     });
-    harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
-        body: TeamCredentialResourceDiscoveryPageV1Schema.parse({
+    harness.answer(serverId, ENTITLED_PATH, {
+        body: TeamCredentialResourceEntitledPageV1Schema.parse({
             nextCursor: null,
-            failures: [],
             resources: [{
                 id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain', v: 'Acme Provider' }, recipientEnvelope: null }, resourceRevision: 7,
                 readiness: { kind: 'available' }, recoveryAction: null,
@@ -911,7 +911,10 @@ describe('TeamCredentialUsageScreen', () => {
         const screen = await renderUsage(serverId);
         await waitForTestId(screen, 'team-credential-usage-breakdown-trigger');
         expect(harness.requestsFor(CREDENTIAL_GET_PATH)).toHaveLength(1);
-        expect(harness.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(1);
+        expect(harness.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
+        expect(harness.requestsFor(ENTITLED_PATH).map(request => request.input)).toEqual([
+            { teamId: 'team-1', resourceId: 'resource-1', limit: 50 },
+        ]);
         expect(harness.requestsFor(USAGE_QUERY_PATH)).toHaveLength(1);
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-credential-usage-resource-error');
         expect(harness.requestsFor(GROUPS_LIST_PATH)).toHaveLength(0);

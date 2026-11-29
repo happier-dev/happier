@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { MachinePoolPrivateLabelProjectionV1Schema } from '@happier-dev/protocol/machines/pools/v1';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams';
 
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -24,6 +24,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const ENTITLED_PATH = '/v1/teams/credential-resources/entitled/list';
 const modalConfirm = vi.hoisted(() => vi.fn(async () => true));
 const routerPush = vi.hoisted(() => vi.fn());
 
@@ -270,10 +271,9 @@ describe('TeamCredentialDetailScreen', () => {
         harness.answer(serverId, LIST_PATH, {
             body: { resources: [], viewer: teamCredentialViewerFixture({ manageCredentials: false }) },
         });
-        harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
-            body: TeamCredentialResourceDiscoveryPageV1Schema.parse({
+        harness.answer(serverId, ENTITLED_PATH, {
+            body: TeamCredentialResourceEntitledPageV1Schema.parse({
                 nextCursor: null,
-                failures: [],
                 resources: [{
                     id: 'resource-1', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Acme Provider'), resourceRevision: 7,
                     ...(brokerUnavailable ? { sourceOwnerDisplayName: 'Rina Okafor' } : {}),
@@ -300,6 +300,11 @@ describe('TeamCredentialDetailScreen', () => {
         await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON()))
             .toContain('team-credential-recipient-source'));
 
+        expect(harness.requestsFor(GET_PATH)).toHaveLength(1);
+        expect(harness.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
+        expect(harness.requestsFor(ENTITLED_PATH).map(request => request.input)).toEqual([
+            { teamId: 'team-1', resourceId: 'resource-1', limit: 50 },
+        ]);
         expect(screen.getTextContent()).toContain('Acme Provider');
         expect(screen.getTextContent()).toContain('teams.credentials.directReadiness.state.sourceChanged');
         if (brokerUnavailable) {
@@ -330,7 +335,7 @@ describe('TeamCredentialDetailScreen', () => {
         });
         await harness.selectHomes([serverId]);
         harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }) });
-        harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { body: { resources: [], nextCursor: null, failures: [] } });
+        harness.answer(serverId, ENTITLED_PATH, { body: { resources: [], nextCursor: null } });
         harness.answer(serverId, GET_PATH, { status, body: error === null ? {} : { error } });
 
         const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
@@ -354,7 +359,7 @@ describe('TeamCredentialDetailScreen', () => {
         harness.answer(serverId, LIST_PATH, {
             body: { resources: [], viewer: teamCredentialViewerFixture({ manageCredentials: false }) },
         });
-        harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: [], nextCursor: null, failures: [] }) });
+        harness.answer(serverId, ENTITLED_PATH, { body: TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [], nextCursor: null }) });
         harness.answer(serverId, GET_PATH, { status: 404, body: { error: 'not_found_or_not_visible' } });
 
         const { TeamCredentialDetailScreen } = await import('./TeamCredentialDetailScreen');
@@ -466,9 +471,9 @@ describe('TeamCredentialDetailScreen', () => {
         harness.answer(serverId, LIST_PATH, {
             body: { resources: [], viewer: teamCredentialViewerFixture({ manageCredentials: false }) },
         });
-        harness.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
-            body: TeamCredentialResourceDiscoveryPageV1Schema.parse({
-                nextCursor: null, failures: [],
+        harness.answer(serverId, ENTITLED_PATH, {
+            body: TeamCredentialResourceEntitledPageV1Schema.parse({
+                nextCursor: null,
                 resources: [{
                     id: 'resource-1', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Shared Claude'), resourceRevision: 3,
                     readiness: { kind: 'broker_unavailable' }, recoveryAction: 'select_broker',

@@ -20,6 +20,8 @@ import { useOpenedTeamCredentialDisplayNames } from './teamCredentialPrivateLabe
 type TeamCredentialsProjection = Readonly<{
     featureEnabled: boolean;
     projection: TeamCredentialResourcesProjection;
+    viewer: TeamCredentialResourcesProjection['viewer'];
+    hasCredentials: boolean;
     rows: readonly (TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1)[];
     /** Opened only from already-loaded recipient projections, keyed by resource id. */
     displayNames: Readonly<Record<string, string | null>>;
@@ -40,15 +42,23 @@ export function useTeamCredentialsProjection(
         scopeKind: 'spawn',
         serverId: context.scope.serverId,
     });
-    const projection = useTeamCredentialResources({
+    const narrowed = filter !== undefined && filter !== 'all';
+    const unfiltered = useTeamCredentialResources({
         scope: context.scope,
         address: context.address,
         enabled: featureEnabled,
+    });
+    const filtered = useTeamCredentialResources({
+        scope: context.scope,
+        address: context.address,
+        enabled: featureEnabled && narrowed,
         filter,
     });
+    const projection = narrowed ? filtered : unfiltered;
+    const viewer = unfiltered.viewer;
     // Administration is custodian-scoped for members. The recipient catalog owns
     // entitled shares and their readiness, including shares with no usable models.
-    const needsRecipientCatalog = featureEnabled && projection.viewer?.manageCredentials === false;
+    const needsRecipientCatalog = featureEnabled && viewer?.manageCredentials === false;
     const catalog = useTeamCredentialResourceCatalog({
         scope: context.scope,
         address: context.address,
@@ -90,5 +100,7 @@ export function useTeamCredentialsProjection(
     const retry = async () => {
         await Promise.all([projection.retry(), ...(needsRecipientCatalog ? [catalog.reload()] : [])]);
     };
-    return { featureEnabled, projection, rows, displayNames, recipientPending, error, settled, totalCount, retry };
+    return { featureEnabled, projection, viewer,
+        hasCredentials: unfiltered.rows.length > 0 || (needsRecipientCatalog && catalog.resources.length > 0),
+        rows, displayNames, recipientPending, error, settled, totalCount, retry };
 }

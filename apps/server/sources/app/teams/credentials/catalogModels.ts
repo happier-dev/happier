@@ -1,10 +1,15 @@
 import { z } from 'zod/mini';
 import { TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { DaemonProviderModelProjectionResponseV1Schema, type TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
+import { admitTeamCredentialSourceModelRowsV1, type TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { Fastify } from '@/app/api/types';
 import type { TeamCredentialCatalogReadinessProjection } from './brokerReadiness';
-import { projectTeamCredentialProviderModels, projectTeamCredentialSourceCatalogQuery, selectPoolBackedTeamCredentialProviderModels } from './providerModelProjection';
+import {
+    projectAdmittedTeamCredentialProviderModels,
+    projectTeamCredentialSourceCatalogQuery,
+    selectPoolBackedTeamCredentialProviderModels,
+    type TeamCredentialSourceModelObservation,
+} from './providerModelProjection';
 import { readManagedNativeCredentialQualification } from '@/app/machines/managed/credentialDeliveryAdmission';
 
 export async function projectTeamCredentialCatalogModels(
@@ -14,7 +19,7 @@ export async function projectTeamCredentialCatalogModels(
 ) {
     const resourcesById = new Map(result.page.resources.map(resource => [resource.id, resource] as const));
     const { presenceByAccount, poolSnapshots } = result.brokerReadiness;
-    const projectionRpcByKey = new Map<string, ReturnType<typeof app.forwardRpcForUser>>();
+    const projectionRpcByKey = new Map<string, Promise<TeamCredentialSourceModelObservation | null>>();
     const nativeQualificationByManagedId = new Map<string, ReturnType<typeof readManagedNativeCredentialQualification>>();
     type ProjectionFailureReason = TeamCredentialSourceModelProjectionFailureV1['reason'] | 'catalog_empty';
     const projectionFailuresByResourceId = new Map<string, ProjectionFailureReason[]>();
@@ -71,44 +76,41 @@ export async function projectTeamCredentialCatalogModels(
             let rpc = projectionRpcByKey.get(rpcKey);
             if (!rpc) {
                 rpc = app.forwardRpcForUser({
-                userId: projectionRequest.custodianAccountId,
-                method: `${machineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`,
-                params: {
-                machineId,
-                agentTargetKey: application!.agentTargetKey,
-                application: application,
-                sourceCatalog: true,
-                ...(projectionRequest.deliveryMode === 'vendor-native'
-                    ? { nativeSource: { resourceId: projectionRequest.resourceId,
-                        expectedResourceRevision: projectionRequest.resourceRevision }, refreshPolicy: 'current_only' as const } : {}),
-                ...(poolSnapshot?.ok ? { refreshPolicy: "current_only" as const } : {}),
-                ...(projectionRequest.deliveryMode === 'direct'
-                    ? { includeDirectMaterialization: true as const }
-                    : {}),
-                ...projectTeamCredentialSourceCatalogQuery(projectionRequest.source),
-                },
-                });
+                    userId: projectionRequest.custodianAccountId,
+                    method: `${machineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`,
+                    params: {
+                        machineId,
+                        agentTargetKey: application.agentTargetKey,
+                        application,
+                        sourceCatalog: true,
+                        ...(projectionRequest.deliveryMode === 'vendor-native'
+                            ? { nativeSource: { resourceId: projectionRequest.resourceId,
+                                expectedResourceRevision: projectionRequest.resourceRevision }, refreshPolicy: 'current_only' as const } : {}),
+                        ...(poolSnapshot?.ok ? { refreshPolicy: 'current_only' as const } : {}),
+                        ...(projectionRequest.deliveryMode === 'direct' ? { includeDirectMaterialization: true as const } : {}),
+                        ...projectTeamCredentialSourceCatalogQuery(projectionRequest.source),
+                    },
+                }).then(outcome => outcome.ok ? admitTeamCredentialSourceModelRowsV1(outcome.result) : null, () => null);
                 projectionRpcByKey.set(rpcKey, rpc);
             }
-            const rpcResult = await rpc.catch(() => ({ ok: false as const, error: 'projection_unavailable' }));
-            if (!rpcResult.ok) return { machineId, models: [], response: null, failure: 'projection_unavailable' as const };
-            const projection = projectTeamCredentialProviderModels({
-                response: rpcResult.result,
+            const observation = await rpc;
+            if (!observation) return { machineId, models: [], sourcePresentation: null, failure: 'projection_unavailable' as const };
+            const projection = projectAdmittedTeamCredentialProviderModels({
                 resourceId: projectionRequest.resourceId,
                 teamId: projectionRequest.teamId,
                 resourceRevision: projectionRequest.resourceRevision,
-                agentTargetKey: application!.agentTargetKey,
-                application: application!,
+                agentTargetKey: application.agentTargetKey,
+                application,
                 allowedModelIds: projectionRequest.allowedModelIds,
                 source: projectionRequest.source,
                 deliveryMode: projectionRequest.deliveryMode,
                 directMaterialReferences: projectionRequest.directMaterialReferences,
-            });
+            }, observation);
             return {
                 machineId,
                 models: [...projection.models],
                 failure: projection.status === 'unavailable' ? projection.reason : null,
-                response: rpcResult.result,
+                sourcePresentation: projection.status === 'success' ? projection.sourcePresentation ?? null : null,
             };
         };
         const projections: Awaited<ReturnType<typeof readProjection>>[] = [];
@@ -144,24 +146,8 @@ export async function projectTeamCredentialCatalogModels(
             const current = projectionFailuresByResourceId.get(resource.id) ?? [];
             projectionFailuresByResourceId.set(resource.id, [...current, ...reasons]);
         }
-        if (projectionRequest.source.kind === 'provider_connection') {
-            const providerConnectionSource = projectionRequest.source;
-            const sourceAuthority = projections.flatMap(({ response }) => {
-                const projection = DaemonProviderModelProjectionResponseV1Schema.safeParse(response);
-                if (!projection.success || projection.data.status !== 'success') return [];
-                const authority = projection.data.groups.find(group => (
-                    group.connectionId === providerConnectionSource.connectionId
-                    && group.sourceAuthority?.connectionSecurityFingerprint
-                        === providerConnectionSource.connectionSecurityFingerprint
-                ))?.sourceAuthority;
-                return authority ? [authority] : [];
-            })[0];
-            if (!sourceAuthority || resource.providerModels.length === 0) return;
-            resource.sourcePresentation = {
-                kind: 'provider',
-                provider: sourceAuthority.provider,
-            };
-        }
+        const sourcePresentation = projections.find(projection => projection.sourcePresentation !== null)?.sourcePresentation;
+        if (sourcePresentation && resource.providerModels.length > 0) resource.sourcePresentation = sourcePresentation;
     }));
     for (const resource of resourcesById.values()) {
         // Live catalog observations never clear a configured allowance or

@@ -6,7 +6,7 @@ import { teamsUnavailableHomeReason, teamsUnavailableReason, type TeamsDirectory
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 
 import { observeTeamCredentialResourceCatalog, refreshTeamCredentialResourceCatalog } from '@/sync/engine/teams/teamsDirectoryEngine';
-import { getTeamCredentialResourceCatalogSnapshot, getTeamCredentialResourceCatalogsSelectionKey, subscribeTeamsSnapshots, teamCredentialResourceCatalogKey } from '@/sync/store/teams/teamsSnapshots';
+import { createTeamCredentialResourceCatalogSelectionReader, type TeamCredentialResourceCatalogSnapshot, subscribeTeamsSnapshots, teamCredentialResourceCatalogKey } from '@/sync/store/teams/teamsSnapshots';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, resolveAccountAgentTeamCredentialDemand, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import { homeTeamCredentialCatalogSelection, projectHomeCatalogSnapshots } from './homeTeamCredentialModelCatalog';
@@ -34,6 +34,7 @@ export type HomeTeamCredentialModelCatalog = Readonly<{
     reload: () => Promise<void>;
 }>;
 
+const EMPTY_CATALOG_SNAPSHOTS: readonly (TeamCredentialResourceCatalogSnapshot | null)[] = Object.freeze([]);
 const EMPTY_RESOURCES: readonly TeamCredentialResourceCatalogEntryV1[] = Object.freeze([]);
 
 type CatalogSelection = ReturnType<typeof homeTeamCredentialCatalogSelection>;
@@ -126,12 +127,13 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     }, [directory.refresh, catalogSelections, enabled, scope]);
 
     const subscribeCatalogs = React.useCallback((listener: () => void) =>
-        subscribeTeamsSnapshots(listener, { scope, credentialCatalogs: catalogSelections }), [scope, catalogSelections]);
-    const snapshotVersion = React.useSyncExternalStore(
-        subscribeCatalogs,
-        () => getTeamCredentialResourceCatalogsSelectionKey(scope, catalogSelections),
-        () => '',
-    );
+        enabled ? subscribeTeamsSnapshots(listener, { scope, credentialCatalogs: catalogSelections }) : () => {},
+    [enabled, scope, catalogSelections]);
+    const readCatalogs = React.useMemo(() => createTeamCredentialResourceCatalogSelectionReader(
+        enabled ? scope : null, catalogSelections,
+    ), [enabled, scope, catalogSelections]);
+    const pages = React.useSyncExternalStore(subscribeCatalogs, readCatalogs, () => EMPTY_CATALOG_SNAPSHOTS);
+    const catalogSources = React.useMemo(() => pages.map(snapshot => snapshot?.data), [pages]);
 
     const discovered = React.useMemo(() => {
         const unavailable = directory.unavailableHomes.find((home) => home.serverId === serverId);
@@ -149,7 +151,6 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
                 reload: reloadHomeCatalog,
             };
         }
-        const pages: ReturnType<typeof getTeamCredentialResourceCatalogSnapshot>[] = [];
         const teamNameById: Record<string, string> = {};
         const homeNameByTeamId: Record<string, string> = {};
         let current = directory.kind !== 'loading' && !directory.partial
@@ -159,11 +160,9 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             teamNameById[row.address.teamId] = row.team.name;
             homeNameByTeamId[row.address.teamId] = row.homeName;
         }
-        for (const { address, application, executionMachineId } of catalogSelections) {
-            const snapshot = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId);
+        for (const snapshot of pages) {
             if (snapshot?.error && (!condition || condition.reason === 'loading')) condition = teamsUnavailableReason(snapshot.error);
             else if (snapshot?.status !== 'ready' && !condition) condition = { reason: 'loading', retryable: false };
-            pages.push(snapshot);
         }
         const projected = projectHomeCatalogSnapshots(pages, demand, unavailable?.reason === 'offline');
         current = current && projected.current;
@@ -187,9 +186,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             condition: current ? null : condition,
             reload: reloadHomeCatalog,
         });
-        // snapshotVersion is the scoped store change signal.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [awaitingDeclarations, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, rows, catalogSelections, scope, serverId, snapshotVersion]);
+    }, [awaitingDeclarations, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, rows, scope, serverId, pages]);
 
     const needsMachineProjection = Boolean(input.agentTargetKey && catalogMachineId
         && discovered.resources.some(resource => resource.providerModels.length > 0));
@@ -200,8 +197,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         machineId: catalogMachineId ?? null,
         agentTargetKey: input.agentTargetKey ?? null,
         teamCredentialResources: discovered.resources,
-        teamCredentialCatalogSources: catalogSelections.map(demand =>
-            getTeamCredentialResourceCatalogSnapshot(scope, demand.address, demand.application, demand.executionMachineId)?.data),
+        teamCredentialCatalogSources: catalogSources,
     });
     const refreshModels = modelProjection.refreshWithResult;
     const reload = React.useCallback(async () => {

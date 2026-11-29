@@ -18,7 +18,7 @@ import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plu
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
 
-import { TeamSection } from '../TeamSection';
+import { TeamSection, TeamSectionPageHeader } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamCredentialAggregateUsagePath, teamCredentialCreatePath, teamCredentialDetailPath, teamCredentialsPath } from '../teamsRoutes';
 import {
@@ -84,19 +84,21 @@ export function mayOfferCredential(
  * Sharing a source starts at the head of the page, like adding a Group or inviting someone. With
  * nothing shared yet the empty state's own action is the one way to start, so it is not offered twice.
  */
-const ShareCredentialAction = React.memo(function ShareCredentialAction(props: Readonly<{ context: TeamSectionContext }>) {
+const ShareCredentialAction = React.memo(function ShareCredentialAction(props: Readonly<{
+    context: TeamSectionContext;
+    viewer: ReturnType<typeof useTeamCredentialsProjection>['viewer'];
+    hasCredentials: boolean;
+}>) {
     const router = useRouter();
-    const { featureEnabled, projection, rows } = useTeamCredentialsProjection(props.context);
-    if (!featureEnabled) return null;
     return (
         <>
-        {projection.viewer?.manageCredentials === true ? <SectionActionButton
+        {props.viewer?.manageCredentials === true ? <SectionActionButton
             testID="team-credentials-usage"
             icon="chart-bar"
             title={t('teams.credentials.usage.title')}
             onPress={() => router.push(teamCredentialAggregateUsagePath(props.context.address))}
         /> : null}
-        {rows.length > 0 && mayOfferCredential(projection.viewer, props.context) ? <SectionActionButton
+        {props.hasCredentials && mayOfferCredential(props.viewer, props.context) ? <SectionActionButton
             testID="team-credentials-share"
             icon="plus"
             title={t('teams.credentials.create.action')}
@@ -106,27 +108,41 @@ const ShareCredentialAction = React.memo(function ShareCredentialAction(props: R
     );
 });
 
-const CredentialsList = React.memo(function CredentialsList(props: Readonly<{
+const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
     context: TeamSectionContext;
+    conditions: React.ReactNode;
 }>) {
     const { context } = props;
     const router = useRouter();
     const [search, setSearch] = React.useState('');
     const [filter, setFilter] = React.useState<TeamCredentialResourceListFilterV1>('all');
-    const { featureEnabled, projection, rows, displayNames, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context, search.trim() || undefined, filter);
+    const { featureEnabled, projection, viewer, hasCredentials, rows, displayNames, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context, search.trim() || undefined, filter);
     const showSearch = rows.length >= 10 || projection.hasMore || search.length > 0;
     const sharedState = React.useMemo(() => teamCredentialListSharedState(rows), [rows]);
 
+    const header = <>
+        <TeamSectionPageHeader
+            title={t('teams.credentials.title')}
+            description={t('teams.pages.credentials')}
+            teamName={context.team.name}
+            homeName={context.homeName}
+            actions={featureEnabled ? <ShareCredentialAction context={context} viewer={viewer} hasCredentials={hasCredentials} /> : undefined}
+        />
+        {props.conditions}
+    </>;
     if (!featureEnabled) {
         return (
-            <SurfaceStateCard
-                testID="team-credentials-unavailable"
-                kind="unavailable"
-                size="pane"
-                iconName="key"
-                title={t('teams.credentials.unavailable')}
-                reason={t('teams.credentials.subtitle')}
-            />
+            <>
+                {header}
+                <SurfaceStateCard
+                    testID="team-credentials-unavailable"
+                    kind="unavailable"
+                    size="pane"
+                    iconName="key"
+                    title={t('teams.credentials.unavailable')}
+                    reason={t('teams.credentials.subtitle')}
+                />
+            </>
         );
     }
 
@@ -142,13 +158,16 @@ const CredentialsList = React.memo(function CredentialsList(props: Readonly<{
         && !projection.viewer.offerOwnCredential
         && rows.length === 0 && settled) {
         return (
-            <SurfaceStateCard
-                testID="team-credentials-forbidden"
-                kind="denied"
-                size="pane"
-                title={t('teams.denied.title')}
-                reason={t('teams.credentials.forbidden')}
-            />
+            <>
+                {header}
+                <SurfaceStateCard
+                    testID="team-credentials-forbidden"
+                    kind="denied"
+                    size="pane"
+                    title={t('teams.denied.title')}
+                    reason={t('teams.credentials.forbidden')}
+                />
+            </>
         );
     }
 
@@ -183,6 +202,7 @@ const CredentialsList = React.memo(function CredentialsList(props: Readonly<{
     if (rows.length === 0 && settled && !hasActiveFilter) {
         return (
             <>
+                {header}
                 <SurfaceStateCard
                     testID="team-credentials-empty"
                     kind="empty"
@@ -203,6 +223,7 @@ const CredentialsList = React.memo(function CredentialsList(props: Readonly<{
 
     return (
         <>
+            {header}
             {showSearch ? (
                 <CompactSearchField
                     testID="team-credentials-search"
@@ -282,9 +303,9 @@ export const TeamCredentialsScreen = React.memo(function TeamCredentialsScreen(p
             teamId={props.teamId}
             title={t('teams.credentials.title')}
             description={t('teams.pages.credentials')}
-            renderHeaderActions={(context) => <ShareCredentialAction context={context} />}
+            childRendersHeader
         >
-            {(context) => <CredentialsList context={context} />}
+            {(context, conditions) => <CredentialsPage context={context} conditions={conditions} />}
         </TeamSection>
     );
 });
