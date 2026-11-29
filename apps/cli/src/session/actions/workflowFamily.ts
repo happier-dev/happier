@@ -586,21 +586,23 @@ export function createCliWorkflowFamily(
                 || (args.context.actionCaller.kind === 'plugin' && !args.context.defaultSessionId))) {
               if (!args.context.defaultSessionId) return await resolveWorkflowMaterializer({ ...target, signal: args.context.signal });
               const sessionId = args.context.defaultSessionId;
-              const [{ readRequesterAccountActionContext }, { resolveWorkflowSessionConversation }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/daemon/workflows/invocationRecoveryObserver")]);
-              const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
-              const credentials = requester?.credentials ?? params.credentials;
-              if (!credentials || args.context.externalActionCredential && !requester) {
-                throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-              }
-              const origin = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
-                () => resolveWorkflowSessionConversation({ credentials, sessionId,
-                  ...(args.context.signal ? { signal: args.context.signal } : {}),
-                }));
-              if (!origin || requester && !await requester.isCurrent()) {
-                throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-              }
               return await resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
-                roleSelection: projectWorkflowConversationRoleSelection(origin, target.machineId) });
+                roleSelection: async () => {
+                  const { resolveWorkflowSessionConversation } = await import("@/daemon/workflows/invocationRecoveryObserver");
+                  const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
+                  const credentials = requester?.credentials ?? params.credentials;
+                  if (!credentials || args.context.externalActionCredential && !requester) {
+                    throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+                  }
+                  const origin = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
+                    () => resolveWorkflowSessionConversation({ credentials, sessionId,
+                      ...(args.context.signal ? { signal: args.context.signal } : {}),
+                    }));
+                  if (!origin || requester && !await requester.isCurrent()) {
+                    throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+                  }
+                  return projectWorkflowConversationRoleSelection(origin, target.machineId);
+                } });
             }
             return resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
               roleSelection: async () => {

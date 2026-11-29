@@ -155,6 +155,20 @@ describe('accepted Workflow selection bindings', () => {
     expect(reads).toEqual([]);
   });
 
+  it('inherits the ambient launch Profile when a named Role consumes origin defaults', async () => {
+    const authored = { ...definition, defaults: { roleId: 'scout' } };
+    const result = await materialize({ definition: authored, effects: {
+      resolveTargetAvailability: available,
+      readRoleSelection: async roleId => roleId === undefined
+        ? { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, defaultProfileId: 'origin-profile' }
+        : {},
+      readLaunchProfile: async () => emptyProfile('origin-profile'),
+    } });
+    expect(result).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
+      role: { roleId: 'scout' }, selection: { profileId: 'origin-profile' },
+    }] } });
+  });
+
   it('keeps a Role model participant\'s source-aware model selection in the frozen launch', async () => {
     const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
     const modelSelection = { v: 2 as const, updatedAt: 1, ref: { source: 'native' as const, agentTargetKey, modelId: 'model-a' } };

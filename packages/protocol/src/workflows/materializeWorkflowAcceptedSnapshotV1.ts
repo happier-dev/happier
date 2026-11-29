@@ -714,13 +714,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       let boundSessions: WorkflowMaterializedLeafV1['sessionBindings'];
       let boundParticipants: WorkflowMaterializedLeafV1['participantBindings'];
       try {
-        const roleSelection = leaf.kind === 'step' && (!frozen || agentOverride)
+        const participantBinding = leaf.execution?.participant ?? definition.defaults.participant ?? frozen?.participantBindings?.reference;
+        const roleSelection = !participantBinding && leaf.kind === 'step' && (!frozen || agentOverride)
           ? await readRoleSelection() : input.roleSelection;
         const conversation = leaf.execution?.conversation ?? definition.defaults.conversation;
         const engine = readWorkflowEngineChoiceV1(definition.defaults, leaf.execution);
         const producer = conversation?.kind === 'from_step' ? materializedLeaves.find(candidate => candidate.sourceKey === sourceKey
           && candidate.blockId === conversation.producer.blockId) : undefined;
-        const participantBinding = leaf.execution?.participant ?? definition.defaults.participant ?? frozen?.participantBindings?.reference;
         const binding = participantBinding ? undefined : engine && 'kind' in engine ? engine : producer?.engineBindings?.reference;
         const frameInputs = sourceInputs.get(sourceKey) ?? [];
         if (participantBinding && purpose === 'run') {

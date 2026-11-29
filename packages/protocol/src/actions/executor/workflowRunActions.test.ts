@@ -460,9 +460,9 @@ describe('shared Account workflow run owner', () => {
     });
 
   it.each([
-    { outcome: 'refused', scope: 'repository', title: '/repo' },
-    { outcome: 'unresolved', scope: 'repository', title: '/repo' },
-    { outcome: 'accepted', scope: 'repository', title: '/repo' },
+    { outcome: 'refused', scope: 'repository', title: 'repo' },
+    { outcome: 'unresolved', scope: 'repository', title: 'repo' },
+    { outcome: 'accepted', scope: 'repository', title: 'repo' },
     { outcome: 'accepted', scope: 'changes', title: 'Working tree changes' },
     { outcome: 'accepted', scope: 'changes', title: 'acme/reviews#1', pullRequest: true },
   ] as const)('settles a composed Review only when its Workflow admission is definitely $outcome ($title)', async scenario => {
@@ -538,6 +538,7 @@ describe('shared Account workflow run owner', () => {
     const record = await records.read(binding!.reviewId);
     expect(record?.rounds[0]?.state).toBe(outcome === 'refused' ? 'failed' : 'running');
     if (outcome === 'accepted') {
+      expect(storageOperations).toEqual(['admit']);
       if (pullRequestSource) {
         expect(result).toMatchObject({ ok: true, result: { reviewTarget: {
           locator: pullRequestSource.locator, headOid: 'head-oid',

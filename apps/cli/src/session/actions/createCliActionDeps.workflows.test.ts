@@ -1052,6 +1052,7 @@ describe('createCliActionDeps workflow boundary', () => {
   });
   it.each([
     { pendingMaintenance: false, discussionOrigin: false, caller: 'host' },
+    { pendingMaintenance: false, discussionOrigin: false, caller: 'host_explicit_participant' },
     { pendingMaintenance: true, discussionOrigin: false, caller: 'host' },
     { pendingMaintenance: false, discussionOrigin: true, caller: 'host' },
     { pendingMaintenance: false, discussionOrigin: false, caller: 'host_without_mode' },
@@ -1101,8 +1102,10 @@ describe('createCliActionDeps workflow boundary', () => {
     const get = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (url: string) => {
       const path = new URL(url).pathname;
-      if (caller === 'invalid_agent_causal' && path === '/v2/sessions/c123456789012345678901234') {
-        return { status: 200, data: { session: createSessionRecordFixture({ id: 'c123456789012345678901234',
+      if (caller === 'invalid_agent_causal' && path === '/v2/sessions/c123456789012345678901234'
+        || caller === 'host_explicit_participant' && (path === '/v2/sessions/c123456789012345678901234'
+          || path === '/v2/sessions/c123456789012345678901235')) {
+        return { status: 200, data: { session: createSessionRecordFixture({ id: path.split('/').at(-1)!,
           encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1', path: tmpdir(), permissionMode: 'default' }) }) } };
       }
       if (managedRef && path === '/v1/account/encryption') {
@@ -1165,6 +1168,7 @@ describe('createCliActionDeps workflow boundary', () => {
       sessionId: 'cli-global', mode: 'plain', ctx: null });
     const context: ActionExecutorContext = { serverId: 'profile', surface: 'ui', authority: 'present_user',
       actionCaller: { kind: 'host' }, ...(caller === 'host_without_mode' ? {} : { callerPermissionMode: 'default' }),
+      ...(caller === 'host_explicit_participant' ? { defaultSessionId: 'c123456789012345678901234' } : {}),
       externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: {
         machineId: 'machine-1', directory: managedRef?.rootPath ?? tmpdir(), ...(managedRef ? { workspaceRefId: managedRef.id } : {}),
       } },
@@ -1177,9 +1181,17 @@ describe('createCliActionDeps workflow boundary', () => {
     let admissionCompleted = false;
     const admission = deps.workflowAction!({ actionId: 'workflow.run.start', input: {
       runId: '77777777-7777-4777-8777-777777777777', source: { kind: 'inline', definition: { version: 1,
-        defaults: { roleId: 'scout' }, roles: [{ roleId: 'scout', runsAs: { kind: 'session' },
+        defaults: caller === 'host_explicit_participant' ? {} : { roleId: 'scout' },
+        ...(caller === 'host_explicit_participant' ? { inputs: [{ name: 'chosen', valueType: 'json' as const,
+          required: true, inputType: { hostType: 'agentParticipant' as const } }] } : {}),
+        roles: [{ roleId: 'scout', runsAs: { kind: 'session' },
           engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }],
-        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } },
+        blocks: caller === 'host_explicit_participant'
+            ? [{ kind: 'step', id: 'review', execution: { participant: { kind: 'input', name: 'chosen' } },
+              document: { text: 'Review', references: [], attachments: [] } }]
+            : [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } },
+      ...(caller === 'host_explicit_participant' ? { inputs: { chosen: { kind: 'session' as const,
+        session: { serverId: 'profile', sessionId: 'c123456789012345678901235' } } } } : {}),
       ...(discussionOrigin ? { origin: { kind: 'discussion' as const,
         discussion: { serverId: 'srv_fresh_home', discussionId: 'discussion-1' }, addressingMessageId: 'question-1' },
         onComplete: { kind: 'originating_discussion' as const } } : {}),
@@ -1198,7 +1210,12 @@ describe('createCliActionDeps workflow boundary', () => {
         await maintenanceIssued.promise;
         await vi.waitFor(() => expect(admissionCompleted).toBe(true));
       }
-      expect(await admission, JSON.stringify({ result: await admission, requests: http.request.mock.calls.map(([request]) =>
+      const result = await admission;
+      // A complete participant consumes only the origin availability observation,
+      // without a second read for unused origin defaults.
+      if (caller === 'host_explicit_participant') expect(http.get.mock.calls.filter(([url]) =>
+        new URL(String(url)).pathname === '/v2/sessions/c123456789012345678901234')).toHaveLength(1);
+      expect(result, JSON.stringify({ result, requests: http.request.mock.calls.map(([request]) =>
         ({ method: request.method, path: new URL(request.url).pathname })),
         gets: http.get.mock.calls.map(([url]) => url) })).toMatchObject({ admission: 'created' });
     } finally { maintenance.resolve(); await admission; }
@@ -1206,7 +1223,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const captured = operationContext.readSnapshot();
     expect(captured).not.toBeNull();
     if (!captured) throw new Error('Workflow holder retired');
-    expect(readAccountRoleOverridesFromSnapshot(captured)).toMatchObject({ status: 'ready', overrides: {
+    if (caller !== 'host_explicit_participant') expect(readAccountRoleOverridesFromSnapshot(captured)).toMatchObject({ status: 'ready', overrides: {
       scout: { roleId: 'scout', instructionsOverride: 'Use the admitted Workflow Account.' },
     } });
     const admitted = http.post.mock.calls.find(([, body]) => body.operation === 'admit')?.[1];
@@ -1227,15 +1244,24 @@ describe('createCliActionDeps workflow boundary', () => {
         sessionPlacement: { kind: 'in_place', workspace: { v: 2, kind: 'managed', workspaceId, serverId, controller, managedId, rootPath } },
       });
     }
-    expect(accepted.content.materializedLeaves).toMatchObject([{ role: { roleId: 'scout',
-      instructions: 'Use the admitted Workflow Account.', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } } }]);
+    if (caller === 'host_explicit_participant') {
+      expect(accepted.content.materializedLeaves).toMatchObject([{ blockId: 'review', participantBindings: {
+        selections: [{ participant: { kind: 'session', session: { serverId: 'profile',
+          sessionId: 'c123456789012345678901235' } } }],
+      } }]);
+    } else {
+      expect(accepted.content.materializedLeaves).toMatchObject([{ role: { roleId: 'scout',
+        instructions: 'Use the admitted Workflow Account.', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } } }]);
+    }
     if (caller === 'host_without_mode') expect(accepted.content.authorization).toMatchObject({
       principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only',
     });
     // An originless Account start has no bound Session. Resolving cli-global
     // as a tag scans the Account's Session history and cannot supply defaults.
     expect(http.post.mock.calls.filter(([url]) => String(url).includes('/v2/sessions/'))).toEqual([]);
-    expect(http.get.mock.calls.filter(([url]) => String(url).includes('/v2/sessions'))).toEqual([]);
+    expect(http.get.mock.calls.filter(([url]) => String(url).includes('/v2/sessions')).map(([url]) =>
+      new URL(String(url)).pathname)).toEqual(caller === 'host_explicit_participant'
+      ? ['/v2/sessions/c123456789012345678901235', '/v2/sessions/c123456789012345678901234'] : []);
     WorkflowActionOutputSchemasV1['workflow.run.start'].parse(await admission);
     if (discussionOrigin) {
       expect(admitted).toMatchObject({ origin: { kind: 'direct', discussion: {

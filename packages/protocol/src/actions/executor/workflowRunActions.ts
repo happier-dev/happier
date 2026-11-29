@@ -32,7 +32,7 @@ import type { WorkflowAuthoredResultReference } from '../../workflows/workflowRe
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
 import { parseWorkflowDocumentJsonIngressV1 } from '../../workflows/workflowDocumentV1.js';
-import { ActionIdSchema, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
+import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
@@ -1498,7 +1498,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const preparation = WorkflowRunAdmissionPreparationResultV1Schema.safeParse(raw);
         if (preparation.success) admissionCensus = preparation.data.keyCensus;
         else return await projectExisting(parseSnapshot(raw));
-      } else {
+      } else if (enc.witness.mode !== 'plain'
+        || readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId !== REVIEW_START_ACTION_ID_V1) {
         try { return await projectExisting(); }
         catch (error) { if (!isNotFound(error)) throw error; }
       }
