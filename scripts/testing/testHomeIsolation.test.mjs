@@ -68,6 +68,25 @@ test('isolated native guests can promote and extract a compressed payload', { sk
   } finally { temporary.cleanup(); }
 });
 
+test('executable isolation keeps the OS PowerShell directory only on Windows', () => {
+  const systemRoot = process.env.SystemRoot ?? join(repoRoot, 'fixture-system-root');
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { delimiter, join } from 'node:path';
+    import { installTestHomeEnvironment } from './scripts/testing/testHomeEnvironment.mjs';
+    const home = installTestHomeEnvironment({ isolateExecutables: true });
+    try {
+      const expected = [join(home.env.HAPPIER_TEST_HOME_ROOT, 'bin')];
+      if (process.platform === 'win32') {
+        expected.push(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0'));
+      }
+      assert.deepEqual(process.env.PATH.split(delimiter), expected);
+    } finally { home.cleanup(); }
+  `], { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, SystemRoot: systemRoot } });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('package harnesses isolate even a configuration import before worker setup', async () => {
   const sentinel = createTestTempDirectory('happier-home-sentinel-');
   const before = { ...process.env };

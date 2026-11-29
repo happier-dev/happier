@@ -66,9 +66,8 @@ export function assertTestHomePath(homeDir, root = process.env.HAPPIER_TEST_HOME
   }
 }
 
-// Agent suites need real OS utilities and machine CLIs, but must never discover
-// installed coding agents. Project only these test tools into a disposable bin; never retain a
-// host PATH directory (even /usr/bin can contain an installed agent).
+// Agent suites need real OS utilities and machine CLIs without discovering
+// installed coding agents. Project selected tools into a disposable bin and drop the inherited PATH.
 function isolateTestExecutables(root) {
   const bin = join(root, 'bin');
   mkdirSync(bin, { recursive: true });
@@ -94,7 +93,13 @@ function isolateTestExecutables(root) {
   for (const key of Object.keys(process.env)) {
     if (/^HAPPIER_[A-Z0-9_]+_PATH$/.test(key)) delete process.env[key];
   }
-  process.env.PATH = bin;
+  const directories = [bin];
+  const systemRoot = process.env.SystemRoot;
+  if (process.platform === 'win32' && systemRoot && isAbsolute(systemRoot)) {
+    // Windows process identity checks launch the native PowerShell executable directly.
+    directories.push(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0'));
+  }
+  process.env.PATH = directories.join(delimiter);
 }
 
 export function installTestHomeEnvironment({ isolateExecutables = false } = {}) {
