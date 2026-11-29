@@ -3,7 +3,7 @@ import { normalizeStructuredQuestionDescriptors, type StructuredQuestionLike } f
 
 import { isClaudeNativePreviewQuestion } from '../../utils/normalizeClaudeAskUserQuestionInput';
 
-import { readClaudeNativeDialogScreenLines } from './nativeScreenCapture';
+import { isClaudeNativeDialogScrollIndicator, readClaudeNativeDialogScreenLines } from './nativeScreenCapture';
 
 export type ClaudeNativeQuestionPresentation = Readonly<{
   kind: 'question' | 'review';
@@ -234,7 +234,8 @@ export function parseClaudeNativeQuestionScreen(rawText: string): ClaudeNativeQu
   } else {
     if ((heading.length === 0 && tabs !== null) || options.length === 0) return null;
     const footer = body.slice(optionsEnd).filter((line) => line.trim().length > 0);
-    const hint = footer.slice(2).map((line) => line.trim()).join(' ');
+    const hintStart = isClaudeNativeDialogScrollIndicator(footer[2]) ? 3 : 2;
+    const hint = footer.slice(hintStart).map((line) => line.trim()).join(' ');
     if (footer.length < 3 || !RULE.test(footer[0]!) || !(previewColumn !== null ? /^\s+Chat about this$/u : /^\s*\d+\. Chat about this$/u).test(footer[1]!) || !HINT.test(hint)) return null;
     // The editor owns navigation even when its text equals the idle notes hint.
     if (previewColumn !== null && hint.includes(' · ctrl+g to edit in ')) notes = 'editing';
