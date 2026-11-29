@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -21,7 +22,7 @@ const input = { operationId: 'prepare-one', input: {
 type Native = { name: string; dir: string; status: string; arch: string; vmType: string; cpus: number; memory: number; disk: number;
   config: { images: { location: string; arch: string }[]; mounts: unknown[]; ssh: { forwardAgent: boolean }; containerd: { user: boolean; system: boolean }; message?: string } };
 
-function boundary(options: { setupExit?: number; setupCancelled?: boolean; editExit?: number; cloneExit?: number; deleteStays?: boolean; failure?: PluginError } = {}) {
+function boundary(options: { stageDirectory?: string; setupExit?: number; setupCancelled?: boolean; editExit?: number; cloneExit?: number; deleteStays?: boolean; failure?: PluginError } = {}) {
   const instances = new Map<string, Native>();
   const calls: { args: readonly string[]; stdin?: Uint8Array }[] = [];
   const result = (out = '', exitCode = 0): PluginProcessResult => ({ stdout: new TextEncoder().encode(out), stderr: new Uint8Array(),
@@ -61,6 +62,18 @@ function boundary(options: { setupExit?: number; setupCancelled?: boolean; editE
     if (command === 'shell' && request.stdin && new TextDecoder().decode(request.stdin).includes('printf setup')) return options.setupCancelled
       ? { ...result(), termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'abort' } } }
       : result('', options.setupExit ?? 0);
+    if (command === 'shell' && options.stageDirectory) {
+      // Replace the VM's absolute staging root with an isolated test directory.
+      // Execute the real guest command to verify quoting, binary bytes and modes.
+      const guestRoot = options.stageDirectory;
+      const relocate = (value: string) => value.replaceAll('/tmp/happier-preparation', guestRoot);
+      const [program, ...argv] = args.slice(args.indexOf('--') + 1).map(relocate);
+      const stdin = program === 'sh' && argv[0] === '-s' && request.stdin
+        ? relocate(Buffer.from(request.stdin).toString('utf8')) : request.stdin;
+      const guest = spawnSync(program!, argv, { input: stdin, cwd: root });
+      if (guest.error) throw guest.error;
+      return result('', guest.status ?? 1);
+    }
     if (command === 'delete' && !options.deleteStays) instances.delete(args.at(-1)!);
     return result();
   } };
@@ -71,6 +84,54 @@ function boundary(options: { setupExit?: number; setupCancelled?: boolean; editE
 }
 
 describe.skipIf(process.platform === 'win32')('Lima Prepare through public Actions', () => {
+  it('stages one or six supplier files with the same native process count, bytes and private modes', async () => {
+    const files = [input.input.cli.files[0]!, ...Array.from({ length: 5 }, (_, index) => ({
+      path: `nested/payload '$(touch LIMA_INJECTED)' ${index}.bin`,
+      contentsBase64: Buffer.from([0, index, 255, 10]).toString('base64'),
+    }))];
+    const processCounts = [];
+    for (const count of [1, 6]) {
+      const stageDirectory = join(root, `stage-${count}`);
+      const native = boundary({ stageDirectory }), kit = await native.kit();
+      const selectedFiles = files.slice(0, count);
+      try {
+        expect(await kit.invokeAction('prepare-build', {
+          ...input, input: { ...input.input, cli: { ...input.input.cli, files: selectedFiles } },
+        }, { surface: 'plugin' })).toMatchObject({ kind: 'ready' });
+        for (const file of selectedFiles) {
+          const staged = join(stageDirectory, file.path);
+          expect(readFileSync(staged)).toEqual(Buffer.from(file.contentsBase64, 'base64'));
+          expect(statSync(staged).mode & 0o777).toBe(0o600);
+        }
+        expect(() => statSync(join(root, 'LIMA_INJECTED'))).toThrow(/ENOENT/);
+        const commands = native.calls.map(call => call.args[0]);
+        const afterStartConfirmation = commands.indexOf('restart') + 2;
+        processCounts.push(commands.slice(afterStartConfirmation, commands.indexOf('stop') - 1));
+        expect(commands.slice(commands.indexOf('stop'))).toEqual(['stop', 'list', 'edit', 'list']);
+      } finally { await kit.dispose(); }
+    }
+    expect(processCounts.map(commands => commands.length)).toEqual([4, 4]);
+    expect(processCounts).toEqual([['list', 'shell', 'list', 'shell'], ['list', 'shell', 'list', 'shell']]);
+  });
+
+  it.each([
+    { name: 'traversal', paths: ['../escape'], code: 'LIMA_INVALID_PATH' },
+    { name: 'parent creation', paths: ['taken', 'taken/payload'], code: 'lima_preparation_setup_failed' },
+    { name: 'upload', paths: ['taken/payload', 'taken'], code: 'lima_preparation_upload_unconfirmed' },
+  ])('keeps the typed failure and cleanup identity on $name failure', async ({ name, paths, code }) => {
+    const native = boundary(name === 'traversal' ? {} : { stageDirectory: join(root, name) }), kit = await native.kit();
+    try {
+      const files = paths.map(path => ({ path, contentsBase64: 'AAECAw==' }));
+      const built = await kit.invokeAction('prepare-build', {
+        ...input, input: { ...input.input, cli: { ...input.input.cli, files } },
+      }, { surface: 'plugin' });
+      expect(built).toMatchObject({ kind: 'unknown', code, nativeOperationRef: {
+        value: { operationId: input.operationId, launch },
+      } });
+      expect(native.calls.some(call => ['stop', 'edit'].includes(call.args[0]!))).toBe(false);
+    } finally { await kit.dispose(); }
+  });
+
   it('returns the sizing refusal when preparing a 2 GiB base', async () => {
     const native = boundary();
     const kit = await native.kit();
@@ -93,7 +154,6 @@ describe.skipIf(process.platform === 'win32')('Lima Prepare through public Actio
       if (built.kind !== 'ready') throw new Error('base did not complete');
       expect([...native.instances.values()].map(i => i.status)).toEqual(['Stopped']);
       expect([...native.instances.values()].map(i => i.config.mounts)).toEqual([[]]);
-      expect(native.calls.flatMap(c => c.stdin ? [...c.stdin] : [])).toEqual(expect.arrayContaining([0, 1, 2, 3]));
       expect(native.calls.filter(c => c.args[0] === 'shell').map(c => c.args.join(' ')).join('\n')).not.toContain('printf setup');
       await kit.dispose();
       kit = await native.kit();

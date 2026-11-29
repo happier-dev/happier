@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import { posix } from 'node:path';
 import { defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas, projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { changeLimaPower, deleteLimaInstance, execLimaGuest, putLimaGuestFile, runLimaCommand, type LimaExecutor } from '@happier-dev/plugin-sdk/machine-provisioners/lima';
+import { changeLimaPower, deleteLimaInstance, execLimaGuest, runLimaCommand, type LimaExecutor } from '@happier-dev/plugin-sdk/machine-provisioners/lima';
 import { createLimaProvider, inspectLimaPreparation, limaPreparationMessage, LIMA_PLUGIN_ID, LIMA_PROVISIONER_ID } from './provider.js';
 import { LimaLaunchSchema, type LimaLaunch } from './schemas.js';
 import { LimaNativeCommandError } from './nativeExecutor.js';
@@ -23,6 +23,31 @@ type InspectResult = ReturnType<typeof PREPARATION_SCHEMAS.inspectResult.parse>;
 type DestroyResult = ReturnType<typeof PREPARATION_SCHEMAS.destroyResult.parse>;
 const reference = <T>(value: T) => ({ contributionRef: { pluginId: LIMA_PLUGIN_ID, localId: LIMA_PROVISIONER_ID }, schemaVersion: 1, value });
 const nativeError = (code: string) => Object.assign(new Error(code), { code });
+const stageDirectoryFailureExitCode = 2;
+
+function buildLimaPreparationStageScript(directory: string, files: BuildInput['cli']['files']): string {
+  const directoryFailure = ` || exit ${stageDirectoryFailureExitCode}`;
+  // The clean guest gets a fresh, private staging tree. Refuse a preexisting
+  // root so that its contents (including symlinks) cannot redirect writes.
+  const lines = ['{', 'umask 077', 'mkdir -- ' + quote(directory) + directoryFailure];
+  for (const file of files) {
+    const path = posix.join(directory, file.path);
+    if (posix.isAbsolute(file.path) || !path.startsWith(directory + '/') || /[\0\r\n]/.test(file.path)) {
+      throw nativeError('LIMA_INVALID_PATH');
+    }
+    const target = quote(path);
+    lines.push(
+      'mkdir -p -- ' + quote(posix.dirname(path)) + directoryFailure,
+      "base64 --decode > " + target + " <<'HAPPIER_PAYLOAD' || exit 1",
+      // Re-encode exactly the bytes the supplier previously uploaded. The
+      // resulting alphabet cannot introduce a here-document terminator.
+      Buffer.from(file.contentsBase64, 'base64').toString('base64'),
+      'HAPPIER_PAYLOAD',
+      'chmod 0600 -- ' + target + ' || exit 1',
+    );
+  }
+  return [...lines, '}', ''].join('\n');
+}
 
 /** Lima 2.2.1 clone copies the stopped disk/config; snapshots are experimental
  * and driver-specific. Only a fresh, unenrolled, unmounted build is reused.
@@ -57,25 +82,21 @@ export function createLimaPreparationClient(executor: LimaExecutor, provider: Pi
       if (acquired.kind === 'unknown') return { kind: 'unknown', code: acquired.recovery.reason,
         nativeOperationRef: reference(operation) };
       const resource = acquired.resource.value;
-      const command = async (argv: readonly string[], input?: string) => {
-        const result = await execLimaGuest({ executor, ...resource, argv, ...(input === undefined ? {} : { input }) });
-        if (result.exitCode !== 0) throw nativeError('lima_preparation_setup_failed');
-      };
-      // Supplier files are local build inputs, staged privately in the guest.
-      // No mount, credential materialization, enrollment or daemon is involved.
+      // Batch supplier files over one finite guest stdin under one running-state
+      // check. The payload and paths stay out of limactl argv and native config.
       const directory = '/tmp/happier-preparation';
-      await command(['mkdir', '-p', directory]);
-      for (const file of definition.cli.files) {
-        const path = posix.join(directory, file.path);
-        await command(['mkdir', '-p', posix.dirname(path)]);
-        const written = await putLimaGuestFile({ executor, ...resource, guestPath: path, bytes: Buffer.from(file.contentsBase64, 'base64') });
-        if (written.kind !== 'written') throw nativeError('lima_preparation_upload_unconfirmed');
+      const staged = await execLimaGuest({ executor, ...resource, argv: ['sh', '-s'],
+        input: buildLimaPreparationStageScript(directory, definition.cli.files) });
+      if (staged.exitCode !== 0) {
+        throw nativeError(staged.exitCode === stageDirectoryFailureExitCode
+          ? 'lima_preparation_setup_failed' : 'lima_preparation_upload_unconfirmed');
       }
       // As in Daytona, installation/setup need root for /opt/happier. Keep
       // scripts on private stdin and preserve the supplier's selected CLI path.
-      await command(['sudo', '-n', '--', 'sh', '-s'],
-        buildMachineProvisionerPreparationInstallScript({ cli: definition.cli, stageDirectory: directory,
-          readableRoot: '/opt/happier', setupScript: definition.setupScript }) + 'rm -rf -- ' + quote(directory) + '\n');
+      const installed = await execLimaGuest({ executor, ...resource, argv: ['sudo', '-n', '--', 'sh', '-s'],
+        input: buildMachineProvisionerPreparationInstallScript({ cli: definition.cli, stageDirectory: directory,
+          readableRoot: '/opt/happier', setupScript: definition.setupScript }) + 'rm -rf -- ' + quote(directory) + '\n' });
+      if (installed.exitCode !== 0) throw nativeError('lima_preparation_setup_failed');
       const stopped = await changeLimaPower({ executor, ...resource, intent: 'stop' });
       if (stopped.status.toLowerCase() !== 'stopped') throw nativeError('lima_preparation_stop_unconfirmed');
       const marked = await runLimaCommand({ executor, store: resource.store, args: ['edit', '--tty=false', '--start=false',
