@@ -1314,6 +1314,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             readAccountChangesCursor.mockImplementation(async () => acknowledged);
             writeAccountChangesCursor.mockImplementation(async (_accountId, cursor) => { acknowledged = cursor; });
             const reads = { providerRows: 0, settings: 0, savedSecrets: 0 };
+            const materialReadIds: string[][] = [];
             const changePages: { after: number; entries: ChangeEntry[] }[] = [];
             const headers = { 'x-test-user-id': accountId, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
             axiosGet.mockImplementation(async (url: string, options?: { params?: Record<string, unknown>; validateStatus?: (status: number) => boolean }) => {
@@ -1330,9 +1331,16 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 if (path === '/v1/account/entity-rows/provider-connections') reads.providerRows++;
                 if (path === '/v2/account/settings') reads.settings++;
                 if (path === '/v1/account/saved-secrets/resources/materials') reads.savedSecrets++;
-                for (const [key, value] of Object.entries(options?.params ?? {})) request.searchParams.set(key, String(value));
+                for (const [key, value] of Object.entries(options?.params ?? {})) {
+                    if (Array.isArray(value)) for (const item of value) request.searchParams.append(key, String(item));
+                    else request.searchParams.set(key, String(value));
+                }
                 const response = await app.inject({ method: 'GET', url: `${path}${request.search}`, headers });
                 const data: unknown = response.json();
+                if (path === '/v1/account/saved-secrets/resources/materials' && response.statusCode === 200) {
+                    materialReadIds.push(SavedSecretResourceMaterialsResponseV1Schema.parse(data).resources.flatMap(
+                        row => 'resourceId' in row ? [row.resourceId] : []));
+                }
                 if (path === '/v2/changes' && response.statusCode === 200) {
                     changePages.push({ after: Number(request.searchParams.get('after')),
                         entries: ChangesResponseSchema.parse(data).changes });
@@ -1365,12 +1373,13 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 const { seq } = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } });
                 await vi.waitFor(() => expect(acknowledged).toBe(seq));
             };
-            return { client, socket, reads, wakes, changePages, settle, app, headers, detachProjection, getCursor: () => acknowledged,
+            return { client, socket, reads, materialReadIds, wakes, changePages, settle, app, headers, detachProjection, getCursor: () => acknowledged,
                 start: async () => {
                     client.connect();
                     await vi.waitFor(() => expect(client.hasCurrentAccountChangesObserver()).toBe(true));
                     await settle();
                     reads.providerRows = reads.settings = reads.savedSecrets = 0;
+                    materialReadIds.length = 0;
                     wakes.length = 0;
                 },
                 close: async () => { eventRouter.clearIo(); await client.shutdown(); await app.close(); },
@@ -1574,6 +1583,10 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
             settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('token'),
             savedSecretCatalogState: 'ready', savedSecretResources: [] });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: account.id, resourceId: 'retained-secret',
+            displayName: 'Existing credential', kind: 'apiKey', encryptionMode: 'plain',
+            storedContent: { t: 'plain', v: { v: 1, name: 'Existing credential', kind: 'apiKey', value: 'retained-fixture' } } })))
+            .toMatchObject({ ok: true });
         const harness = await createMaterialChangeHarness(account.id, 'token');
         const { client } = harness;
         const materialPasses = vi.fn();
@@ -1592,7 +1605,9 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             await harness.settle();
             expect(harness.wakes).toEqual([expect.objectContaining({ body: { t: 'account-change',
                 changeKinds: ['savedSecretResource'], entityIds: ['new-secret'] } })]);
-            expect(getActiveAccountSettingsSnapshot()?.savedSecretResources).toEqual([expect.objectContaining({ resourceId: 'new-secret' })]);
+            expect(getActiveAccountSettingsSnapshot()?.savedSecretResources?.map(row => row.resourceId).sort())
+                .toEqual(['new-secret', 'retained-secret']);
+            expect(harness.materialReadIds).toEqual([['new-secret']]);
             expect(harness.reads.savedSecrets).toBe(1);
             expect(materialPasses).toHaveBeenCalledTimes(1);
             expect(retained).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ facts: ['saved-secrets'] }));

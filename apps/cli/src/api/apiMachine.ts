@@ -315,7 +315,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import { createExecutionRunAccountSettingsSnapshotResolver } from './machine/resolveExecutionRunAccountSettingsSnapshot';
-import { changesRequireSavedSecretCatalogRefresh } from '@/settings/secrets/savedSecretCatalogChangeInvalidation';
+import { readSavedSecretCatalogInvalidation } from '@/settings/secrets/savedSecretCatalogChangeInvalidation';
 import { isProfileCatalogAccountChangeEntityIdV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { refreshDemandedActiveProfileCatalog, refreshDemandedActiveApprovalProfileCatalog, readApprovalProfileCatalogInvalidation } from '@/settings/profiles/hydrateProfileCatalog';
 import { artifactKindsMayIncludeKindV1, readArtifactKindsChangeHintV1 } from '@happier-dev/protocol/changes';
@@ -7301,11 +7301,12 @@ export class ApiMachineClient {
      * It does not consume features; refreshing them here would also invoke
      * authenticated-ready hydration before repeating the same resource read.
      */
-    private async synchronizeSavedSecretCatalog(signal: AbortSignal): Promise<void> {
+    private async synchronizeSavedSecretCatalog(signal: AbortSignal, resourceIds?: readonly string[]): Promise<void> {
         signal.throwIfAborted();
         await hydrateSavedSecretCatalog({
             token: this.token,
             signal,
+            ...(resourceIds ? { resourceIds } : {}),
         });
     }
 
@@ -7648,7 +7649,7 @@ export class ApiMachineClient {
                     return hint.success
                         && change.entityId === buildProjectAccountRowPhysicalKeyV1(hint.data.key) ? [hint.data.key] : [];
                 });
-                const hasSavedSecretCatalogChange = changesRequireSavedSecretCatalogRefresh(changes);
+                const savedSecretCatalogChange = readSavedSecretCatalogInvalidation(changes);
                 const hasConnectedMetadataCatalogChange = changes.some(change => change.kind === 'account'
                     && (change.entityId === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1
                         || change.entityId === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1));
@@ -7825,8 +7826,10 @@ export class ApiMachineClient {
                         quotaRefreshOnly: !hasConnectedServicesChange && !hasConnectedAccountCatalogChange,
                     }, signal);
                 }
-                if (reason !== 'live' || hasSavedSecretCatalogChange) {
-                    await this.synchronizeSavedSecretCatalog(signal);
+                if (reason !== 'live' || savedSecretCatalogChange) {
+                    const resourceIds = reason === 'live' && getActiveAccountSettingsSnapshot()?.savedSecretCatalogState === 'ready'
+                        ? savedSecretCatalogChange?.resourceIds : undefined;
+                    await this.synchronizeSavedSecretCatalog(signal, resourceIds);
                     signal.throwIfAborted();
                 }
                 if (reason !== 'live' || hasNotificationChannelCatalogChange || highestAccountSettingsVersion !== null) {
@@ -7915,7 +7918,7 @@ export class ApiMachineClient {
                 if (hasConnectedServicesChange) facts.push('connected-services');
                 if (!facts.includes('all')) {
                     if (hasConnectedAccountCatalogChange) facts.push('connected-catalog');
-                    if (hasSavedSecretCatalogChange && (sourceSnapshotBeforeSettings?.savedSecretResources !== sourceSnapshot?.savedSecretResources
+                    if (savedSecretCatalogChange && (sourceSnapshotBeforeSettings?.savedSecretResources !== sourceSnapshot?.savedSecretResources
                         || sourceSnapshotBeforeSettings?.savedSecretCatalogState !== sourceSnapshot?.savedSecretCatalogState)) facts.push('saved-secrets');
                     if (hasProviderConnectionsChange && (providerCatalogBeforeSettings?.status !== 'ready'
                         || !sameProviderConnectionsDirectMaterial(providerCatalogBeforeSettings,

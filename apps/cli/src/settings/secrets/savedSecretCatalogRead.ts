@@ -98,11 +98,19 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   const snapshot = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
   const lifetimeToken = context ? null : getActiveAccountSettingsSnapshotLifetimeToken();
   const selected = input.resourceIds;
-  // A batch read replaces only its selected rows; unselected rows keep their prior observation.
-  const withUnselectedRows = (resources: readonly SavedSecretCatalogResourceInputV1[]) => selected
-    ? [...((context ? context.readSnapshot() : getActiveAccountSettingsSnapshot())?.savedSecretResources ?? [])
-      .filter(resource => !selected.includes(resource.resourceId)), ...resources]
-    : resources;
+  // Keep retained rows in place so an unchanged exact read does not wake catalog consumers.
+  const withUnselectedRows = (resources: readonly SavedSecretCatalogResourceInputV1[]) => {
+    if (!selected) return resources;
+    const previous = (context ? context.readSnapshot() : getActiveAccountSettingsSnapshot())?.savedSecretResources ?? [];
+    const merged = new Map(previous.map(resource => [resource.resourceId, resource]));
+    const retiredIds = new Set(selected);
+    for (const resource of resources) {
+      merged.set(resource.resourceId, resource);
+      retiredIds.delete(resource.resourceId);
+    }
+    for (const id of retiredIds) merged.delete(id);
+    return [...merged.values()];
+  };
   const commitCatalog = async (catalog: Readonly<{ resources: readonly SavedSecretCatalogResourceInputV1[]; state: SavedSecretCatalogState }>) => {
     if (input.signal?.aborted) return false;
     if (context) return await context.isCurrent(input.signal) && context.commitCatalog(catalog);

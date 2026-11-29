@@ -1443,8 +1443,17 @@ describe('Saved Secret catalog hydration', () => {
       if (!snapshot) throw new Error('expected active Account snapshot');
       return createSavedSecretMaterializerFromSnapshotV1(snapshot).resolve(ref);
     };
+    const unrelatedId = 'unrelated-credential';
+    const unrelatedRef = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: unrelatedId });
+    const unrelatedRow = {
+      ...row, resourceId: unrelatedId, entry: { ...row.entry, ref: unrelatedRef, name: 'Unrelated API key' },
+      storedContent: sealSavedSecretResourceStoredContentV1({
+        resourceId: unrelatedId, mode: 'plain',
+        content: { v: 1, name: 'Unrelated API key', kind: 'apiKey', value: 'unrelated-value' },
+      }),
+    };
     try {
-      vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [row] } });
+      vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [row, unrelatedRow] } });
       await hydrateSavedSecretCatalog({ token });
       expect(publications).toHaveBeenCalledTimes(1);
       expect(resolveActive()).toMatchObject({ status: 'ready', value: 'shared-value' });
@@ -1452,9 +1461,9 @@ describe('Saved Secret catalog hydration', () => {
       // An AccountChange wake or an operation admission that observes the same
       // authorized catalog must not wake any consumer. While the Home is being
       // observed, a synchronous reader still sees the material withdrawn.
-      vi.mocked(axios.get).mockImplementation(async () => {
+      vi.mocked(axios.get).mockImplementation(async (_url, config) => {
         expect(resolveActive()).toEqual({ status: 'temporarily_unavailable' });
-        return { status: 200, data: { resources: [row] } };
+        return { status: 200, data: { resources: config?.params?.resourceIds ? [row] : [row, unrelatedRow] } };
       });
       await hydrateSavedSecretCatalog({ token });
       await refreshSavedSecretCatalogForOperation({
@@ -1467,9 +1476,11 @@ describe('Saved Secret catalog hydration', () => {
 
       // A real revocation is published once.
       vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [] } });
-      await hydrateSavedSecretCatalog({ token });
+      await hydrateSavedSecretCatalog({ token, resourceIds: [resourceId] });
       expect(publications).toHaveBeenCalledTimes(2);
       expect(resolveActive().status).not.toBe('ready');
+      expect(createSavedSecretMaterializerFromSnapshotV1(getActiveAccountSettingsSnapshot()!).resolve(unrelatedRef))
+        .toMatchObject({ status: 'ready', value: 'unrelated-value' });
 
       // A lost observation withdraws and publishes once; repeating it changes nothing.
       vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [row] } });
