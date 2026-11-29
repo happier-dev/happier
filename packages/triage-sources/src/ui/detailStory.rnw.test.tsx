@@ -333,6 +333,35 @@ describe('the shared story of a change request', () => {
     expect(document.querySelector('[role="img"]')).toBeNull();
   });
 
+  it('retains focus on the file disclosure while expanding and collapsing it', async () => {
+    const page = await mount(() => (
+      <TriageDetailChangeSummary more rows={Array.from({ length: 5 }, (_, index) => file(`file-${index}.ts`, 5 - index, 1))} />
+    ));
+    await page.getByRole('button', { name: '1 smaller file' });
+    const button = [...document.querySelectorAll<HTMLElement>('[role="button"]')]
+      .find(node => node.textContent === '1 smaller file');
+    if (!button) throw new Error('Expected the mounted file disclosure');
+    await act(async () => { button.focus(); });
+    expect(document.activeElement).toBe(button);
+
+    const enter = () => act(async () => {
+      const event = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true };
+      const control = document.activeElement;
+      control?.dispatchEvent(new KeyboardEvent('keydown', event));
+      control?.dispatchEvent(new KeyboardEvent('keyup', event));
+      // jsdom does not generate the activation click for Enter.
+      control?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+
+    await enter();
+    expect(await page.getByRole('button', { name: 'Show less' })).toBeDefined();
+    expect(document.activeElement).toBe(button);
+
+    await enter();
+    expect(await page.getByRole('button', { name: '1 smaller file' })).toBeDefined();
+    expect(document.activeElement).toBe(button);
+  });
+
   it('keeps disclosed file links in page order and mounts only the visible window as the page scrolls', async () => {
     // The frame and targeted provider can each load Plugin UI. Share the frame's physical viewport across those copies.
     vi.resetModules();

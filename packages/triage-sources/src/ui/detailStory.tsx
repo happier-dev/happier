@@ -256,18 +256,19 @@ export function TriageDetailChangeSummary({ rows, more, totals, titleKey, childr
         }}
         renderItem={file => <TriageChangeFileRow file={file} scale={listed.scale} onOpen={onOpenFile} />} />
     ) : summary.files.map(file => <TriageChangeFileRow key={file.path} file={file} scale={summary.scale} onOpen={onOpenFile} />)}
-    {summary.restCount === 0 ? null : !expanded
-      ? expandable
-        ? <Row><Button title={rest} variant="plain" size="small" onPress={() => setExpanded(true)} /></Row>
-        : <Text variant="micro" tone="secondary" value={rest} />
-      : <Row gap="small" align="center" wrap>
-        {listed.restCount === 0 ? null
-          : <Text variant="micro" tone="secondary" value={count('moreFiles', listed.restCount, { one: '{count} more file', other: '{count} more files' })} />}
-        {listed.restCount === 0 || loadMore === undefined ? null
-          : <Button title={loadMore.title} variant="plain" size="small" busy={loadMore.pending} onPress={loadMore.onLoadMore} />}
-        <Button title="Show less" titleKey="plugins.triage.detailStory.showLess" variant="plain" size="small"
-          onPress={() => setExpanded(false)} />
-      </Row>}
+    {summary.restCount === 0 ? null : expanded || expandable
+      ? <Row {...(expanded ? { gap: "small", align: "center", wrap: true } as const : {})}>
+        {expanded && listed.restCount > 0
+          ? <Text variant="micro" tone="secondary" value={count('moreFiles', listed.restCount, { one: '{count} more file', other: '{count} more files' })} />
+          : null}
+        {expanded && listed.restCount > 0 && loadMore
+          ? <Button title={loadMore.title} variant="plain" size="small" busy={loadMore.pending} onPress={loadMore.onLoadMore} />
+          : null}
+        {/* Keep the same disclosure mounted so keyboard focus survives either direction. */}
+        <Button title={expanded ? text('plugins.triage.detailStory.showLess', 'Show less') : rest} variant="plain" size="small"
+          onPress={() => setExpanded(value => !value)} />
+      </Row>
+      : <Text variant="micro" tone="secondary" value={rest} />}
     {!known || summary.lines !== null ? null
       : <Text variant="micro" tone="secondary" valueKey="plugins.triage.detailStory.noLineCounts" fallback="Line counts not reported" />}
   </TriageDetailChanges>;
