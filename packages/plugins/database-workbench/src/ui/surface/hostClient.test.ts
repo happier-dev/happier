@@ -126,7 +126,7 @@ it('shares one admitted demand when the same target arrives in a different prope
   }
 });
 
-it('retains each mounted target demand and refreshes both workbenches from producer revisions only', async () => {
+it.each([true, false])('reads one baseline per mount and refreshes both workbenches from producer revisions (watch digest: %s)', async withDigest => {
   const directory = await mkdtemp(join(tmpdir(), 'dbw-host-demand-'));
   const path = join(directory, 'database.sqlite');
   const database = openSqliteDatabaseSync(path);
@@ -141,6 +141,7 @@ it('retains each mounted target demand and refreshes both workbenches from produ
   let connections = 0;
   let releases = 0;
   let reads = 0;
+  let resourceReads = 0;
   const readInvocations: string[] = [];
   const controllers = [new AbortController(), new AbortController()];
   const runtime = createDatabaseConnectionResourceRuntime({ resolve: async input => {
@@ -167,7 +168,10 @@ it('retains each mounted target demand and refreshes both workbenches from produ
     };
     // Only the host transport is substituted. Resource producer, SQLite reads, cache and drafts are real.
     const fixture = await createHostFixture(`mounted-${index}`, {
-      readResource: content,
+      readResource: () => {
+        resourceReads++;
+        return content();
+      },
       async watchResource({ signal }) {
         const observation = await producer.observe(async () => {
           const value = await content();
@@ -193,7 +197,8 @@ it('retains each mounted target demand and refreshes both workbenches from produ
       async watchResource(...args) {
         const handle = await hostApi.watchResource(...args);
         subscriptionId = handle.subscriptionId;
-        return handle;
+        // Older admitted watches expose the subscription without a baseline digest.
+        return withDigest ? handle : { subscriptionId, dispose: handle.dispose };
       },
     };
     const targetKey = workbenchTargetKey(target);
@@ -208,6 +213,7 @@ it('retains each mounted target demand and refreshes both workbenches from produ
     const pages = instances.flatMap(instance => ['first', 'second'].map(name => instance.page({ ...instance.local.get('location'), relation: { schema: 'main', name } })));
     await Promise.all(pages.map(page => page.demand()));
     for (const page of pages) expect(page.get().data?.rows[0]?.cells[1]).toMatchObject({ value: 'before' });
+    expect(resourceReads).toBe(mounts.length);
     const before = [...readInvocations];
     const held = pages.map(page => page.get().data);
     for (const { producer } of producers) await producer.notify!({ target: { ...target, savedSecretId: 'unrelated' } });
@@ -232,6 +238,7 @@ it('retains each mounted target demand and refreshes both workbenches from produ
       await Promise.all(pages.map(page => page.demand()));
       for (const page of pages) expect(page.get().data?.rows[0]?.cells[1]).toMatchObject({ value: 'after' });
     });
+    expect(resourceReads).toBe(3 * mounts.length);
     expect(connections).toBe(2);
     expect(reads).toBeGreaterThan(0);
     instances.forEach(instance => instance.close());

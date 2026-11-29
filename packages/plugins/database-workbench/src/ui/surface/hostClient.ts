@@ -74,12 +74,14 @@ export function createHostWorkbenchClient(
     const ready = new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
     let admission: ReturnType<PluginUiHostApi['watchResource']>;
     const store = createPluginUiResourceStore({ client: {
+      skipInitialReadOnLiveWatch: true,
       watchResource(resource, listener, requestOptions) {
         const selected = { ...requestOptions, input };
         admission = hostApi.watchResource(resource, listener, selected).then(handle => {
           subscriptionId = handle.subscriptionId;
           changed();
-          return handle;
+          // The watch tracks invalidations. Workbench still needs the descriptor bytes.
+          return { subscriptionId: handle.subscriptionId, dispose: handle.dispose };
         }, error => {
           if ('environment' in target && isPluginError(error)
             && (error.code === 'plugin_resource_transport_unavailable' || error.code === 'plugin_resource_transport_not_supported')) {
