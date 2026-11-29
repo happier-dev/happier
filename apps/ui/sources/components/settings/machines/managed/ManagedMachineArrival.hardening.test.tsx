@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
@@ -10,6 +10,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProje
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
+import { MachinesDoorProvider } from '@/components/machines/page/machinesDoor';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
@@ -60,6 +61,32 @@ const { MachinePageScreen } = await import('@/components/machines/page/MachinePa
 const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 
+const pluginId = 'happier.machine.recipes';
+const presetId = 'secure-web-host-v1';
+const manifest = PluginPortableReleaseManifestV1Schema.parse({
+  schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Machine Recipes',
+  runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/index.js' },
+  hostAccess: { required: [], optional: [] },
+  contributes: {
+    machineRecipes: [{ id: 'firewall', revision: '1', title: 'Firewall',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false }, steps: [] }],
+    machineSetupPresets: [{ id: presetId, revision: '1', title: 'Secure web host',
+      description: 'Configure the server firewall', setup: { items: [] } }],
+  },
+});
+const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+const declaration = { pluginId, pluginVersion: manifest.version, packageName: '@test/machine-recipes',
+  displayName: 'Machine Recipes', entriesById: projectPluginPortableUiDeclarationsV1(manifest), normalizedManifest: manifest };
+const loadDeclaration = vi.fn(async () => declaration);
+beforeAll(() => installBundledPluginUiDeclarationsForTests([{ ...declaration,
+  entriesById: {}, normalizedManifest: undefined, presentationManifest: { ...manifest, contributes: {
+    ...manifest.contributes, machineRecipes: [], machineSetupPresets: [],
+  } },
+  hasMachineRecipes: true, loadDeclaration }]));
+
+beforeEach(() => route.replace.mockClear());
+
 afterEach(async () => {
   standardCleanup();
   await harness.reset();
@@ -95,7 +122,7 @@ const provisioner: MachineProvisionersListResultV1['provisioners'][number] = {
   },
 };
 
-it('offers hardening after managed Create and enrollment with a cold bundled declaration', async () => {
+it.each(['eligible', 'already applied', 'non-Linux', 'Use access'] as const)('only offers hardening on eligible managed arrival (%s)', async arrival => {
   const controllerAction = PluginProjectedActionV2Schema.parse({
     id: 'options', pluginId: provisioner.contribution.pluginId, occurrenceId: provisioner.occurrenceId,
     title: 'Native options', scopes: ['machine'], surfaces: ['cli', 'plugin'],
@@ -129,29 +156,6 @@ it('offers hardening after managed Create and enrollment with a cold bundled dec
   const scope = { serverId: homeId, accountId: 'owner' };
   const managedId = 'new-managed-server';
   const machineId = 'new-linux-server';
-  const pluginId = 'happier.machine.recipes';
-  const presetId = 'secure-web-host-v1';
-  const manifest = PluginPortableReleaseManifestV1Schema.parse({
-    schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Machine Recipes',
-    runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/index.js' },
-    hostAccess: { required: [], optional: [] },
-    contributes: {
-      machineRecipes: [{ id: 'firewall', revision: '1', title: 'Firewall',
-        inputSchema: { type: 'object', properties: {}, additionalProperties: false }, steps: [] }],
-      machineSetupPresets: [{ id: presetId, revision: '1', title: 'Secure web host',
-        description: 'Configure the server firewall', setup: { items: [] } }],
-    },
-  });
-  const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
-  const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
-  const declaration = { pluginId, pluginVersion: manifest.version, packageName: '@test/machine-recipes',
-    displayName: 'Machine Recipes', entriesById: projectPluginPortableUiDeclarationsV1(manifest), normalizedManifest: manifest };
-  const loadDeclaration = vi.fn(async () => declaration);
-  onTestFinished(installBundledPluginUiDeclarationsForTests([{ ...declaration,
-    entriesById: {}, normalizedManifest: undefined, presentationManifest: { ...manifest, contributes: {
-      ...manifest.contributes, machineRecipes: [], machineSetupPresets: [],
-    } },
-    hasMachineRecipes: true, loadDeclaration }]));
   const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection, readPluginAccountAvailability } =
     await import('@/sync/domains/plugins/availability/projection');
   onTestFinished(clearPluginAccountAvailabilityProjection);
@@ -239,39 +243,54 @@ it('offers hardening after managed Create and enrollment with a cold bundled dec
   await waitForHomeGovernance(() => expect(route.replace).toHaveBeenCalledOnce());
   const creationHref = route.replace.mock.lastCall?.[0];
   if (typeof creationHref !== 'string') throw new Error('Expected the managed destination from Create');
+  expect(new URL(creationHref, 'https://arrival.test').searchParams.get('arrival')).toBe('1');
   await createScreen.unmount();
+  const direct = { kind: 'direct', setup: {} } as const;
+  const attached = { kind: 'bundledPreset', ref: { pluginId, localId: presetId, revision: '1' }, setup: { items: [] } } as const;
   const { machine: installed } = await answerExternalActionAccountForHome(harness, serverId, {
     actionId: 'machines.setup.plan', machineId, installationId: 'enrolled-installation', tokenEpoch: 0, requesterInvocation: 'none',
-    execute: () => ({ desiredRevision: 0, sources: [{ kind: 'direct', setup: {} }], exclusions: [], support: [], recipePlans: [] }),
+    execute: () => ({ desiredRevision: 0, sources: arrival === 'already applied' ? [direct, attached] : [direct],
+      exclusions: [], support: [], recipePlans: [] }),
   });
   const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: scope.accountId, machine: {
-    activeAt: Date.now(), metadata: createMachineMetadataFixture({ platform: 'linux' }),
+    activeAt: Date.now(), metadata: createMachineMetadataFixture({ platform: arrival === 'non-Linux' ? 'darwin' : 'linux' }),
+    ...(arrival === 'Use access' ? { access: { custodian: { accountId: 'other-owner', displayName: 'Owner' },
+      role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}),
     installationId: installed.installationId, installationPublicKey: installed.installationPublicKey,
   } });
 
   const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
   await prepareSessionDraftPersistenceStorage();
-  expect(readPluginAccountAvailability(scope).readCurrentAccountExecution(pluginId)).toMatchObject({
-    kind: 'unavailable', code: 'plugin_ui_declaration_pending',
-  });
+  // The app retains decoded bundled declarations across Accounts. Start the eligible case cold.
+  if (arrival === 'eligible') {
+    expect(readPluginAccountAvailability(scope).readCurrentAccountExecution(pluginId)).toMatchObject({
+      kind: 'unavailable', code: 'plugin_ui_declaration_pending',
+    });
+  }
+  const replaceManagedHref = vi.fn();
+  const consumeArrival = vi.fn();
   function ManagedArrival() {
     const [href, replace] = React.useState<string>(creationHref);
     const url = new URL(href, 'https://arrival.test');
     const id = decodeURIComponent(url.pathname.split('/').pop()!);
-    const isManaged = url.pathname.startsWith('/settings/machines/managed/');
+    const isManaged = url.pathname.includes('/machines/managed/');
     const navigation = React.useMemo<React.ComponentProps<typeof DestinationInstanceHost>['navigation']>(() => ({ push: vi.fn(), back: vi.fn(),
       replace: destination => {
         if (typeof destination !== 'string') throw new Error('Expected the enrolled Machine destination');
+        replaceManagedHref(destination);
         replace(destination);
       },
-      setParams: changes => replace(current => {
-        const next = new URL(current, 'https://arrival.test');
-        for (const [key, value] of Object.entries(changes)) {
-          if (value === undefined) next.searchParams.delete(key);
-          else next.searchParams.set(key, String(value));
-        }
-        return next.pathname + next.search;
-      }) }), []);
+      setParams: changes => {
+        consumeArrival(changes);
+        replace(current => {
+          const next = new URL(current, 'https://arrival.test');
+          for (const [key, value] of Object.entries(changes)) {
+            if (value === undefined) next.searchParams.delete(key);
+            else next.searchParams.set(key, String(value));
+          }
+          return next.pathname + next.search;
+        });
+      } }), []);
     return <DestinationInstanceHost tabId="arrival" pathname={url.pathname}
       ref={{ kind: 'machines', params: { id, ...Object.fromEntries(url.searchParams) } }}
       focused visible navigation={navigation}>
@@ -279,12 +298,28 @@ it('offers hardening after managed Create and enrollment with a cold bundled dec
     </DestinationInstanceHost>;
   }
   const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-    <AppShellPluginUiProjectionProvider><ManagedArrival /></AppShellPluginUiProjectionProvider>
+    <AppShellPluginUiProjectionProvider>
+      <MachinesDoorProvider door="rail"><ManagedArrival /></MachinesDoorProvider>
+    </AppShellPluginUiProjectionProvider>
   </InjectedAuthProvider>);
   await waitForHomeGovernance(() => expect(screen.findByTestId('managed-machine.detail')).not.toBeNull());
   await act(async () => publishMachineInventoryForTest(scope, [machine]));
   await waitForHomeGovernance(() => expect(screen.findByTestId('machine-page-tabs')).not.toBeNull());
-  await waitForHomeGovernance(() => expect(loadDeclaration).toHaveBeenCalledOnce());
-  await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/machines.setup.plan')).toHaveLength(1));
-  await waitForHomeGovernance(() => expect(screen.findByTestId('machine-page.arrival-hardening.review')).not.toBeNull());
+  expect(replaceManagedHref).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`^/machines/${machineId}\\?.*\\barrival=1\\b`)));
+  await waitForHomeGovernance(() => expect(consumeArrival).toHaveBeenCalledWith({ arrival: undefined }));
+
+  const planRequests = () => harness.requestsFor('/v1/actions/machines.setup.plan');
+  const offer = () => screen.findByTestId('machine-page.arrival-hardening.review');
+  if (arrival === 'eligible') {
+    await waitForHomeGovernance(() => expect({ shown: offer() !== null, checks: planRequests().length }).toEqual({ shown: true, checks: 1 }));
+    expect(loadDeclaration).toHaveBeenCalledOnce();
+    await screen.pressByTestIdAsync('machine-page.arrival-hardening.skip');
+    expect(offer()).toBeNull();
+  } else if (arrival === 'already applied') {
+    await waitForHomeGovernance(() => expect(planRequests()).toHaveLength(1));
+    expect(offer()).toBeNull();
+  } else {
+    expect(planRequests()).toHaveLength(0);
+    expect(offer()).toBeNull();
+  }
 });
