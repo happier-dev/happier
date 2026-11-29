@@ -63,6 +63,9 @@ vi.mock('@/components/ui/surfaces/SurfaceStateCard', () => ({
         React.createElement('SurfaceStateCard', props),
 }));
 
+const { default: Route } = await import('@/app/(app)/external/browse');
+const { default: LegacyRoute } = await import('@/app/(app)/direct/browse');
+
 describe('External Sessions Browse route feature gate', () => {
     beforeEach(() => {
         featureDecisionState.state = 'enabled';
@@ -84,7 +87,6 @@ describe('External Sessions Browse route feature gate', () => {
         'fails closed for a %s External Sessions decision with an exitable state instead of a blank route',
         async (_label, state, expectedTestID, expectedKind) => {
             featureDecisionState.state = state;
-            const Route = (await import('@/app/(app)/external/browse')).default;
 
             const screen = await renderScreen(<Route />);
 
@@ -106,8 +108,6 @@ describe('External Sessions Browse route feature gate', () => {
     );
 
     it('mounts the canonical Browse screen only when sessions.direct is enabled', async () => {
-        const Route = (await import('@/app/(app)/external/browse')).default;
-
         const screen = await renderScreen(<Route />);
 
         expect(screen.tree.findByType('ExternalSessionsBrowseScreen' as never)).toBeTruthy();
@@ -123,8 +123,6 @@ describe('External Sessions Browse route feature gate', () => {
             agentPluginId: 'acme.external',
             agentLocalId: 'reviewer',
         };
-        const Route = (await import('@/app/(app)/external/browse')).default;
-
         await renderScreen(<Route />);
 
         expect(featureDecisionSpy).toHaveBeenCalledWith('sessions.direct', {
@@ -140,8 +138,6 @@ describe('External Sessions Browse route feature gate', () => {
     });
 
     it('keeps the predecessor route only as a gated redirect to the canonical Browse route', async () => {
-        const LegacyRoute = (await import('@/app/(app)/direct/browse')).default;
-
         const enabledScreen = await renderScreen(<LegacyRoute />);
         expect(enabledScreen.tree.findByType('Redirect' as never).props.href).toBe('/external/browse');
         expect(browseScreenRenderSpy).not.toHaveBeenCalled();
