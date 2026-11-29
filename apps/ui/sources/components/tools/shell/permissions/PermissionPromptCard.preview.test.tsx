@@ -260,7 +260,9 @@ describe('PermissionPromptCard (preview)', () => {
         expect(screen.findAllByTestId('permission-prompt-card')).toHaveLength(0);
     });
 
-    it('shows runtime mode context for permission prompts older than the current YOLO intent', async () => {
+    it('keeps the decision buttons on a pending request after the session switches to YOLO', async () => {
+        // Only the CLI resolving the request removes it from the pending list; a mode switch alone may not
+        // auto-approve it (work admitted under an earlier policy), so the card must stay answerable.
         permissionFooterRenderSpy.mockClear();
         toolDetailSetting = 'summary';
         mockedToolName = 'Bash';
@@ -289,7 +291,7 @@ describe('PermissionPromptCard (preview)', () => {
             />,
         );
 
-        expect(screen.findByTestId('permission-prompt-runtime-mode-context')).toBeTruthy();
-        expect(permissionFooterRenderSpy).not.toHaveBeenCalled();
+        expect(screen.findAllByTestId('permission-prompt-runtime-mode-context')).toHaveLength(0);
+        expect(permissionFooterRenderSpy).toHaveBeenCalled();
     });
 });
