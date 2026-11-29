@@ -117,9 +117,12 @@ describe('Account approval profiles at Action admission', () => {
         surface: 'agent', authority: 'account_automation', signal: controller.signal,
         actionCaller: { kind: 'session', sessionId: 'cmvbeu0ig0040m203zcysq5v8' },
       });
+      // A failed consent lookup applies no Session rows (the Ask still returns); only the profile reference is fatal.
+      const bindsProfile = scenario === 'available' || scenario === 'consents unavailable';
       expect(events).toEqual(['reference start', 'consents start', 'reference end',
-        ...(scenario === 'available' ? ['profile read'] : [])]);
-      if (scenario !== 'available') expect(result).toMatchObject({
+        ...(bindsProfile ? ['profile read'] : [])]);
+      if (scenario === 'consents unavailable') expect(result).not.toMatchObject({ errorCode: 'approval_context_unavailable' });
+      if (!bindsProfile) expect(result).toMatchObject({
         ok: false, errorCode: scenario === 'cancelled' ? 'cancelled' : 'approval_context_unavailable',
       });
     },

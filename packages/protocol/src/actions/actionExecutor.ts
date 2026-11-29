@@ -2939,7 +2939,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (value && 'ok' in value) throw createActionExecuteFailureError(value);
             return value;
           });
-          [reference, sessionApprovalConsents] = await Promise.all([profileReference, readConsents(ctx)]);
+          // A failed consent lookup applies no Session rows, so the Ask returns (unchanged pre-overlap semantics).
+          [reference, sessionApprovalConsents] = await Promise.all([profileReference, readConsents(ctx).catch(() => null)]);
         } else if (readReference) reference = await readReference(ctx);
       } catch (error) {
         if (ctx.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
