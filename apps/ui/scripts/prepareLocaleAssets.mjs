@@ -19,7 +19,9 @@ async function writeChanged(path, contents) {
 
 // Retention (owner ruling 2026-11-15, growth fixes) keeps every bundle that the
 // published map, a source asset record (published or staged) or a live
-// preparation or Metro reader names. Concurrent publishers previously
+// preparation or Metro reader names.
+// Owner decision 2026-11-29: dev Metro readers keep current + previous; older tabs reload.
+// Concurrent publishers previously
 // deleted bundles the other had written but not yet published. A preparation
 // therefore names each bundle under the store lock before writing it, and
 // retirement reads every reference under the same lock. Metro's block list skips
@@ -55,7 +57,7 @@ async function readJsonFile(path) {
 const ownerMarkerPath = directory => join(directory, OWNERS, `${process.pid}-${randomUUID()}.json`);
 const localeStorePath = uiPackageDir => resolve(uiPackageDir, '.expo/hstack/locales');
 
-/** A Metro graph can keep serving any map published during its lifetime. */
+/** A dev Metro reader retains the current and immediately previous locale map. */
 export async function openLocaleMapReader(uiPackageDir) {
     const directory = localeStorePath(uiPackageDir);
     const marker = ownerMarkerPath(directory);
@@ -211,10 +213,11 @@ export async function publishLocaleMap({ uiPackageDir, directory = localeStorePa
         const owners = await liveLocaleOwners(directory);
         if (previous !== contents) {
             const outgoing = mapAssetPaths(outputPath, previous);
+            const incoming = mapAssetPaths(outputPath, contents);
             if (outgoing.length > 0) {
                 for (const { marker, owner } of owners) {
                     if (!owner.readsMap) continue;
-                    owner.paths = [...new Set([...owner.paths, ...outgoing])];
+                    owner.paths = [...new Set([...outgoing, ...incoming])];
                     await writeChanged(marker, JSON.stringify(owner));
                 }
             }

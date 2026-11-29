@@ -9,7 +9,7 @@ import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { createTempFixture } from '../../stack/scripts/testkit/core/temp_fixture.mjs';
-import { openLocalePreparation, prepareLocaleAssets } from './prepareLocaleAssets.mjs';
+import { openLocaleMapReader, openLocalePreparation, prepareLocaleAssets } from './prepareLocaleAssets.mjs';
 import { prepareSourceUiAssets, publishSourceUiAssets } from './prepareSourceUiAssets.mjs';
 
 test('locale preparation reuses identical content and defers publication until admission', async t => {
@@ -169,7 +169,7 @@ test('a preparation under another storage root keeps the bundles a first root\'s
         'once the record is gone its bundles retire, so the store stays bounded');
 });
 
-test('locale publication retains each serving Metro map until its reader ends', async t => {
+test('locale publication bounds serving Metro maps to two generations (owner decision 2026-11-29)', async t => {
     const { uiPackageDir, fixture, put, publish, bundles } = await localeFixture(t, 'happier-locale-readers-');
     const { protectMetroDependencyConsumption } = createRequire(import.meta.url)('./metroDependencyConsumption.cjs');
     const serve = () => {
@@ -205,8 +205,8 @@ test('locale publication retains each serving Metro map until its reader ends', 
 
     const third = await publish('trois');
     const name = generation => basename(generation.assetPaths[0]);
-    assert.deepEqual(await bundles(), [name(first), name(second), name(third)].sort());
-    assert.match(await readFile(first.assetPaths[0], 'utf8'), /un/);
+    assert.deepEqual(await bundles(), [name(second), name(third)].sort());
+    await assert.rejects(readFile(first.assetPaths[0]), { code: 'ENOENT' });
 
     await readerA.end();
     await rm(recordPath);
@@ -216,6 +216,42 @@ test('locale publication retains each serving Metro map until its reader ends', 
     await readerB.end();
     await publish('trois');
     assert.deepEqual(await bundles(), [name(third)]);
+});
+
+test('six publications under a live Metro reader retire all but the current and previous locale generations', async t => {
+    const { uiPackageDir, publish, bundles } = await localeFixture(t, 'happier-locale-bounded-reader-');
+    const reader = await openLocaleMapReader(uiPackageDir);
+    t.after(() => reader.close());
+    const generations = [];
+    for (let generation = 0; generation < 6; generation++) {
+        generations.push(await publish(`generation-${generation}`));
+    }
+    const retained = generations.slice(-2).flatMap(generation => generation.assetPaths);
+    const markers = join(uiPackageDir, '.expo/hstack/locales/.tmp.locale-preparations');
+    const markerNames = await readdir(markers);
+    assert.equal(markerNames.length, 1);
+    const marker = JSON.parse(await readFile(join(markers, markerNames[0]), 'utf8'));
+    assert.ok(marker.paths.length <= retained.length, 'the reader marker does not accumulate older generations');
+    assert.deepEqual(await bundles(), retained.map(path => basename(path)).sort());
+    for (const path of retained) await readFile(path);
+    for (const generation of generations.slice(0, -2)) {
+        await assert.rejects(readFile(generation.assetPaths[0]), { code: 'ENOENT' });
+    }
+});
+
+test('a dead Metro reader releases its marker and older locale bundles', async t => {
+    const { uiPackageDir, publish, bundles } = await localeFixture(t, 'happier-locale-dead-reader-');
+    const first = await publish('un');
+    const owner = new URL('./prepareLocaleAssets.mjs', import.meta.url).href;
+    // A real exited process leaves a reader marker; no internal liveness logic is mocked.
+    await promisify(execFile)(process.execPath, ['--input-type=module', '-e',
+        `import { openLocaleMapReader } from ${JSON.stringify(owner)}; await openLocaleMapReader(${JSON.stringify(uiPackageDir)});`]);
+    const markers = join(uiPackageDir, '.expo/hstack/locales/.tmp.locale-preparations');
+    assert.equal((await readdir(markers)).length, 1);
+    const current = await publish('deux');
+    assert.deepEqual(await readdir(markers), []);
+    assert.deepEqual(await bundles(), current.assetPaths.map(path => basename(path)));
+    await assert.rejects(readFile(first.assetPaths[0]), { code: 'ENOENT' });
 });
 
 test('reusing source assets never pairs another publisher’s locale map with an older record', async t => {
