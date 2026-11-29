@@ -98,7 +98,7 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                 if (!result?.ok) {
                     if (result && 'machineRevoked' in result && result.machineRevoked) {
                         setIsProviderCleanupPending(true);
-                        await sync.refreshMachinesThrottled({ staleMs: 0, force: true });
+                        await sync.refreshMachines({ serverId: machineServerId, machineId });
                         await Modal.alert(t('common.error'), t('settingsProviders.errors.machineCleanupPendingDescription'));
                     } else {
                         await Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(execution, t('errors.operationFailed')) ?? t('errors.operationFailed'));
@@ -106,7 +106,7 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                     return;
                 }
                 setIsProviderCleanupPending(false);
-                await sync.refreshMachinesThrottled({ staleMs: 0, force: true });
+                await sync.refreshMachines({ serverId: machineServerId, machineId });
                 // The machine is gone: its pages close onto the Machines index of the same door.
                 router.replace(machinesIndexHref(door) as never);
             } finally {

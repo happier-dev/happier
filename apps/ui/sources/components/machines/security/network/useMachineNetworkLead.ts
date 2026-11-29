@@ -5,11 +5,14 @@ import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
 import {
-  presentNetworkHeadline, presentNetworkRowFacts, type MachineNetworkFacts, type MachineNetworkHeadline, type MachineNetworkProviderTitle, type MachineNetworkRowFacts,
+  presentNetworkHeadline, presentNetworkRowFacts, resolveMachineNetworkProviderTitle, type MachineNetworkFacts, type MachineNetworkHeadline, type MachineNetworkProviderTitle, type MachineNetworkRowFacts,
 } from './networkSurface';
 import { useMachineNetworkFacts } from './useMachineNetworkFacts';
 import { useMachineNetworkExposure } from './useMachineNetworkExposure';
 import { useMachineNetworkProviderTitle } from './useMachineNetworkProviderTitle';
+
+const resolveBuiltinProviderTitle: MachineNetworkProviderTitle = (provider) =>
+  resolveMachineNetworkProviderTitle(provider, undefined, undefined);
 
 type NetworkHeadlineInput = Readonly<{
   serverId: string; machineId: string; machineName: string; enabled: boolean; needsManage: boolean;
@@ -39,11 +42,21 @@ function useMachineNetworkHeadline(input: NetworkHeadlineInput): MachineNetworkH
     [facts, providerTitle, input.needsManage]);
 }
 
-/** The Security tab's Network row: the same headline plus whether anything was observed, SSH and the firewall. */
+/**
+ * The Security tab's Network row: passive pushed fields only while `page == null`.
+ * Never demands deployment inventory, domains, or daemon projection catalogs until the Network page opens.
+ */
 export function useMachineNetworkRowFacts(input: NetworkHeadlineInput): MachineNetworkRowFacts | null {
-  const { facts, providerTitle } = useNetworkHeadlineFacts(input);
-  return React.useMemo(() => input.needsManage ? null : presentNetworkRowFacts(facts, providerTitle),
-    [facts, providerTitle, input.needsManage]);
+  const facts = useMachineNetworkFacts({ ...input, enabled: input.enabled && !input.needsManage });
+  const { posture, observation, access } = facts;
+  const rowFacts = React.useMemo(
+    (): MachineNetworkFacts => ({ posture, selections: null, observation, access }),
+    [posture, observation, access],
+  );
+  return React.useMemo(
+    () => (input.needsManage ? null : presentNetworkRowFacts(rowFacts, resolveBuiltinProviderTitle)),
+    [rowFacts, input.needsManage],
+  );
 }
 
 /** Derive the Network page's lead directly from an already-mounted Network observation tree. */

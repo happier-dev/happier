@@ -61,6 +61,9 @@ export function machinePoolCollectionKey(serverId: string, poolId: string): stri
  * (rows push the editor, and an Add row starts a pool); `rail` is the same list in the Machines
  * collection rail beside the open detail (rows replace the detail; adding goes through the rail's "+").
  */
+const EMPTY_GROUPS: readonly ActiveSelectionMachineGroup[] = Object.freeze([]);
+const EMPTY_POOLS: readonly [] = Object.freeze([]);
+
 export const MachinePoolsSection = React.memo(function MachinePoolsSection(props: Readonly<{
     groups: readonly ActiveSelectionMachineGroup[];
     variant?: 'page' | 'rail';
@@ -70,19 +73,38 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
     onOpen?: (href: string) => void;
     /** The collection's search: only the Pools it matches are listed, through the collection's own match (TH MB-5). */
     query?: string;
+    /** Optional pre-read projections shared from the parent collection/index to avoid duplicate subscriptions. */
+    projections?: ReturnType<typeof useMachinePoolProjections>;
 }>) {
     const router = useRouter();
     const { theme } = useUnistyles();
     const door = useMachinesDoor();
     const rail = props.variant === 'rail';
     const query = normalizeMachineCollectionQuery(props.query);
-    const projections = useMachinePoolProjections(props.groups);
+    const ownProjections = useMachinePoolProjections(props.projections ? EMPTY_GROUPS : props.groups);
+    const projections = props.projections ?? ownProjections;
     const focusReturnReady = projections.every((projection) => Boolean(
         projection
         && projection.featureStatus !== 'loading'
         && (projection.status !== 'loading' || projection.pools.length > 0),
     ));
     const navigateWithFocusReturn = useNavigationFocusReturn({ ready: focusReturnReady });
+    const rowsByServerId = React.useMemo(() => {
+        const map = new Map<string, ReturnType<typeof buildMachinePoolRowPresentations>>();
+        for (let index = 0; index < props.groups.length; index++) {
+            const group = props.groups[index]!;
+            const projection = projections[index];
+            const rows = buildMachinePoolRowPresentations(
+                projection?.pools ?? EMPTY_POOLS,
+                (view) => memberPreview(view, group.machines),
+            );
+            map.set(
+                group.serverId,
+                query ? rows.filter(row => matchesMachineCollectionQuery(query, row.view.pool.name)) : rows,
+            );
+        }
+        return map;
+    }, [projections, props.groups, query]);
 
     return <>
         {props.groups.map((group, index) => {
@@ -98,8 +120,7 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
             const refreshFailed = featureEnabled && !homeOffline
                 && (isMachinePoolRefreshFailed(group.status) || isMachinePoolRefreshFailed(projection.status));
             const unavailable = !featureEnabled || homeOffline || refreshFailed;
-            const rows = buildMachinePoolRowPresentations(projection?.pools ?? [], (view) => memberPreview(view, group.machines))
-                .filter(row => matchesMachineCollectionQuery(query, row.view.pool.name));
+            const rows = rowsByServerId.get(group.serverId) ?? [];
             // A search lists what it matched: a Home whose Pools it left out has nothing to say here.
             if (query && rows.length === 0) return null;
             // A settled disabled Home has no Pool administration surface. Cold discovery and cold

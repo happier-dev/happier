@@ -47,7 +47,7 @@ import {
   machineServiceExpectedStop,
   machineServiceReadFreshness,
 } from './machineServicesPresentation';
-import { useMachineDeploymentRoles, useMachineServiceEnvironments, useMachineServiceSourceName } from './useMachineServiceEnvironments';
+import { useMachineDeploymentRoles, useMachineServiceEnvironments, useMachineServiceSourceNames } from './useMachineServiceEnvironments';
 import { MachineDeploymentRolesSection, machineDeploymentRoleRows } from './MachineDeploymentRolesSection';
 import { MachineServicePage } from './MachineServicePage';
 import { MachineServiceStateWord, machineServiceBylineLead, machineServiceByline, machineServiceColumnFields, renderMachineServicePort } from './machineServiceColumns';
@@ -140,7 +140,7 @@ function MachineServicesList(
   const sourceIds = React.useMemo(() => [...new Set([...environments.headers.values(),
     ...machineDeploymentRoleRows(roles.environments)].map(header => header.projectSourceId))].sort(),
     [environments, roles.environments]);
-  const { sourceNames, readers: sourceNameReaders } = useSourceNames(props.serverId, sourceIds, props.active);
+  const sourceNames = useMachineServiceSourceNames(props.serverId, sourceIds, props.active);
   // One row per Environment deployed here (lab `services/list`), named "<Source> · <Environment>" from its admitted
   // header and holding that Environment's services as its children: they open from the row, and the row's trailing
   // link opens the Environment. Never an id: until its header is read the row says so.
@@ -329,7 +329,6 @@ function MachineServicesList(
   );
   return (
     <View testID="machine-services">
-      {sourceNameReaders}
       {head}
       <ListPresentationProvider value="page" pageInsets="contained">
         <ItemGroup header="none" surface="none">
@@ -396,10 +395,9 @@ function MachineDeploymentRolesPage(props: MachinePageTabBodyProps & Readonly<{ 
   const roles = useMachineDeploymentRoles({ serverId: props.serverId, machineId: props.machineId, active: props.active });
   const sourceIds = React.useMemo(() => [...new Set(machineDeploymentRoleRows(roles.environments)
     .map(environment => environment.projectSourceId))].sort(), [roles.environments]);
-  const { sourceNames, readers } = useSourceNames(props.serverId, sourceIds, props.active);
+  const sourceNames = useMachineServiceSourceNames(props.serverId, sourceIds, props.active);
   return (
     <View testID="machine-services-roles-page">
-      {readers}
       <MachineTabSubHead
         title={t('machineServices.roles.title')}
         back={{ label: t('machineServices.back'), onPress: props.onBack, testID: 'machine-services-roles-back' }}
@@ -415,36 +413,6 @@ function MachineDeploymentRolesPage(props: MachinePageTabBodyProps & Readonly<{ 
       )}
     </View>
   );
-}
-
-/** The admitted names of these Sources, read once each, with the readers that keep them current (no UI of their own). */
-function useSourceNames(serverId: string, sourceIds: readonly string[], active: boolean): Readonly<{
-  sourceNames: ReadonlyMap<string, string>;
-  readers: React.ReactNode;
-}> {
-  const [sourceNames, setSourceNames] = React.useState<ReadonlyMap<string, string>>(NO_NAMES);
-  const onSourceName = React.useCallback((sourceId: string, name: string | null) => {
-    setSourceNames(previous => {
-      if ((previous.get(sourceId) ?? null) === name) return previous;
-      const next = new Map(previous);
-      if (name === null) next.delete(sourceId); else next.set(sourceId, name);
-      return next;
-    });
-  }, []);
-  const readers = sourceIds.map(sourceId => (
-    <MachineServiceSourceNameReader key={sourceId} serverId={serverId} sourceId={sourceId} active={active} onName={onSourceName} />
-  ));
-  return { sourceNames, readers };
-}
-
-/** Reads one Source's admitted name for the groups (no UI of its own): one reader per distinct visible Source. */
-function MachineServiceSourceNameReader(props: Readonly<{
-  serverId: string; sourceId: string; active: boolean; onName: (sourceId: string, name: string | null) => void;
-}>) {
-  const name = useMachineServiceSourceName(props.serverId, props.sourceId, props.active);
-  const { onName, sourceId } = props;
-  React.useEffect(() => { onName(sourceId, name); }, [onName, sourceId, name]);
-  return null;
 }
 
 

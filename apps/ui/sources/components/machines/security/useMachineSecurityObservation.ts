@@ -1,26 +1,43 @@
 import * as React from 'react';
-import { useMachineField } from '@/sync/store/hooks';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { useMachineFields } from '@/sync/store/hooks';
 import { useMachineUpdates, type UseMachineUpdatesInput } from './useMachineUpdates';
+
+const SECURITY_OBSERVATION_FIELDS = [
+  { section: 'daemonState', field: 'adminAccess' },
+  { section: 'metadata', field: 'adminAccess' },
+  { section: 'daemonState', field: 'agentIsolation' },
+  { section: 'metadata', field: 'agentIsolation' },
+  { section: 'daemonState', field: 'reachability' },
+] as const;
 
 export function useMachineSecurityObservation(input: UseMachineUpdatesInput) {
   const updates = useMachineUpdates(input, true);
   const { projection, failure, publishedUpdates, refresh } = updates;
   const options = { serverId: input.serverId, enabled: input.enabled && input.reachable === true };
-  const admin = useMachineField(input.machineId, 'daemonState', 'adminAccess', options);
-  const adminMode = useMachineField(input.machineId, 'metadata', 'adminAccess', options)?.mode;
-  const isolation = useMachineField(input.machineId, 'daemonState', 'agentIsolation', options);
-  const isolationPolicy = useMachineField(input.machineId, 'metadata', 'agentIsolation', options);
-  const reachability = useMachineField(input.machineId, 'daemonState', 'reachability', options);
+  const [admin, adminMeta, isolation, isolationPolicy, reachability] = useMachineFields(
+    input.machineId,
+    SECURITY_OBSERVATION_FIELDS,
+    options,
+  );
+  const adminMode = adminMeta?.mode;
   const last = React.useRef<Readonly<{ refresh: typeof refresh; facts: readonly unknown[] }> | null>(null);
   React.useEffect(() => {
     const before = last.current;
     const facts = [publishedUpdates, admin, adminMode, isolation, isolationPolicy, reachability];
     last.current = { refresh, facts };
-    // The initial/open demand already owns its native read. Later owner publications only project settled evidence.
-    if (options.enabled && before?.refresh === refresh && facts.some((fact, index) => fact !== before.facts[index])) {
-      void refresh('settled');
+    if (!options.enabled || before?.refresh !== refresh) return;
+    const updatesChanged = publishedUpdates !== before.facts[0];
+    const otherFactChanged = facts.slice(1).some((fact, index) => fact !== before.facts[index + 1]);
+    if (!updatesChanged && !otherFactChanged) return;
+    // The initial/open inspect publishes its own updates observation back to the store.
+    // Do not fire a second settled inspect RPC when the echoed updates match the active projection.
+    if (!otherFactChanged && updatesChanged && projection?.updates !== undefined
+      && sameStrictJsonValue(publishedUpdates, projection.updates)) {
+      return;
     }
-  }, [admin, adminMode, isolation, isolationPolicy, options.enabled, publishedUpdates, reachability, refresh]);
+    void refresh('settled');
+  }, [admin, adminMode, isolation, isolationPolicy, options.enabled, projection?.updates, publishedUpdates, reachability, refresh]);
   const status = input.reachable === false ? 'offline'
     : projection ? 'ready'
     : failure ? 'failed'

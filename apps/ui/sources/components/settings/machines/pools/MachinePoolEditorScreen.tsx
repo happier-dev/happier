@@ -4,6 +4,7 @@ import { Pressable, View } from 'react-native';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { MachinePoolAudienceV1, MachinePoolMemberEligibilityV1, MachinePoolMemberInputV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -317,14 +318,13 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         Modal.hide(memberPickerModalIdRef.current);
         memberPickerModalIdRef.current = null;
     }, []);
+    const eligibilityCacheRef = React.useRef<Readonly<{ key: string; eligibility: readonly MachinePoolMemberEligibilityV1[] }> | null>(null);
     const openMemberPicker = React.useCallback(async (priorityTier: number) => {
         if (formDisabled || availableMachines.length === 0) return;
         closeMemberPicker();
-        setLoadingEligibility(true);
-        setError(null);
-        try {
-            const eligibility = await getMachinePoolMemberEligibility(props.serverId, availableMachines.map(machine => machine.id));
-            if (!lifetimeCurrentRef.current) return;
+        const machineIds = availableMachines.map(machine => machine.id);
+        const cacheKey = `${props.serverId}\u0000${machineIds.join('\u0000')}`;
+        const showModal = (eligibility: readonly MachinePoolMemberEligibilityV1[]) => {
             setMemberEligibility(eligibility);
             memberPickerModalIdRef.current = Modal.show({
                 component: MachinePoolSelectionListModalContent,
@@ -348,6 +348,19 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 },
                 closeOnBackdrop: true,
             });
+        };
+        if (eligibilityCacheRef.current?.key === cacheKey) {
+            setError(null);
+            showModal(eligibilityCacheRef.current.eligibility);
+            return;
+        }
+        setLoadingEligibility(true);
+        setError(null);
+        try {
+            const eligibility = await getMachinePoolMemberEligibility(props.serverId, machineIds);
+            if (!lifetimeCurrentRef.current) return;
+            eligibilityCacheRef.current = { key: cacheKey, eligibility };
+            showModal(eligibility);
         } catch {
             if (lifetimeCurrentRef.current) setError(t('machinePools.refreshFailed'));
         } finally {
@@ -522,7 +535,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const homeProfile = getServerProfileById(props.serverId);
     const homeName = homeProfile ? resolveHomeDisplayLabel(homeProfile, props.serverId) : null;
     const pageTitle = draft.name.trim() || (isNew ? t('machinePools.newPoolTitle') : existing?.pool.name ?? t('machinePools.title'));
-    const dirty = JSON.stringify(draft) !== JSON.stringify(baseline);
+    const dirty = !sameStrictJsonValue(draft, baseline);
     // Create waits for a name; Save waits for a change. Both wait for the form to be writable.
     const primaryDisabled = formDisabled || !draft.name.trim() || (!isNew && !dirty);
     const leave = () => safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' });

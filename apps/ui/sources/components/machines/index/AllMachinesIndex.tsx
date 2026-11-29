@@ -73,6 +73,8 @@ import { useMachineField } from '@/sync/store/hooks';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
 import { useMachineResourceSummary, type MachineResourceAvailability } from '@/sync/domains/machines/resources/useMachineResourceSummary';
+import type { MachineResourceKey } from '@/sync/domains/machines/resources/machineRpc';
+import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { MachinesDashboardArea } from '@/components/machines/widgets/MachinesDashboardArea';
 import { MachineAttentionStatedAbove } from '@/components/machines/widgets/machineAttentionStatedAbove';
 
@@ -123,10 +125,140 @@ type MachineIndexItem = MachineCollectionRow & Readonly<{
  * Settings), the collection's configuration — defaults, this computer, pools, presets — follows.
  * Until plan 20's summary lands it states presence and work only: no strips, no sentence, no badge.
  */
+type SharedResourceSummaryEntry = {
+    key: string;
+    target: MachineResourceKey;
+    refs: number;
+    value: MachineResourceAvailability | null;
+    listeners: Set<() => void>;
+};
+
+type SharedResourceSummaryHub = Readonly<{
+    subscribe: (key: string, target: MachineResourceKey, listener: () => void) => () => void;
+    getSnapshot: (key: string) => MachineResourceAvailability | null;
+    publish: (key: string, value: MachineResourceAvailability | null) => void;
+    subscribeEntries: (listener: () => void) => () => void;
+    getEntries: () => readonly SharedResourceSummaryEntry[];
+}>;
+
+const MachineIndexResourceSummaryContext = React.createContext<SharedResourceSummaryHub | null>(null);
+
+function createSharedResourceSummaryHub(): SharedResourceSummaryHub {
+    const entries = new Map<string, SharedResourceSummaryEntry>();
+    const entryListeners = new Set<() => void>();
+    let cachedEntries: readonly SharedResourceSummaryEntry[] = [];
+    const notifyEntries = () => {
+        cachedEntries = [...entries.values()];
+        entryListeners.forEach((listener) => listener());
+    };
+    return {
+        subscribe(key, target, listener) {
+            let entry = entries.get(key);
+            if (!entry) {
+                entry = { key, target, refs: 0, value: null, listeners: new Set() };
+                entries.set(key, entry);
+                notifyEntries();
+            }
+            entry.refs += 1;
+            entry.listeners.add(listener);
+            return () => {
+                const current = entries.get(key);
+                if (!current) return;
+                current.listeners.delete(listener);
+                current.refs -= 1;
+                if (current.refs <= 0) {
+                    entries.delete(key);
+                    notifyEntries();
+                }
+            };
+        },
+        getSnapshot(key) {
+            return entries.get(key)?.value ?? null;
+        },
+        publish(key, value) {
+            const entry = entries.get(key);
+            if (!entry || Object.is(entry.value, value)) return;
+            entry.value = value;
+            entry.listeners.forEach((listener) => listener());
+        },
+        subscribeEntries(listener) {
+            entryListeners.add(listener);
+            return () => { entryListeners.delete(listener); };
+        },
+        getEntries() {
+            return cachedEntries;
+        },
+    };
+}
+
+const MachineResourceSummaryObserver = React.memo(function MachineResourceSummaryObserver(props: Readonly<{
+    hub: SharedResourceSummaryHub;
+    entryKey: string;
+    target: MachineResourceKey;
+}>) {
+    const availability = useMachineResourceSummary(props.target);
+    const { hub, entryKey } = props;
+    React.useLayoutEffect(() => {
+        hub.publish(entryKey, availability);
+    }, [availability, entryKey, hub]);
+    return null;
+});
+
+function MachineIndexResourceSummaryObservers(props: Readonly<{ hub: SharedResourceSummaryHub }>) {
+    const entries = React.useSyncExternalStore(
+        props.hub.subscribeEntries,
+        props.hub.getEntries,
+        props.hub.getEntries,
+    );
+    return (
+        <>
+            {entries.map((entry) => (
+                <MachineResourceSummaryObserver
+                    key={entry.key}
+                    hub={props.hub}
+                    entryKey={entry.key}
+                    target={entry.target}
+                />
+            ))}
+        </>
+    );
+}
+
+/**
+ * Hoists `useMachineResourceSummary` to 1 subscription per visible Machine row/card across all
+ * Table metric columns (4× fewer) and Grid card slots (`MachineIndexCard` + `MachineIndexUpdateAction`, 2× fewer).
+ */
+function MachineIndexResourceSummaryProvider(props: Readonly<{ children: React.ReactNode }>) {
+    const hub = React.useMemo(createSharedResourceSummaryHub, []);
+    return (
+        <MachineIndexResourceSummaryContext.Provider value={hub}>
+            <MachineIndexResourceSummaryObservers hub={hub} />
+            {props.children}
+        </MachineIndexResourceSummaryContext.Provider>
+    );
+}
+
+function useSharedMachineResourceSummary(item: MachineIndexItem): MachineResourceAvailability | null {
+    const hub = React.useContext(MachineIndexResourceSummaryContext);
+    const target = React.useMemo(() => machineKeyOf(item), [item.kind, item.serverId, item.kind === 'machine' ? item.machineId : '']);
+    const entryKey = item.key;
+    const subscribe = React.useCallback(
+        (listener: () => void) => (hub ? hub.subscribe(entryKey, target, listener) : () => {}),
+        [entryKey, hub, target],
+    );
+    const getSnapshot = React.useCallback(
+        () => (hub ? hub.getSnapshot(entryKey) : null),
+        [entryKey, hub],
+    );
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
 export function AllMachinesIndex() {
     return (
         <MachineWorkingCountsProvider>
-            <AllMachinesIndexBody />
+            <MachineIndexResourceSummaryProvider>
+                <AllMachinesIndexBody />
+            </MachineIndexResourceSummaryProvider>
         </MachineWorkingCountsProvider>
     );
 }
@@ -142,7 +274,8 @@ function AllMachinesIndexBody() {
     // that column shows; collapsed, the page is the only list and keeps search, add and configuration (F7).
     const besideList = collectionLayout ? collectionLayout.mode === 'split' : door === 'rail' && shellColumnVisible;
     const viewModel = useMachinesSettingsViewModel();
-    const addOptions = useMachineAddOptions(viewModel.visibleMachineGroups);
+    const poolProjections = useMachinePoolProjections(viewModel.visibleMachineGroups);
+    const addOptions = useMachineAddOptions(viewModel.visibleMachineGroups, poolProjections);
     const thisComputerMachineId = useThisComputerMachineId();
     const nowMs = Date.now();
     const [view, setView] = useMachinesIndexView();
@@ -332,7 +465,7 @@ function AllMachinesIndexBody() {
     // pools, presets) follows the machines it governs, before the person's widgets (lab m-defaults Ap).
     const after = (
         <>
-            {besideList ? null : <MachineCollectionList variant="configuration" viewModel={viewModel} addOptions={addOptions} />}
+            {besideList ? null : <MachineCollectionList variant="configuration" viewModel={viewModel} addOptions={addOptions} collection={collection} poolProjections={poolProjections} />}
             {items.length > 0 ? (
                 <MachineAttentionStatedAbove entries={view === 'list' ? attention.entries : cardAttentionEntries}>
                     <ItemGroup header="none" surface="none" style={stylesheet.afterMachines}>
@@ -645,7 +778,7 @@ const MachineMetricCell = React.memo(function MachineMetricCell(props: Readonly<
     style: MachineSummaryStyle;
     first: boolean;
 }>) {
-    const availability = useMachineResourceSummary(machineKeyOf(props.item));
+    const availability = useSharedMachineResourceSummary(props.item);
     const quiet = describeQuiet(props.item, availability);
     // Why there are no figures may take a second line where few columns remain; it is never cut mid-cause.
     const content = !props.item.online ? <Text style={stylesheet.quiet}>—</Text>
@@ -727,7 +860,7 @@ const MachineIndexCard = React.memo(function MachineIndexCard(props: Readonly<{
     metrics: readonly MachineSummaryMetric[];
 }>) {
     const { item } = props;
-    const availability = useMachineResourceSummary(machineKeyOf(item));
+    const availability = useSharedMachineResourceSummary(item);
     // A machine that does not report says why where its tiles stand: update your own, ask the owner of a shared one.
     const notReported = item.online && availability?.kind === 'not_reported';
     // A machine that is not online has no readings: its line says why, and its band stays empty (not three bare labels).
@@ -751,7 +884,7 @@ const MachineIndexCard = React.memo(function MachineIndexCard(props: Readonly<{
 /** Update keeps its own target in the shared header. */
 const MachineIndexUpdateAction = React.memo(function MachineIndexUpdateAction(props: Readonly<{ item: MachineIndexItem }>) {
     const router = useRouter();
-    const availability = useMachineResourceSummary(machineKeyOf(props.item));
+    const availability = useSharedMachineResourceSummary(props.item);
     if (!(props.item.online && availability?.kind === 'not_reported' && !props.item.ownerName)) return null;
     return (
         <RoundButton testID={`machines.index.card.${props.item.key}.update`} size="small" display="secondary" title={t('machineSummary.update')}

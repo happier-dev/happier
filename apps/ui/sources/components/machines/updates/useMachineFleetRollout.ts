@@ -5,7 +5,11 @@ import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machi
 import { createScheduledMachineUpdatesRolloutWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/machineUpdatesV1';
 import type { WorkflowFailurePolicy } from '@happier-dev/protocol/workflows/workflowV1';
 
-import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import {
+  resumeActionExecutionResult,
+  type ActionApprovalContinuation,
+} from '@/components/approvals/actionApprovalContinuation';
 import { useInStepActionConfirmation } from '@/components/approvals/useInStepActionConfirmation';
 import { randomUUID } from '@/platform/randomUUID';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -76,10 +80,12 @@ const invalidOutput = (error: string): Failure => ({
   error,
 });
 
+const FLEET_ROLLOUT_PREPARE_CONCURRENCY = 4;
+
 export function useMachineFleetRollout(
   input: Readonly<{ serverId: string; onSettled: () => void }>,
 ) {
-  const { lifetime, run, abort, inFlight } = useScopedActionRun(input.serverId);
+  const { lifetime, run, runBatch, abort, inFlight } = useScopedActionRun(input.serverId);
   const { confirm, answer, pending } = useInStepActionConfirmation();
   const [state, setState] = React.useState<FleetRollout>({ kind: 'idle' });
   const cancelled = React.useRef(false);
@@ -97,71 +103,128 @@ export function useMachineFleetRollout(
       if (inFlight() || !lifetime || machines.length === 0) return;
       cancelled.current = false;
       const homeId = lifetime.scope.serverId;
+      setState({
+        kind: 'preparing',
+        scope,
+        machine: machines[0]!.name,
+        approval: null,
+      });
+
+      type PreparedOutcome =
+        | Readonly<{ kind: 'target'; target: FleetReviewedTarget }>
+        | Readonly<{ kind: 'nothing'; name: string }>
+        | Readonly<{ kind: 'failed'; failure: Failure; machine: string }>;
+
+      const failureRef: { current: Readonly<{ failure: Failure; machine: string }> | null } = { current: null };
+      const batchOutcome = await runBatch(async (controller, bound) => {
+        const outcomes = new Array<PreparedOutcome | undefined>(machines.length);
+        let nextIndex = 0;
+
+        const worker = async () => {
+          while (!controller.signal.aborted && !cancelled.current) {
+            const index = nextIndex++;
+            if (index >= machines.length) return;
+            const machine = machines[index]!;
+            const target = {
+              serverId: input.serverId,
+              homeId,
+              machineId: machine.machineId,
+            };
+            const actionInput = {
+              homeId,
+              machineId: machine.machineId,
+              updates: { scope },
+              mode: 'effects' as const,
+            };
+            let result: ActionExecuteResult;
+            try {
+              result = await resumeActionExecutionResult({
+                result: await planMachineUpdates(target, scope, 'effects', {
+                  expectedAccountId: bound.scope.accountId,
+                  signal: controller.signal,
+                }),
+                actionId: 'machines.setup.plan',
+                actionInput,
+                scope: bound.scope,
+                signal: controller.signal,
+                onApprovalPending: (approval) => {
+                  if (!controller.signal.aborted && !cancelled.current) {
+                    setState({
+                      kind: 'preparing',
+                      scope,
+                      machine: machine.name,
+                      approval,
+                    });
+                  }
+                },
+              });
+            } catch (error: unknown) {
+              if (controller.signal.aborted || cancelled.current) return;
+              result = { ok: false, ...normalizeActionExecutorThrownError(error, 'machines.setup.plan') };
+            }
+            if (controller.signal.aborted || cancelled.current) return;
+            if (!result.ok) {
+              outcomes[index] = { kind: 'failed', failure: result, machine: machine.name };
+              if (!failureRef.current) {
+                failureRef.current = { failure: result, machine: machine.name };
+                controller.abort();
+              }
+              return;
+            }
+            const parsed = ManagedMachineActionOutputSchemasV1[
+              'machines.setup.plan'
+            ].safeParse(result.result);
+            const updates =
+              parsed.success && 'updates' in parsed.data
+                ? parsed.data.updates
+                : undefined;
+            if (!updates) {
+              const failure = invalidOutput('machines.setup.plan');
+              outcomes[index] = { kind: 'failed', failure, machine: machine.name };
+              if (!failureRef.current) {
+                failureRef.current = { failure, machine: machine.name };
+                controller.abort();
+              }
+              return;
+            }
+            const packages = updates.plan
+              ? readMachineUpdatePackages(updates.plan)
+              : [];
+            outcomes[index] = updates.plan && packages.length > 0
+              ? { kind: 'target', target: { machine, scope, plan: updates.plan, packages } }
+              : { kind: 'nothing', name: machine.name };
+          }
+        };
+
+        const workerCount = Math.min(FLEET_ROLLOUT_PREPARE_CONCURRENCY, machines.length);
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        return outcomes;
+      });
+
+      if (cancelled.current) return;
+      if (failureRef.current) {
+        setState({
+          kind: 'failed',
+          failure: failureRef.current.failure,
+          machine: failureRef.current.machine,
+        });
+        return;
+      }
+      if (!batchOutcome) return;
       const targets: FleetReviewedTarget[] = [];
       const nothing: string[] = [];
-      for (const machine of machines) {
-        setState({
-          kind: 'preparing',
-          scope,
-          machine: machine.name,
-          approval: null,
-        });
-        const target = {
-          serverId: input.serverId,
-          homeId,
-          machineId: machine.machineId,
-        };
-        const result = await run(
-          'machines.setup.plan',
-          {
-            homeId,
-            machineId: machine.machineId,
-            updates: { scope },
-            mode: 'effects',
-          },
-          (signal, bound) =>
-            planMachineUpdates(target, scope, 'effects', {
-              expectedAccountId: bound.scope.accountId,
-              signal,
-            }),
-          (approval) =>
-            setState({
-              kind: 'preparing',
-              scope,
-              machine: machine.name,
-              approval,
-            }),
-        );
-        if (!result || cancelled.current) return;
-        if (!result.ok) {
-          setState({ kind: 'failed', failure: result, machine: machine.name });
+      for (const outcome of batchOutcome) {
+        if (!outcome) continue;
+        if (outcome.kind === 'failed') {
+          setState({ kind: 'failed', failure: outcome.failure, machine: outcome.machine });
           return;
         }
-        const parsed = ManagedMachineActionOutputSchemasV1[
-          'machines.setup.plan'
-        ].safeParse(result.result);
-        const updates =
-          parsed.success && 'updates' in parsed.data
-            ? parsed.data.updates
-            : undefined;
-        if (!updates) {
-          setState({
-            kind: 'failed',
-            failure: invalidOutput('machines.setup.plan'),
-            machine: machine.name,
-          });
-          return;
-        }
-        const packages = updates.plan
-          ? readMachineUpdatePackages(updates.plan)
-          : [];
-        if (updates.plan && packages.length > 0)
-          targets.push({ machine, scope, plan: updates.plan, packages });
-        else nothing.push(machine.name);
+        if (outcome.kind === 'target') targets.push(outcome.target);
+        else nothing.push(outcome.name);
       }
       setState({ kind: 'review', scope, targets, nothing });
     },
-    [inFlight, input.serverId, lifetime, run],
+    [inFlight, input.serverId, lifetime, runBatch],
   );
 
   const start = React.useCallback(

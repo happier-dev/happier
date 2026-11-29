@@ -276,7 +276,7 @@ function MachineServicePresent(props: Readonly<{
                 leading={<Icon name="arrow-square-out" size={14} color={theme.colors.text.primary} />}
                 loading={portOpen.reading}
                 disabled={portOpen.reading || portOpen.reason !== null}
-                onPress={() => { if (portOpen.open) fireAndForget(portOpen.open(), { tag: 'MachineServices.portOpen' }); }}
+                onPress={portOpen.onOpen}
               />
             ) : null}
             {visible ? <RoundButton
@@ -409,17 +409,47 @@ function MachineServicePresent(props: Readonly<{
 
 /**
  * Open for a service that listens on a port (PAR-4): the shared port owner's Local services offer, the same one the
- * Processes port menu uses. Opening this page is the intent signal that reads Local services; a port they don't list
- * offers nothing, and a route this device lacks keeps Open visible with the owner's reason.
+ * Processes port menu uses. Local services discovery is deferred until the user presses Open (never demanded eagerly
+ * on service detail mount); once rows are available, an unlisted port hides the button and an unavailable route shows
+ * the owner's reason.
  */
 function useServicePortOpen(port: number | null) {
   const entry = useMachinePortEntry({ port: port ?? 0 }, port !== null);
-  const demand = port === null ? undefined : entry.actions?.demand;
-  React.useEffect(() => { demand?.(); }, [demand]);
-  if (port === null || !entry.actions) return null;
-  const reading = !entry.services?.rows;
-  if (!reading && !entry.open) return null;
-  return { reading, open: entry.open, reason: reading ? null : entry.offered?.openUnavailableReason ?? null };
+  const [demanded, setDemanded] = React.useState(false);
+  const [pendingOpen, setPendingOpen] = React.useState(false);
+  const actions = port === null ? null : entry.actions;
+  const rowsLoaded = Boolean(entry.services?.rows);
+
+  React.useEffect(() => {
+    setDemanded(false);
+    setPendingOpen(false);
+  }, [port]);
+
+  React.useEffect(() => {
+    if (demanded && actions) actions.demand();
+  }, [actions, demanded]);
+
+  React.useEffect(() => {
+    if (!pendingOpen || !rowsLoaded) return;
+    setPendingOpen(false);
+    if (entry.open) fireAndForget(entry.open(), { tag: 'MachineServices.portOpen' });
+  }, [entry.open, pendingOpen, rowsLoaded]);
+
+  const onOpen = React.useCallback(() => {
+    if (!actions) return;
+    if (entry.open) {
+      fireAndForget(entry.open(), { tag: 'MachineServices.portOpen' });
+      return;
+    }
+    setDemanded(true);
+    setPendingOpen(true);
+    actions.demand();
+  }, [actions, entry.open]);
+
+  if (port === null || !actions) return null;
+  const reading = demanded && !rowsLoaded;
+  if (rowsLoaded && !entry.open) return null;
+  return { reading, onOpen, reason: rowsLoaded ? entry.offered?.openUnavailableReason ?? null : null };
 }
 
 /** Stop and Start live in ⋯ beside Restart (lab `services/detail`): only the ones the service supports now. */

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { MachineAgentIsolationPreviewResultV1, MachineAgentIsolationSetInputV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
-import { useMachineField } from '@/sync/store/hooks';
+import { useMachineFields } from '@/sync/store/hooks';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
@@ -13,6 +13,12 @@ const policyInput = (target: MachineAgentRunAs) => ({ enabled: target !== 'daemo
 /** No current Account binding: nothing is asked of the Machine. */
 const UNBOUND = { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' } as const;
 
+const GUEST_EXECUTION_FIELDS = [
+    { section: 'metadata', field: 'platform' },
+    { section: 'metadata', field: 'agentIsolation' },
+    { section: 'daemonState', field: 'agentIsolation' },
+] as const;
+
 /** Grant disclosure reads desired placement, never claims native readiness.
  * Mount only with the share or Security surface. Setup remains the existing reviewed Action,
  * metadata CAS, operation progress and elevated-effect owner. `scope` is null while the Account
@@ -22,16 +28,19 @@ export function useMachineGuestExecution(input: Readonly<{
     scope: ServerAccountScope | null;
     canManage: boolean;
     execute: FrontDoorActionExecute;
+    /** Optional pre-read authority facts from a parent `useMachineAuthority` to avoid duplicate subscriptions. */
+    authority?: Pick<ReturnType<typeof presentMachineAuthorityV1>, 'separateUsers' | 'isolation'>;
 }>) {
-    const { machineId, scope, execute } = input;
+    const { machineId, scope, execute, authority } = input;
     const serverId = scope?.serverId ?? null;
     const accountId = scope?.accountId ?? null;
-    const options = { serverId };
-    const platform = useMachineField(machineId, 'metadata', 'platform', options);
-    const storedPolicy = useMachineField(machineId, 'metadata', 'agentIsolation', options);
-    // The Machine's own readiness report, the same fact Security reads, so Sharing never says "on" while it is not running.
-    const isolation = useMachineField(machineId, 'daemonState', 'agentIsolation', options);
-    const { separateUsers, isolation: readiness } = presentMachineAuthorityV1({ platform, isolationPolicy: storedPolicy, isolation });
+    const [platform, storedPolicy, isolation] = useMachineFields(
+        machineId,
+        GUEST_EXECUTION_FIELDS,
+        { serverId, enabled: authority === undefined },
+    );
+    const { separateUsers, isolation: readiness } = authority
+        ?? presentMachineAuthorityV1({ platform, isolationPolicy: storedPolicy, isolation });
     const { placement } = separateUsers;
     // The reviewed target: a user per person (separate users), the shared agent user, or Happier's own user.
     const previewSeparateUsers = React.useCallback((signal?: AbortSignal, target: MachineAgentRunAs = 'member') => serverId && accountId

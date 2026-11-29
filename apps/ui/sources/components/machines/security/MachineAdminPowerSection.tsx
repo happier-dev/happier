@@ -150,6 +150,7 @@ export function MachineAdminPowerSection(
     scope: binding?.isCurrent() ? binding.scope : null,
     execute,
     canManage: props.canManage,
+    authority,
   });
   // The choice under review; the Machine's own policy otherwise.
   const [draftRunAs, setDraftRunAs] = React.useState<MachineAgentRunAs | null>(null);

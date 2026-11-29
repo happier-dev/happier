@@ -341,18 +341,19 @@ export function useMachineSetup(
         } else {
           // Re-apply the setup the Machine already has: its own sources, planned again for their effects now. Stop
           // using proposes the same sources without that preset; native retention keeps its items by default.
-          // The open tab already holds the attached references; candidate Plan alone admits their replacement.
-          const result = intent.kind === 'presetUpdate' ? null : await execute(
+          // Reuse the already-loaded plan (relying on server CAS/conflict) instead of issuing a redundant plan read.
+          const needsPlanRead = !plan && intent.kind !== 'presetUpdate';
+          const result = needsPlanRead ? await execute(
             'machines.setup.plan',
             { homeId, machineId },
             ctx,
-          );
+          ) : null;
           const outcome = result ? classifyHomeActionOutcome(result) : null;
           const parsed =
             outcome?.kind === 'completed'
               ? MachineSetupPlanResultV1Schema.safeParse(outcome.result)
               : null;
-          const baseline = intent.kind === 'presetUpdate' ? plan : parsed?.success ? parsed.data : null;
+          const baseline = plan ?? (parsed?.success ? parsed.data : null);
           prepared =
             result?.ok === false
               ? result

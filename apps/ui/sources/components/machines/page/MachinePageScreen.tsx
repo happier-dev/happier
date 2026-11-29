@@ -100,8 +100,11 @@ export function MachinePageScreen() {
     const { machine, machineId, serverId } = target;
 
     // A machine Happier created reads as what it is: its provider's mark, where it came from, and its
-    // observed power and kind. The same read feeds the Overview's managed sections.
-    const managedEnrolled = useManagedEnrolledMachine({ enrolledMachineId: machineId || undefined, serverId });
+    // observed power and kind. Reuse target's shared read so the page does not subscribe twice.
+    const fallbackManagedEnrolled = useManagedEnrolledMachine(
+        target.managedEnrolled ? { enrolledMachineId: undefined, serverId } : { enrolledMachineId: machineId || undefined, serverId },
+    );
+    const managedEnrolled = target.managedEnrolled ?? fallbackManagedEnrolled;
     const enrolledDetailId = managedEnrolled.machine ? managedMachineEnrolledDetailId(managedEnrolled.machine, Boolean(machine)) : undefined;
 
     // Consume the creation handoff once the enrolled Machine page can present it. A later visit uses the ordinary URL.
@@ -390,7 +393,7 @@ function useMachineRenameDraft(target: ReturnType<typeof useMachinePageTarget>):
             setDraft((value) => value === saved ? null : value);
         } catch (error) {
             Modal.alert(t('common.error'), error instanceof Error ? error.message : t('machine.renameFailed'));
-            await sync.refreshMachines();
+            await sync.refreshMachines({ serverId, machineId });
         } finally {
             setSaving(false);
         }

@@ -3,11 +3,13 @@ import type { MachineResourceAttentionV1, MachineResourceSummaryV1 } from '@happ
 import { readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
+import { subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { useMachineDaemonReadIdentities, useMachineDaemonRevisionObserver } from '../useMachineDaemonReadTarget';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { EMPTY_MACHINE_RESOURCE_STATE, isMachineResourceStateStale, machineResourceStore } from './machineResourceStore';
 import type { MachineResourceKey, MachineVitalsView } from './machineRpc';
-import { readMachineResourceObservation, type MachineResourceObservation, type MachineVitalsPublication } from './machineResourceAvailability';
+import { readMachineResourceObservation, type MachineVitalsPublication } from './machineResourceAvailability';
 import { readMachineMonitoringMode } from './useMachineMonitoringMode';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readMachineEnrollmentRecovery, type MachineEnrollmentRecovery } from '../machineDaemonRpcErrors';
@@ -31,52 +33,100 @@ const UNSUPPORTED: MachineResourceAvailability = { kind: 'not_reported', reason:
 const UNAVAILABLE: MachineResourceAvailability = { kind: 'unavailable' };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+type MachineResourceStoreFacts = Readonly<{
+    hasMachine: boolean;
+    monitoring: ReturnType<typeof readMachineMonitoringMode>;
+    publishedRecovery: ReturnType<typeof readMachineEnrollmentRecovery>;
+    publication: MachineVitalsPublication | null;
+    host: NonNullable<ReturnType<typeof readMachineVitalsResourcesProjectionV1>>['host'] | undefined;
+    attention: NonNullable<ReturnType<typeof readMachineVitalsResourcesProjectionV1>>['attention'] | undefined;
+}>;
+
 /** Row-local read of already demanded state; this hook is deliberately passive. */
 export function useMachineResourceSummary(input: MachineResourceKey): MachineResourceAvailability | null {
     const target = useMachineDaemonReadIdentities([input])[0]!;
     const presence = useMachinePresenceSummary(target.key.serverId, input.machineId);
-    const selectMachine = React.useCallback((state: Parameters<typeof resolveServerScopedMachine>[0]) => resolveServerScopedMachine(state, target.key.serverId, input.machineId), [input.machineId, target.key.serverId]);
-    // Exact facts of the row, not the record: a daemon publication that changes none of them renders nothing.
-    const hasMachine = storage(React.useCallback((state: Parameters<typeof resolveServerScopedMachine>[0]) => selectMachine(state) !== null, [selectMachine]));
-    const metadata = storage(React.useCallback((state: Parameters<typeof resolveServerScopedMachine>[0]) => selectMachine(state)?.metadata ?? null, [selectMachine]));
-    const publishedRecovery = storage(React.useCallback((state: Parameters<typeof resolveServerScopedMachine>[0]) =>
-        readMachineEnrollmentRecovery(selectMachine(state)?.operationProtocolCapabilities), [selectMachine]));
-    const monitoring = React.useMemo(() => readMachineMonitoringMode(metadata), [metadata]);
+    const serverId = target.key.serverId;
+    const machineId = input.machineId;
+    // Single machine-scoped subscription: never invoked on unrelated chat/session/settings store writes,
+    // and decoupled from live vitals ticks so `lastResources` is preserved across sample arrivals.
+    const subscribeMachineFacts = React.useCallback((listener: () => void) => {
+        const stopStore = storage.subscribe(listener, {
+            machines: [machineId],
+            machineListByServerId: true,
+            machineListStatusByServerId: true,
+            profileScope: true,
+        });
+        const stopHome = subscribeActiveServer(listener);
+        const stopProfiles = subscribeServerProfiles(listener);
+        return () => {
+            stopStore();
+            stopHome();
+            stopProfiles();
+        };
+    }, [machineId]);
+    const getMachineFactsSnapshot = React.useMemo(() => {
+        let lastMachine: unknown = Symbol('uninitialized');
+        let lastResources: unknown = Symbol('uninitialized');
+        let lastParsedResources: Readonly<{
+            publication: MachineVitalsPublication | null;
+            host: MachineResourceStoreFacts['host'];
+            attention: MachineResourceStoreFacts['attention'];
+        }> = { publication: null, host: undefined, attention: undefined };
+        let lastFacts: MachineResourceStoreFacts | undefined;
+        return (): MachineResourceStoreFacts => {
+            const machine = resolveServerScopedMachine(storage.getState(), serverId, machineId);
+            if (lastFacts && lastMachine === machine) return lastFacts;
+            lastMachine = machine;
+            const daemonState: unknown = machine?.daemonState;
+            const resources = isRecord(daemonState) ? daemonState.resources ?? null : null;
+            if (lastResources !== resources) {
+                lastResources = resources;
+                const vitals = isRecord(resources) ? resources.vitals : null;
+                const publication: MachineVitalsPublication | null = isRecord(vitals)
+                    && (vitals.state === 'reporting' || vitals.state === 'unavailable') ? {
+                        state: vitals.state,
+                        reason: typeof vitals.reason === 'string' ? vitals.reason : null,
+                        since: typeof vitals.since === 'number' ? vitals.since : null,
+                    } : null;
+                const parsed = readMachineVitalsResourcesProjectionV1(resources === null ? null : { resources });
+                lastParsedResources = retainDeep(lastParsedResources, {
+                    publication,
+                    host: parsed?.host,
+                    attention: parsed?.attention,
+                });
+            }
+            const nextFacts: MachineResourceStoreFacts = {
+                hasMachine: machine !== null,
+                monitoring: readMachineMonitoringMode(machine?.metadata ?? null),
+                publishedRecovery: readMachineEnrollmentRecovery(machine?.operationProtocolCapabilities),
+                publication: lastParsedResources.publication,
+                host: lastParsedResources.host,
+                attention: lastParsedResources.attention,
+            };
+            lastFacts = retainDeep(lastFacts, nextFacts);
+            return lastFacts;
+        };
+    }, [machineId, serverId]);
+    const {
+        hasMachine,
+        monitoring,
+        publishedRecovery,
+        publication,
+        host: publishedHost,
+        attention: publishedAttention,
+    } = React.useSyncExternalStore(subscribeMachineFacts, getMachineFactsSnapshot, getMachineFactsSnapshot);
     const viewed = target.enabled;
     const key = React.useMemo(() => ({ ...target.key, view: 'summary' as const }), [target.key]);
     const subscribe = React.useCallback((listener: () => void) => machineResourceStore.observe(key, listener), [key]);
     const getSnapshot = React.useCallback(() => target.accountMatches ? machineResourceStore.getState(key) : EMPTY_MACHINE_RESOURCE_STATE, [key, target.accountMatches]);
     const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const stale = isMachineResourceStateStale(state, Date.now());
-    // Retain the published answer over resource arrivals that do not change its availability,
-    // attention or host facts. Failure timestamps matter only against the live reporting sample.
-    const selectPublication = React.useMemo(() => {
-        let lastResources: unknown;
-        let last: (Pick<NonNullable<ReturnType<typeof readMachineVitalsResourcesProjectionV1>>, 'host' | 'attention'>
-            & Readonly<{ available: boolean; observation: MachineResourceObservation }>) | undefined;
-        return (storageState: Parameters<typeof resolveServerScopedMachine>[0]) => {
-            const daemonState: unknown = selectMachine(storageState)?.daemonState;
-            const resources = isRecord(daemonState) ? daemonState.resources ?? null : null;
-            if (last && lastResources === resources) return last;
-            lastResources = resources;
-            const vitals = isRecord(resources) ? resources.vitals : null;
-            const publication: MachineVitalsPublication | null = isRecord(vitals)
-                && (vitals.state === 'reporting' || vitals.state === 'unavailable') ? {
-                    state: vitals.state,
-                    reason: typeof vitals.reason === 'string' ? vitals.reason : null,
-                    since: typeof vitals.since === 'number' ? vitals.since : null,
-                } : null;
-            const parsed = readMachineVitalsResourcesProjectionV1(resources === null ? null : { resources });
-            last = retainDeep(last, {
-                available: publication !== null,
-                observation: readMachineResourceObservation({ ...state, stale }, publication),
-                host: parsed?.host,
-                attention: parsed?.attention,
-            });
-            return last;
-        };
-    }, [selectMachine, stale, state]);
-    const { available, attention: publishedAttention, host: publishedHost, observation } = storage(selectPublication);
+    const available = publication !== null;
+    const observation = React.useMemo(
+        () => readMachineResourceObservation({ ...state, stale }, publication),
+        [publication, stale, state],
+    );
     React.useEffect(() => {
         if (target.accountMatches) machineResourceStore.setPublishedHost(key, publishedHost);
     }, [key, publishedHost, target.accountMatches]);

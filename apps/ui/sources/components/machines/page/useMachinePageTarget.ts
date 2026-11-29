@@ -51,6 +51,7 @@ function useMachinePageNaming(input: Readonly<{ activeServerId: string; requeste
     /** The same name the lists show, told apart when another machine shares it; `null` while the Home does not list it. */
     listedName: string | null;
     managedName: string | undefined;
+    managedEnrolled: ReturnType<typeof useManagedEnrolledMachine>;
 }> {
     const { activeServerId, requestedServerId, machineId, language } = input;
     const selectServerId = React.useMemo(() => {
@@ -76,13 +77,14 @@ function useMachinePageNaming(input: Readonly<{ activeServerId: string; requeste
         selectServerId,
     );
     const serverId = requestedServerId || listedServerId || activeServerId;
-    const managedName = useManagedEnrolledMachine({ serverId, enrolledMachineId: machineId || undefined }).machine?.launch?.name;
+    const managedEnrolled = useManagedEnrolledMachine({ serverId, enrolledMachineId: machineId || undefined });
+    const managedName = managedEnrolled.machine?.launch?.name;
     const listedName = useMachineListForServerSelection(serverId, React.useCallback((machines: readonly Machine[]) => (
         machines.some((candidate) => candidate.id === machineId) ? resolveMachineDisplayNames(machines.map(candidate =>
             candidate.id === machineId ? { ...candidate, managedName } : candidate)).get(machineId) ?? null : null
     // `language`: names re-derive in the active locale.
     ), [machineId, language, managedName]));
-    return { serverId, listedName, managedName };
+    return { serverId, listedName, managedName, managedEnrolled };
 }
 
 export type MachinePageTarget = Readonly<{
@@ -110,6 +112,8 @@ export type MachinePageTarget = Readonly<{
     isHydratingMachine: boolean;
     /** The focused Home is the one the route names, so machine RPCs reach the right daemon. */
     switchReady: boolean;
+    /** Shared managed-enrollment observation so `MachinePageScreen` does not subscribe twice. */
+    managedEnrolled?: ReturnType<typeof useManagedEnrolledMachine>;
 }>;
 
 export function useMachinePageOnline(serverId: string, machineId: string): boolean | null {
@@ -168,6 +172,11 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
 
     React.useEffect(() => {
         if (!machineId) return;
+        // Skip duplicate hydration refresh while Effect 1 is switching to `requestedServerId`
+        // (Effect 1 already refreshes machines once the server switch completes).
+        if (isServerSwitching || (requestedServerId && !areServerProfileIdentifiersEquivalent(getActiveServerId(), requestedServerId))) {
+            return;
+        }
         if (machine) {
             hydrationRequestedRef.current = false;
             return;
@@ -178,7 +187,7 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
         setIsHydratingMachine(true);
         fireAndForget((async () => {
             try {
-                await sync.refreshMachines();
+                await sync.refreshMachines({ serverId, machineId });
             } finally {
                 if (!cancelled) setIsHydratingMachine(false);
             }
@@ -187,7 +196,7 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
             cancelled = true;
             hydrationRequestedRef.current = false;
         };
-    }, [machine, machineId]);
+    }, [isServerSwitching, machine, machineId, requestedServerId, serverId]);
 
     React.useEffect(() => {
         if (machine && isHydratingMachine) setIsHydratingMachine(false);
@@ -218,6 +227,7 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
         isServerSwitching,
         isHydratingMachine,
         switchReady,
+        managedEnrolled: naming.managedEnrolled,
     }), [activeServerId, isHydratingMachine, isServerSwitching, machine, lastSeenAtOnOpen, machineId, machineName, machineSentenceName,
-        namePending, requestedServerId, serverId, switchReady]);
+        namePending, naming.managedEnrolled, requestedServerId, serverId, switchReady]);
 }

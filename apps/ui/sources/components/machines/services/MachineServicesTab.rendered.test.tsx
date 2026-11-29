@@ -894,6 +894,8 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(localServiceReads()).toHaveLength(0);
         await screen.pressByTestIdAsync('machine-service-web');
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-open')).not.toBeNull());
+        expect(localServiceReads()).toHaveLength(0);
+        await screen.pressByTestIdAsync('machine-service-open');
         await vi.waitFor(() => expect(localServiceReads().length).toBeGreaterThan(0));
     });
 

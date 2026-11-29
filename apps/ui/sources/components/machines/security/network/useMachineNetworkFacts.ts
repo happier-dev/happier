@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
-import { useMachineField } from '@/sync/store/hooks';
+import { useMachineFields } from '@/sync/store/hooks';
 import type { MachineNetworkFacts } from './networkSurface';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useMachineLastAnsweredAt } from '@/sync/domains/machines/reachability/useMachineLastAnsweredAt';
@@ -9,6 +9,11 @@ import { readPublishedDaemonProjectionFamily } from '@/agents/backendCatalog/dae
 import type { MachineReachabilityInspectResultV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 
 const ACCESS_PROVIDER_SECTIONS = ['familiesById.accessProviders'] as const;
+const NETWORK_FACT_FIELDS = [
+  { section: 'metadata', field: 'reachabilityPosture' },
+  { section: 'metadata', field: 'accessProviderSelections' },
+  { section: 'daemonState', field: 'reachability' },
+] as const;
 
 /** Data-only consumer of P20's admitted fields. The shared inspect loader owns demand and freshness. */
 export function useMachineNetworkFacts(input: Readonly<{
@@ -20,9 +25,11 @@ export function useMachineNetworkFacts(input: Readonly<{
   inspection?: MachineReachabilityInspectResultV1 | null;
 }>): MachineNetworkFacts {
   const options = { enabled: input.enabled, serverId: input.serverId };
-  const publishedPosture = useMachineField(input.machineId, 'metadata', 'reachabilityPosture', options);
-  const publishedSelections = useMachineField(input.machineId, 'metadata', 'accessProviderSelections', options);
-  const publishedObservation = useMachineField(input.machineId, 'daemonState', 'reachability', options);
+  const [publishedPosture, publishedSelections, publishedObservation] = useMachineFields(
+    input.machineId,
+    NETWORK_FACT_FIELDS,
+    options,
+  );
   const inspection = input.enabled ? input.inspection : null;
   const posture = publishedPosture ?? inspection?.posture ?? null;
   const selections = publishedSelections ?? inspection?.selections ?? null;

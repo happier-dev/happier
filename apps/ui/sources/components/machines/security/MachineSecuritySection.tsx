@@ -39,8 +39,8 @@ import {
 } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { UpdateRow } from '@/components/updates/UpdateRow';
 import type { UpdateItem } from '@/updates/items/updateItem';
-import { useUpdatesContentModel } from '@/updates/useUpdatesContentModel';
-import { StoreUpdateRow, useStoreUpdateRowHost, type StoreUpdateRowHost } from '@/components/store/updates/StoreUpdateRow';
+import { useMachineUpdatesRowFacts } from '@/updates/useMachineUpdatesRowFacts';
+import { StoreUpdateRow, type StoreUpdateRowHost } from '@/components/store/updates/StoreUpdateRow';
 import type { StoreUpdateEntry } from '@/components/store/updates/storeUpdatesModel';
 import { joinList } from '@/utils/text/joinList';
 
@@ -150,7 +150,10 @@ export function MachineSecuritySection(
       setRouteRepairPending(false);
     }
   };
-  const { happier, store } = useMachineUpdateRows(props.machineId);
+  const { happier, store } = useMachineUpdatesRowFacts({
+    serverId: props.serverId,
+    machineId: props.machineId,
+  });
   const onSettled = React.useCallback(() => {
     void refresh();
   }, [refresh]);
@@ -391,27 +394,6 @@ export type MachineHappierUpdate = Readonly<{
 }>;
 
 export type MachineStoreUpdates = Readonly<{ items: readonly StoreUpdateEntry[]; host: StoreUpdateRowHost }>;
-
-/**
- * This Machine's rows from the one Updates owner, read for this Machine only: Happier's own row
- * (`machines.cli.update`) and what the Store installed here (UPDATES-UNIFY-1113 `group.storeItems`). Decided here,
- * not inside the group: a row that renders nothing would still draw its divider.
- */
-function useMachineUpdateRows(machineId: string): Readonly<{ happier: MachineHappierUpdate | null; store: MachineStoreUpdates | null }> {
-  const model = useUpdatesContentModel({ machineId });
-  const group = model.groups.find((candidate) => candidate.machineId === machineId);
-  const item = group?.items.find((candidate) => candidate.subject.kind === 'happier-cli') ?? null;
-  const storeItems = group?.storeItems ?? null;
-  const sessionsRunning = model.sessionsRunningOn.has(machineId);
-  const { runItem } = model;
-  const host = useStoreUpdateRowHost(model.storeRows);
-  const happier = React.useMemo(
-    () => item ? { item, onRun: (next: UpdateItem) => { void runItem(next); }, sessionsRunning } : null,
-    [item, runItem, sessionsRunning],
-  );
-  const store = React.useMemo(() => storeItems && storeItems.length > 0 ? { items: storeItems, host } : null, [host, storeItems]);
-  return { happier, store };
-}
 
 type UpdatesStatus = Readonly<{
   title: string;

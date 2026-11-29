@@ -60,8 +60,8 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
                 }
                 const result = MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS['machines.daemon.stop'].parse(execution.result);
                 Modal.alert(t('machine.daemonStoppedTitle'), result.message);
-                // Refresh to get updated metadata
-                await sync.refreshMachines();
+                // Refresh to get updated metadata for this Machine only
+                await sync.refreshMachines({ serverId: machineServerId, machineId });
             } catch (error) {
                 const shown = tryShowDaemonUnavailableAlertForRpcError({
                     error,

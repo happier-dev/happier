@@ -65,6 +65,25 @@ export function useScopedActionRun(serverId: string) {
     [lifetime],
   );
 
+  const runBatch = React.useCallback(
+    async <T,>(
+      fn: (controller: AbortController, bound: ScopedLifetime) => Promise<T>,
+    ): Promise<T | null> => {
+      if (!lifetime) return null;
+      const controller = new AbortController();
+      flight.current = controller;
+      const retirement = lifetime.onRetire(() => controller.abort());
+      try {
+        const value = await fn(controller, lifetime);
+        return controller.signal.aborted ? null : value;
+      } finally {
+        retirement.dispose();
+        if (flight.current === controller) flight.current = null;
+      }
+    },
+    [lifetime],
+  );
+
   const abort = React.useCallback(() => {
     flight.current?.abort();
     flight.current = null;
@@ -72,5 +91,5 @@ export function useScopedActionRun(serverId: string) {
 
   const inFlight = React.useCallback(() => flight.current !== null, []);
 
-  return { lifetime, run, abort, inFlight };
+  return { lifetime, run, runBatch, abort, inFlight };
 }

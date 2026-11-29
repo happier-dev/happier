@@ -170,6 +170,18 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
     const scope = { machineId: input.machineId, serverId: input.serverId };
     const revision = getMachineContributionRegistryProjectionRevision(scope);
     if (!canRefresh) { observe({ lifetime, machineId: input.machineId, revision, projection: { phase: 'idle', inputs: null } }); return; }
+    const definitionId = input.definitionId ?? (input.target?.kind === 'agent' ? input.target.definitionId : input.target?.configuredBackendId);
+    const needsDefinitions = (!input.agentId && !input.target) || Boolean(definitionId);
+    const catalog = needsDefinitions ? getAcpCatalogSnapshot(lifetime.scope) : null;
+    // Account definitions and daemon-native executables have independent authorities.
+    // Start the catalog refresh in parallel with daemon projection describe so cold definitions
+    // can join the first capabilities.detect instead of forcing a second round-trip.
+    let catalogSettled = false;
+    const rawCatalogRefresh = needsDefinitions && (!catalog || catalog.stale || input.force)
+        ? refreshAcpCatalog(lifetime.scope) : null;
+    if (rawCatalogRefresh) {
+        void rawCatalogRefresh.then(() => { catalogSettled = true; }, () => { catalogSettled = true; });
+    }
     // Projection publications also wake inventory readers. Reuse that admitted
     // answer so observing it cannot trigger another describe/publication cycle.
     const entry = await loadDaemonMergedProjectionCacheEntry({ ...scope, sections: INVENTORY_PROJECTION_SECTIONS, accountLifetime: lifetime, reuseFreshReady: input.force !== true, signal: input.signal });
@@ -182,17 +194,11 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
             ...(entry?.kind === 'error' ? { failureReason: entry.reason } : {}) } });
         return;
     }
-    const definitionId = input.definitionId ?? (input.target?.kind === 'agent' ? input.target.definitionId : input.target?.configuredBackendId);
     const selectedAgent = input.target ? findMachineAgentInventoryItemForTargetV1(agents, input.target) : undefined;
     const requestedAgents = input.target ? selectedAgent ? [selectedAgent] : []
         : input.agentId ? agents.filter((agent) => agent.agentId === input.agentId) : agents;
     if ((input.agentId || input.target) && requestedAgents.length === 0 && !definitionId) return;
-    const needsDefinitions = (!input.agentId && !input.target) || Boolean(definitionId);
-    const catalog = needsDefinitions ? getAcpCatalogSnapshot(lifetime.scope) : null;
-    // Account definitions and daemon-native executables have independent authorities.
-    // Keep the catalog demanded without holding native readiness behind its HTTP read.
-    const catalogRefresh = needsDefinitions && (!catalog || catalog.stale || input.force)
-        ? refreshAcpCatalog(lifetime.scope) : null;
+    const catalogRefresh = rawCatalogRefresh && !catalogSettled ? rawCatalogRefresh : null;
     const readDefinitions = (): ReturnType<typeof projectAcpCatalogForMachineInventory> => {
         if (!needsDefinitions) return {};
         const current = getAcpCatalogSnapshot(lifetime.scope);

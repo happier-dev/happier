@@ -534,24 +534,22 @@ function MachineSetupRoot(
           ) : null}
         </>
       )}
-      {firstLoad ? null : <View style={toolsSettled ? undefined : styles.notYetShown}>{toolsSection}</View>}
+      <View testID="machine-setup-tools-host" style={!firstLoad && toolsSettled ? undefined : styles.notYetShown}>{toolsSection}</View>
       {firstLoad || !toolsSettled ? null : ask}
       {/* Last, below Ask an agent too: which CLIs this Machine has, and so how many rows, is known only once each has
-          reported, seconds after everything above has settled. The section reads from the start but shows once its report
-          has settled, whole, so neither its rows landing nor Ask an agent's composer settling above it moves anything on
-          screen (UI refinements rulings, delta checks 22 and 23). */}
-      {firstLoad ? null : (
-        <View style={toolsSettled && signInsSettledFor === props.machineId ? undefined : styles.notYetShown}>
-          <MachineSignInsSection
-            serverId={props.serverId}
-            machineId={props.machineId}
-            machineName={machine}
-            presented={presented}
-            editable={editable}
-            onReportSettled={settleSignIns}
-          />
-        </View>
-      )}
+          reported, seconds after everything above has settled. The section reads from the start (concurrently with
+          machines.setup.plan rather than waiting for firstLoad) and shows once its report has settled, whole, so
+          neither its rows landing nor Ask an agent's composer settling above it moves anything on screen. */}
+      <View style={!firstLoad && toolsSettled && signInsSettledFor === props.machineId ? undefined : styles.notYetShown}>
+        <MachineSignInsSection
+          serverId={props.serverId}
+          machineId={props.machineId}
+          machineName={machine}
+          presented={presented}
+          editable={editable}
+          onReportSettled={settleSignIns}
+        />
+      </View>
     </View>
   );
 }

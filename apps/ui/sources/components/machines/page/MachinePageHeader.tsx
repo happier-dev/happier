@@ -599,7 +599,7 @@ function useMachineReplacementActions(target: MachinePageTarget, accountScope: M
                     await Modal.alertAsync(t('common.error'), resolveActionExecutionFailureMessage(outcome, t('machine.replacementRepair.error')) ?? t('machine.replacementRepair.error'));
                     return;
                 }
-                await sync.refreshMachinesThrottled({ staleMs: 0, force: true });
+                await sync.refreshMachines({ serverId: target.serverId, machineId });
             } finally {
                 setReplacingMachineId(null);
             }
@@ -637,7 +637,7 @@ function useMachineReplacementActions(target: MachinePageTarget, accountScope: M
                     await Modal.alertAsync(t('common.error'), resolveActionExecutionFailureMessage(outcome, t('machine.replacementRepair.error')) ?? t('machine.replacementRepair.error'));
                     return;
                 }
-                await sync.refreshMachinesThrottled({ staleMs: 0, force: true });
+                await sync.refreshMachines({ serverId: target.serverId, machineId });
             } finally {
                 setIsClearingReplacement(false);
             }

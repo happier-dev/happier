@@ -1837,10 +1837,13 @@ describe('Machine → Setup tab (P-M1)', () => {
     // The sections the checked setup shows are already standing, each holding one row.
     expect(screen.findByTestId('machine-setup-loading-preset')).not.toBeNull();
     expect(screen.findByTestId('machine-setup-loading-recipes')).not.toBeNull();
-    // Nothing is drawn below them yet: what the check brings (a failure line, the preset rows) lands with the sections
-    // under them, so none of it moves a section already on screen.
+    // Nothing is drawn below them yet: Ask stays unmounted, while Tools and Sign-ins mount hidden (`display: 'none'`)
+    // so their reads start concurrently with `machines.setup.plan` without shifting layout on screen.
     const sectionsBelow = ['machine-setup-tools-section', 'machine-resources-ask', 'machine-setup-sign-ins'];
-    for (const below of sectionsBelow) expect(screen.findByTestId(below), below).toBeNull();
+    expect(screen.findByTestId('machine-resources-ask'), 'machine-resources-ask').toBeNull();
+    const toolsHost = screen.findByTestId('machine-setup-tools-host');
+    expect(toolsHost).not.toBeNull();
+    expect(toolsHost?.props.style).toMatchObject({ display: 'none' });
     answerPlan();
     await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-recipes-none')).not.toBeNull());
     expect(screen.findByTestId('machine-setup-preset-none')).not.toBeNull();

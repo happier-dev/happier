@@ -27,6 +27,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useMachinesSettingsViewModel, type MachinesSettingsViewModel } from '../machinesSettingsViewModel';
 import { useActiveMachinePresetCount } from '../managed/useMachinePresets';
+import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { MachinePoolsSection } from '../sections/MachinePoolsSection';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import {
@@ -277,6 +278,31 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
  * their machine pools. `rail` is the narrow list beside the open detail; `page` is the same list as
  * page sections where no rail shows. Selection comes from the route.
  */
+const EMPTY_COLLECTION_GROUPS: MachinesSettingsViewModel['visibleMachineGroups'] = Object.freeze([]);
+const EMPTY_MANAGED_BY_SERVER: Readonly<Record<string, never>> = Object.freeze({});
+
+/** Rail-only All machines row: subscribes to fleet attention only when the rail is mounted, never in configuration/page variants. */
+const RailAllMachinesRow = React.memo(function RailAllMachinesRow(props: Readonly<{
+    selected: boolean;
+    onPress: () => void;
+}>) {
+    const fleetAttention = useMachineResourceFleetAttention();
+    const fleetLookCount = React.useMemo(() => new Set([
+        ...fleetAttention.needsYou.map(key => JSON.stringify([key.serverId ?? null, key.machineId])),
+        ...fleetAttention.look.map(entry => entry.machineKey),
+        // The same machines the Overview's sentence counts: failing services need a look too (TH MB-2).
+        ...fleetAttention.failingServices,
+    ]).size, [fleetAttention]);
+    return (
+        <CollectionIndexRow
+            testID="settings.machines.rail.all"
+            detail={fleetLookCount > 0 ? t('machineAttention.listNeedLook', { count: fleetLookCount }) : undefined}
+            selected={props.selected}
+            onPress={props.onPress}
+        />
+    );
+});
+
 export const MachineCollectionList = React.memo(function MachineCollectionList(props: Readonly<{
     /**
      * `configuration`: only the collection's configuration (defaults, this computer, pools, presets) and its
@@ -285,6 +311,10 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     variant: 'rail' | 'page' | 'configuration';
     viewModel: MachinesSettingsViewModel;
     addOptions: readonly MachineAddOption[];
+    /** Optional pre-built collection shared from `AllMachinesIndex` to avoid duplicate `useMachineCollection` work. */
+    collection?: ReturnType<typeof useMachineCollection>;
+    /** Optional pre-read pool projections shared from parent to avoid duplicate `useMachinePoolProjections` work. */
+    poolProjections?: ReturnType<typeof useMachinePoolProjections>;
 }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -296,14 +326,6 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     // Rows stay in the door the list stands in; configuration rows always open in Settings (MPG-2).
     const door = useMachinesDoor();
     const doorRoot = machinesIndexHref(door);
-    // "2 need a look" on the All machines row (lab `R`): machines that need you or are worth a look, from the fleet projection.
-    const fleetAttention = useMachineResourceFleetAttention();
-    const fleetLookCount = React.useMemo(() => new Set([
-        ...fleetAttention.needsYou.map(key => JSON.stringify([key.serverId ?? null, key.machineId])),
-        ...fleetAttention.look.map(entry => entry.machineKey),
-        // The same machines the Overview's sentence counts: failing services need a look too (TH MB-2).
-        ...fleetAttention.failingServices,
-    ]).size, [fleetAttention]);
     const onDetailRoute = pathname === doorRoot || pathname.startsWith(`${doorRoot}/`);
     const replaceConfiguration = rail && onDetailRoute && door === 'settings';
     // The fleet pages are the Machines destination's (RULING 11-14 20:24Z): from Settings → Machines they open as that
@@ -316,22 +338,29 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     const selectedKey = rail ? resolveSelectedMachineCollectionKey(pathname, { serverId: readParam(params.serverId) }) : null;
 
     const [query, setQuery] = React.useState(() => readLastVisitedMachine()?.query ?? '');
-    const unfiltered = React.useMemo(() => buildMachineCollection({
+    const unfiltered = React.useMemo(() => props.collection ?? buildMachineCollection({
         groups: viewModel.visibleMachineGroups,
         groupedByHome: viewModel.showMachinesGroupedByServer,
         managedByServerId: viewModel.managedByServerId,
         managedFirstAnswerPending: viewModel.managedFirstAnswerPending,
-    }), [viewModel.visibleMachineGroups, viewModel.showMachinesGroupedByServer, viewModel.managedByServerId,
+    }), [props.collection, viewModel.visibleMachineGroups, viewModel.showMachinesGroupedByServer, viewModel.managedByServerId,
         viewModel.managedFirstAnswerPending]);
     const total = unfiltered.count;
     const searchable = total > SEARCH_THRESHOLD;
-    const collection = useMachineCollection({
+    const ownCollection = useMachineCollection(props.collection ? {
+        groups: EMPTY_COLLECTION_GROUPS,
+        groupedByHome: false,
+        managedFirstAnswerPending: false,
+        query: '',
+        managedByServerId: EMPTY_MANAGED_BY_SERVER,
+    } : {
         groups: viewModel.visibleMachineGroups,
         groupedByHome: viewModel.showMachinesGroupedByServer,
         managedFirstAnswerPending: viewModel.managedFirstAnswerPending,
         query: searchable ? query : '',
         managedByServerId: viewModel.managedByServerId,
     });
+    const collection = props.collection ?? ownCollection;
 
     React.useEffect(() => {
         const selected = collection.sections.flatMap(section => section.rows).find(row => isMachineCollectionRowSelected(selectedKey, row));
@@ -492,7 +521,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
                     <ArchivedMachineSection key={section.key} section={section} rail={false}
                         selectedKey={selectedKey} query={searchable ? query : ''} renderRow={renderMachineRow} />
                 ))}
-                <MachinePoolsSection groups={viewModel.visibleMachineGroups} />
+                <MachinePoolsSection groups={viewModel.visibleMachineGroups} projections={props.poolProjections} />
             </>
         );
     }
@@ -554,7 +583,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
                         ) : section.rows.map(renderMachineRow)}
                     </ItemGroup>
                 ))}
-                <MachinePoolsSection groups={viewModel.visibleMachineGroups} />
+                <MachinePoolsSection groups={viewModel.visibleMachineGroups} projections={props.poolProjections} />
             </>
         );
     }
@@ -578,9 +607,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
                 machines they apply to (lab m-defaults). The rows state their order (Updates draws inside its own leaf),
                 so the one list-row rule runs between them. */}
             <CollectionRowOrder followed precedesSelected={selectedKey === 'defaults'}>
-                <CollectionIndexRow
-                    testID="settings.machines.rail.all"
-                    detail={fleetLookCount > 0 ? t('machineAttention.listNeedLook', { count: fleetLookCount }) : undefined}
+                <RailAllMachinesRow
                     selected={selectedKey === 'allMachines'}
                     onPress={() => openHref(router, doorRoot, onDetailRoute, 'MachineCollectionList.allMachines')}
                 />
@@ -632,7 +659,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
             {/* The column fills top-down: what follows the machines waits for them, so nothing lands above them and moves. */}
             {selectedKey?.startsWith('poolDraft:') ? <MachinePoolDraftRow /> : null}
             {loading ? null : <>
-                <MachinePoolsSection groups={viewModel.visibleMachineGroups} variant="rail" selectedKey={selectedKey} query={searchable ? query : ''} />
+                <MachinePoolsSection groups={viewModel.visibleMachineGroups} variant="rail" selectedKey={selectedKey} query={searchable ? query : ''} projections={props.poolProjections} />
             </>}
         </CollectionList>
         </>
@@ -869,8 +896,9 @@ const MachinePoolDraftRow = React.memo(function MachinePoolDraftRow() {
 /** The rail beside a machine's detail. */
 export const MachineCollectionRail = React.memo(function MachineCollectionRail() {
     const viewModel = useMachinesSettingsViewModel();
-    const addOptions = useMachineAddOptions(viewModel.visibleMachineGroups);
-    return <MachineCollectionList variant="rail" viewModel={viewModel} addOptions={addOptions} />;
+    const poolProjections = useMachinePoolProjections(viewModel.visibleMachineGroups);
+    const addOptions = useMachineAddOptions(viewModel.visibleMachineGroups, poolProjections);
+    return <MachineCollectionList variant="rail" viewModel={viewModel} addOptions={addOptions} poolProjections={poolProjections} />;
 });
 
 const railRowStyles = StyleSheet.create((theme) => ({

@@ -2,7 +2,8 @@ import * as React from 'react';
 import type { DeploymentEnvironmentReadCollectionV1 } from '@happier-dev/deployments';
 import { useDeploymentInventory } from '@/components/projects/deployments/useDeploymentProject';
 import { projectDeploymentEnvironmentTabResult, type DeploymentEnvironmentTabResult } from '@/components/projects/deployments/useDeploymentReads';
-import { useProjectSource } from '@/components/projects/sources/useProjectSources';
+import { useProjectSource, useProjectSourceActionExecute } from '@/components/projects/sources/useProjectSources';
+import { readProjectSourcesCatalog } from '@/components/projects/sources/projectSourcesCatalog';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readMachineDeploymentReferencesV1, type MachineDeploymentReferencesPageV1,
   type MachineReferenceV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
@@ -151,6 +152,102 @@ export function useMachineServiceEnvironments(input: Readonly<{
   const result = React.useMemo(() => projectDeploymentEnvironmentTabResult(read.snapshot, items, read.refresh,
     read.snapshot.value?.coverage), [read.snapshot, items, read.refresh]);
   return React.useMemo(() => ({ headers, settled, status, result }), [headers, settled, status, result]);
+}
+
+const EMPTY_SOURCE_NAMES: ReadonlyMap<string, string> = new Map();
+
+/**
+ * Admitted names for a set of visible Sources resolved from one cached `projects.sources.list`
+ * catalog read per Account lifetime, replacing `K` hidden per-Source `projects.sources.read` calls.
+ * Falls back to `readSource(id).settle()` only for any IDs missing after the list settles or fails.
+ */
+export function useMachineServiceSourceNames(
+  serverId: string,
+  sourceIds: readonly string[],
+  active = true,
+): ReadonlyMap<string, string> {
+  const { binding: lifetime } = useServerCredentialAccountScopeBinding(serverId);
+  const execute = useProjectSourceActionExecute();
+  const enabled = active && sourceIds.length > 0 && Boolean(lifetime?.isCurrent());
+  const catalogOwner = React.useMemo(
+    () => (enabled && lifetime ? readProjectSourcesCatalog(lifetime, execute) : null),
+    [enabled, execute, lifetime],
+  );
+  const catalog = React.useMemo(() => catalogOwner?.read('') ?? null, [catalogOwner]);
+  const subscribe = React.useCallback(
+    (listener: () => void) => (catalog ? catalog.subscribe(listener) : NO_SUBSCRIPTION()),
+    [catalog],
+  );
+  const getSnapshot = React.useCallback(
+    () => (catalog ? catalog.getSnapshot() : null),
+    [catalog],
+  );
+  const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const rows = snapshot?.rows ?? null;
+  const catalogStatus = snapshot?.status ?? 'initial';
+  React.useEffect(() => {
+    if (!enabled || !catalogOwner || !catalog) return;
+    const stopDemand = catalogOwner.demand();
+    const state = catalog.getSnapshot();
+    if (state.status === 'initial' || state.status === 'offline' || state.status === 'refused') {
+      void catalog.load();
+    }
+    return stopDemand;
+  }, [catalog, catalogOwner, enabled]);
+  const wantedKey = sourceIds.join('\u0000');
+  const catalogSettled = catalogStatus !== 'initial' && catalogStatus !== 'loading';
+  const missingIdsKey = React.useMemo(() => {
+    if (!enabled || !catalogSettled || !wantedKey) return '';
+    const found = new Set((rows ?? []).map((row) => row.id));
+    return sourceIds.filter((id) => !found.has(id)).join('\u0000');
+  }, [catalogSettled, enabled, rows, sourceIds, wantedKey]);
+  const [fallbackNames, setFallbackNames] = React.useState<ReadonlyMap<string, string>>(EMPTY_SOURCE_NAMES);
+  React.useEffect(() => {
+    if (!enabled || !catalogOwner || !missingIdsKey) return;
+    let cancelled = false;
+    const missing = missingIdsKey.split('\u0000').filter(Boolean);
+    void Promise.all(
+      missing.map(async (id) => {
+        try {
+          const detail = await catalogOwner.readSource(id).settle();
+          return [id, detail?.name ?? null] as const;
+        } catch {
+          return [id, null] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      setFallbackNames((previous) => {
+        let changed = false;
+        const next = new Map(previous);
+        for (const [id, name] of entries) {
+          if (name && next.get(id) !== name) {
+            next.set(id, name);
+            changed = true;
+          }
+        }
+        return changed ? next : previous;
+      });
+    });
+    return () => { cancelled = true; };
+  }, [catalogOwner, enabled, missingIdsKey]);
+  return React.useMemo(() => {
+    if (!wantedKey) return EMPTY_SOURCE_NAMES;
+    const wanted = new Set(sourceIds);
+    const names = new Map<string, string>();
+    if (rows) {
+      for (const row of rows) {
+        if (wanted.has(row.id) && row.name) names.set(row.id, row.name);
+      }
+    }
+    for (const id of wanted) {
+      if (!names.has(id)) {
+        const fallback = fallbackNames.get(id);
+        if (fallback) names.set(id, fallback);
+      }
+    }
+    return names.size > 0 ? names : EMPTY_SOURCE_NAMES;
+  }, [fallbackNames, rows, sourceIds, wantedKey]);
 }
 
 /** The admitted Source's name, read once per distinct visible Source through its existing detail reader. */

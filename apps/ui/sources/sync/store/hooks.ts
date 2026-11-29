@@ -2864,6 +2864,64 @@ export function useMachineField<Section extends keyof MachineFieldContent, Field
   );
 }
 
+export type MachineFieldSpec<
+  Section extends keyof MachineFieldContent = keyof MachineFieldContent,
+  Field extends keyof MachineFieldContent[Section] = keyof MachineFieldContent[Section],
+> = Readonly<{ section: Section; field: Field }>;
+
+type MachineFieldsTuple<Specs extends readonly MachineFieldSpec[]> = {
+  readonly [K in keyof Specs]: Specs[K] extends Readonly<{ section: infer S; field: infer F }>
+    ? S extends keyof MachineFieldContent
+      ? F extends keyof MachineFieldContent[S]
+        ? MachineFieldContent[S][F] | null
+        : never
+      : never
+    : never;
+};
+
+/** Multiple admitted content fields on one Machine through a single store subscription. */
+export function useMachineFields<const Specs extends readonly MachineFieldSpec[]>(
+  machineId: string,
+  specs: Specs,
+  options: Readonly<{ enabled?: boolean; serverId?: string | null }> = {},
+): MachineFieldsTuple<Specs> {
+  const store = getStorage();
+  const enabled = options.enabled !== false;
+  const serverId = options.serverId?.trim() || null;
+  const normalizedMachineId = machineId.trim();
+  const specsKey = specs.map((spec) => `${String(spec.section)}.${String(spec.field)}`).join('\u0000');
+  const stableSpecs = React.useMemo(() => specs, [specsKey]);
+  const emptyValues = React.useMemo(
+    () => Object.freeze(stableSpecs.map(() => null)) as unknown as MachineFieldsTuple<Specs>,
+    [stableSpecs],
+  );
+  const getDisabledSnapshot = React.useCallback(() => emptyValues, [emptyValues]);
+  const getSnapshot = React.useMemo(() => {
+    let previous: MachineFieldsTuple<Specs> = emptyValues;
+    return (): MachineFieldsTuple<Specs> => {
+      const state = store.getState();
+      const next = stableSpecs.map((spec) =>
+        readMachineField(state, normalizedMachineId, spec.section, spec.field, serverId),
+      );
+      if (next.length === previous.length && next.every((value, index) => Object.is(value, previous[index]))) {
+        return previous;
+      }
+      previous = next as unknown as MachineFieldsTuple<Specs>;
+      return previous;
+    };
+  }, [emptyValues, normalizedMachineId, serverId, stableSpecs, store]);
+  const subscribe = React.useCallback((listener: () => void) => subscribeMachineFields(store, {
+    machineIds: [normalizedMachineId],
+    serverId,
+    fields: stableSpecs,
+  }, listener), [store, normalizedMachineId, serverId, stableSpecs]);
+  return React.useSyncExternalStore(
+    enabled ? subscribe : noopMachineSubscribe,
+    enabled ? getSnapshot : getDisabledSnapshot,
+    enabled ? getSnapshot : getDisabledSnapshot,
+  );
+}
+
 export function useMachine(machineId: string, enabled = true): Machine | null {
   const store = getStorage();
   const getSnapshot = React.useCallback(
