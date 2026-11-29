@@ -206,8 +206,23 @@ async function mountFeedback(
             } as JsonValue;
           }
           if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback) {
-            const connection = (actionInput as { connection: keyof typeof answers }).connection;
+            const connection = (actionInput as { connection: keyof typeof answers | 'all' }).connection;
             dispatched.push(`${localId}:${connection}`);
+            if (connection === 'all') {
+              const slice = (value: JsonValue) => {
+                const shaped = withFeedbackPageEvidence(value) as Record<string, JsonValue>;
+                if (shaped.kind === 'unavailable') return shaped;
+                const { kind: _kind, ...rest } = shaped;
+                return rest;
+              };
+              return {
+                kind: 'all',
+                comments: slice(answers.comments),
+                threads: slice(answers.threads),
+                reviews: slice(answers.reviews),
+                requests: slice(answers.requests),
+              } as JsonValue;
+            }
             return withFeedbackPageEvidence(answers[connection]);
           }
           dispatched.push(localId);
@@ -877,10 +892,7 @@ describe('the mounted GitHub Feedback plane', () => {
 
     expect([...dispatched].sort()).toEqual([
       GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:comments`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:requests`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:reviews`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:threads`,
+      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:all`,
     ].sort());
   });
 
@@ -1194,20 +1206,14 @@ describe('the mounted GitHub Feedback plane', () => {
     const detail = await mountFeedback(launchInput('pull-request'));
     expect(dispatched).toEqual([]);
     await openFeedback(detail);
-    expect(dispatched).toHaveLength(5);
+    expect(dispatched).toHaveLength(2);
     await refreshPage(detail);
 
     expect([...dispatched].sort()).toEqual([
       GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview,
       GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:comments`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:comments`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:requests`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:requests`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:reviews`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:reviews`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:threads`,
-      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:threads`,
+      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:all`,
+      `${GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback}:all`,
     ].sort());
   });
 

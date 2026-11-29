@@ -1,5 +1,5 @@
 import { ForgeCiSelectionV1Schema } from '@happier-dev/triage-protocol/ci/v1';
-import { ScmSuggestionV1ProtocolSchema } from '@happier-dev/protocol/scm';
+import { ScmSuggestionV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import {
   defineProtocolArray,
   defineProtocolLiteral,
@@ -158,6 +158,7 @@ export const GithubCapabilitiesInputV1Schema = defineProtocolObject(exactEntryIn
 
 export const GithubPreviewInputV1Schema = defineProtocolObject({ ...exactEntryInput,
   serverId: defineProtocolString({ minLength: 1 }),
+  environmentIds: defineProtocolArray(defineProtocolString({ minLength: 1 })).optional(),
 }, { policy: 'closed' });
 export const GithubPreviewResultV1Schema = defineProtocolUnion([
   GithubDetailUnavailableSchema,
@@ -474,6 +475,7 @@ export const GithubFeedbackInputV1Schema = defineProtocolUnion([
   defineProtocolObject({
     ...feedbackInputBase,
     connection: defineProtocolUnion([
+      defineProtocolLiteral('all'),
       defineProtocolLiteral('comments'),
       defineProtocolLiteral('threads'),
       defineProtocolLiteral('reviews'),
@@ -543,6 +545,50 @@ const feedbackPageEvidenceShape = {
 } as const;
 
 export const GithubFeedbackResultV1Schema = defineProtocolUnion([
+  defineProtocolObject({
+    kind: defineProtocolLiteral('all'),
+    comments: defineProtocolUnion([
+      defineProtocolObject({
+        rows: defineProtocolArray(GithubFeedbackCommentV1Schema, {
+          maxItems: GITHUB_ISSUE_FEEDBACK_COMMENT_PAGE_SIZE_V1,
+        }),
+        previousCursor: ContinuationSchema.optional(),
+        ...feedbackPageEvidenceShape,
+      }, { policy: 'closed' }),
+      GithubDetailUnavailableSchema,
+    ]),
+    threads: defineProtocolUnion([
+      defineProtocolObject({
+        rows: defineProtocolArray(GithubFeedbackThreadV1Schema, {
+          maxItems: GITHUB_FEEDBACK_THREAD_PAGE_SIZE_V1,
+        }),
+        previousCursor: ContinuationSchema.optional(),
+        ...feedbackPageEvidenceShape,
+      }, { policy: 'closed' }),
+      GithubDetailUnavailableSchema,
+    ]),
+    reviews: defineProtocolUnion([
+      defineProtocolObject({
+        rows: defineProtocolArray(GithubFeedbackReviewV1Schema, {
+          maxItems: GITHUB_FEEDBACK_REVIEW_PAGE_SIZE_V1,
+        }),
+        reviewDecision: ReviewDecisionSchema.optional(),
+        previousCursor: ContinuationSchema.optional(),
+        ...feedbackPageEvidenceShape,
+      }, { policy: 'closed' }),
+      GithubDetailUnavailableSchema,
+    ]),
+    requests: defineProtocolUnion([
+      defineProtocolObject({
+        rows: defineProtocolArray(GithubFeedbackRequestV1Schema, {
+          maxItems: GITHUB_FEEDBACK_REQUEST_PAGE_SIZE_V1,
+        }),
+        nextCursor: ContinuationSchema.optional(),
+        ...feedbackPageEvidenceShape,
+      }, { policy: 'closed' }),
+      GithubDetailUnavailableSchema,
+    ]),
+  }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('comments'),
     rows: defineProtocolArray(GithubFeedbackCommentV1Schema, {

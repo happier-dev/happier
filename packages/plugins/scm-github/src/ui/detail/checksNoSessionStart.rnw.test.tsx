@@ -149,6 +149,15 @@ async function mountChecksDetail(input: JsonValue = launchInput(), readChecks = 
                   projectionTruncated: false,
                 } as JsonValue;
               }
+              if (connection === 'all') {
+                return {
+                  kind: 'all',
+                  comments: { rows: [], omittedRowCount: 0, projectionTruncated: false },
+                  threads: { rows: [], omittedRowCount: 0, projectionTruncated: false },
+                  reviews: { rows: [], omittedRowCount: 0, projectionTruncated: false },
+                  requests: { rows: [], omittedRowCount: 0, projectionTruncated: false },
+                } as JsonValue;
+              }
               return emptyFeedbackAnswer(connection);
             }
             if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview) {

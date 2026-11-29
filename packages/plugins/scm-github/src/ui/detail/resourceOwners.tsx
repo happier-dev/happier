@@ -13,6 +13,7 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type { GithubOverviewControllerV1 } from './overviewReader.js';
 import {
   useGithubChangedFilesReader,
+  useGithubFeedbackBundleSharedRead,
   useGithubFeedbackConnectionReader,
   useGithubTimelineReader,
   type GithubChangedFileViewV1,
@@ -116,17 +117,22 @@ export function GithubDetailResourcesProvider({ input, activity, children }: Rea
   const timeline = useGithubTimelineReader(input, timelineActivity);
   useReplaceOnChange(updated, timelineActivity.active, pagedSettled(timeline), timeline.state.pending, timeline.refresh);
 
+  const isPullRequest = input.observation.entryRef.kindId === 'pull-request';
+  const sharedFeedbackBundle = useGithubFeedbackBundleSharedRead(
+    input,
+    isPullRequest && demand.comments > 0 && demand.threads > 0 && demand.reviews > 0 && demand.requests > 0,
+  );
   const commentsActivity = useDemandedActivity(activity, demand.comments > 0);
-  const comments = useGithubFeedbackConnectionReader<GithubFeedbackCommentV1>(input, 'comments', commentsActivity);
+  const comments = useGithubFeedbackConnectionReader<GithubFeedbackCommentV1>(input, 'comments', commentsActivity, sharedFeedbackBundle);
   useReplaceOnChange(updated, commentsActivity.active, pagedSettled(comments), comments.state.pending, comments.refresh);
   const threadsActivity = useDemandedActivity(activity, demand.threads > 0);
-  const threads = useGithubFeedbackConnectionReader<GithubFeedbackThreadV1>(input, 'threads', threadsActivity);
+  const threads = useGithubFeedbackConnectionReader<GithubFeedbackThreadV1>(input, 'threads', threadsActivity, sharedFeedbackBundle);
   useReplaceOnChange(updated, threadsActivity.active, pagedSettled(threads), threads.state.pending, threads.refresh);
   const reviewsActivity = useDemandedActivity(activity, demand.reviews > 0);
-  const reviews = useGithubFeedbackConnectionReader<GithubFeedbackReviewV1>(input, 'reviews', reviewsActivity);
+  const reviews = useGithubFeedbackConnectionReader<GithubFeedbackReviewV1>(input, 'reviews', reviewsActivity, sharedFeedbackBundle);
   useReplaceOnChange(updated, reviewsActivity.active, pagedSettled(reviews), reviews.state.pending, reviews.refresh);
   const requestsActivity = useDemandedActivity(activity, demand.requests > 0);
-  const requests = useGithubFeedbackConnectionReader<GithubFeedbackRequestV1>(input, 'requests', requestsActivity);
+  const requests = useGithubFeedbackConnectionReader<GithubFeedbackRequestV1>(input, 'requests', requestsActivity, sharedFeedbackBundle);
   useReplaceOnChange(updated, requestsActivity.active, pagedSettled(requests), requests.state.pending, requests.refresh);
 
   const feedback = React.useMemo(() => ({ comments, threads, reviews, requests }), [comments, threads, reviews, requests]);

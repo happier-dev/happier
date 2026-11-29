@@ -247,7 +247,7 @@ export async function readGithubChangedFilesPage(
       input.filePath === undefined || !Array.isArray(body) ? body : body.filter((entry: unknown) =>
         typeof entry === 'object' && entry !== null && 'filename' in entry && entry.filename === input.filePath),
       GITHUB_DETAIL_BOUNDS_V1,
-      input.comparison === true || input.filePath !== undefined,
+      true,
     ),
   });
 }

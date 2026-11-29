@@ -827,8 +827,7 @@ describe('GitHub changed-files plane', () => {
       const inventory = GithubChangedFilesResultV1Schema.parse(await plugin.invokeAction(
         GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles, planeInput({ limit: 100, continuation }),
       ));
-      expect(inventory).toMatchObject({ kind: 'changedFiles', rows: expect.arrayContaining([expect.objectContaining({ path: 'src/file-42.ts' })]) });
-      expect(JSON.stringify(inventory)).not.toContain('@@');
+      expect(inventory).toMatchObject({ kind: 'changedFiles', rows: expect.arrayContaining([expect.objectContaining({ path: 'src/file-42.ts', evidence: { state: 'available', patch } })]) });
       const selected = GithubChangedFilesResultV1Schema.parse(await plugin.invokeAction(
         GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles,
         planeInput({ limit: 100, continuation, filePath: 'src/file-42.ts' }),
@@ -905,7 +904,7 @@ describe('GitHub changed-files plane', () => {
     const opening = listGithubChangedFiles(planeInput({ comparison: true }), stub.context);
     try {
       await vi.waitFor(() => expect(stub.requests.map(request => new URL(request.url).pathname.split('/').at(-1)))
-        .toEqual([GITHUB_FIXTURE_REPOSITORY, '1284', `${BASE_SHA}...${HEAD_SHA}`, 'files']));
+        .toEqual(['1284', `${BASE_SHA}...${HEAD_SHA}`, 'files']));
     } finally {
       mergeBase.resolve(jsonResponse({ base_commit: { sha: BASE_SHA }, merge_base_commit: { sha: 'c'.repeat(40) } }));
     }
@@ -2580,4 +2579,134 @@ it('refuses preview discovery before reading deployments when the observed PR ha
     kind: 'unavailable', failure: { code: 'github_entry_not_observed' },
   });
   expect(downstreamActions).toEqual([]);
+});
+
+describe('Packet 3 performance contracts (PR Files instant expand + PR Activity combined feedback)', () => {
+  it('returns bounded patches on initial changed-files page, overlaps repo check with files read, discards on repo mismatch, and skips /repos when comparison is true', async () => {
+    const patch = '@@ -1 +1 @@\n-old\n+new';
+    let repoResolved = false;
+    let filesStartedBeforeRepoResolved = false;
+    const stub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === `/repos/${REPOSITORY_KEY}`) {
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              repoResolved = true;
+              resolve(jsonResponse(GITHUB_REPOSITORY_RESPONSE));
+            }, 15);
+          });
+        }
+        if (pathname.endsWith('/pulls/1284/files')) {
+          filesStartedBeforeRepoResolved = !repoResolved;
+          return jsonResponse([{ ...githubChangedFile({ filename: 'src/a.ts' }), additions: 1, deletions: 1, changes: 2, patch }]);
+        }
+        return undefined;
+      },
+    });
+    const page = GithubChangedFilesResultV1Schema.parse(await listGithubChangedFiles(planeInput(), stub.context));
+    expect(page).toMatchObject({
+      kind: 'changedFiles',
+      rows: [{ path: 'src/a.ts', evidence: { state: 'available', patch } }],
+    });
+    expect(filesStartedBeforeRepoResolved).toBe(true);
+
+    // Mismatch discards the files response and returns route-body-mismatch.
+    const mismatchStub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === `/repos/${REPOSITORY_KEY}`) {
+          return jsonResponse({ ...GITHUB_REPOSITORY_RESPONSE, id: 999_999 });
+        }
+        if (pathname.endsWith('/pulls/1284/files')) {
+          return jsonResponse([{ ...githubChangedFile({ filename: 'src/a.ts' }), patch }]);
+        }
+        return undefined;
+      },
+    });
+    expect(await listGithubChangedFiles(planeInput(), mismatchStub.context)).toEqual({
+      kind: 'unavailable',
+      failure: { class: 'unknown', code: 'route-body-mismatch' },
+    });
+
+    // comparison: true skips GET /repos/{o}/{r} because GET /pulls/{n} already verifies repositoryId.
+    const mergeBaseOid = 'c'.repeat(40);
+    const comparisonStub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) return jsonResponse({ ...GITHUB_PULL_REQUEST_RESPONSE, changed_files: 1 });
+        if (pathname.includes('/compare/')) return jsonResponse({ base_commit: { sha: GITHUB_PULL_REQUEST_RESPONSE.base.sha }, merge_base_commit: { sha: mergeBaseOid } });
+        if (pathname.endsWith('/pulls/1284/files')) return jsonResponse([{ ...githubChangedFile({ filename: 'src/a.ts' }), additions: 1, deletions: 1, changes: 2, patch }]);
+        return undefined;
+      },
+    });
+    const compared = GithubChangedFilesResultV1Schema.parse(await listGithubChangedFiles(
+      planeInput({ comparison: true }), comparisonStub.context,
+    ));
+    expect(compared).toMatchObject({ kind: 'changedFiles', rows: [{ path: 'src/a.ts', evidence: { state: 'available', patch } }] });
+    expect(comparisonStub.requests.filter((r) => new URL(r.url).pathname === `/repos/${REPOSITORY_KEY}`)).toHaveLength(0);
+  });
+
+  it('reads initial PR feedback connections (comments, threads, reviews, requests) in one GraphQL query with per-connection cursors', async () => {
+    const stub = createStubGithubTransport({
+      respond: (request) => {
+        if (new URL(request.url).pathname !== '/graphql') return undefined;
+        return jsonResponse({
+          data: {
+            repository: {
+              databaseId: 4210,
+              pullRequest: {
+                reviewDecision: 'APPROVED',
+                comments: {
+                  nodes: [{ id: 'IC_1', author: { login: 'ada' }, body: 'Looks good', createdAt: '2026-08-10T10:00:00Z', url: 'https://github.com/octo-org/example-app/pull/1284#issuecomment-1', viewerCanUpdate: true }],
+                  pageInfo: { hasPreviousPage: true, startCursor: 'cur-comments' },
+                },
+                reviewThreads: {
+                  nodes: [{
+                    id: 'PRRT_1',
+                    isResolved: false,
+                    path: 'src/a.ts',
+                    line: 10,
+                    diffSide: 'RIGHT',
+                    firstComment: {
+                      totalCount: 1,
+                      nodes: [{ id: 'PRRC_1', author: { login: 'grace' }, body: 'Nit', createdAt: '2026-08-10T10:01:00Z', url: 'https://github.com/octo-org/example-app/pull/1284#discussion_r1', viewerCanUpdate: false, path: 'src/a.ts', diffHunk: '@@ -1 +1 @@', line: 10, originalLine: 10, originalStartLine: null, commit: { oid: 'a'.repeat(40) }, originalCommit: { oid: 'a'.repeat(40) }, outdated: false }],
+                    },
+                    comments: {
+                      nodes: [{ id: 'PRRC_1', author: { login: 'grace' }, body: 'Nit', createdAt: '2026-08-10T10:01:00Z', url: 'https://github.com/octo-org/example-app/pull/1284#discussion_r1', viewerCanUpdate: false, path: 'src/a.ts', diffHunk: '@@ -1 +1 @@', line: 10, originalLine: 10, originalStartLine: null, commit: { oid: 'a'.repeat(40) }, originalCommit: { oid: 'a'.repeat(40) }, outdated: false }],
+                      pageInfo: { hasPreviousPage: false, startCursor: null },
+                    },
+                  }],
+                  pageInfo: { hasPreviousPage: true, startCursor: 'cur-threads' },
+                },
+                reviews: {
+                  nodes: [{ id: 'PRR_1', author: { login: 'linus' }, body: 'Ship it', state: 'APPROVED', commit: { oid: 'a'.repeat(40) }, submittedAt: '2026-08-10T10:02:00Z', url: 'https://github.com/octo-org/example-app/pull/1284#pullrequestreview-1', viewerCanUpdate: false }],
+                  pageInfo: { hasPreviousPage: true, startCursor: 'cur-reviews' },
+                },
+                reviewRequests: {
+                  nodes: [{ requestedReviewer: { __typename: 'User', login: 'hubber' } }],
+                  pageInfo: { hasNextPage: true, endCursor: 'cur-requests' },
+                },
+              },
+            },
+          },
+        });
+      },
+    });
+    const result = GithubFeedbackResultV1Schema.parse(await readGithubFeedback({
+      v: 1,
+      instance: configuredInstance(),
+      localRef: PULL_REQUEST_REF,
+      routingToken: REPOSITORY_KEY,
+      connection: 'all',
+    }, stub.context));
+    expect(stub.requests.filter((r) => new URL(r.url).pathname === '/graphql')).toHaveLength(1);
+    expect(result).toMatchObject({
+      kind: 'all',
+      comments: { previousCursor: 'cur-comments', rows: [{ id: 'IC_1', author: 'ada', body: 'Looks good' }] },
+      threads: { previousCursor: 'cur-threads', rows: [{ id: 'PRRT_1', path: 'src/a.ts' }] },
+      reviews: { reviewDecision: 'approved', previousCursor: 'cur-reviews', rows: [{ id: 'PRR_1', author: 'linus', state: 'APPROVED' }] },
+      requests: { nextCursor: 'cur-requests', rows: [{ kind: 'user', subject: 'hubber' }] },
+    });
+  });
 });

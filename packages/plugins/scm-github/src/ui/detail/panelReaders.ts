@@ -126,7 +126,7 @@ export function useGithubCapabilities(
         if (!parsed.success) {
           setState({ kind: 'unavailable', failure: UNREADABLE_RESULT });
         } else if (parsed.data.kind === 'unavailable') {
-          setState({ kind: 'unavailable', failure: parsed.data.failure });
+          setState({ kind: 'unavailable', failure: dispatchFailure(execution, 'github-detail-read-failed', parsed.data.failure) });
         } else {
           setState({ kind: 'ready', value: parsed.data });
         }
@@ -396,7 +396,7 @@ export function useGithubTimelineReader(
     const parsed = GithubTimelineResultV1Schema.safeParse(execution.result);
     if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'github-detail-read-failed', parsed.data.failure) };
     }
     return { kind: 'page' as const, page: toPage(parsed.data) };
   }, [execute, instance, localRef, routingToken]);
@@ -450,7 +450,7 @@ export function useGithubChangedFilesReader(
     const parsed = GithubChangedFilesResultV1Schema.safeParse(execution.result);
     if (!parsed.success) return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'github-detail-read-failed', parsed.data.failure) };
     }
     return { kind: 'page' as const, page: toPage({ ...parsed.data,
       rows: parsed.data.rows.map(row => Object.freeze({ ...row, diffContinuation: continuation })),
@@ -485,22 +485,22 @@ export function useGithubChangedFileDiffLoader(
   const { execute } = useExecutePluginAction(action);
   const { instance, localRef } = useTriageDetailRequest(input);
   const routingToken = useGithubRoutingToken(input);
-  // The Action controller runs one read at a time: each file's read waits for the one before it to
-  // settle, and a read the review cancelled while it waited is never dispatched.
-  const previousRead = useRef<Promise<unknown>>(Promise.resolve());
   return useCallback(async (row, signal) => {
-    const { path, diffContinuation } = row;
-    if (routingToken === null) return { kind: 'failed', failure: ROUTE_UNAVAILABLE };
-    const prior = previousRead.current;
-    let settle!: () => void;
-    previousRead.current = new Promise<void>((resolve) => { settle = resolve; });
-    try {
-      await prior;
-      if (signal.aborted) return { kind: 'failed', failure: dispatchFailure({ status: 'idle' }, 'github-file-diff-read-failed') };
-      return await readOne(path, diffContinuation, signal);
-    } finally {
-      settle();
+    const { path, diffContinuation, status, previousPath, evidence } = row;
+    if (evidence !== undefined && !(evidence.state === 'unavailable' && evidence.reason === 'transport_limit')) {
+      const before = status === 'added' ? '/dev/null' : JSON.stringify(`a/${previousPath ?? path}`);
+      const after = status === 'removed' ? '/dev/null' : JSON.stringify(`b/${path}`);
+      return {
+        kind: 'ready',
+        value: Object.freeze({
+          evidence,
+          unifiedDiff: evidence.state === 'unavailable' ? null : `--- ${before}\n+++ ${after}\n${evidence.patch}`,
+        }),
+      };
     }
+    if (routingToken === null) return { kind: 'failed', failure: ROUTE_UNAVAILABLE };
+    if (signal.aborted) return { kind: 'failed', failure: dispatchFailure({ status: 'idle' }, 'github-file-diff-read-failed') };
+    return await readOne(path, diffContinuation, signal);
   }, [execute, instance, localRef, routingToken]);
 
   async function readOne(path: string, diffContinuation: string | null, signal: AbortSignal): ReturnType<GithubChangedFileDiffLoaderV1> {
@@ -514,7 +514,7 @@ export function useGithubChangedFileDiffLoader(
     ) };
     const parsed = GithubChangedFilesResultV1Schema.safeParse(execution.result);
     if (!parsed.success) return { kind: 'failed', failure: UNREADABLE_RESULT };
-    if (parsed.data.kind === 'unavailable') return { kind: 'failed', failure: parsed.data.failure };
+    if (parsed.data.kind === 'unavailable') return { kind: 'failed', failure: dispatchFailure(execution, 'github-detail-read-failed', parsed.data.failure) };
     const selected = parsed.data.rows.length === 1 ? parsed.data.rows[0] : undefined;
     if (selected?.path !== path || selected.evidence === undefined) return { kind: 'failed', failure: UNREADABLE_RESULT };
     const evidence = selected.evidence;
@@ -548,13 +548,53 @@ function normalizeFeedbackComment(
   });
 }
 
-export type GithubFeedbackRootConnectionV1 = Exclude<GithubFeedbackInputV1['connection'], 'threadReplies'>;
+export type GithubFeedbackRootConnectionV1 = Exclude<GithubFeedbackInputV1['connection'], 'threadReplies' | 'all'>;
+
+export type GithubFeedbackBundleSharedReadV1 = Readonly<{
+  readAll: (signal: AbortSignal) => Promise<ExecuteResult>;
+}>;
+
+/** Coalesces concurrent initial/refresh PR feedback reads across the four root connections into one `connection: 'all'` Action. */
+export function useGithubFeedbackBundleSharedRead(
+  input: TriageDetailSurfaceInputV1,
+  enabled: boolean,
+): GithubFeedbackBundleSharedReadV1 | undefined {
+  const action = useMemo(
+    () => ({
+      pluginId: GITHUB_PLUGIN_ID,
+      localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback,
+    }),
+    [],
+  );
+  const { execute } = useExecutePluginAction(action);
+  const { instance, localRef } = useTriageDetailRequest(input);
+  const routingToken = useGithubRoutingToken(input);
+  const authorityKey = useMemo(() => JSON.stringify([instance, localRef, routingToken]), [instance, localRef, routingToken]);
+  const inFlight = useRef<Readonly<{ key: string; promise: Promise<ExecuteResult> }> | null>(null);
+  const readAll = useCallback((signal: AbortSignal): Promise<ExecuteResult> => {
+    const existing = inFlight.current;
+    if (existing !== null && existing.key === authorityKey) return existing.promise;
+    const promise = (execute({
+      v: 1,
+      instance,
+      localRef,
+      routingToken: routingToken ?? '',
+      connection: 'all',
+    }, { signal }) as Promise<ExecuteResult>).finally(() => {
+      if (inFlight.current?.promise === promise) inFlight.current = null;
+    });
+    inFlight.current = { key: authorityKey, promise };
+    return promise;
+  }, [authorityKey, execute, instance, localRef, routingToken]);
+  return useMemo(() => (enabled ? { readAll } : undefined), [enabled, readAll]);
+}
 
 /** One detail-lifetime feedback connection walk; consumers read it through `resourceOwners.tsx`. */
 export function useGithubFeedbackConnectionReader<TRow>(
   input: TriageDetailSurfaceInputV1,
   connection: GithubFeedbackRootConnectionV1,
   activity: GithubReaderActivityV1,
+  sharedBundle?: GithubFeedbackBundleSharedReadV1,
 ): GithubPagedControllerV1<TRow> & Readonly<{
   reviewDecision: 'approved' | 'changes-requested' | 'review-required' | null;
 }> {
@@ -575,14 +615,16 @@ export function useGithubFeedbackConnectionReader<TRow>(
   const authority = useMemo(() => ({ instance, localRef, routingToken }), [instance, localRef, routingToken]);
 
   const readPage: GithubPageReaderV1<TRow> = useCallback(async (continuation, signal) => {
-    const execution = await execute({
-      v: 1,
-      instance,
-      localRef,
-      routingToken: routingToken ?? '',
-      connection,
-      ...(continuation === null ? {} : { cursor: continuation }),
-    }, { signal }) as ExecuteResult;
+    const execution = continuation === null && sharedBundle !== undefined
+      ? await sharedBundle.readAll(signal)
+      : await execute({
+        v: 1,
+        instance,
+        localRef,
+        routingToken: routingToken ?? '',
+        connection,
+        ...(continuation === null ? {} : { cursor: continuation }),
+      }, { signal }) as ExecuteResult;
     if (execution.status !== 'success') {
       return {
         kind: 'failed' as const,
@@ -594,21 +636,33 @@ export function useGithubFeedbackConnectionReader<TRow>(
       return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     }
     if (parsed.data.kind === 'unavailable') {
-      return { kind: 'failed' as const, failure: parsed.data.failure };
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'github-detail-read-failed', parsed.data.failure) };
     }
-    if (parsed.data.kind !== connection) {
+    const slice = parsed.data.kind === 'all'
+      ? (connection === 'comments'
+        ? ('kind' in parsed.data.comments ? parsed.data.comments : { kind: 'comments' as const, ...parsed.data.comments })
+        : connection === 'threads'
+          ? ('kind' in parsed.data.threads ? parsed.data.threads : { kind: 'threads' as const, ...parsed.data.threads })
+          : connection === 'reviews'
+            ? ('kind' in parsed.data.reviews ? parsed.data.reviews : { kind: 'reviews' as const, ...parsed.data.reviews })
+            : ('kind' in parsed.data.requests ? parsed.data.requests : { kind: 'requests' as const, ...parsed.data.requests }))
+      : parsed.data;
+    if (slice.kind === 'unavailable') {
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'github-detail-read-failed', slice.failure) };
+    }
+    if (slice.kind !== connection) {
       return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     }
-    if (parsed.data.kind === 'reviews') {
-      setReviewDecision(parsed.data.reviewDecision ?? null);
+    if (slice.kind === 'reviews') {
+      setReviewDecision(slice.reviewDecision ?? null);
     }
-    const cursor = parsed.data.kind === 'requests'
-      ? parsed.data.nextCursor
-      : parsed.data.previousCursor;
-    const rows = parsed.data.kind === 'comments'
-      ? parsed.data.rows.map(normalizeFeedbackComment)
-      : parsed.data.kind === 'threads'
-        ? parsed.data.rows.map((row) => Object.freeze({
+    const cursor = slice.kind === 'requests'
+      ? slice.nextCursor
+      : slice.previousCursor;
+    const rows = slice.kind === 'comments'
+      ? slice.rows.map(normalizeFeedbackComment)
+      : slice.kind === 'threads'
+        ? slice.rows.map((row) => Object.freeze({
           id: row.id,
           isResolved: row.isResolved,
           path: row.path ?? null,
@@ -619,8 +673,8 @@ export function useGithubFeedbackConnectionReader<TRow>(
           previousRepliesCursor: row.previousRepliesCursor ?? null,
           ...(row.truncated === true ? { truncated: true as const } : {}),
         }))
-        : parsed.data.kind === 'reviews'
-          ? parsed.data.rows.map((row) => Object.freeze({
+        : slice.kind === 'reviews'
+          ? slice.rows.map((row) => Object.freeze({
             id: row.id,
             body: row.body,
             state: row.state,
@@ -630,20 +684,20 @@ export function useGithubFeedbackConnectionReader<TRow>(
             ...(row.truncated === true ? { truncated: true as const } : {}),
             ...(row.editable === true ? { editable: true as const } : {}),
           }))
-          : parsed.data.rows;
+          : slice.rows;
     return {
       kind: 'page' as const,
       page: {
         rows: rows as readonly TRow[],
-        omittedRowCount: parsed.data.omittedRowCount,
-        projectionTruncated: parsed.data.projectionTruncated,
+        omittedRowCount: slice.omittedRowCount,
+        projectionTruncated: slice.projectionTruncated,
         continuation: cursor ?? null,
-        incomplete: parsed.data.incomplete === 'continuationUnavailable'
+        incomplete: slice.incomplete === 'continuationUnavailable'
           ? 'pagination' as const
           : null,
       },
     };
-  }, [connection, execute, instance, localRef, routingToken]);
+  }, [connection, execute, instance, localRef, routingToken, sharedBundle]);
 
   const controller = useGithubPagedWalk(readPage, routingToken !== null, ROUTE_UNAVAILABLE, null, { activity, authority });
   return useMemo(
@@ -683,7 +737,13 @@ export function useGithubFeedbackThreadReplies(
       };
     }
     const parsed = GithubFeedbackResultV1Schema.safeParse(execution.result);
-    if (!parsed.success || parsed.data.kind !== 'threadReplies' || parsed.data.threadId !== threadId) {
+    if (!parsed.success) {
+      return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
+    }
+    if (parsed.data.kind === 'unavailable') {
+      return { kind: 'failed' as const, failure: dispatchFailure(execution, 'github-detail-read-failed', parsed.data.failure) };
+    }
+    if (parsed.data.kind !== 'threadReplies' || parsed.data.threadId !== threadId) {
       return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
     }
     return {

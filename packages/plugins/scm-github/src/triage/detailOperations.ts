@@ -2,7 +2,7 @@ import { tryReadGithubPositiveDecimal } from '../observations/githubProviderCont
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { GithubTriageInvocationContext, GithubTriageObservationContext } from './invocation.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
+import { isExternalActionResultWithinResponseEnvelopeLimitV1, type PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import {
   MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
   projectTriageDisplayTextV1,
@@ -41,7 +41,7 @@ import {
   readGithubFeedbackConnection,
   type GithubFeedbackCommentV1,
 } from './feedback.js';
-import { readGithubRepositoryIdFromCollisionScope } from './identity.js';
+import { buildGithubCollisionScope, readGithubRepositoryIdFromCollisionScope } from './identity.js';
 import {
   decodeGithubDetailContinuation,
   encodeGithubDetailContinuation,
@@ -68,7 +68,7 @@ import { readGithubPullRequestChecks } from './checks.js';
 import { readGithubCheckOutcomeV1 } from './checkOutcome.js';
 import { buildGithubStateRowFactsV1 } from './mapping/facts.js';
 import { readLatestGithubReviewsV1 } from './mapping/reviews.js';
-import { classifyGithubTransportFailure, classifyGithubResponseFailure } from './errors.js';
+import { classifyGithubTransportFailure, classifyGithubResponseFailure, GITHUB_ROUTE_BODY_MISMATCH_FAILURE } from './errors.js';
 import { buildGithubApiUrl, buildGithubRepositoryKey } from './locator.js';
 import { decodeGithubJsonResponse } from '../observations/githubApiClient.js';
 import { createGithubReadCadence } from '../observations/githubChannelPollCadence.js';
@@ -373,7 +373,7 @@ export async function listGithubChangedFiles(
   const position = resolvePage(request.continuation, request.limit);
   if (!position.ok) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
 
-  const admitted = await admitGithubDetailInvocation({
+  const admitted = await admitGithubEntryInvocation({
     instance: request.instance,
     localRef: request.localRef,
     routingToken: request.routingToken,
@@ -382,11 +382,13 @@ export async function listGithubChangedFiles(
     admissibleKinds: ['pull-request'],
   }, context);
   if (!admitted.ok) return unavailable(admitted.failure);
+  const expectedRepositoryId = readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope);
+  if (expectedRepositoryId === null) return unavailable(INVALID_INPUT_FAILURE);
 
   const frontier = request.continuation === undefined ? null : decodeGithubDetailContinuation(request.continuation);
   if (request.comparison !== true && frontier?.comparison !== undefined) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
   const dependencies = { client: admitted.client, now: Date.now };
-  const endpointInput = { route: admitted.route, entryNumber: admitted.entryNumber, repositoryId: admitted.repository.repositoryId };
+  const endpointInput = { route: admitted.route, entryNumber: admitted.entryNumber, repositoryId: expectedRepositoryId };
   const binding = JSON.stringify([request.instance.instance, request.instance.binding, admitted.localRef, admitted.route]);
   const previous = frontier?.comparison;
   if (request.comparison === true && request.continuation !== undefined && (previous === undefined || previous.binding !== binding)) return unavailable(CONTINUATION_UNREADABLE_FAILURE);
@@ -407,16 +409,20 @@ export async function listGithubChangedFiles(
     });
   }
 
-  // Both reads depend on the captured endpoints. The settlement read below
-  // still verifies the live endpoints after the mutable file page completes.
-  const [before, page] = await Promise.all([
+  // Overlap repository-identity verification with the changed-files page read
+  // when comparison did not already verify repositoryId via GET /pulls/{n}.
+  // Any repositoryId mismatch discards the page before returning.
+  const [repoRead, before, page] = await Promise.all([
+    request.comparison === true
+      ? null
+      : createGithubRepositoryReader({ client: admitted.client, now: Date.now }).read(admitted.route),
     captured?.ok
       ? previous !== undefined ? { ok: true as const, value: previous.beforeOid }
         : readGithubPullRequestComparisonBeforeOid({ route: admitted.route, ...captured.value }, dependencies)
       : null,
     readGithubChangedFilesPage({
       route: admitted.route,
-      repositoryId: admitted.repository.repositoryId,
+      repositoryId: expectedRepositoryId,
       entryNumber: admitted.entryNumber,
       perPage: request.limit,
       page: position.page,
@@ -424,6 +430,12 @@ export async function listGithubChangedFiles(
       ...(request.filePath === undefined ? {} : { filePath: request.filePath }),
     }, dependencies),
   ]);
+  if (repoRead !== null) {
+    if (repoRead.kind !== 'readable') return unavailable(toTriageFailure(repoRead.failure));
+    if (buildGithubCollisionScope(repoRead.repositoryId) !== admitted.localRef.collisionScope) {
+      return unavailable(GITHUB_ROUTE_BODY_MISMATCH_FAILURE);
+    }
+  }
   if (before !== null && !before.ok) return unavailable(toTriageFailure(before.failure));
   const endpoints = captured?.ok && before?.ok ? { ...captured.value, beforeOid: before.value } : null;
 
@@ -476,10 +488,10 @@ export async function listGithubChangedFiles(
     return fitGithubChangedFilesPage(result, request.limit);
   }
 
-  return Object.freeze({
+  return fitGithubChangedFilesPage(Object.freeze({
     kind: 'changedFiles' as const,
     ...shapePage(page.value, request.limit),
-  });
+  }), request.limit);
 }
 
 /* ------------------------------------------------------------------- feedback */
@@ -492,6 +504,8 @@ export async function readGithubFeedback(
   const parsed = GithubFeedbackInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailable(INVALID_INPUT_FAILURE);
   const request = parsed.data;
+
+  if (request.connection === 'all' && request.cursor !== undefined) return unavailable(INVALID_INPUT_FAILURE);
 
   const admitted = await admitGithubEntryInvocation({
     instance: request.instance,
@@ -541,6 +555,107 @@ export async function readGithubFeedback(
     ...(row.editable === true ? { editable: true as const } : {}),
     ...(row.suggestions ? { suggestions: row.suggestions } : {}),
   });
+  if (result.kind === 'all') {
+    const projectedComments = result.comments.rows.map(shapeComment);
+    const projectedThreads = result.threads.rows.map((row) => ({
+      id: row.id,
+      isResolved: row.isResolved,
+      ...(row.firstReply === null ? {} : { firstReply: shapeComment(row.firstReply) }),
+      replyCount: row.replyCount,
+      replies: row.replies.map(shapeComment),
+      ...(row.path === null ? {} : { path: row.path }),
+      ...(row.line === null ? {} : { line: row.line }),
+      ...(row.previousRepliesCursor === null ? {} : { previousRepliesCursor: row.previousRepliesCursor }),
+      ...(row.truncated === true ? { truncated: true as const } : {}),
+    }));
+    const projectedReviews = result.reviews.rows.map((row) => ({
+      id: row.id,
+      body: row.body,
+      state: row.state,
+      ...(row.author === null ? {} : { author: row.author }),
+      ...(row.submittedAtMs === null ? {} : { submittedAtMs: row.submittedAtMs }),
+      ...(row.commitRevision === undefined ? {} : { commitRevision: row.commitRevision }),
+      ...(row.url === null ? {} : { url: row.url }),
+      ...(row.truncated === true ? { truncated: true as const } : {}),
+      ...(row.editable === true ? { editable: true as const } : {}),
+    }));
+    const projectedRequests = result.requests.rows.map((row) => ({ ...row }));
+    let commentsRows = [...projectedComments];
+    let threadsRows = [...projectedThreads];
+    let reviewsRows = [...projectedReviews];
+    let requestsRows = [...projectedRequests];
+    let commentsOmitted = 0;
+    let threadsOmitted = 0;
+    let reviewsOmitted = 0;
+    let requestsOmitted = 0;
+    let commentsCursor = result.comments.previousCursor ?? undefined;
+    let threadsCursor = result.threads.previousCursor ?? undefined;
+    let reviewsCursor = result.reviews.previousCursor ?? undefined;
+    let requestsCursor = result.requests.nextCursor ?? undefined;
+    let commentsCursorOmitted = false;
+    let threadsCursorOmitted = false;
+    let reviewsCursorOmitted = false;
+    let requestsCursorOmitted = false;
+    const buildAll = () => Object.freeze({
+      kind: 'all' as const,
+      comments: Object.freeze({
+        rows: commentsRows,
+        omittedRowCount: commentsOmitted,
+        projectionTruncated: commentsOmitted > 0 || commentsRows.some((row) => row.truncated === true),
+        ...(commentsCursor === undefined ? {} : { previousCursor: commentsCursor }),
+        ...(commentsCursorOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+      }),
+      threads: Object.freeze({
+        rows: threadsRows,
+        omittedRowCount: threadsOmitted,
+        projectionTruncated: threadsOmitted > 0 || threadsRows.some((row) => row.truncated === true),
+        ...(threadsCursor === undefined ? {} : { previousCursor: threadsCursor }),
+        ...(threadsCursorOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+      }),
+      reviews: Object.freeze({
+        rows: reviewsRows,
+        ...(result.reviews.reviewDecision === null ? {} : { reviewDecision: result.reviews.reviewDecision }),
+        omittedRowCount: reviewsOmitted,
+        projectionTruncated: reviewsOmitted > 0 || reviewsRows.some((row) => row.truncated === true),
+        ...(reviewsCursor === undefined ? {} : { previousCursor: reviewsCursor }),
+        ...(reviewsCursorOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+      }),
+      requests: Object.freeze({
+        rows: requestsRows,
+        omittedRowCount: requestsOmitted,
+        projectionTruncated: requestsOmitted > 0 || requestsRows.some((row) => row.truncated === true),
+        ...(requestsCursor === undefined ? {} : { nextCursor: requestsCursor }),
+        ...(requestsCursorOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+      }),
+    });
+    let candidate = buildAll();
+    while (!isExternalActionResultWithinResponseEnvelopeLimitV1(candidate)) {
+      const largest = [
+        { key: 'comments' as const, len: commentsRows.length },
+        { key: 'threads' as const, len: threadsRows.length },
+        { key: 'reviews' as const, len: reviewsRows.length },
+        { key: 'requests' as const, len: requestsRows.length },
+      ].sort((a, b) => b.len - a.len)[0]!;
+      if (largest.len > 0) {
+        if (largest.key === 'comments') { commentsRows = commentsRows.slice(1); commentsOmitted += 1; }
+        else if (largest.key === 'threads') { threadsRows = threadsRows.slice(1); threadsOmitted += 1; }
+        else if (largest.key === 'reviews') { reviewsRows = reviewsRows.slice(1); reviewsOmitted += 1; }
+        else { requestsRows = requestsRows.slice(0, -1); requestsOmitted += 1; }
+      } else if (commentsCursor !== undefined) {
+        commentsCursor = undefined; commentsCursorOmitted = true;
+      } else if (threadsCursor !== undefined) {
+        threadsCursor = undefined; threadsCursorOmitted = true;
+      } else if (reviewsCursor !== undefined) {
+        reviewsCursor = undefined; reviewsCursorOmitted = true;
+      } else if (requestsCursor !== undefined) {
+        requestsCursor = undefined; requestsCursorOmitted = true;
+      } else {
+        break;
+      }
+      candidate = buildAll();
+    }
+    return GithubFeedbackResultV1Schema.parse(candidate);
+  }
   if (result.kind === 'requests') {
     return GithubFeedbackResultV1Schema.parse(fitActionResultPageV1(
       result.rows,

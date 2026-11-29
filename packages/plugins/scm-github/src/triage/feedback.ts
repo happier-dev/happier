@@ -1,5 +1,5 @@
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
-import type { ScmSuggestionV1 } from '@happier-dev/protocol/scm';
+import type { ScmSuggestionV1 } from '@happier-dev/plugin-sdk/scm';
 import { projectGithubSuggestions } from './suggestions.js';
 import { GITHUB_FEEDBACK_THREAD_PAGE_SIZE_V1, GITHUB_FEEDBACK_REVIEW_PAGE_SIZE_V1, GITHUB_FEEDBACK_REQUEST_PAGE_SIZE_V1 } from './feedbackPageSizes.js';
 export { GITHUB_FEEDBACK_THREAD_PAGE_SIZE_V1, GITHUB_FEEDBACK_REVIEW_PAGE_SIZE_V1, GITHUB_FEEDBACK_REQUEST_PAGE_SIZE_V1 } from './feedbackPageSizes.js';
@@ -34,6 +34,7 @@ export const GITHUB_ISSUE_FEEDBACK_COMMENT_PAGE_SIZE_V1 = 40;
 export const GITHUB_FEEDBACK_REPLY_PAGE_SIZE_V1 = 3;
 
 export type GithubFeedbackConnectionV1 =
+  | 'all'
   | 'comments'
   | 'threads'
   | 'reviews'
@@ -96,6 +97,26 @@ export type GithubFeedbackRequestV1 =
   | Readonly<{ kind: 'team'; subject: string; truncated?: true }>;
 
 export type GithubFeedbackConnectionResultV1 =
+  | Readonly<{
+    kind: 'all';
+    comments: Readonly<{
+      rows: readonly GithubFeedbackCommentV1[];
+      previousCursor: string | null;
+    }>;
+    threads: Readonly<{
+      rows: readonly GithubFeedbackThreadV1[];
+      previousCursor: string | null;
+    }>;
+    reviews: Readonly<{
+      rows: readonly GithubFeedbackReviewV1[];
+      previousCursor: string | null;
+      reviewDecision: 'approved' | 'changes-requested' | 'review-required' | null;
+    }>;
+    requests: Readonly<{
+      rows: readonly GithubFeedbackRequestV1[];
+      nextCursor: string | null;
+    }>;
+  }>
   | Readonly<{
     kind: 'comments';
     rows: readonly GithubFeedbackCommentV1[];
@@ -232,6 +253,51 @@ const REQUESTS_QUERY = `query GithubFeedbackRequests(
   }
 }`;
 
+const ALL_FEEDBACK_QUERY = `query GithubFeedbackAll(
+  $owner: String!, $name: String!, $number: Int!,
+  $commentCount: Int!, $threadCount: Int!, $replyCount: Int!,
+  $reviewCount: Int!, $requestCount: Int!
+) {
+  repository(owner: $owner, name: $name) {
+    databaseId
+    pullRequest(number: $number) {
+      reviewDecision
+      comments(last: $commentCount) {
+        nodes { id author { login } body createdAt url viewerCanUpdate }
+        pageInfo { hasPreviousPage startCursor }
+      }
+      reviewThreads(last: $threadCount) {
+        nodes {
+          id isResolved path line diffSide
+          firstComment: comments(first: 1) {
+            totalCount
+            nodes { ${REVIEW_COMMENT_FIELDS} }
+          }
+          comments(last: $replyCount) {
+            nodes { ${REVIEW_COMMENT_FIELDS} }
+            pageInfo { hasPreviousPage startCursor }
+          }
+        }
+        pageInfo { hasPreviousPage startCursor }
+      }
+      reviews(last: $reviewCount) {
+        nodes { id author { login } body state commit { oid } submittedAt url viewerCanUpdate }
+        pageInfo { hasPreviousPage startCursor }
+      }
+      reviewRequests(first: $requestCount) {
+        nodes {
+          requestedReviewer {
+            __typename
+            ... on User { login }
+            ... on Team { name slug }
+          }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}`;
+
 const THREAD_REPLIES_QUERY = `query GithubFeedbackThreadReplies(
   $threadId: ID!, $replyCount: Int!, $replyCursor: String
 ) {
@@ -312,10 +378,6 @@ function commentsFrom(connection: unknown, diffSide?: unknown): readonly GithubF
     if (decoded !== null) rows.push(decoded);
   }
   return chronological(rows);
-}
-
-function unavailable(failure: TriageSourceFailureV1): GithubFeedbackConnectionResultV1 {
-  return Object.freeze({ kind: 'unavailable' as const, failure });
 }
 
 /** Both body-free status and Feedback consume these same provider-native facts. */
@@ -440,6 +502,13 @@ export async function readGithubFeedbackConnection(
   input: GithubFeedbackConnectionInputV1,
   dependencies: GithubFeedbackDependenciesV1,
 ): Promise<GithubFeedbackConnectionResultV1> {
+  function unavailable(failure: TriageSourceFailureV1): GithubFeedbackConnectionResultV1 {
+    return Object.freeze({
+      kind: 'unavailable' as const,
+      failure: failure.requestId !== undefined || dependencies.client.requestId === undefined ? failure
+        : Object.freeze({ ...failure, requestId: dependencies.client.requestId }),
+    });
+  }
   const number = Number(input.number);
   if (
     dependencies.signal.aborted
@@ -457,7 +526,19 @@ export async function readGithubFeedbackConnection(
     number,
   };
   const threadId = input.connection === 'threadReplies' ? input.threadId : null;
-  const request = input.connection === 'comments'
+  const request = input.connection === 'all'
+    ? {
+      query: ALL_FEEDBACK_QUERY,
+      variables: {
+        ...sharedVariables,
+        commentCount: GITHUB_PULL_REQUEST_FEEDBACK_COMMENT_PAGE_SIZE_V1,
+        threadCount: GITHUB_FEEDBACK_THREAD_PAGE_SIZE_V1,
+        replyCount: GITHUB_FEEDBACK_REPLY_PAGE_SIZE_V1,
+        reviewCount: GITHUB_FEEDBACK_REVIEW_PAGE_SIZE_V1,
+        requestCount: GITHUB_FEEDBACK_REQUEST_PAGE_SIZE_V1,
+      },
+    }
+    : input.connection === 'comments'
     ? {
       query: input.kindId === 'pull-request' ? COMMENTS_QUERY : ISSUE_COMMENTS_QUERY,
       variables: {
@@ -536,6 +617,44 @@ export async function readGithubFeedbackConnection(
   const subject = input.kindId === 'pull-request' ? repository.pullRequest : repository.issue;
   if (!isRecord(subject)) return unavailable(INVALID_RESPONSE);
 
+  if (input.connection === 'all') {
+    const commentConnection = subject.comments;
+    const commentRows = commentsFrom(commentConnection);
+    const commentCursor = isRecord(commentConnection)
+      ? nullableCursor(commentConnection.pageInfo, 'previous')
+      : undefined;
+    const threadConnection = subject.reviewThreads;
+    const threadRows = decodeThreads(threadConnection);
+    const threadCursor = isRecord(threadConnection)
+      ? nullableCursor(threadConnection.pageInfo, 'previous')
+      : undefined;
+    const reviewConnection = subject.reviews;
+    const reviewRows = decodeReviews(reviewConnection);
+    const reviewCursor = isRecord(reviewConnection)
+      ? nullableCursor(reviewConnection.pageInfo, 'previous')
+      : undefined;
+    const reviewDecision = decodeGithubReviewDecision(subject.reviewDecision);
+    const requestConnection = subject.reviewRequests;
+    const requestRows = decodeRequests(requestConnection);
+    const requestCursor = isRecord(requestConnection)
+      ? nullableCursor(requestConnection.pageInfo, 'next')
+      : undefined;
+    if (
+      commentRows === null || commentCursor === undefined
+      || threadRows === null || threadCursor === undefined
+      || reviewRows === null || reviewCursor === undefined || reviewDecision === undefined
+      || requestRows === null || requestCursor === undefined
+    ) {
+      return unavailable(INVALID_RESPONSE);
+    }
+    return Object.freeze({
+      kind: 'all' as const,
+      comments: Object.freeze({ rows: commentRows, previousCursor: commentCursor }),
+      threads: Object.freeze({ rows: threadRows, previousCursor: threadCursor }),
+      reviews: Object.freeze({ rows: reviewRows, previousCursor: reviewCursor, reviewDecision }),
+      requests: Object.freeze({ rows: requestRows, nextCursor: requestCursor }),
+    });
+  }
   if (input.connection === 'comments') {
     const connection = subject.comments;
     const rows = commentsFrom(connection);
