@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -275,8 +276,9 @@ function executeReleasedUiAccountChangeReader(entries: readonly unknown[]): Rele
         const nodeModulesDirectory = join(artifactDirectory, 'node_modules');
         mkdirSync(join(nodeModulesDirectory, '@happier-dev'), { recursive: true });
         symlinkSync(protocolPackageDirectory, join(nodeModulesDirectory, '@happier-dev', 'protocol'), 'dir');
+        const requireFromProtocol = createRequire(join(REPOSITORY_ROOT, 'packages', 'protocol', 'package.json'));
         for (const [dependency, source] of [
-            ['zod', join(REPOSITORY_ROOT, 'packages', 'protocol', 'node_modules', 'zod')],
+            ['zod', dirname(requireFromProtocol.resolve('zod/package.json'))],
             ['base64-js', join(REPOSITORY_ROOT, 'node_modules', 'base64-js')],
             ['tweetnacl', join(REPOSITORY_ROOT, 'node_modules', 'tweetnacl')],
             ['tsx', join(REPOSITORY_ROOT, 'node_modules', 'tsx')],
