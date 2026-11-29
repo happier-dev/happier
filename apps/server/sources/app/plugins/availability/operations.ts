@@ -380,24 +380,22 @@ async function retainSelectedPluginReleaseArchivesTx(input: Readonly<{
         ...release.uiArtifacts.map((link) => link.artifactId),
     ]).filter((artifactId): artifactId is string => artifactId !== null);
     if (artifactIdsToPrune.length === 0) return;
-    const [account, artifacts] = await Promise.all([
-        input.tx.account.findUnique({
-            where: { id: input.accountId },
-            select: {
-                encryptionMode: true,
-                publicKey: true,
-                contentPublicKey: true,
-                contentPublicKeySig: true,
-            },
-        }),
-        input.tx.artifact.findMany({
-            where: {
-                accountId: input.accountId,
-                id: { in: artifactIdsToPrune },
-            },
-            select: { id: true, dataEncryptionKey: true },
-        }),
-    ]);
+    const account = await input.tx.account.findUnique({
+        where: { id: input.accountId },
+        select: {
+            encryptionMode: true,
+            publicKey: true,
+            contentPublicKey: true,
+            contentPublicKeySig: true,
+        },
+    });
+    const artifacts = await input.tx.artifact.findMany({
+        where: {
+            accountId: input.accountId,
+            id: { in: artifactIdsToPrune },
+        },
+        select: { id: true, dataEncryptionKey: true },
+    });
     const currentness = account
         ? deriveAccountEncryptionCurrentnessFromRow(account)
         : null;
@@ -910,6 +908,18 @@ function artifactEnvelopeByteLength(input: Readonly<{
         + input.dataEncryptionKey.byteLength;
 }
 
+const storedReleaseSelect = {
+    id: true,
+    accountId: true,
+    pluginId: true,
+    version: true,
+    archiveDigestSha256: true,
+    normalizedManifest: true,
+    collectionContracts: true,
+    uiSlots: true,
+    packageAssetArchive: true,
+} as const satisfies Record<keyof StoredReleaseRow, true>;
+
 async function resolveReleaseTx(
     tx: Tx,
     accountId: string,
@@ -923,17 +933,7 @@ async function resolveReleaseTx(
                 version: ref.version,
             },
         },
-        select: {
-            id: true,
-            accountId: true,
-            pluginId: true,
-            version: true,
-            archiveDigestSha256: true,
-            normalizedManifest: true,
-            collectionContracts: true,
-            uiSlots: true,
-            packageAssetArchive: true,
-        },
+        select: storedReleaseSelect,
     });
 }
 
@@ -1714,27 +1714,28 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         input: unknown;
     }>): Promise<PluginAvailabilityReleaseReadActionOutputV1> {
         const input = parseOperationInput(PluginAvailabilityReleaseReadActionInputV1Schema, params.input);
+        const { sql, identifier } = storageSql();
         return await inReadSnapshot(async (tx) => {
-            // The target coordinate and cursor share one committed snapshot;
-            // selection intent has no role in this immutable release read.
-            const [account, release] = await Promise.all([
-                tx.account.findUnique({
-                    where: { id: params.accountId },
-                    select: { seq: true },
-                }),
-                resolveReleaseTx(tx, params.accountId, input.release),
-            ]);
-            if (!account) {
-                throw new PluginAvailabilityOperationError("plugin_account_not_found");
-            }
-            if (!release) {
-                throw new PluginAvailabilityOperationError("plugin_release_not_found");
-            }
+            // One committed statement gives both the cursor and the optional release.
+            const [row] = await tx.$queryRaw<Array<
+                { availability_cursor: bigint | number } & (StoredReleaseRow | { id: null })
+            >>(sql.sql`
+                SELECT account_row.seq AS availability_cursor,
+                    ${sql.join(Object.keys(storedReleaseSelect).map(field => sql.sql`release_row.${identifier(field)}`))}
+                FROM ${identifier("Account")} AS account_row
+                LEFT JOIN ${identifier("AccountPluginRelease")} AS release_row
+                    ON release_row.${identifier("accountId")} = account_row.id
+                   AND release_row.${identifier("pluginId")} = ${input.release.pluginId}
+                   AND release_row.version = ${input.release.version}
+                WHERE account_row.id = ${params.accountId}
+            `);
+            if (!row) throw new PluginAvailabilityOperationError("plugin_account_not_found");
+            if (row.id === null) throw new PluginAvailabilityOperationError("plugin_release_not_found");
             return {
-                availabilityCursor: account.seq,
-                facts: releaseFactsFromRow(release),
+                availabilityCursor: Number(row.availability_cursor),
+                facts: releaseFactsFromRow(row),
             };
-        });
+        }, { singleStatementRead: true });
     }
 
     async function publishRelease(params: Readonly<{
@@ -1975,48 +1976,46 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         // The cursor fences the whole UI projection, so it and its inventory
         // must come from one committed snapshot.
         const { availabilityCursor, machines, releaseRows } = await inReadSnapshot(async (tx) => {
-            const [account, machines] = await Promise.all([
-                tx.account.findUnique({
-                    where: { id: params.accountId },
-                    select: { seq: true },
-                }),
-                tx.machine.findMany({
-                    // Only machines the claim path would accept (`isClaimableMachineRowV1`):
-                    // a revoked or replaced machine's retained rows are not current availability.
-                    where: {
-                        accountId: params.accountId,
-                        pluginMaterializationRevision: { not: null },
-                        revokedAt: null,
-                        replacedByMachineId: null,
-                    },
-                    select: {
-                        id: true,
-                        pluginMaterializationRevision: true,
-                        pluginMaterializations: {
-                            where: pluginFilter,
-                            select: {
-                                serverIdentityId: true,
-                                machineId: true,
-                                materializationId: true,
-                                pluginId: true,
-                                version: true,
-                                sourceClass: true,
-                                portableRelease: true,
-                                archiveDigestSha256: true,
-                                uiArtifacts: true,
-                                enabled: true,
-                                trustState: true,
-                                observedAt: true,
-                            },
-                            orderBy: [{ pluginId: "asc" }, { materializationId: "asc" }],
-                        },
-                    },
-                    orderBy: { id: "asc" },
-                }),
-            ]);
+            const account = await tx.account.findUnique({
+                where: { id: params.accountId },
+                select: { seq: true },
+            });
             if (!account) {
                 throw new PluginAvailabilityOperationError("plugin_account_not_found");
             }
+            const machines = await tx.machine.findMany({
+                // Only machines the claim path would accept (`isClaimableMachineRowV1`):
+                // a revoked or replaced machine's retained rows are not current availability.
+                where: {
+                    accountId: params.accountId,
+                    pluginMaterializationRevision: { not: null },
+                    revokedAt: null,
+                    replacedByMachineId: null,
+                },
+                select: {
+                    id: true,
+                    pluginMaterializationRevision: true,
+                    pluginMaterializations: {
+                        where: pluginFilter,
+                        select: {
+                            serverIdentityId: true,
+                            machineId: true,
+                            materializationId: true,
+                            pluginId: true,
+                            version: true,
+                            sourceClass: true,
+                            portableRelease: true,
+                            archiveDigestSha256: true,
+                            uiArtifacts: true,
+                            enabled: true,
+                            trustState: true,
+                            observedAt: true,
+                        },
+                        orderBy: [{ pluginId: "asc" }, { materializationId: "asc" }],
+                    },
+                },
+                orderBy: { id: "asc" },
+            });
             const portableRows = machines.flatMap(machine => machine.pluginMaterializations)
                 .filter(row => row.portableRelease);
             const coordinates = new Map(portableRows.map(row => [`${row.pluginId}\0${row.version}`, {

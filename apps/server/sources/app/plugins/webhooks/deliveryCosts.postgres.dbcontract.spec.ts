@@ -6,6 +6,7 @@ import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient, type Prisma
 import { createDbMaintenanceClient } from "@/storage/prismaClientConstruction";
 import { recordDriverStatements } from "@/testkit/driverStatements";
 
+import { createPluginAvailabilityOperations } from "../availability/operations";
 
 import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
 import { PLUGIN_WEBHOOK_ENDPOINT_PAYLOAD_BYTES_V1 } from "./policy";
@@ -25,6 +26,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
     let machineId: string;
     let client: PrismaClientType | undefined;
     let originalTransaction: typeof db.$transaction | undefined;
+    let originalQueryRaw: typeof db.$queryRaw | undefined;
 
     beforeAll(async () => {
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
@@ -45,6 +47,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             },
         });
 
+        originalQueryRaw = db.$queryRaw;
+        db.$queryRaw = new Proxy(originalQueryRaw, {
+            apply(_target, _receiver, args) {
+                return Reflect.apply(tracedClient.$queryRaw, tracedClient, args);
+            },
+        });
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         accountId = account.id;
         const machine = await db.machine.create({ data: {
@@ -101,6 +109,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
 
     afterAll(async () => {
         if (originalTransaction) db.$transaction = originalTransaction;
+        if (originalQueryRaw) db.$queryRaw = originalQueryRaw;
         try {
             if (!accountId) return;
             await db.pluginWebhookDelivery.deleteMany({ where: { accountId } });
@@ -163,6 +172,25 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         } finally {
             await db.pluginWebhookDelivery.delete({ where: { id: first.deliveryId } });
         }
+    });
+
+    it("reads the release and its Account cursor in one statement", async () => {
+        const { readRelease } = createPluginAvailabilityOperations();
+        const input = { release: { pluginId: PLUGIN_ID, version: VERSION } };
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } });
+        statements.length = 0;
+        await expect(readRelease({ accountId, input })).resolves.toMatchObject({
+            availabilityCursor: account.seq, facts: { ref: input.release },
+        });
+        const reads = statements.filter(sql => /^\s*SELECT\b/i.test(sql)
+            && (sql.includes('"Account"') || sql.includes('"AccountPluginRelease"')));
+        await expect(readRelease({ accountId: randomUUID(), input })).rejects.toMatchObject({
+            code: "plugin_account_not_found",
+        });
+        await expect(readRelease({ accountId, input: { release: { ...input.release, version: "0.1.0" } } })).rejects.toMatchObject({
+            code: "plugin_release_not_found",
+        });
+        expect(reads).toHaveLength(1);
     });
 
     it("uses fixed target reads for a page and rejects endpoints frozen to a stale installation", async () => {
