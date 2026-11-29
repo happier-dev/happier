@@ -35,6 +35,40 @@ it('reports the missing host fact and recovery when discovery has no admitted Ma
     });
 });
 
+it('starts the dotenv scan while the launched service projection is pending and preserves service precedence', async () => {
+    const targets = createWorktreeDatabaseTargets();
+    const projection = { projectedEnvironment: { DATABASE_URL: 'postgresql://app@localhost/launched' }, provenance: {} };
+    let launchedRead = Promise.resolve(projection);
+    const prepared = await targets.launch.prepare({
+        workspace: { ...workspace, id: workspace.workspaceId, projectKey: scope.projectKey },
+        project: { serverId: workspace.serverId, projectId: scope.projectKey },
+        requester: { accountId: scope.accountId, installationId: scope.installationId },
+        serviceId: 'postgres', physicalRootIdentity: workspace.rootPath,
+        executionPlacement: { mode: 'spawn', machineId: workspace.machineId }, assignedPorts: {},
+        readEnvironment: () => launchedRead,
+    });
+    const pendingProjection = Promise.withResolvers<typeof projection>();
+    launchedRead = pendingProjection.promise;
+    let dotenvScans = 0;
+    const pending = targets.list({ input: { scope }, identity, storage: emptyStorage, requester: 'person',
+        worktreeEnvironment: {
+            async listDotenv() {
+                dotenvScans++;
+                return [{ path: '.env', variable: 'DATABASE_URL', value: 'postgresql://app@localhost/dotenv' }];
+            },
+            async readDotenv() { return undefined; },
+        } });
+    const scansBeforeProjection = dotenvScans;
+    pendingProjection.resolve(projection);
+    try {
+        expect((await pending).targets.map(target => target.target)).toEqual([
+            { ...scope, source: { kind: 'service', serviceId: 'postgres', variable: 'DATABASE_URL' } },
+        ]);
+        expect(scansBeforeProjection).toBe(1);
+        expect(dotenvScans).toBe(1);
+    } finally { if (prepared.kind === 'unchanged') await prepared.release?.(); }
+});
+
 it('discovers the selected launched service from prepared originals, isolates custody and removes it on service release', async () => {
     let accessReads = 0;
     const measuredStorage = { ...storage, daemon: { ...storage.daemon, async get() { accessReads++; return null; } } };

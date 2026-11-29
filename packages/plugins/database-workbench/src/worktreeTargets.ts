@@ -181,33 +181,38 @@ export function createWorktreeDatabaseTargets(): Readonly<{
         async list(request) {
             request.signal?.throwIfAborted();
             const scope = admittedScope(request.input.scope, request.identity);
-            const targets: DatabaseDescriptorV1[] = [];
-            const launchedVariables = new Set<string>();
-            for (const entry of entries.values()) {
-                if (scope.kind === 'project' ? entry.scope.accountId !== scope.accountId || entry.scope.installationId !== scope.installationId
-                    || entry.scope.projectKey !== scope.projectKey : scopeKey(entry.scope) !== scopeKey(scope)) continue;
+            const matching = [...entries.values()].filter(entry => scope.kind === 'project'
+                ? entry.scope.accountId === scope.accountId && entry.scope.installationId === scope.installationId
+                    && entry.scope.projectKey === scope.projectKey
+                : scopeKey(entry.scope) === scopeKey(scope));
+            const [services, candidates] = await Promise.all([
+              Promise.all(matching.map(async entry => {
                 const projection = await entry.readEnvironment();
-                for (const variable of entry.variables) {
+                return Promise.all(entry.variables.map(variable => {
                     const value = projection.projectedEnvironment[variable];
-                    if (value === undefined) continue;
-                    const selected = await describeCandidate({ ...entry.scope,
-                        source: { kind: 'service', serviceId: entry.serviceId, variable } }, value, request);
-                    if (!selected) continue;
-                    launchedVariables.add(variable);
-                    targets.push(selected);
-                }
-            }
-            if (scope.kind === 'worktree' && request.worktreeEnvironment) {
-                const candidates = await request.worktreeEnvironment.listDotenv({ workspace: scope.workspace, projectKey: scope.projectKey });
-                for (const { path, variable, value } of candidates) {
-                    if (launchedVariables.has(variable)) continue;
+                    if (value === undefined) return undefined;
+                    return describeCandidate({ ...entry.scope,
+                        source: { kind: 'service', serviceId: entry.serviceId, variable } }, value, request)
+                        .then(selected => selected && { variable, selected });
+                }));
+              })),
+              scope.kind === 'worktree'
+                ? request.worktreeEnvironment?.listDotenv({ workspace: scope.workspace, projectKey: scope.projectKey })
+                : undefined,
+            ]);
+            const launched = services.flat().filter(item => item !== undefined);
+            const launchedVariables = new Set(launched.map(item => item.variable));
+            const dotenv = scope.kind === 'worktree' && candidates ? await Promise.all(
+                candidates.map(({ path, variable, value }) => {
+                    if (launchedVariables.has(variable)) return undefined;
                     const connectionString = selectableDotenvConnectionString(value);
-                    if (!connectionString) continue;
-                    const selected = await describeCandidate({ ...scope, source: { kind: 'env_file', path, variable } }, connectionString, request);
-                    if (selected) targets.push(selected);
-                }
-            }
-            return { targets, completeness: { complete: true } };
+                    return connectionString
+                        ? describeCandidate({ ...scope, source: { kind: 'env_file', path, variable } }, connectionString, request)
+                        : undefined;
+                }),
+            ) : [];
+            return { targets: [...launched.map(item => item.selected), ...dotenv.filter(item => item !== undefined)],
+                completeness: { complete: true } };
         },
         async admit(request) {
             const { agentAccess, target, readConnectionString } = await admitTarget(request);
