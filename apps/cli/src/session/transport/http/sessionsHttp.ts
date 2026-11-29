@@ -35,6 +35,8 @@ export type RawSessionListRow = V2SessionListResponse['sessions'][number];
 export async function fetchSessionTurnsProjection(params: Readonly<{
   token: string;
   sessionId: string;
+  /** Caps the request below the session-control default, e.g. to a caller's remaining wait budget. */
+  timeoutMs?: number;
 }>): Promise<SessionTurnsProjectionV1 | null> {
   const path = `/v1/sessions/${encodeSessionIdPathSegment(params.sessionId)}/turns`;
   const response = await axios.get(withConnectedServiceReaderSupport(`${resolveServerHttpBaseUrl()}${path}`), {
@@ -42,7 +44,9 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
       Authorization: `Bearer ${params.token}`,
       'Content-Type': 'application/json',
     },
-    timeout: configuration.sessionControlHttpTimeoutMs,
+    timeout: params.timeoutMs === undefined
+      ? configuration.sessionControlHttpTimeoutMs
+      : Math.max(1, Math.min(configuration.sessionControlHttpTimeoutMs, Math.trunc(params.timeoutMs))),
     validateStatus: () => true,
   });
   if (response.status === 404) return null;

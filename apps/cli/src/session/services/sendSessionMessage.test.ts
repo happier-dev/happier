@@ -775,14 +775,44 @@ describe('sendSessionMessage', () => {
             expect(fetchSessionTurnsProjection).not.toHaveBeenCalled();
         });
 
-        it('rechecks a throttled projection at the deadline', async () => {
-            const fetchTurns = vi.fn<() => Promise<SessionTurnsProjectionV1 | null>>()
-                .mockResolvedValueOnce(null)
-                .mockResolvedValue(projection(completedTurn));
-            const { result } = await sendAndWaitForRowsAfterCurrentUser(codexRows, { fetchTurns });
+        it('bounds outcome reads by the remaining wait budget', async () => {
+            const startedAt = Date.now();
+            const { result, fetchSessionTurnsProjection, fetchEncryptedTranscriptPageAfterSeq } = await sendAndWaitForRowsAfterCurrentUser(codexRows, {
+                timeoutMs: 1_000,
+                fetchTurns: async () => projection(completedTurn),
+            });
 
             expect(result).toMatchObject({ ok: true, waited: true });
-            expect(fetchTurns).toHaveBeenCalledTimes(2);
+            const projectionTimeoutMs = (fetchSessionTurnsProjection.mock.calls[0] as unknown as [{ timeoutMs?: number }])[0].timeoutMs;
+            expect(projectionTimeoutMs).toBeGreaterThan(0);
+            expect(projectionTimeoutMs).toBeLessThanOrEqual(1_000);
+            const outcomeReads = fetchEncryptedTranscriptPageAfterSeq.mock.calls
+                .map(([request]) => request as Readonly<{ limit?: number; deadlineAtMs?: number }>)
+                .filter((request) => request.limit === 100);
+            expect(outcomeReads.length).toBeGreaterThan(0);
+            for (const request of outcomeReads) {
+                expect(request.deadlineAtMs).toBeGreaterThan(startedAt);
+                expect(request.deadlineAtMs).toBeLessThanOrEqual(Date.now() + 1_000);
+            }
+        });
+
+        it('starts no outcome read after the deadline', async () => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                const fetchTurns = vi.fn(async () => {
+                    vi.setSystemTime(Date.now() + 10_000);
+                    return null;
+                });
+                const { result, fetchEncryptedTranscriptPageAfterSeq } = await sendAndWaitForRowsAfterCurrentUser(codexRows, { fetchTurns });
+
+                expect(result).toEqual({ ok: false, code: 'timeout' });
+                expect(fetchTurns).toHaveBeenCalledOnce();
+                const outcomeReads = fetchEncryptedTranscriptPageAfterSeq.mock.calls
+                    .filter(([request]) => (request as Readonly<{ limit?: number }>).limit === 100);
+                expect(outcomeReads).toHaveLength(1);
+            } finally {
+                vi.useRealTimers();
+            }
         });
 
         it('retries projection read errors at most once per 500 ms', async () => {
@@ -1049,6 +1079,8 @@ describe('sendSessionMessage', () => {
     it('prefers a later failure row over earlier completion proof while polling assistant outcome', async () => {
         const { result, fetchEncryptedTranscriptPageAfterSeq, waitForIdleViaSocket } =
             await sendAndWaitForRowsAfterCurrentUser([], {
+                // The second poll must start inside the budget; no read starts after the deadline.
+                timeoutMs: 1_000,
                 limit100RowsByCall: [
                     [],
                     [

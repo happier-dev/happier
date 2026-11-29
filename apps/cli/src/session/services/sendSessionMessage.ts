@@ -413,6 +413,7 @@ async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Readonly<{
   localId: string;
   materializedSeq: number;
   ctx: SessionEncryptionContext;
+  deadlineMs: number;
   readTurnsProjection: () => ReturnType<typeof fetchSessionTurnsProjection>;
 }>): Promise<AssistantTurnOutcome> {
   const afterSeq = Math.max(0, Math.trunc(params.materializedSeq) - 1);
@@ -421,6 +422,7 @@ async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Readonly<{
     sessionId: params.sessionId,
     afterSeq,
     limit: 100,
+    deadlineAtMs: params.deadlineMs,
   });
   const orderedRows = [...rows].sort((a, b) => a.seq - b.seq);
   const currentUserSeq = orderedRows.find((row) => row.localId === params.localId)?.seq ?? params.materializedSeq;
@@ -464,15 +466,13 @@ async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Readonly<{
 }
 
 async function waitForAssistantOutcomeAfterCurrentUserTurn(params: Readonly<{
-  readOutcome: (finalAttempt: boolean) => Promise<AssistantTurnOutcome>;
-  maxWaitMs: number;
+  readOutcome: () => Promise<AssistantTurnOutcome>;
+  deadlineMs: number;
 }>): Promise<AssistantTurnOutcome> {
-  const deadlineMs = Date.now() + Math.max(1, Math.trunc(params.maxWaitMs));
-
-  for (;;) {
-    const finalAttempt = Date.now() >= deadlineMs;
+  // No read starts after the caller's deadline; each read is bounded by what remains of it.
+  while (Date.now() < params.deadlineMs) {
     try {
-      const outcome = await params.readOutcome(finalAttempt);
+      const outcome = await params.readOutcome();
       if (outcome.kind !== 'missing') {
         return outcome;
       }
@@ -480,10 +480,10 @@ async function waitForAssistantOutcomeAfterCurrentUserTurn(params: Readonly<{
       // Missing proof is not success. Keep polling until the caller's wait budget expires.
     }
 
-    if (finalAttempt) return { kind: 'missing' };
-    const remainingMs = deadlineMs - Date.now();
+    const remainingMs = params.deadlineMs - Date.now();
     if (remainingMs > 0) await sleep(Math.min(100, remainingMs));
   }
+  return { kind: 'missing' };
 }
 
 export async function sendSessionMessage(params: Readonly<{
@@ -785,41 +785,23 @@ export async function sendSessionMessage(params: Readonly<{
       };
     }
     let nextTurnsProjectionReadAt = 0;
-    const readOutcome = (finalAttempt = false) => readAssistantTurnOutcomeAfterCurrentUserTurn({
+    const readOutcome = () => readAssistantTurnOutcomeAfterCurrentUserTurn({
       token: params.credentials.token,
       sessionId,
       localId: materialized.localId,
       materializedSeq: materialized.seq,
       ctx: sessionTarget.ctx,
+      deadlineMs,
       readTurnsProjection: async () => {
         const now = Date.now();
-        // The deadline check must see fresh proof even if the previous read was recent.
-        if (!finalAttempt && now < nextTurnsProjectionReadAt) return null;
+        // At most one projection read per 500 ms. A completion recorded only in the last
+        // interval before the deadline can be reported as a timeout: that is the caller's budget.
+        if (now < nextTurnsProjectionReadAt || now >= deadlineMs) return null;
         nextTurnsProjectionReadAt = now + 500;
-        return fetchSessionTurnsProjection({ token: params.credentials.token, sessionId });
+        return fetchSessionTurnsProjection({ token: params.credentials.token, sessionId, timeoutMs: deadlineMs - now });
       },
     });
-    const initialAssistantTurnOutcome = await readOutcome()
-      .catch((): AssistantTurnOutcome => ({ kind: 'missing' }));
-    if (initialAssistantTurnOutcome.kind === 'failed') {
-      return {
-        ok: false,
-        code: 'wait_failed',
-        message: initialAssistantTurnOutcome.message,
-      };
-    }
-    if (initialAssistantTurnOutcome.kind === 'completed') {
-      return {
-        ok: true,
-        sessionId: sessionId,
-        localId,
-        waited: true,
-      };
-    }
-    const assistantTurnOutcome = await waitForAssistantOutcomeAfterCurrentUserTurn({
-      readOutcome,
-      maxWaitMs: Math.max(1, deadlineMs - Date.now()),
-    });
+    const assistantTurnOutcome = await waitForAssistantOutcomeAfterCurrentUserTurn({ readOutcome, deadlineMs });
     if (assistantTurnOutcome.kind === 'failed') {
       return {
         ok: false,
