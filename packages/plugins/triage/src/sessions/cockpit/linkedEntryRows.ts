@@ -109,6 +109,7 @@ function sameNotice(left: TriageSessionLinkedEntriesNoticeV1 | null, right: Tria
         }) ?? true)
         && left.sources.every((source, index) => source.label === right.sources[index]!.label
             && source.reason.key === right.sources[index]!.reason.key
+            && source.recovery === right.sources[index]!.recovery
             && source.diagnostic?.code === right.sources[index]!.diagnostic?.code
             && source.diagnostic?.requestId === right.sources[index]!.diagnostic?.requestId);
 }

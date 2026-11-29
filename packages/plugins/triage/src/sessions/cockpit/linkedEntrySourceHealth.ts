@@ -1,6 +1,6 @@
 import type { TriageSourceSessionLinksLaneV1 } from '../../actions/sessionLinksProtocol.js';
 import type { TriageListInvocationErrorV1 } from '../../actions/listEntriesProtocol.js';
-import { readTriageSourceFailureCopyV1, TRIAGE_SOURCE_UNAVAILABLE_COPY_V1 } from '../../ui/shell/windowState.js';
+import { readTriageSourceFailureCopyV1, readTriageSourceFailureRecoveryV1, TRIAGE_SOURCE_UNAVAILABLE_COPY_V1 } from '../../ui/shell/windowState.js';
 
 /** One translated sentence: its key and the English fallback `text(key, fallback)` takes. */
 export type TriageLinkSourceReasonV1 = Readonly<{ key: string; fallback: string }>;
@@ -11,6 +11,7 @@ export type TriageUnavailableLinkSourceV1 = Readonly<{
     label: string;
     reason: TriageLinkSourceReasonV1;
     diagnostic?: TriageListInvocationErrorV1;
+    recovery: ReturnType<typeof readTriageSourceFailureRecoveryV1>;
 }>;
 
 const NO_SESSION_LINKS: TriageLinkSourceReasonV1 = Object.freeze({
@@ -47,7 +48,10 @@ export function projectTriageUnavailableLinkSources(
         const diagnostic = lane.health.kind === 'failed'
             ? lane.health.invocationError ?? { code: lane.health.failure.code } : undefined;
         const key = `${lane.displayLabel}\u0000${reason.key}\u0000${diagnostic?.code ?? ''}\u0000${diagnostic?.requestId ?? ''}`;
-        if (!sources.has(key)) sources.set(key, Object.freeze({ label: lane.displayLabel, reason, diagnostic }));
+        if (!sources.has(key)) {
+            const recovery = lane.health.kind === 'failed' ? readTriageSourceFailureRecoveryV1(lane.health.failure) : null;
+            sources.set(key, Object.freeze({ label: lane.displayLabel, reason, diagnostic, recovery }));
+        }
     }
     return Object.freeze([...sources.values()]);
 }

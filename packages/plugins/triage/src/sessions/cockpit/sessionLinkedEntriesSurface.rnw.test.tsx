@@ -291,6 +291,7 @@ async function mountCockpit(
     readExactEntry?: (input: unknown) => Promise<unknown>,
     readNativeRelations?: (input: unknown) => Promise<SessionPullRequestBindingResultV1>,
     openExternalLink?: (url: string) => Promise<void>,
+    openConnectedAccounts?: () => Promise<void>,
 ): Promise<PluginUiTestkit> {
     let fixture!: PluginUiTestkit;
     let resourceReady: ((digest: string) => void) | undefined;
@@ -408,6 +409,10 @@ async function mountCockpit(
                     if (openSurfaceError !== null) throw openSurfaceError;
                 },
                 ...(openExternalLink === undefined ? {} : { openExternalLink: async ({ url }) => { await openExternalLink(url); } }),
+                ...(openConnectedAccounts === undefined ? {} : { openConnectedAccounts: async () => {
+                    await openConnectedAccounts();
+                    return { kind: 'dismissed' };
+                } }),
             },
         });
     });
@@ -1167,6 +1172,46 @@ describe('the mounted Session cockpit', () => {
         await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Refresh' })); });
         await expect(fixture.getByText('Readable PR')).resolves.toBeDefined();
     });
+    it('opens Connected Accounts from a source reconnect refusal while keeping readable links', async () => {
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
+        const code = 'connected_service_credential_reconnect_required';
+        const openConnectedAccounts = vi.fn(async () => {});
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID },
+            null, true, null, undefined, true, undefined, async () => ({ kind: 'partial',
+                links: [{ entryRef: linkRow().entryRef, sessionId: SESSION_ID, linkedAtMs: 10, displayPath: 'Readable PR' }],
+                lanes: [{ source: linkRow().entryRef.source,
+                    sourceInstanceId: '22222222-2222-4222-8222-222222222222', displayLabel: 'Example forge',
+                    kindIds: ['issue'], health: { kind: 'failed', failure: { class: 'authentication', code },
+                        invocationError: { code, retryable: false, requestId: 'reconnect-request' } } }],
+            }), undefined, false, false, renderSessionLinkedEntriesSurface, undefined, undefined,
+            undefined, undefined, openConnectedAccounts);
+        await expect(fixture.getByText('Readable PR')).resolves.toBeDefined();
+        await expect(fixture.getByText('Example forge: Needs you to sign in again.')).resolves.toBeDefined();
+        await expect(fixture.queryByRole('button', { name: 'Refresh' })).resolves.toBeUndefined();
+        const reads = () => actionCalls.filter(call => call.action === 'sessions/read-source-links-v1').length;
+        const readsBefore = reads();
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Sign in again' })); });
+        expect(openConnectedAccounts).toHaveBeenCalledOnce();
+        expect(reads()).toBe(readsBefore);
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
+        expect(document.body.textContent).toContain('reconnect-request');
+    });
+
+    it('offers sign-in when a native link read fails before any rows are available', async () => {
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
+        const code = 'connected_service_credential_reconnect_required';
+        const openConnectedAccounts = vi.fn(async () => {});
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID },
+            null, true, null, undefined, true, undefined, undefined, undefined, false, false,
+            renderSessionLinkedEntriesSurface, undefined, undefined,
+            async () => ({ kind: 'relations', links: [], failures: [{ sessionId: SESSION_ID, code }] }),
+            undefined, openConnectedAccounts);
+        await expect(fixture.getByText('Pull request links: Needs you to sign in again.')).resolves.toBeDefined();
+        await expect(fixture.queryByRole('button', { name: 'Refresh' })).resolves.toBeUndefined();
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Sign in again' })); });
+        expect(openConnectedAccounts).toHaveBeenCalledOnce();
+    });
+
     it('shows an update refusal and its request ID once beside readable links', async () => {
         const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
         const code = 'collection_update_required';

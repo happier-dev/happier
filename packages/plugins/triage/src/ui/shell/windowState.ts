@@ -1,4 +1,5 @@
 import { formatHappierAsOfTime } from '@happier-dev/plugin-ui';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { TRIAGE_LIST_NO_FILTERS_V1, type SurfaceFilterSelectionV1, type TriageListWindowV1 } from '../../projection/listWindow.js';
@@ -204,7 +205,7 @@ export function projectTriageSourceHealthFailureV1(entry: TriageSourceHealthV1):
     ...(failure.class === 'rateLimit' ? { rateLimited: true as const } : {}),
     ...(failure.retryNotBeforeMs === undefined ? {} : { retryNotBeforeMs: failure.retryNotBeforeMs }),
     ...(failure.detail === undefined ? {} : { lineReason: listReadFailureMessage(failure.code, SOURCE_FAILURE_COPY_V1[failure.class]) }),
-    needsConnectionChange: failure.class === 'authentication' || failure.class === 'permission',
+    needsConnectionChange: readTriageSourceFailureRecoveryV1(failure) !== null,
   });
 }
 
@@ -313,6 +314,17 @@ export const TRIAGE_SOURCE_UNAVAILABLE_COPY_V1: Readonly<{ key: string; fallback
   key: SOURCE_UNAVAILABLE_TRANSLATION_KEY_V1,
   fallback: SOURCE_UNAVAILABLE_COPY_V1,
 });
+
+/** Connection recovery for both classified source lanes and credential refusals from a Resource. */
+export function readTriageSourceFailureRecoveryV1(
+  failure: Readonly<{ class?: TriageSourceFailureV1['class']; code?: string }>,
+): 'signIn' | 'reviewAccess' | null {
+  if (failure.class === 'authentication'
+    || failure.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) return 'signIn';
+  if (failure.class === 'permission'
+    || failure.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialScopeMissing) return 'reviewAccess';
+  return null;
+}
 
 /** The one sentence for a failure class, as its translation key and English fallback. */
 export function readTriageSourceFailureCopyV1(

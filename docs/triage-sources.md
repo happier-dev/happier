@@ -134,6 +134,11 @@ the existing detail disclosure when no source connection can run the read.
 Native PR-status reads and their dependency observation preserve it too, before
 the existing Forge readiness projection and failure disclosure consume it.
 
+The Session pane sends authentication and credential access refusals to
+Connected Accounts through the mounted host. The PRs & Issues and Tasks
+lists direct the same classified source failures to Manage sources. The
+Session pane retains the refusal code and request ID in Details.
+
 An exact entry link through a retired configured source returns
 `triage_source_retired` before the provider read. Triage shows the retired
 connection and opens Manage sources from the detail failure. Refreshed

@@ -53,6 +53,7 @@ import { PullRequestFailureDetails } from '../pullRequestGlance/PullRequestReadF
 import { ActionFailureDetails } from '../../ui/ActionFailureDetails.js';
 import { presentTriageSourceConnectionFailure } from '../../ui/configuration/sourceConnectionFailure.js';
 import { TriageFailureLineAction } from '../../ui/shell/sourceFailure.js';
+import { readTriageSourceFailureCopyV1, readTriageSourceFailureRecoveryV1 } from '../../ui/shell/windowState.js';
 
 /**
  * The Session-targeted linked-entries surface.
@@ -430,27 +431,41 @@ function readFailureDetails(text: Translate, code: string, requestId?: string): 
     return requestId === undefined ? `${codeLabel}: ${code}` : `${codeLabel}: ${code}\n${requestLabel}: ${requestId}`;
 }
 
-function SessionLinkFailureLine({ title, code, requestId, presentation }: Readonly<{
+function SessionLinkFailureLine({ title, code, requestId, presentation, connectionRecovery }: Readonly<{
     title: string;
     code: string;
     requestId: string | undefined;
     presentation: ReturnType<typeof presentTriageSourceConnectionFailure>;
+    connectionRecovery: ReturnType<typeof readTriageSourceFailureRecoveryV1>;
 }>): React.ReactElement {
     const host = usePluginHostApi();
     const text = usePluginTranslation();
-    const recovery = presentation?.recovery;
+    const instructions = presentation?.recovery;
+    const reportFailure = (error: unknown) => {
+        if (!isHostCancellation(error, undefined)) return presentTriageMountedUiActionFailure(host, error, text);
+    };
+    const action = instructions !== undefined
+        ? { label: instructions.label, onPress: () => host.openExternalLink(instructions.url).catch(reportFailure) }
+        : connectionRecovery !== null && host.version().methods.includes('openConnectedAccounts')
+        ? {
+            label: connectionRecovery === 'signIn'
+                ? text('plugins.triage.sourceFailure.signInAgain', 'Sign in again')
+                : text('plugins.triage.sourceFailure.connectedAccounts', 'Connected Accounts'),
+            onPress: () => host.openConnectedAccounts().catch(reportFailure),
+        } : undefined;
     return <SurfaceState kind="unavailable" size="line" title={title} description={presentation?.description}
-        details={readFailureDetails(text, code, requestId)}
-        action={recovery === undefined ? undefined : { label: recovery.label, onPress: () =>
-            host.openExternalLink(recovery.url).catch(error => {
-                if (!isHostCancellation(error, undefined)) return presentTriageMountedUiActionFailure(host, error, text);
-            }),
-        }} />;
+        details={readFailureDetails(text, code, requestId)} action={action} />;
+}
+
+function sourceRecoveryReason(text: Translate, recovery: ReturnType<typeof readTriageSourceFailureRecoveryV1>): string | undefined {
+    if (recovery === null) return undefined;
+    const copy = readTriageSourceFailureCopyV1(recovery === 'signIn' ? 'authentication' : 'permission');
+    return text(copy.key, copy.fallback);
 }
 
 /**
  * The sources a Session's links could not be read from, each named with why, as the quiet line over rows that
- * are still shown (never an empty state). One Refresh serves them all, so it sits on the first line only.
+ * are still shown. One Refresh serves the lines that can be retried. Connection refusals have their own action.
  */
 function UnavailableLinkSources(props: Readonly<{
     notice: TriageSessionLinkedEntriesNoticeV1;
@@ -461,22 +476,30 @@ function UnavailableLinkSources(props: Readonly<{
     const { error, sources, readFailures } = props.notice;
     if (error !== undefined) return <LinkReadFailure notice={props.notice} onRefresh={props.onRefresh} />;
     const related = readFailures?.filter(failure => !sources.some(({ diagnostic }) =>
-        diagnostic?.code === failure.code && diagnostic.requestId === failure.requestId)) ?? [];
+        diagnostic?.code === failure.code && diagnostic.requestId === failure.requestId))
+        .map(failure => ({
+            failure,
+            presentation: presentTriageSourceConnectionFailure(failure.code, text),
+            connectionRecovery: readTriageSourceFailureRecoveryV1(failure),
+        })) ?? [];
     const refreshLabel = text('plugins.triage.surface.refresh', 'Refresh');
-    const refreshIndex = sources.findIndex(source =>
-        presentTriageSourceConnectionFailure(source.diagnostic?.code, text) === undefined);
+    const sourceLines = sources.map(source => ({
+        source, presentation: presentTriageSourceConnectionFailure(source.diagnostic?.code, text),
+    }));
+    const refreshIndex = sourceLines.findIndex(({ source, presentation }) => source.recovery === null && presentation === undefined);
+    const canRefresh = refreshIndex !== -1 || (sources.length === 0
+        && (related.length === 0 || related.some(line => line.connectionRecovery === null && line.presentation === undefined)));
     return (
         <Stack gap="xsmall">
-            {props.empty && (sources.length === 0 || refreshIndex !== -1) ? <ErrorState kind="unavailable" layout="line"
+            {props.empty && canRefresh ? <ErrorState kind="unavailable" layout="line"
                 title={text('plugins.triage.sessionLinks.unavailable', 'Linked entries could not be read')}
                 onRetry={props.onRefresh} retryLabel={refreshLabel} /> : null}
-            {sources.map(source => {
+            {sourceLines.map(({ source, presentation }, index) => {
                 const { diagnostic } = source;
-                const connectionFailure = presentTriageSourceConnectionFailure(diagnostic?.code, text);
-                const reason = sourceProblemText(text, source, connectionFailure?.title);
-                if (connectionFailure === undefined || diagnostic === undefined) {
+                const reason = sourceProblemText(text, source, presentation?.title);
+                if ((presentation === undefined && source.recovery === null) || diagnostic === undefined) {
                     return <Stack key={reason} gap="xsmall">
-                        <FreshnessLine tone="warning" reason={reason} {...(!props.empty && source === sources[refreshIndex]
+                        <FreshnessLine tone="warning" reason={reason} {...(!props.empty && index === refreshIndex
                             ? { action: { label: refreshLabel, onPress: props.onRefresh } } : {})} />
                         <PullRequestFailureDetails codes={[diagnostic?.code]}
                             title={`${text('plugins.triage.surface.detail.tab.details', 'Details')}: ${source.label}`}
@@ -484,15 +507,17 @@ function UnavailableLinkSources(props: Readonly<{
                     </Stack>;
                 }
                 return <SessionLinkFailureLine key={`${reason}\u0000${diagnostic.code}\u0000${diagnostic.requestId ?? ''}`}
-                    title={reason} code={diagnostic.code} requestId={diagnostic.requestId} presentation={connectionFailure} />;
+                    title={reason} code={diagnostic.code} requestId={diagnostic.requestId}
+                    presentation={presentation} connectionRecovery={source.recovery} />;
             })}
-            {related.map(failure => {
-                const connectionFailure = presentTriageSourceConnectionFailure(failure.code, text);
+            {related.map(({ failure, presentation, connectionRecovery }) => {
+                const reason = presentation?.title ?? sourceRecoveryReason(text, connectionRecovery);
                 return <SessionLinkFailureLine key={failure.sessionId}
-                    title={connectionFailure === undefined
+                    title={reason === undefined
                         ? text('plugins.triage.sessionLinks.nativeReadFailed', 'Pull request links could not be read')
-                        : `${text('plugins.triage.sessionLinks.nativeReadSource', 'Pull request links')}: ${connectionFailure.title}`}
-                    code={failure.code} requestId={failure.requestId} presentation={connectionFailure} />;
+                        : `${text('plugins.triage.sessionLinks.nativeReadSource', 'Pull request links')}: ${reason}`}
+                    code={failure.code} requestId={failure.requestId}
+                    presentation={presentation} connectionRecovery={connectionRecovery} />;
             })}
         </Stack>
     );
@@ -504,9 +529,12 @@ function LinkReadFailure({ notice, onRefresh }: Readonly<{
     const text = usePluginTranslation();
     const error = notice.error;
     const code = error?.code;
-    const connectionFailure = presentTriageSourceConnectionFailure(code, text);
-    if (connectionFailure !== undefined && code !== undefined) return <SessionLinkFailureLine
-        title={connectionFailure.title} code={code} requestId={readPluginErrorRequestIdV1(error)} presentation={connectionFailure} />;
+    const presentation = presentTriageSourceConnectionFailure(code, text);
+    const connectionRecovery = readTriageSourceFailureRecoveryV1({ code });
+    const reason = presentation?.title ?? sourceRecoveryReason(text, connectionRecovery);
+    if (reason !== undefined && code !== undefined) return <SessionLinkFailureLine
+        title={reason} code={code} requestId={readPluginErrorRequestIdV1(error)}
+        presentation={presentation} connectionRecovery={connectionRecovery} />;
     return <ActionFailureDetails code={code} message={error?.message} details={error?.details}
         requestId={readPluginErrorRequestIdV1(error)} inline={{
             fallback: text('plugins.triage.sessionLinks.unavailable', 'Linked entries could not be read'),
