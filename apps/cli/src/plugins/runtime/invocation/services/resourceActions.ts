@@ -124,6 +124,7 @@ export function createDynamicResourceActionBinding(params: Readonly<{
         }
         const result = await params.invoke({ action, input, caller, initiatingActionCaller: actionCaller,
             surface: 'plugin', requiredReadOnly: true,
+            ...(binding.approvalContext ? { approvalContext: binding.approvalContext } : {}),
             ...(sessionId === undefined ? {} : { sessionId, resourceSessionId: sessionId }),
             ...(readObservation ? { readObservation } : {}), signal });
         await assertCurrent(signal);
