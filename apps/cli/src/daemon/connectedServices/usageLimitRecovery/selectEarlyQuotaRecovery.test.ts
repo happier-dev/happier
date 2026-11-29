@@ -1,31 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import type { ConnectedServiceQuotaMeterV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import {
+  buildProviderAccountUsageRecordId,
+  type ConnectedServiceQuotaMeterV1,
+  type ProviderAccountUsageSnapshotV1,
+} from '@happier-dev/protocol';
 
-import * as recovery from './selectEarlyQuotaRecovery';
+import { readQuotaRecoveryTrigger } from './selectEarlyQuotaRecovery';
 
-describe('early quota recovery', () => {
-  it('requires fresh headroom in the failed allowance before the old reset', () => {
-    const meter: ConnectedServiceQuotaMeterV1 = {
-      meterId: 'weekly', label: 'Weekly', status: 'ok', unit: 'count',
+describe('early quota recovery observation', () => {
+  it('selects an improved allowance even when an unrelated allowance is exhausted', () => {
+    const weekly: ConnectedServiceQuotaMeterV1 = {
+      meterId: 'weekly', providerLimitId: 'shared', label: 'Weekly', status: 'ok', unit: 'count',
       used: null, limit: null, utilizationPct: 10, resetsAt: 50_000, details: {},
     };
-    const intent: SessionUsageLimitRecoveryV1 = {
-      v: 1, status: 'waiting', issueFingerprint: 'attempt', armedAtMs: 1_000,
-      attemptCount: 0, maxAttempts: 3, resetAtMs: 40_000, nextCheckAtMs: 40_000,
-      lastProbeError: null, selectedAuth: { kind: 'native' }, resumePromptMode: 'standard',
+    const unrelated = { ...weekly, meterId: 'other', providerLimitId: 'other-model', utilizationPct: 100 };
+    const recordKey = { providerId: 'codex', accountSubjectId: 'account-a', subjectKind: 'account', quotaScope: 'account' } as const;
+    const snapshot: ProviderAccountUsageSnapshotV1 = {
+      v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'codex',
+      accountSubject: { kind: 'providerSubject', id: 'account-a' }, source: 'runtimeSignal', confidence: 'confirmed',
+      state: 'loaded_data', fetchedAtMs: 2_000, observedAtMs: 2_000, staleAfterMs: 60_000,
+      meters: [weekly, unrelated],
     };
-    const input = {
-      intent, meters: [meter], fetchedAtMs: 2_000, staleAfterMs: 60_000,
-      nowMs: 3_000, occurredAtMs: 1_000, effectiveMeterId: 'weekly',
-    };
-    expect(recovery.provesEarlyQuotaRecovery(input)).toBe(true);
-    expect(recovery.provesEarlyQuotaRecovery({ ...input, fetchedAtMs: 999 })).toBe(false);
-    expect(recovery.provesEarlyQuotaRecovery({ ...input, meters: [{ ...meter, meterId: 'daily' }] })).toBe(false);
-    expect(recovery.provesEarlyQuotaRecovery({ ...input, meters: [{ ...meter, utilizationPct: 100 }] })).toBe(false);
-    expect(recovery.provesEarlyQuotaRecovery({ ...input,
-      meters: [meter, { ...meter, meterId: 'daily', utilizationPct: 100 }],
-    })).toBe(false);
-    expect(recovery.provesEarlyQuotaRecovery({ ...input, intent: { ...intent, status: 'cancelled' } })).toBe(false);
-    expect(recovery.provesEarlyQuotaRecovery({ ...input, intent: { ...intent, resumePromptMode: 'off' } })).toBe(false);
+    const previous = { ...snapshot, fetchedAtMs: 1_000, meters: [{ ...weekly, utilizationPct: 100 }, unrelated] };
+    const trigger = readQuotaRecoveryTrigger(previous, snapshot, 3_000);
+    expect(trigger?.('shared')).toBe(true);
+    expect(trigger?.('other-model')).toBe(false);
+    expect(trigger?.(null)).toBe(false);
+    expect(readQuotaRecoveryTrigger(snapshot, snapshot, 3_000)).toBeNull();
+    expect(readQuotaRecoveryTrigger(previous, snapshot, 70_000)).toBeNull();
   });
 });

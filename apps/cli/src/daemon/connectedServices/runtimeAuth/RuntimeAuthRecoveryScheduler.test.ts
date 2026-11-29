@@ -944,46 +944,57 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     } finally { scheduler.dispose(); }
   });
 
-  it('continues an exact profile-limit recovery when matching quota evidence arrives before reset', async () => {
-    const nowMs = 1_000;
-    const continueAfterUsageLimitReset = vi.fn(async () => ({ ok: true, status: 'continuation_enqueued' }));
-    const failure = classificationFor({
-      groupId: null,
-      resetsAtMs: 60_000,
-      sourceProviderAccountId: 'acct-1',
-      sourceProviderOrganizationId: 'org-1',
-    });
+  it('selects local waiting attempts by the failed account, organization and group generation', async () => {
+    const nowMs = 1000;
+    const continueAfterUsageLimitReset = vi.fn(async (_intent: RuntimeAuthRecoveryIntent) => ({
+      ok: true, status: 'continuation_enqueued',
+    }));
+    const recover = vi.fn(async (_input: { sessionId: string }) => ({
+      status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' },
+    }));
     const scheduler = new RuntimeAuthRecoveryScheduler({
       nowMs: () => nowMs,
-      recover: async () => ({ status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } }),
+      recover,
       continueAfterUsageLimitReset,
     });
+    const otherMachine = new RuntimeAuthRecoveryScheduler({ nowMs: () => nowMs, recover: async () => ({ status: 'daemon_lifecycle_unavailable' }) });
+    const failure = classificationFor({ groupId: 'main', groupGeneration: 2, resetsAtMs: 60_000, sourceProviderAccountId: 'acct-1', sourceProviderOrganizationId: 'org-1' });
     try {
-      const begun = await scheduler.beginClassifiedFailure({
-        sessionId: 'quota-observed', switchesThisTurn: 0, classification: failure,
-      });
-      if (!begun.attemptId) throw new Error('Expected armed recovery attempt');
-      const recoveryKey = buildRuntimeAuthRecoveryKey({
-        sessionId: 'quota-observed', serviceId: failure.serviceId, profileId: failure.profileId, groupId: null,
-      });
-      scheduler.wakeForQuotaRecovery({
-        recoveryKey, attemptId: begun.attemptId,
-        providerAccountId: 'another-account', providerOrganizationId: 'org-1',
-      });
+      for (const [sessionId, classification] of Object.entries({
+        'local-a': failure,
+        'local-a-sibling': failure,
+        'unprobed-profile': { ...failure, groupId: null, groupGeneration: null },
+        'local-b': { ...failure, sourceProviderAccountId: 'acct-2' },
+        'other-org': { ...failure, sourceProviderOrganizationId: 'org-2' },
+        'unknown-account': { ...failure, sourceProviderAccountId: null },
+        'superseded-generation': { ...failure, groupId: 'main', groupGeneration: 1 },
+        cancelled: failure,
+        off: failure,
+      })) {
+        const result = await scheduler.beginClassifiedFailure({ sessionId, switchesThisTurn: 0, classification,
+          ...(sessionId === 'off' ? { resumePromptMode: 'off' as const } : {}) });
+        expect(result.attemptId).toBeTruthy();
+      }
+      await otherMachine.beginClassifiedFailure({ sessionId: 'other-machine', switchesThisTurn: 0, classification: failure });
+      await scheduler.cancel({ sessionId: 'cancelled' });
+      const observation = {
+        providerAccountId: 'acct-1', providerOrganizationId: 'org-1', fetchedAtMs: nowMs + 1,
+        matchesSource: ({ groupGeneration }: ReturnType<typeof classificationFor>) => groupGeneration === 2 || groupGeneration == null,
+        matchesAllowance: () => true,
+      };
+      await scheduler.wakeMatchingQuotaRecoveries({ ...observation, fetchedAtMs: nowMs });
+      await scheduler.wakeMatchingQuotaRecoveries({ ...observation, providerOrganizationId: null });
       expect(continueAfterUsageLimitReset).not.toHaveBeenCalled();
-
-      scheduler.wakeForQuotaRecovery({
-        recoveryKey, attemptId: begun.attemptId,
-        providerAccountId: 'acct-1', providerOrganizationId: 'org-1',
-      });
-      await vi.waitFor(() => expect(continueAfterUsageLimitReset).toHaveBeenCalledOnce());
-      expect(continueAfterUsageLimitReset).toHaveBeenCalledWith(expect.objectContaining({
-        attemptId: begun.attemptId,
-      }), 'provider_ready');
-      expect(scheduler.readForSession('quota-observed')[0]).toMatchObject({
-        status: 'resumed_awaiting_proof', attemptId: begun.attemptId,
-      });
-    } finally { scheduler.dispose(); }
+      expect(recover).not.toHaveBeenCalled();
+      await scheduler.wakeMatchingQuotaRecoveries(observation);
+      expect(continueAfterUsageLimitReset).not.toHaveBeenCalled();
+      expect(recover.mock.calls.map(([input]) => input.sessionId).sort()).toEqual(['local-a', 'local-a-sibling']);
+      expect(scheduler.read('unprobed-profile')?.status).toBe('waiting');
+      expect(otherMachine.read('other-machine')?.status).toBe('waiting');
+    } finally {
+      scheduler.dispose();
+      otherMachine.dispose();
+    }
   });
 
   it('bounds timer proof waits without letting manual checks exhaust an admitted continuation', async () => {
