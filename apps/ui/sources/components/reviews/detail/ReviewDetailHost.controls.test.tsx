@@ -104,7 +104,7 @@ it('leads with one Implement primary while findings await, and keeps selection b
     expect(screen.findHostByTestId('review-detail:implement')).toBeNull();
     // At rest each finding shows its status glyph only; Select reveals the checkboxes.
     expect(screen.findHostByTestId('review-findings:select:pending-root')).toBeNull();
-    await screen.pressByTestIdAsync('review-findings:select-mode');
+    await screen.pressByTestIdAsync('happier-list-selection-mode');
     expect(screen.findHostByTestId('review-findings:select:pending-root')?.props.accessibilityState.checked).toBe(false);
     // Selecting, the row is the checkbox: its check takes the glyph's place, so it no longer opens the finding.
     expect(screen.findHostByTestId('review-finding-toggle:pending-root')).toBeNull();
@@ -389,7 +389,7 @@ it.each([
   const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
   try {
     await vi.waitFor(() => expect(screen.findAllByType(ReviewFindingRow)).toHaveLength(2));
-    await screen.pressByTestIdAsync('review-findings:select-mode');
+    await screen.pressByTestIdAsync('happier-list-selection-mode');
     await screen.pressByTestIdAsync('review-findings:select:selected');
     await screen.pressByTestIdAsync(`review-detail:bulk:${decision}`);
     await vi.waitFor(() => expect(stored.get('selected')!.structural.state).toBe('open'));

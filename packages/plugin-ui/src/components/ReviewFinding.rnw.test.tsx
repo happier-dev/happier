@@ -28,6 +28,42 @@ function byId(root: Element, id: string) {
 }
 
 describe('public Review finding presentation', () => {
+  it('binds a custom finding to the List range, focus and select-all owner across severity sections', async () => {
+    const store = publicUi.createListMultiSelectionStore({ scopeKey: 'review', visibleOrderedKeys: [] });
+    const mounted = mountThroughReactNativeWeb(inSurface(<publicUi.List accessibilityLabel="Review findings"
+      sections={[{ key: 'high', title: 'High', data: ['a'] }, { key: 'medium', title: 'Medium', data: ['b'] }]}
+      keyForItem={id => id} pageLayout={{ sectionSheets: { gap: 'large' } }}
+      accessibilityPattern="grid" selection={{ multiple: { store } }}
+      renderItem={id => <publicUi.HappierReviewFinding rowId={id} finding={{ ...finding, title: id }} severityLabel="High"
+        decision={null} expanded decisionControl={<button>Decide {id}</button>} onToggleExpanded={() => {}}>
+        <input aria-label={`Comment ${id}`} />
+      </publicUi.HappierReviewFinding>} />));
+    try {
+      const row = byId(mounted.container, 'review-finding:a')!;
+      expect(row.getAttribute('role')).toBe('row');
+      expect(row.getAttribute('aria-rowindex')).toBe('2');
+      expect(row.querySelector('[role="option"]')).toBeNull();
+      expect(byId(row, 'review-finding-toggle:a')!.closest('[role="gridcell"]')).not.toBeNull();
+      expect(row.querySelector('button')!.closest('[role="gridcell"]')).not.toBeNull();
+      expect(row.querySelector('input')!.closest('[role="gridcell"]')).not.toBeNull();
+      await act(async () => byId(mounted.container, 'review-finding-toggle:a')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, shiftKey: true })));
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['a']);
+      await act(async () => {
+        const first = byId(mounted.container, 'review-finding-toggle:a')!;
+        first.focus();
+        first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }));
+      });
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['a', 'b']);
+      expect(document.activeElement).toBe(byId(mounted.container, 'review-finding-toggle:b'));
+      await act(async () => byId(mounted.container, 'review-finding-toggle:b')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+      expect(store.getSnapshot().count).toBe(0);
+      await act(async () => byId(mounted.container, 'review-finding-toggle:b')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })));
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['a', 'b']);
+    } finally { mounted.unmount(); }
+  });
   it('renders a core finding with its explicit theme, text host and disclosure without a plugin environment', async () => {
     const environment = projectHappierUiEnvironment(createSurfaceContext());
     const theme = resolveHappierWorkTheme(environment.theme);

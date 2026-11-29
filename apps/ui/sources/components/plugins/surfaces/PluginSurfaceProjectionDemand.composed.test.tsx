@@ -771,7 +771,7 @@ it.each(['surface', 'Action control', 'Review New Task control', 'Review selecti
             if (presentation === 'Review selection task') {
                 await flushHookEffects({ cycles: 8 });
                 const requestsBeforeSelecting = requestsByMachineId.size;
-                await tree.pressByTestIdAsync('review-findings:select-mode');
+                await tree.pressByTestIdAsync('happier-list-selection-mode');
                 await tree.pressByTestIdAsync(`review-findings:select:${reviewRoot.id}`);
                 expect(tree.findHostByTestId('review-detail:selection')).not.toBeNull();
                 expect(requestsBeforeSelecting).toBe(0);

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
 
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewArtifactV1, ReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -346,7 +347,7 @@ export function ReviewDetailSpecimen(
     ),
   );
   const [submitOpen, setSubmitOpen] = React.useState(scene === 'submit');
-  const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string> | null>(null);
+  const selectionStore = useListMultiSelectionController({ scopeKey: `review-specimen:${scene}`, rows: 'collection' });
   const rounds = React.useMemo(
     () =>
       scene === 'round2'
@@ -513,18 +514,7 @@ export function ReviewDetailSpecimen(
       {tab === 'findings' ? (
         <ReviewFindingsList
           rows={rows}
-          selection={{
-            selectedRowIds: selectedIds ?? new Set(),
-            active: selectedIds !== null,
-            onStart: () => setSelectedIds(new Set()),
-            onToggle: (id) =>
-              setSelectedIds((current) => {
-                const next = new Set(current);
-                if (next.has(id)) next.delete(id);
-                else next.add(id);
-                return next;
-              }),
-          }}
+          selection={{ store: selectionStore }}
           renderRow={(rowId, divided, selection) => {
             const fixture = byId.get(rowId)!;
             return (

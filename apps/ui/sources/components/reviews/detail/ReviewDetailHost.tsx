@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
+import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -311,14 +313,21 @@ export function ReviewDetailHost(props: Readonly<{
   const [submitOpen, setSubmitOpen] = React.useState(false);
   const [peopleOpen, setPeopleOpen] = React.useState(false);
   const selectionKey = JSON.stringify([scope?.serverId, scope?.accountId, artifact.id, selectedRound]);
+  const canEdit = readArtifactAccessCapabilities(artifact.access).canEdit;
   const [changesReviewer, setChangesReviewer] = React.useState<Readonly<{ key: string; engineId: string | null }>>({ key: selectionKey, engineId: null });
   const selectedChangesReviewer = changesReviewer.key === selectionKey ? changesReviewer.engineId : null;
-  const [selection, setSelection] = React.useState<Readonly<{ key: string; ids: ReadonlySet<string> }>>({ key: selectionKey, ids: NO_SELECTED_FINDINGS });
-  const selectedFindingIds = selection.key === selectionKey ? selection.ids : NO_SELECTED_FINDINGS;
+  const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canEdit });
+  useListSelectionBarPresence(canEdit ? selectionStore : null);
+  const selectedFindingIds = React.useSyncExternalStore(selectionStore.subscribe, () => {
+    const selection = selectionStore.getSnapshot();
+    return selection.scopeKey === selectionKey ? selection.selectedKeys : NO_SELECTED_FINDINGS;
+  });
   const selectedRowIds = React.useMemo(() => [...selectedFindingIds], [selectedFindingIds]);
   // Selection is a mode behind Select (lab `detail-bulk`): rows show only their status glyph until it starts.
-  const [selectingKey, setSelectingKey] = React.useState<string | null>(null);
-  const selecting = selectingKey === selectionKey || selectedRowIds.length > 0;
+  const selecting = React.useSyncExternalStore(selectionStore.subscribe, () => {
+    const selection = selectionStore.getSnapshot();
+    return selection.scopeKey === selectionKey && selection.isSelectionMode;
+  });
   const requester = reviewRequesterPrincipal(record?.requestedBy, scope?.serverId);
   const requesterAccountId = requester?.accountId ?? null;
   const principals = React.useMemo(() => humanPrincipals(human, requesterAccountId), [human, requesterAccountId]);
@@ -346,7 +355,6 @@ export function ReviewDetailHost(props: Readonly<{
   const comments = useReviewComments({ scope, reviewId: record?.reviewId ?? null, openedContent: props.openedContent,
     enabled: presented && activeTab !== 'runs' });
   const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
-  const canEdit = readArtifactAccessCapabilities(artifact.access).canEdit;
   // Share and Delete are the Artifact owner's operations, as on every other Artifact page (plan 04 D parity).
   const operations = useArtifactOperations(artifact, props.onDeleted);
   const audienceResource = React.useMemo(() => ({ artifactId: artifact.id, header: {}, ownerAccountId: artifact.ownerAccountId,
@@ -450,7 +458,7 @@ export function ReviewDetailHost(props: Readonly<{
       if (!isJsonObject(input) || !Array.isArray(input.rowIds)) return false;
       const ids: string[] = [];
       for (const id of input.rowIds) { if (typeof id !== 'string' || !findingById.has(id)) return false; ids.push(id); }
-      setSelection({ key: selectionKey, ids: new Set(ids) });
+      selectionStore.setSelectedKeys(ids);
     } },
   ], { unbound: 'local' });
   const openComment = React.useCallback((commentId: string) => { void viewCommands.invoke('review.detail.open_finding', { commentId }); }, [viewCommands]);
@@ -472,14 +480,7 @@ export function ReviewDetailHost(props: Readonly<{
     if (phone && openFinding !== commentId) { router.push(artifactViewRoute(artifact.id, { thread: commentId }) as never); return; }
     void viewCommands.invoke('review.detail.open_finding', { commentId: openFinding === commentId ? null : commentId });
   }, [artifact.id, openFinding, phone, pushedFindingId, router, viewCommands]);
-  const changeSelection = React.useCallback((rowIds: readonly string[]) => { void viewCommands.invoke('review.detail.selection', { rowIds: [...rowIds] }); }, [viewCommands]);
-  const toggleSelection = React.useCallback((id: string) => {
-    const next = new Set(selectedFindingIds);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    changeSelection([...next]);
-  }, [changeSelection, selectedFindingIds]);
-  const startSelecting = React.useCallback(() => setSelectingKey(selectionKey), [selectionKey]);
-  const endSelecting = React.useCallback(() => { setSelectingKey(null); changeSelection([]); }, [changeSelection]);
+  const endSelecting = selectionStore.exit;
   const bulkDecide = React.useCallback(async (decision: ReviewTriageStatus) => {
     await findings.onDecideMany(selectedRowIds, decision);
   }, [findings.onDecideMany, selectedRowIds]);
@@ -688,8 +689,7 @@ export function ReviewDetailHost(props: Readonly<{
         </ItemGroup>)}
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findingsFollowOverview} />
           : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} followsSection={findingsFollowOverview} hasMore={comments.cursor != null}
-              selection={canEdit ? { selectedRowIds: selectedFindingIds, onToggle: toggleSelection, disabled: bulkBusy,
-                active: selecting, onStart: startSelecting } : undefined}
+              selection={canEdit ? { store: selectionStore, disabled: bulkBusy } : undefined}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
             // A running round that found nothing yet says so too (U8 R6 RN2).

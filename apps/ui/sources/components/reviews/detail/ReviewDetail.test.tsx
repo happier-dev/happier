@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
+import { reviewSeverityLabel } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 
 import {
   ReviewFindingsList,
@@ -84,19 +86,16 @@ describe('ReviewFindingsList', () => {
   });
   it('keeps selected finding identities while the person filters the list', async () => {
     function SelectedFindings() {
-      const [selected, setSelected] = React.useState<ReadonlySet<string>>(new Set());
+      const store = useListMultiSelectionController({ scopeKey: 'review:round-1', rows: 'collection' });
       // Each row draws its own check in its glyph's place; the list hands it the selection it keeps across filters.
       return <ReviewFindingsList rows={ROWS} renderRow={(rowId, _divided, selection) => <SelectionProbe testID={`review-findings:select:${rowId}`}
           checked={selection?.selected ?? false} onPress={() => selection?.onToggle(rowId)} />}
-        selection={{ selectedRowIds: selected, onToggle: rowId => setSelected(current => {
-          const next = new Set(current);
-          if (next.has(rowId)) next.delete(rowId); else next.add(rowId);
-          return next;
-        }), active: true, onStart: () => {} }} />;
+        selection={{ store }} />;
     }
     const screen = await renderScreen(<SelectedFindings />);
     try {
       expect(screen.findHostByTestId('review-findings:select:blocker-a')?.props.checked).toBe(false);
+      await screen.pressByTestIdAsync('happier-list-selection-mode');
       await screen.pressByTestIdAsync('review-findings:select:blocker-a');
       await screen.pressByTestIdAsync('review-findings:filter:accept');
       await screen.pressByTestIdAsync('review-findings:select:blocker-b');
@@ -203,15 +202,15 @@ const SelectionProbe = 'SelectionProbe' as unknown as React.ComponentType<{
 function groupOrder(
   screen: Awaited<ReturnType<typeof renderScreen>>,
 ): string[] {
+  const severities = ['blocker', 'high', 'nit'] as const;
+  const byLabel = new Map(severities.map(severity => [reviewSeverityLabel(severity), severity]));
   return screen.tree.root
     .findAll(
       (node) =>
-        typeof node.props.testID === 'string' &&
-        node.props.testID.startsWith('review-findings:group:') &&
-        typeof node.type !== 'string',
+        typeof node.type === 'string' && byLabel.has(node.props.accessibilityLabel),
     )
     .map((node) =>
-      String(node.props.testID).slice('review-findings:group:'.length),
+      byLabel.get(node.props.accessibilityLabel)!,
     )
     .filter((value, index, all) => all.indexOf(value) === index);
 }

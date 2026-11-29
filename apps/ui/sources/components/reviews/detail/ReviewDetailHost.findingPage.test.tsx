@@ -60,8 +60,8 @@ it.each(['finding', 'overview'] as const)('shows the typed decision refusal safe
     focusThreadId={page === 'finding' ? root.id : undefined} />);
   try {
     if (page === 'overview') {
-      await vi.waitFor(() => expect(screen.findHostByTestId('review-findings:select-mode')).not.toBeNull());
-      await screen.pressByTestIdAsync('review-findings:select-mode');
+      await vi.waitFor(() => expect(screen.findHostByTestId('happier-list-selection-mode')).not.toBeNull());
+      await screen.pressByTestIdAsync('happier-list-selection-mode');
       await screen.pressByTestIdAsync(`review-findings:select:${root.id}`);
     }
     const decision = page === 'finding' ? 'review-detail:decision:reject' : 'review-detail:bulk:reject';

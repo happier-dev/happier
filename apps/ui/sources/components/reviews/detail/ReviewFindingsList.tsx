@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
-import { List } from '@happier-dev/plugin-ui/components';
+import { List, useListMultiSelectionRow, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { useHappierPrecisePrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import {
@@ -52,8 +53,22 @@ const FILTER_ORDER: readonly DecisionFilter[] = [
   'reject',
   'defer',
 ];
-const FINDING_PAGE_LAYOUT = { estimatedRowHeight: HAPPIER_PAGE_METRICS.rowMinHeightPx };
+const FINDING_PAGE_LAYOUT = { sectionSheets: { gap: 'large' as const } };
 const findingRowKey = (row: ReviewFindingsListRow) => row.rowId;
+const subscribeInert = () => () => {};
+const readNoSelection = () => false;
+
+const FindingRow = React.memo(function FindingRow(props: Readonly<{
+  rowId: string;
+  divided: boolean;
+  disabled?: boolean;
+  renderRow: (rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => React.ReactNode;
+}>) {
+  const selection = useListMultiSelectionRow(props.rowId);
+  return <View style={styles.rows}>{props.renderRow(props.rowId, props.divided,
+    selection.isSelectionMode ? { selected: selection.isSelected, onToggle: selection.toggle,
+      ...(props.disabled ? { disabled: true } : {}) } : undefined)}</View>;
+});
 
 /**
  * The Review page's findings (lab `detail-findings`): one-press decision filters carrying the only counts,
@@ -67,10 +82,9 @@ export function ReviewFindingsList(
     renderRow: (rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => React.ReactNode;
     /**
      * Bulk selection (lab `detail-bulk`): at rest each row shows its status glyph only and the filter line carries
-     * "Select"; once `active`, each row's check replaces its glyph. The host owns the mode so its action bar can end it.
+     * "Select"; in selection mode each row's check replaces its glyph. The shared store owns the mode and the host's bar ends it.
      */
-    selection?: Readonly<{ selectedRowIds: ReadonlySet<string>; onToggle: (rowId: string) => void; disabled?: boolean;
-      active: boolean; onStart: () => void }>;
+    selection?: Readonly<{ store: ListMultiSelectionStore; disabled?: boolean }>;
     /** Above the groups: the reviewers' open questions (structured answer cards). */
     before?: React.ReactNode;
     /** Below the groups: what the reviewers took as given, and anything not shown. */
@@ -136,9 +150,16 @@ export function ReviewFindingsList(
     );
   }, [active, props.rows]);
   const selection = props.selection;
-  const renderRow = (row: ReviewFindingsListRow, divided: boolean) => props.renderRow(row.rowId, divided,
-    selection?.active ? { selected: selection.selectedRowIds.has(row.rowId), onToggle: selection.onToggle,
-      ...(selection.disabled ? { disabled: true } : {}) } : undefined);
+  const precisePointer = useHappierPrecisePrimaryPointer(Platform.OS);
+  const selecting = React.useSyncExternalStore(selection?.store.subscribe ?? subscribeInert,
+    selection ? () => selection.store.getSnapshot().isSelectionMode : readNoSelection, readNoSelection);
+  const eligibleKeys = React.useMemo(() => props.rows.map(findingRowKey), [props.rows]);
+  const sections = React.useMemo(() => groups.map(([severity, rows]) => ({
+    key: severity, title: reviewSeverityLabel(severity), data: rows,
+  })), [groups]);
+  const renderItem = React.useCallback((row: ReviewFindingsListRow, index: number) =>
+    <FindingRow rowId={row.rowId} divided={index > 0} renderRow={props.renderRow} disabled={selection?.disabled} />,
+  [props.renderRow, selection?.disabled]);
   // No findings is the page glance's sentence ("Nothing to fix"); the list says it once there, not twice.
   if (props.rows.length === 0) return null;
   return (
@@ -158,28 +179,20 @@ export function ReviewFindingsList(
       </View>
       {/* A text link pins itself to its container's start (it hugs its words in a column), so in this row it gets its
           own slot, which the line centres on the pills like the Changes row's trailing icons. */}
-      {props.selection && !props.selection.active ? <View>
+      {selection && precisePointer && !selecting ? <View>
         <TextLinkButton testID="review-findings:select-mode" tone="strong"
-          label={t('sessionsList.selectionSelect')} onPress={props.selection.onStart} />
+          label={t('sessionsList.selectionSelect')} onPress={() => selection.store.enter()} />
       </View> : null}
       </View>
       {props.hasMore && active !== 'all' ? <SurfaceStateCard testID="review-detail:filtered-within-loaded"
         kind="empty" size="line" title={t('reviewWalkthrough.collection.filteredWithinLoaded')} /> : null}
       {props.before ?? null}
       <CorePluginUiPresentationScope>
-      {groups.map(([severity, rows]) => (
-        <ItemGroup
-          key={severity}
-          testID={`review-findings:group:${severity}`}
-          title={reviewSeverityLabel(severity)}
-        >
-          {/* One body inside the section's sheet: the shared finding rows draw their own hairlines. */}
-          <View style={styles.rows}>
-            <List items={rows} keyForItem={findingRowKey} pageLayout={FINDING_PAGE_LAYOUT}
-              density="flush" renderItem={(row, index) => renderRow(row, index > 0)} />
-          </View>
-        </ItemGroup>
-      ))}
+      <List sections={sections} keyForItem={findingRowKey} pageLayout={FINDING_PAGE_LAYOUT}
+        accessibilityLabel={t('runPage.review.findings')} accessibilityPattern="grid" density="flush"
+        selection={selection ? { multiple: { store: selection.store, retainedSelectionKeys: eligibleKeys },
+          isItemDisabled: () => selection.disabled === true } : undefined}
+        renderItem={renderItem} />
       </CorePluginUiPresentationScope>
       {props.after ?? null}
     </View>

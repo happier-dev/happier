@@ -1,4 +1,4 @@
-import { useCallback, useState, type ComponentType, type ReactNode } from 'react';
+import { useCallback, useContext, useState, type ComponentType, type ReactNode } from 'react';
 import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import type { ReviewCommentV1, ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 
@@ -9,6 +9,9 @@ import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import type { HappierCountedDisclosureFrameProps } from '../presentation/collection/CountedDisclosure.js';
 import { resolveHappierWorkHost, useHappierWorkTheme, type HappierWorkHost, type HappierWorkTheme } from '../presentation/work/workTheme.js';
+import { ListItemSelectionContext } from './List.js';
+import { ListGridRow } from '../presentation/collection/ListGridRow.js';
+import type { HappierStyleProp } from '../presentation/portableTypes.js';
 
 /** A projection supplied by the comment owner, never inferred from presentation. */
 export type HappierReviewFindingDecision = Exclude<ReviewCommentV1['reviewTriageStatus'], undefined | 'needs_refinement'> | 'undecided';
@@ -63,6 +66,21 @@ export function HappierReviewFinding(props: HappierReviewFindingProps) {
     </Text>
   ) : null;
   const selection = props.selection;
+  const collection = useContext(ListItemSelectionContext);
+  const grid = collection?.accessibilityPattern === 'grid';
+  const cell = (children: ReactNode, style: HappierStyleProp = null) => grid
+    ? <ListGridRow primaryStyle={style} accessory={null}>{children}</ListGridRow> : children;
+  const collectionInteraction = collection ? {
+    controlRef: collection.roving.register,
+    tabIndex: collection.roving.isTabStop ? 0 as const : -1 as const,
+    onKeyDown: collection.roving.onKeyDown,
+    onFocusChange: (focused: boolean) => { if (focused) collection.roving.onFocus?.(); },
+    ...(grid ? {} : { selected: collection.selected }),
+    accessibilityRole: grid ? (selection ? 'checkbox' as const : 'button' as const)
+      : collection.accessibilityPattern === 'radiogroup' ? 'radio' as const : 'option' as const,
+    accessibilityPositionInSet: grid ? undefined : collection.positionInSet,
+    accessibilitySetSize: grid ? undefined : collection.setSize,
+  } : {};
   const heading = (
     <View style={styles.titleColumn}>
       <Text role="pageRowTitle" strong style={{ color: ignored ? theme.colors.mutedText : theme.colors.text,
@@ -78,34 +96,40 @@ export function HappierReviewFinding(props: HappierReviewFindingProps) {
   );
   return (
     <View testID={`review-finding:${props.rowId}`} onLayout={onLayout}
+      {...(grid ? { role: 'row' as const, 'aria-selected': collection.selected,
+        accessibilityState: { selected: collection.selected }, 'aria-rowindex': collection.rowIndex + 1,
+        accessibilityCollectionItem: { rowIndex: collection.rowIndex, columnIndex: 0, rowSpan: 1, columnSpan: 1, heading: false } } : {})}
       style={[styles.row, props.divided ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border } : null]}>
       <Disclosure expanded={props.expanded} onExpandedChange={() => props.onToggleExpanded(props.rowId)}
         testID={`review-finding-disclosure:${props.rowId}`} showDivider={false} header={<View style={styles.head}>
-        {selection ? (
+        {cell(selection ? (
           <HappierPressable testID={selection.testID} accessibilityRole="checkbox" checked={selection.selected}
+            {...collectionInteraction}
             accessibilityLabel={props.accessibilityLabel ?? props.finding.title} disabled={selection.disabled}
-            onPress={() => selection.onToggle(props.rowId)} style={styles.toggle}>
+            onPress={event => { if (collection) { if (collection.select(event) === 'open') props.onToggleExpanded(props.rowId); }
+              else selection.onToggle(props.rowId); }} style={styles.toggle}>
             <View style={styles.glyph}>{selection.glyph}</View>
             {heading}
           </HappierPressable>
         ) : (
         <HappierPressable testID={`review-finding-toggle:${props.rowId}`} accessibilityRole="button"
+          {...collectionInteraction}
           accessibilityLabel={props.accessibilityLabel} expanded={props.expanded}
-          onPress={() => props.onToggleExpanded(props.rowId)} style={styles.toggle}>
+          onPress={event => { if (collection?.select(event) === 'handled') return; props.onToggleExpanded(props.rowId); }} style={styles.toggle}>
           <View style={styles.glyph}>
             {props.decisionGlyph ?? <Icon name={props.decision?.value === 'accept' ? 'change-complete'
               : props.decision?.value === 'reject' ? 'pause' : props.decision?.value === 'defer' ? 'waiting' : 'change-open'} size="small" tone="secondary" />}
           </View>
           {heading}
         </HappierPressable>
-        )}
-        {props.expanded && !narrow ? decisionControl : null}
-        {decisionWord}
+        ), styles.toggle)}
+        {props.expanded && !narrow && decisionControl ? cell(decisionControl) : null}
+        {decisionWord ? cell(decisionWord) : null}
       </View>}>
-      <View style={[styles.opened, narrow ? null : styles.hung]}>
+      {cell(<View style={[styles.opened, narrow ? null : styles.hung]}>
         {narrow && decisionControl ? <View style={styles.narrowDecision}>{decisionControl}</View> : null}
         {props.children}
-      </View>
+      </View>)}
       </Disclosure>
     </View>
   );

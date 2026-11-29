@@ -45,6 +45,7 @@ export {
   resolveHappierHitInsets,
   resolveHappierMinimumInteractiveTargetSize,
   useHappierNativeMinimumInteractiveTargetSize,
+  useHappierPrecisePrimaryPointer,
   useHappierTouchPrimaryPointer,
   useHappierTouchTargetSize,
   type HappierHitInsets,

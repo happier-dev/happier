@@ -42,6 +42,28 @@ key-local `useExpanded` subscription so toggling one Peek does not render siblin
 
 This page describes **0.3 development source**. It promotes implemented owners, not the historical Collection plan's rollout or unverified fidelity claims.
 
+## Selection and keyboard focus (0.3 development)
+
+The shared multi-selection store owns membership, eligibility, the range anchor
+and the visible traversal order. Review findings use one sectioned List across
+severity groups, so a range and select-all address the same visible inventory.
+Domain owners retain the decisions and effects offered in the selection bar.
+
+`useHappierCollectionRowFocus` in `presentation/collection/rowFocus.ts` owns
+physical focus for List, Collection cards and core `CollectionRowSelectionScope`
+adapters. A request survives virtualizer reveal until its target registers; a
+newer request supersedes it. Pointer focus and removal from the visible inventory
+abandon a pending request. Core adapters bind their existing virtualizer or
+near-viewport window to this lifecycle rather than retaining a separate DOM
+focus bridge.
+
+Range navigation skips ineligible rows. Escape leaves selection only while
+selection mode is active; otherwise it remains available to the enclosing pane.
+Shift+Home and Shift+End extend from the existing anchor. List and Collection
+PageUp/PageDown targets come from the virtualizer's actual viewport: measured
+page geometry for page-owned lists, and visible rows for native list scrollers.
+Raw core row adapters without viewport geometry do not supply page targets.
+
 `CollectionConditionTokens` has one neutral presentation owner,
 `HappierCollectionConditionTokens` in Plugin UI. Core supplies localized labels,
 its existing filter-chip adapter and typography; the public component supplies
