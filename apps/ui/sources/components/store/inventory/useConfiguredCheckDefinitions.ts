@@ -55,7 +55,7 @@ export async function openConfiguredCheckContentAccess(lifetime: ServerAccountSc
 
 /** One presented Account page lends its private definitions to Checks; it never opens a detail per row. */
 export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifetime | null, presented: boolean,
-    automations: readonly AutomationDefinition[], selection?: ConfiguredCheckSelection) {
+    automations: readonly AutomationDefinition[], needsContent: boolean, selection?: ConfiguredCheckSelection) {
     const reader = usePluginAccountAvailabilityReader(lifetime?.scope ?? null, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, { enabled: presented });
     const automationId = selection?.automationId;
     const [attempt, setAttempt] = React.useState(0);
@@ -92,13 +92,13 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
         return () => { alive = false; release?.(); };
     }, [lifetime, presented, automationId, attempt]);
     const read = definitionRead?.lifetime === lifetime && definitionRead.automationId === automationId ? definitionRead.value : null;
-    const needsContent = presented && read?.kind === 'available' && automations.some(definition => definition.triggers.some(trigger =>
-        isPluginEventAutomationTrigger(trigger) && isHealthCheckEventSourceV1(trigger)));
     const [opened, setOpened] = React.useState<Readonly<{
         lifetime: ServerAccountScopeLifetime; access: PluginEventAutomationStoredContentAccess | null;
     }> | null>(null);
     React.useEffect(() => {
         if (!needsContent || !lifetime?.isCurrent()) return;
+        const active = captureActiveServerAccountScopeLifetime();
+        if (!active || !areServerAccountScopesEqual(active.scope, lifetime.scope)) return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         void openConfiguredCheckContentAccess(lifetime, controller.signal).then(access => {

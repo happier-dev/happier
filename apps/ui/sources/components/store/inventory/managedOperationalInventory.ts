@@ -239,7 +239,10 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
         : allAutomations.filter(row => row.id === automationId), [allAutomations, automationId]);
     const ready = getStorage()(state => listed && state.isDataReady);
     const lifetime = React.useMemo(() => admitted.binding ? readServerAccountScopeOwnerLifetime(admitted.binding) : null, [admitted.binding]);
-    const definitions = useConfiguredCheckDefinitions(lifetime, listed, automations, selection);
+    // A saved trigger already in the catalog is enough demand for its independent reads.
+    const needsCheckFacts = listed && automations.some(native => native.triggers.some(trigger =>
+        isPluginEventAutomationTrigger(trigger) && isHealthCheckEventSourceV1(trigger)));
+    const definitions = useConfiguredCheckDefinitions(lifetime, listed, automations, needsCheckFacts, selection);
     const complete = completeCoverage && !selection;
     const { nextCursor, loadMoreFailed, requestPage } = useAutomationDefinitionPagination({ automatic: complete && ready, enabled: listed });
     // A Check is one kind of Automation, paged with all the others: one Show more reads on until the next saved Check
@@ -255,8 +258,7 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
             if (checksIn(Object.values(getStorage().getState().automations)) > before) return;
         }
     }, [nextCursor]);
-    const healthResults = useConfiguredHealthResults(scope, listed && definitions.read?.kind === 'available' && automations.some(native => native.triggers.some(trigger =>
-        isPluginEventAutomationTrigger(trigger) && isHealthCheckEventSourceV1(trigger))), complete);
+    const healthResults = useConfiguredHealthResults(scope, needsCheckFacts, complete);
     const previous = React.useRef(EMPTY_CHECK_ROWS);
     const rows = React.useMemo(() => {
         if (!listed || !scope || definitions.read?.kind !== 'available') return EMPTY_CHECK_ROWS;
