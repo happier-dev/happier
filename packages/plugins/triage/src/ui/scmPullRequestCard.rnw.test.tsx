@@ -209,7 +209,7 @@ describe('Git pane PR card', () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'git-card-refusal', mountNonce: 'git-card-refusal-mount' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface: renderSurface,
-      launchInput: { homeServerId: 'home-1' },
+      launchInput: { homeServerId: 'home-1', pullRequest },
       surfaceContext: createSurfaceContextFixture({ target: { kind: 'session', sessionId: SESSION_ID },
         accountScope: { serverId: 'home-1', accountId: 'viewer-1' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
@@ -233,7 +233,8 @@ describe('Git pane PR card', () => {
     await expect(fixture.getByText(kind === 'transport'
       ? 'plugin_action_generation_retired' : 'sessionUnavailable')).resolves.toBeDefined();
     if (kind === 'transport') await expect(fixture.getByText('pr-read-request-r110')).resolves.toBeDefined();
-    expect((await fixture.getAllByRole('button')).some(button => button.name === 'Try again')).toBe(false);
+    expect((await fixture.getAllByRole('button')).map(button => button.name)).not.toContain('Link this PR');
+    expect((await fixture.getAllByRole('button')).map(button => button.name)).not.toContain('Try again');
   });
 
   it.each(['manual', 'createdHere'] as const)('exposes the typed %s attach refusal while keeping the PR unlinked', async origin => {

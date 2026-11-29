@@ -73,8 +73,10 @@ export function projectTriageSessionPullRequestCardsV1(
     sessionId: string | null,
     value: SessionPullRequestStatusResourceResultV1 | undefined,
     readSourceDescriptor?: TriageSourceDescriptorReaderV1,
+    origin?: 'createdHere',
 ): readonly TriageSessionPullRequestCardV1[] {
-    const bindings = value?.kind === 'ready' && value.sessionId === sessionId ? value.pullRequests : [];
+    const ready = value?.kind === 'ready' && value.sessionId === sessionId;
+    const bindings = ready ? value.pullRequests : [];
     const cards: TriageSessionPullRequestCardV1[] = bindings.map(binding => {
         const native = binding.nativeStatus.kind === 'unavailable' ? null : binding.nativeStatus.value;
         const summary = pullRequest?.url === binding.link.url ? pullRequest : {
@@ -83,7 +85,9 @@ export function projectTriageSessionPullRequestCardsV1(
         };
         return { kind: 'bound', pullRequest: summary, binding };
     });
-    if (pullRequest && !bindings.some(binding => binding.link.url === pullRequest.url)) cards.push({ kind: 'branchHint', pullRequest });
+    // An ordinary Session hint states that the PR is unlinked. A failed or pending read cannot establish that.
+    if (pullRequest && (sessionId === null || ready || origin === 'createdHere')
+        && !bindings.some(binding => binding.link.url === pullRequest.url)) cards.push({ kind: 'branchHint', pullRequest });
     return cards;
 }
 
