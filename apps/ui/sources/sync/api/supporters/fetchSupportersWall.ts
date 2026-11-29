@@ -5,7 +5,8 @@ import { serverFetch } from '@/sync/http/client';
 /**
  * The public supporters wall, `supporters.json` on stats.happier.dev (plan 05 publishes it daily;
  * plan 04's Credits page reads it). A public file on another origin: no credential is sent.
- * `entries` holds opted-in supporters only; `since` is a year by design.
+ * `since`, when present, is a year by design. A `link` in the file is ignored: links are kept for company
+ * sponsorships.
  */
 export const SUPPORTERS_WALL_URL = 'https://stats.happier.dev/supporters.json';
 
@@ -15,9 +16,10 @@ const SupportersWallSchema = z.object({
     total: z.number().int().nonnegative(),
     entries: z.array(z.object({
         number: z.number().int(),
-        name: z.string(),
-        link: z.string().url().optional(),
-        since: z.union([z.string(), z.number()]),
+        /** Null or absent for a supporter who chose no public name: listed by number alone. */
+        name: z.string().nullable().optional(),
+        /** The year they joined. Absent where the file carries the live API row, which is `{ number, name }`. */
+        since: z.union([z.string(), z.number()]).optional(),
     })),
 });
 

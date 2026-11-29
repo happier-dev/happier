@@ -15,6 +15,7 @@ import { fetchSessionRetentionSummary, type SessionRetentionSummary } from '@/sy
 import { SUPPORTER_PACK_PERKS, SupporterOfferBlock } from '@/components/plans/offer/SupporterOfferBlock';
 import { SupporterPass } from '@/components/plans/pass/SupporterPass';
 import { SupporterPassStylePicker } from '@/components/plans/pass/SupporterPassStylePicker';
+import { SupporterCreditsRow } from './SupporterCreditsRow';
 import { showExportSheet } from '@/components/sessions/export/ExportSheet';
 import { showKeepOrLetGoSheet } from '@/components/sessions/keepOrLetGo/KeepOrLetGoSheet';
 import { formatLeavingDate } from '@/components/sessions/keepOrLetGo/keepOrLetGoCopy';
@@ -134,6 +135,13 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
         showSupporterOfferSheet({ offer, prefilledCode });
     }, [data?.offers?.supporter]);
 
+    // Anyone who already supports can chip in again; the one-time amount is the natural ask, and
+    // their number stays theirs.
+    const supportAgain = React.useCallback(() => {
+        const offer = data?.offers?.supporter;
+        if (offer) showSupporterOfferSheet({ offer, initialInterval: 'once' });
+    }, [data?.offers?.supporter]);
+
     const openedPrefill = React.useRef(false);
     React.useEffect(() => {
         if (openedPrefill.current || !(props.prefilledSupporterCode || props.showSupporterOffer) || !data?.offers?.supporter) return;
@@ -239,6 +247,11 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     const isMember = data.plan !== null;
     const isSupporter = data.supporter.active && data.supporter.number !== null;
     const supporterOffer = props.supporter ? offers?.supporter ?? null : null;
+    const canSupportAgain = Boolean(supporterOffer && canPurchaseSupporterOffer(supporterOffer));
+    // A pass earned by a merged pull request prints its own edition.
+    const supporterEdition = data.supporterKind === 'contributor'
+        ? t('planSurface.passContributorEdition')
+        : t('planSurface.passSupporterEdition');
     const packPlan = cloudPlans && accountBilling && offers ? cheapestPackPlan(offers.plans) : null;
     const packPlanPrice = packPlan ? monthlyPrice(packPlan) : null;
     const identity = isSupporter
@@ -342,10 +355,25 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                         <View style={[styles.passColumn, compact ? styles.centerSelf : null]}>
                             <SupporterPass editionLabel={data.plan.name} identity={identity} width={compact ? 220 : 230} />
                             {supporterTenure ? <Text style={styles.supporterTenure}>{supporterTenure}</Text> : null}
-                            <SupporterPassStylePicker />
                         </View>
                         <View style={styles.memberContent}>
-                            <Text style={styles.headline}>
+                            {/* The plan leads the column by name, with where it stands right under it. */}
+                            <View style={styles.planHeading} testID="plan-member-name">
+                                <Text style={styles.planName} accessibilityRole="header">
+                                    {t('planSurface.planHeading', { plan: data.plan.name })}
+                                </Text>
+                                {data.plan.endsAt !== null ? (
+                                    <Text style={styles.planStatus}>
+                                        {data.plan.renews
+                                            ? t('planSurface.planRenewsLine', {
+                                                date: formatPlanDate(data.plan.endsAt),
+                                                price: formatPrice(monthlyPrice(offers?.plans.find((plan) => plan.id === data.plan?.id) ?? { prices: [] })),
+                                            })
+                                            : t('planSurface.planEndsLine', { date: formatPlanDate(data.plan.endsAt) })}
+                                    </Text>
+                                ) : null}
+                            </View>
+                            <Text style={styles.thanksLine}>
                                 {firstName ? t('planSurface.thankYouName', { name: firstName }) : t('planSurface.thankYou')}
                             </Text>
                             <Text style={styles.body}>
@@ -353,15 +381,6 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                             </Text>
                             {data.plan.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
                             <View style={[styles.facts, { borderColor: theme.colors.border.default }]}>
-                                <MemberFact
-                                    label={data.plan.renews ? t('planSurface.renews') : t('planSurface.ends')}
-                                    value={data.plan.endsAt === null ? null : data.plan.renews
-                                        ? t('planSurface.renewsValue', {
-                                            date: formatPlanDate(data.plan.endsAt),
-                                            price: formatPrice(monthlyPrice(offers?.plans.find((plan) => plan.id === data.plan?.id) ?? { prices: [] })),
-                                        })
-                                        : formatPlanDate(data.plan.endsAt)}
-                                />
                                 <MemberFact label={t('planSurface.billedBy')} value={billedByLabel(data.plan.source)} />
                                 {offers ? <MemberFact label={t('planSurface.ifYouCancel')} value={t('planSurface.nothingLeavesFor', { days: offers.graceDays })} /> : null}
                             </View>
@@ -380,25 +399,35 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                                 {data.plan.overdue ? (
                                     <RoundButton size="normal" display="inverted" title={t('planSurface.checkAgain')} loading={checking} action={checkAgain} />
                                 ) : null}
+                                {canSupportAgain ? (
+                                    <RoundButton size="normal" display="inverted" title={t('planSurface.supportAgain')} onPress={supportAgain} testID="plan-support-again" />
+                                ) : null}
                             </View>
+                            <SupporterPassStylePicker />
                         </View>
                     </View>
                 </ItemGroup>
             ) : null}
 
             {!isMember && isSupporter && identity ? (
-                <ItemGroup title={t('planSurface.passSupporterEdition')}>
+                <ItemGroup title={supporterEdition}>
                     <View style={[styles.offerRow, compact ? styles.offerRowCompact : null]}>
                         <View style={[styles.passColumn, compact ? styles.centerSelf : null]}>
-                            <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={identity} width={compact ? 220 : 230} />
+                            <SupporterPass editionLabel={supporterEdition} identity={identity} width={compact ? 220 : 230} />
                             {supporterTenure ? <Text style={styles.supporterTenure}>{supporterTenure}</Text> : null}
-                            <SupporterPassStylePicker />
                         </View>
                         <View style={styles.memberContent}>
                             <Text style={styles.headline}>
                                 {firstName ? t('planSurface.thankYouName', { name: firstName }) : t('planSurface.thankYou')}
                             </Text>
                             <Text style={styles.body}>{t('planSurface.thanksBody', { number: formatSupporterNumber(identity.number) })}</Text>
+                            <View style={styles.grow} />
+                            {canSupportAgain ? (
+                                <View style={styles.ctaRow}>
+                                    <RoundButton size="normal" display="inverted" title={t('planSurface.supportAgain')} onPress={supportAgain} testID="plan-support-again" />
+                                </View>
+                            ) : null}
+                            <SupporterPassStylePicker />
                         </View>
                     </View>
                 </ItemGroup>
@@ -463,7 +492,9 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                         showChevron={false}
                         rightElement={<Switch value={data.supporterRing} onValueChange={setRing} accessibilityLabel={t('planSurface.ringTitle')} />}
                     />
-                    <SupporterDiscordLinkRow />
+                    {identity && accountBilling ? <SupporterCreditsRow number={identity.number} /> : null}
+                    {/* Only where the server has a Discord app set up; elsewhere the link cannot work. */}
+                    {data.discordAvailable === true ? <SupporterDiscordLinkRow /> : null}
                 </ItemGroup>
             ) : null}
 
@@ -871,6 +902,29 @@ const styles = StyleSheet.create((theme) => ({
     memberContent: {
         flex: 1,
         gap: 12,
+    },
+    planHeading: {
+        gap: 2,
+    },
+    planName: {
+        ...Typography.default('semiBold'),
+        fontSize: 28,
+        lineHeight: 34,
+        letterSpacing: -0.4,
+        color: theme.colors.text.primary,
+    },
+    planStatus: {
+        ...Typography.default(),
+        fontSize: 15,
+        lineHeight: 21,
+        color: theme.colors.text.secondary,
+        fontVariant: ['tabular-nums'],
+    },
+    thanksLine: {
+        ...Typography.default('semiBold'),
+        fontSize: 17,
+        lineHeight: 23,
+        color: theme.colors.text.primary,
     },
     headline: {
         ...Typography.default('semiBold'),

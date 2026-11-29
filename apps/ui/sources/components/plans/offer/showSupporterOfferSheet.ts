@@ -15,7 +15,11 @@ export function canPurchaseSupporterOffer(offer: SupporterOfferV1): boolean {
  * Opens the Supporter sheet. One opener for every entry point (Plans & Supporter, a locked app icon),
  * so the account, the code-paste rule and the greeting are decided in one place.
  */
-export function showSupporterOfferSheet(params: Readonly<{ offer: SupporterOfferV1; prefilledCode?: string | null }>): void {
+export function showSupporterOfferSheet(params: Readonly<{
+    offer: SupporterOfferV1;
+    prefilledCode?: string | null;
+    initialInterval?: 'monthly' | 'once';
+}>): void {
     const { profile } = storage.getState();
     Modal.show({
         component: OfferSheet,
@@ -25,6 +29,7 @@ export function showSupporterOfferSheet(params: Readonly<{ offer: SupporterOffer
             allowCodePaste: supportsHostedCheckout() && !usesAccountBilling(),
             prefilledCode: params.prefilledCode ?? null,
             profileName: profile.firstName,
+            ...(params.initialInterval ? { initialInterval: params.initialInterval } : {}),
         },
     });
 }

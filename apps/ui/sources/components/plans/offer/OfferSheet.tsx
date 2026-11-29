@@ -39,6 +39,8 @@ export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
     /** From `happier://settings/plan?supporterCode=…`: prefilled, applied only on a press. */
     prefilledCode: string | null;
     profileName?: string | null;
+    /** The tab to open on, when it can be paid (Support again opens on Once). */
+    initialInterval?: 'monthly' | 'once';
 }>;
 
 const selectSupporterIdentity = (entry: AccountPlanEntry) => entry.data?.supporter ?? null;
@@ -58,7 +60,8 @@ export function OfferSheet(props: OfferSheetProps) {
     const { offer } = props;
     const [step, setStep] = React.useState<Step>('choose');
     const [interval, setInterval] = React.useState<Interval>(() =>
-        !offer.checkoutUrls?.monthly && offer.checkoutUrls?.once ? 'once' : 'monthly',
+        props.initialInterval === 'once' && offer.checkoutUrls?.once ? 'once'
+            : !offer.checkoutUrls?.monthly && offer.checkoutUrls?.once ? 'once' : 'monthly',
     );
     const [choice, setChoice] = React.useState<AmountChoice>(() => initialChoice(offer, interval));
     const [busy, setBusy] = React.useState(false);

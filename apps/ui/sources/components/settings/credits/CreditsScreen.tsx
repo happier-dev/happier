@@ -11,7 +11,6 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { layout } from '@/components/ui/layout/layout';
 import { fetchSupportersWall, type SupportersWall, type SupportersWallEntry } from '@/sync/api/supporters/fetchSupportersWall';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { t } from '@/text';
 
 type CreditsState =
@@ -47,13 +46,14 @@ export const CreditsScreen = React.memo(function CreditsScreen() {
         return () => controller.abort();
     }, [attempt]);
 
+    // A supporter with no public name is credited by number. No row links anywhere: links are kept
+    // for company sponsorships.
     const renderItem = React.useCallback(({ item }: { item: SupportersWallEntry }) => (
         <Item
-            title={item.name}
-            subtitle={t('planSurface.creditsSince', { year: sinceYear(item.since) })}
-            detail={`No. ${formatSupporterNumber(item.number)}`}
+            title={item.name ?? t('planSurface.thanksNumberLine', { number: formatSupporterNumber(item.number) })}
+            subtitle={item.since !== undefined ? t('planSurface.creditsSince', { year: sinceYear(item.since) }) : undefined}
+            detail={item.name ? `No. ${formatSupporterNumber(item.number)}` : undefined}
             showChevron={false}
-            onPress={item.link ? () => { void openExternalUrl(item.link!); } : undefined}
         />
     ), []);
 

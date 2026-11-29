@@ -143,7 +143,7 @@ describe('PlanSupporterScreen', () => {
         });
 
         try {
-            respond = () => Response.json({ ...plan, supporter: { active: true, since: 1, number: 42, recurringSince: null } });
+            respond = () => Response.json({ ...plan, supporter: { active: true, since: 1, number: 42, recurringSince: null }, discordAvailable: true });
             const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
             await flush();
             expect(screen.findAllByTestId('plan-supporter-ring').length).toBeGreaterThan(0);
@@ -155,7 +155,9 @@ describe('PlanSupporterScreen', () => {
             expect(openBrowser).not.toHaveBeenCalled();
 
             await screen.pressByTestIdAsync(row);
-            expect(start).toHaveBeenLastCalledWith(`${HAPPIER_CLOUD_SERVER_URL}/v1/supporter/discord/start`, expect.objectContaining({ method: 'POST', body: '{}' }));
+            expect(start).toHaveBeenLastCalledWith(`${HAPPIER_CLOUD_SERVER_URL}/v1/supporter/discord/start`, expect.objectContaining({ method: 'POST' }));
+            // After approving on Discord, the supporter comes back to Plans & Supporter in the app.
+            expect(JSON.parse(String(start.mock.lastCall?.[1]?.body))).toEqual({ returnUrl: expect.stringMatching(/\/settings\/plan$/) });
             expect(openBrowser).toHaveBeenCalledExactlyOnceWith(url);
             expect(screen.root.findAllByProps({ testID: 'plan-supporter-discord-error' })).toHaveLength(0);
 
@@ -164,6 +166,124 @@ describe('PlanSupporterScreen', () => {
         } finally {
             await act(async () => { storage.setState({ profile, profileScope }); });
         }
+    });
+
+    it('offers no Discord link where the server has not set Discord up', async () => {
+        respond = () => Response.json({ ...freeOnCloud([]), supporter: { active: true, since: 1, number: 42, recurringSince: null } });
+        const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+
+        expect(screen.findAllByTestId('plan-supporter-ring').length).toBeGreaterThan(0);
+        expect(screen.findAllByTestId('plan-supporter-discord')).toHaveLength(0);
+    });
+
+    it('prints the Contributor edition on a pass earned by a merged pull request', async () => {
+        respond = () => Response.json({ ...freeOnCloud([]), supporter: { active: true, since: 1, number: 42, recurringSince: null }, supporterKind: 'contributor' });
+        const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+
+        expect(texts(screen.root)).toContain('Contributor');
+    });
+
+    it("opens the account's own signed-in billing portal from Manage, and the public portal when that fails", async () => {
+        const member: AccountPlanResponseV1 = {
+            ...freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]),
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false, },
+            supporter: { active: true, since: 1, number: 1, recurringSince: null },
+        };
+        member.offers = { ...member.offers!, portalUrl: 'https://polar.sh/happier/portal' };
+        respond = () => Response.json(member);
+        const signedIn = 'https://polar.sh/happier/portal/session?customer_session_token=abc';
+        let portal: () => Response = () => Response.json({ url: signedIn });
+        setRuntimeFetch(async (input, init) => {
+            const url = String(input);
+            if (url.endsWith('/v1/billing/portal') && init?.method === 'POST') return portal();
+            if (url.endsWith('/v1/account/plan')) return respond();
+            if (url.includes('/v2/sessions/leaving')) return leaving();
+            if (url.includes('/v2/sessions/retention-summary')) return summary();
+            return Response.json({});
+        });
+        const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+
+        // The plan is named at the top of Your plan, not only inside a sentence.
+        expect(screen.findAllByTestId('plan-member-name').length).toBeGreaterThan(0);
+        expect(texts(screen.root as never)).toContain('Happier Plus');
+
+        openBrowser.mockClear();
+        await screen.pressByTestIdAsync('plan-manage');
+        expect(openBrowser).toHaveBeenCalledExactlyOnceWith(signedIn);
+
+        portal = () => Response.json({ error: 'unavailable' }, { status: 503 });
+        openBrowser.mockClear();
+        await screen.pressByTestIdAsync('plan-manage');
+        expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal');
+    });
+
+    it('lets a supporter appear in the credits and on the wall under a name they choose, and leave again', async () => {
+        respond = () => Response.json({ ...freeOnCloud([]), supporter: { active: true, since: 1, number: 1, recurringSince: null } });
+        // The supporter's own record carries the name they chose (Cloud).
+        let publicName: string | null = null;
+        const ownRecord = () => ({
+            record: { number: 1, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null, code: 'a'.repeat(32), publicName },
+        });
+        const patches: unknown[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = String(input);
+            if (url.endsWith('/v1/account/supporter') && (init?.method ?? 'GET') === 'GET') return Response.json(ownRecord());
+            if (url.endsWith('/v1/supporter/profile') && init?.method === 'PATCH') {
+                patches.push(JSON.parse(String(init.body)));
+                return Response.json({ ok: true });
+            }
+            if (url.endsWith('/v1/account/plan')) return respond();
+            if (url.includes('/v2/sessions/leaving')) return leaving();
+            if (url.includes('/v2/sessions/retention-summary')) return summary();
+            return Response.json({});
+        });
+        const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+
+        const toggle = () => screen.root.find((node) => node.props.testID === 'plan-supporter-credits-switch' && typeof node.props.onValueChange === 'function');
+        expect(toggle().props.value).toBe(false);
+        expect(screen.findAllByTestId('plan-supporter-credits-name')).toHaveLength(0);
+
+        await act(async () => { toggle().props.onValueChange(true); });
+        await flush();
+        const input = (id: string) => screen.root.find((node) => node.props.testID === id && typeof node.props.onChangeText === 'function');
+        await act(async () => { input('plan-supporter-credits-name').props.onChangeText('  Ada Lovelace  '); });
+        await screen.pressByTestIdAsync('plan-supporter-credits-save');
+        await flush();
+        // A name only: links on the wall are kept for company sponsorships, so any old one is cleared.
+        expect(patches).toEqual([{ publicName: 'Ada Lovelace', publicLink: null }]);
+        expect(screen.findAllByTestId('plan-supporter-credits-link')).toHaveLength(0);
+
+        await act(async () => { toggle().props.onValueChange(false); });
+        await flush();
+        expect(patches.at(-1)).toEqual({ publicName: null, publicLink: null });
+
+        // Someone already on the wall opens the screen with their name in place.
+        publicName = 'Ada Lovelace';
+        resetAccountPlanResourceForTests();
+        const again = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        expect(again.root.find((node) => node.props.testID === 'plan-supporter-credits-switch' && typeof node.props.onValueChange === 'function').props.value).toBe(true);
+        expect(again.root.find((node) => node.props.testID === 'plan-supporter-credits-name' && typeof node.props.onChangeText === 'function').props.value).toBe('Ada Lovelace');
+    });
+
+    it('lets an existing supporter support again, opening the offer on a one-time amount', async () => {
+        const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+        respond = () => Response.json({ ...freeOnCloud([]), supporter: { active: true, since: 1, number: 7, recurringSince: null } });
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+
+        (modal.show as unknown as { mockClear: () => void }).mockClear();
+        await screen.pressByTestIdAsync('plan-support-again');
+        const shown = (modal.show as unknown as { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } }).mock.calls.at(-1)?.[0];
+        expect(shown?.props).toEqual(expect.objectContaining({ initialInterval: 'once' }));
     });
 
     it('speaks only of supporting Happier where the server offers no plans', async () => {

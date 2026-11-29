@@ -4,6 +4,8 @@ import { Platform } from 'react-native';
 import {
     fetchAccountSupporter,
     PlanSurfaceRequestError,
+    postBillingCheckout,
+    postBillingPortal,
     postBillingRefresh,
     postSupporterLinkStart,
     postSupporterLookup,
@@ -14,6 +16,8 @@ import { HAPPIER_CLOUD_SERVER_URL, isHappierCloudServerUrl } from '@/sync/domain
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { resolveAppUrlScheme } from '@/utils/url/appScheme';
+import { isTauriDesktop } from '@/utils/platform/tauri';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -83,13 +87,37 @@ export function buildCheckoutUrl(params: Readonly<{ checkoutUrl: string; ref: st
     return url.toString();
 }
 
-/** Opens the hosted checkout in the system browser. Nothing is paid until the person finishes there. */
+/**
+ * Where a checkout or an account link sends the person back once they finish: Plans & Supporter in
+ * this app. The browser app comes back to its own origin; the desktop and phone apps to their scheme.
+ */
+export function resolvePlanReturnUrl(): string {
+    if (Platform.OS === 'web' && !isTauriDesktop() && typeof window !== 'undefined' && window.location?.origin) {
+        return `${window.location.origin}/settings/plan`;
+    }
+    return `${resolveAppUrlScheme()}://settings/plan`;
+}
+
+/**
+ * Opens the hosted checkout in the system browser. Nothing is paid until the person finishes there.
+ * Where this server bills the account (Happier Cloud), it makes the checkout itself; the static
+ * checkout link is for self-hosted servers and for when that request fails.
+ */
 async function openCheckout(params: Readonly<{
     checkoutUrl: string | null | undefined;
     accountId: string;
+    product: string;
     /** Pay-what-you-like amount for the Supporter pack; omitted for a fixed-price plan. */
     amountMinor?: number;
 }>): Promise<CheckoutOpenResult> {
+    if (usesAccountBilling()) {
+        const made = await postBillingCheckout({
+            product: params.product,
+            ...(params.amountMinor !== undefined ? { amountCents: params.amountMinor } : {}),
+            returnUrl: resolvePlanReturnUrl(),
+        }).catch(() => null);
+        if (made) return (await openExternalUrl(made).catch(() => false)) ? 'opened' : 'failed';
+    }
     if (!params.checkoutUrl) return 'unavailable';
     try {
         const ref = await resolvePurchaseRef({ accountId: params.accountId });
@@ -106,7 +134,9 @@ export async function openPlanCheckout(params: Readonly<{
     accountId: string;
 }>): Promise<CheckoutOpenResult> {
     const price = params.plan.prices.find((candidate) => candidate.interval === params.interval);
-    if (supportsHostedCheckout()) return openCheckout({ checkoutUrl: price?.checkoutUrl, accountId: params.accountId });
+    if (supportsHostedCheckout()) {
+        return openCheckout({ checkoutUrl: price?.checkoutUrl, accountId: params.accountId, product: `plan:${params.plan.id}:${params.interval}` });
+    }
     if (!supportsStoreCheckout() || !price || !(price.storeProductId || price.storeOfferingId)) return 'unavailable';
     const scope = storeScope(params.accountId);
     if (!scope) return 'unavailable';
@@ -130,6 +160,7 @@ export function openSupporterCheckout(params: Readonly<{
     return openCheckout({
         checkoutUrl: params.offer.checkoutUrls?.[params.interval],
         accountId: params.accountId,
+        product: `supporter:${params.interval}`,
         amountMinor: params.amountMinor,
     });
 }
@@ -148,7 +179,7 @@ async function openSupporterLink(
     try {
         const code = await readCode?.();
         if ((readCode && !code) || !current()) return false;
-        const url = await postSupporterLinkStart(provider, code);
+        const url = await postSupporterLinkStart(provider, code, resolvePlanReturnUrl());
         return url !== null && current() && await openExternalUrl(url);
     } catch {
         return false;
@@ -165,7 +196,7 @@ export function openSupporterDiscordLink(accountId: string): Promise<boolean> {
     return openSupporterLink('discord', accountId, cloudAccount ? undefined : async () => (await fetchAccountSupporter()).record?.code);
 }
 
-/** The provider authenticates the account holder by email code in its portal. */
+/** Opens the billing provider's portal: a signed-in session where the server issues one, else the public portal. */
 export async function openBillingManage(portalUrl: string | null, native?: { accountId: string; source: string | null }): Promise<boolean> {
     try {
         if (native?.source === 'app_store' || native?.source === 'play') {
@@ -179,7 +210,10 @@ export async function openBillingManage(portalUrl: string | null, native?: { acc
             const url = scope ? await getManagementURL(scope) : null;
             return Boolean(url && scope?.shouldContinue() && await openExternalUrl(url));
         }
-        return portalUrl ? await openExternalUrl(portalUrl) : false;
+        // The account's own signed-in portal first; the public one asks for an email code.
+        const signedIn = await postBillingPortal().catch(() => null);
+        const url = signedIn ?? portalUrl;
+        return url ? await openExternalUrl(url) : false;
     } catch {
         return false;
     }

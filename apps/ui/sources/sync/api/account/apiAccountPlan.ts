@@ -91,19 +91,61 @@ export async function fetchAccountSupporter(): Promise<AccountSupporterResponseV
     return AccountSupporterResponseV1Schema.parse(await response.json());
 }
 
-/** Authenticated starts use the active account. Code-based starts go to Cloud without Home credentials. */
-export async function postSupporterLinkStart(provider: 'discord' | 'github', code?: string): Promise<string | null> {
+/**
+ * Authenticated starts use the active account. Code-based starts go to Cloud without Home
+ * credentials. `returnUrl` is where the provider sends the person back after approving (the app,
+ * not happier.dev); a server that does not know it ignores it.
+ */
+export async function postSupporterLinkStart(provider: 'discord' | 'github', code?: string, returnUrl?: string): Promise<string | null> {
     const route = `/v1/supporter/${provider}/start`;
     const includeAuth = code === undefined;
     const response = await serverFetch(includeAuth ? route : `${HAPPIER_CLOUD_SERVER_URL}${route}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code, returnUrl }),
         redirect: 'error',
     }, { includeAuth });
     if (!response.ok) return null;
     const hostname = provider === 'discord' ? /^discord\.com$/ : /^github\.com$/;
     return z.object({ url: z.url({ protocol: /^https$/, hostname }) }).parse(await response.json()).url;
+}
+
+/**
+ * A signed-in billing portal for this account (`POST /v1/billing/portal`), or null where the server
+ * has none (older servers, no billing customer yet). The caller falls back to the public portal.
+ */
+export async function postBillingPortal(): Promise<string | null> {
+    const path = '/v1/billing/portal';
+    const response = await serverFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (!response.ok) return null;
+    const body = z.object({ url: z.url({ protocol: /^https$/ }) }).safeParse(await response.json());
+    return body.success ? body.data.url : null;
+}
+
+/**
+ * A checkout the server makes for this account (`POST /v1/billing/checkout`): `product` is
+ * `plan:<planId>:<interval>` or `supporter:monthly` / `supporter:once`. Null where the server makes
+ * none (self-hosted, older servers, provider unavailable); the caller falls back to the static link.
+ */
+export async function postBillingCheckout(request: Readonly<{ product: string; amountCents?: number; returnUrl: string }>): Promise<string | null> {
+    const path = '/v1/billing/checkout';
+    const response = await serverFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
+    if (!response.ok) return null;
+    const body = z.object({ url: z.url({ protocol: /^https$/ }) }).safeParse(await response.json());
+    return body.success ? body.data.url : null;
+}
+
+export type SupporterPublicProfile = Readonly<{ publicName: string | null; publicLink: string | null }>;
+
+/** `PATCH /v1/supporter/profile` for the signed-in supporter. Null clears a field. */
+export async function patchSupporterPublicProfile(profile: SupporterPublicProfile): Promise<void> {
+    const path = '/v1/supporter/profile';
+    const response = await serverFetch(path, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(profile),
+    });
+    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
 }
 
 /** Self-hosted only; Cloud answers 403 `billing_configured`. */
