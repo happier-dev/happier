@@ -104,18 +104,16 @@ export const exceptionActions = {
           return { status: 'disabled' as const };
         const runtime = localCaptureBackground.readRuntime();
         if (!runtime) throw new PluginError({ code: 'collector_unavailable' });
-        const items = await runtime.store.exceptionOccurrences({
-          worktree: selected.partition,
-          fingerprint: input.fingerprint,
-          limit: input.page.limit,
-          before: input.page.before,
-        });
-        const last = items.at(-1);
         const window = input.window;
         if (window && window.until <= window.since) {
           throw new PluginError({ code: 'invalid_parameters', message: 'The trend window must end after it starts.' });
         }
-        const trend = window ? await runtime.store.exceptionTrend({ worktree: selected.partition, fingerprint: input.fingerprint, ...window }) : undefined;
+        const selection = { worktree: selected.partition, fingerprint: input.fingerprint };
+        const [items, trend] = await Promise.all([
+          runtime.store.exceptionOccurrences({ ...selection, limit: input.page.limit, before: input.page.before }),
+          window ? runtime.store.exceptionTrend({ ...selection, ...window }) : undefined,
+        ]);
+        const last = items.at(-1);
         let stacktrace: string | null | undefined;
         let sourceContext: string | null | undefined;
         if (input.occurrenceId !== undefined) {

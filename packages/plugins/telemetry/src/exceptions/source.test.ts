@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import {
@@ -52,7 +52,7 @@ const record = (
   updatedAtMs,
 });
 
-function context(sharing?: unknown) {
+function context(sharing?: unknown, beforeOwnRead?: () => Promise<void>) {
   const account = createInMemoryAccountCollection({
     definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
     pluginId: 'happier.telemetry',
@@ -63,10 +63,14 @@ function context(sharing?: unknown) {
     ['c', 'ignored', 20],
   ] as const)
     account.control.seed(record(id, status, at));
-  const collection =
-    sharing === undefined
-      ? account.collection
-      : { ...account.collection, sharing };
+  const collection = {
+    ...account.collection,
+    ...(sharing === undefined ? {} : { sharing }),
+    async query(...args: Parameters<typeof account.collection.query>) {
+      await beforeOwnRead?.();
+      return account.collection.query(...args);
+    },
+  };
   // Account storage is the persistent-store boundary; everything above it is the real source code.
   return {
     signal: new AbortController().signal,
@@ -75,6 +79,16 @@ function context(sharing?: unknown) {
 }
 
 describe('built-in Happier exceptions Triage source', () => {
+  it('starts Team-shared history while the own Account page is pending', async () => {
+    let releaseOwn!: () => void;
+    const own = new Promise<void>(resolve => { releaseOwn = resolve; });
+    const sharedWithMe = vi.fn(async () => ({ rows: [] }));
+    const done = scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 5 } },
+      context({ sharedWithMe }, () => own));
+    try { expect(sharedWithMe).toHaveBeenCalledOnce(); }
+    finally { releaseOwn(); await done; }
+    await expect(done).resolves.toMatchObject({ kind: 'complete', evidence: { kind: 'walkFinished' } });
+  });
   it('hands the detail surface what its occurrence and stack reads need, on the exact read only', async () => {
     const got = TriageGetResultV1Schema.parse(
       await getTelemetryException(

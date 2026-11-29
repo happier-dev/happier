@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -97,9 +97,19 @@ describe('native exception Actions on the collector', () => {
   it('admits each request through R16, reads occurrences on demand, and routes lifecycle edits only to the single writer', async () => {
     const fixture = createCaptureSqliteFixture();
     for (const migration of captureMigrations) await migration.up(fixture.db);
+    let holdOccurrences: Promise<void> | undefined;
+    let trendStarted = false;
+    const db: DaemonDatabase = {
+      ...fixture.db,
+      async query<T extends DaemonDatabaseRow>(statement: string, params?: readonly DaemonDatabaseValue[]) {
+        if (statement.includes('requestFacts AS')) await holdOccurrences;
+        if (statement.includes('GROUP BY bucket')) trendStarted = true;
+        return fixture.db.query<T>(statement, params);
+      },
+    };
     // Daemon database, host admission and Account storage are SDK process boundaries; the plugin, store and writer are real.
     const storage = {
-      daemon: { database: async () => fixture.db },
+      daemon: { database: async () => db },
     } as unknown as PluginServices['storage'];
     let exceptions = true;
     let refuse = false;
@@ -172,7 +182,12 @@ describe('native exception Actions on the collector', () => {
       });
       expect.soft(await readCaptureDetail()).toMatchObject({ ok: true, detail: null });
       // J2 detail: the 7-day trend and Requests affected come from the same retained occurrences.
-      expect(await read({ window: { since: 0, until: 3000, bucketMs: 1000 } })).toMatchObject({
+      let releaseOccurrences!: () => void;
+      holdOccurrences = new Promise<void>(resolve => { releaseOccurrences = resolve; });
+      const trend = read({ window: { since: 0, until: 3000, bucketMs: 1000 } });
+      try { await vi.waitFor(() => expect(trendStarted).toBe(true), { timeout: 200 }); }
+      finally { releaseOccurrences(); await trend; }
+      expect(await trend).toMatchObject({
         status: 'ok',
         trend: [
           { since: 0, until: 1000, count: 0 },

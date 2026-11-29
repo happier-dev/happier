@@ -225,50 +225,38 @@ async function readAll(
 ): Promise<Readonly<{ items: readonly Item[]; sharedUnavailable: boolean }> | null> {
   const issues = collection(context);
   if (!issues) return null;
-  const items: Item[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await issues.query(
-      { index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX, order: 'asc', ...(cursor ? { cursor } : {}) },
-      { signal: context.signal },
-    );
-    items.push(
-      ...page.rows.map((row) => ({ rowId: row.rowId, value: row.value })),
-    );
-    cursor = page.nextCursor;
-  } while (cursor);
-  items.sort(
-    (left, right) =>
-      right.value.updatedAtMs - left.value.updatedAtMs ||
-      left.rowId.localeCompare(right.rowId),
-  );
-  const shared: Item[] = [];
-  cursor = undefined;
-  try {
+  const newestFirst = (left: Item, right: Item) => right.value.updatedAtMs - left.value.updatedAtMs || left.rowId.localeCompare(right.rowId);
+  const ownPages = async () => {
+    const items: Item[] = [];
+    let cursor: string | undefined;
     do {
-      const page = await issues.sharing.sharedWithMe(cursor ? { cursor } : {}, {
-        signal: context.signal,
-      });
-      shared.push(
-        ...page.rows.map((row) => ({
-          rowId: row.rowId,
-          value: row.value,
-          ownerAccountId: row.ownerAccountId,
-        })),
+      const page = await issues.query(
+        { index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX, order: 'asc', ...(cursor ? { cursor } : {}) },
+        { signal: context.signal },
       );
+      items.push(...page.rows.map(({ rowId, value }) => ({ rowId, value })));
       cursor = page.nextCursor;
     } while (cursor);
-  } catch (error) {
-    // Own records stay readable when shared reads are unavailable; coverage says so.
-    if (context.signal.aborted) throw error;
-    return { items, sharedUnavailable: true };
-  }
-  shared.sort(
-    (left, right) =>
-      right.value.updatedAtMs - left.value.updatedAtMs ||
-      left.rowId.localeCompare(right.rowId),
-  );
-  return { items: [...items, ...shared], sharedUnavailable: false };
+    return items.sort(newestFirst);
+  };
+  const sharedPages = async () => {
+    const items: Item[] = [];
+    let cursor: string | undefined;
+    try {
+      do {
+        const page = await issues.sharing.sharedWithMe(cursor ? { cursor } : {}, { signal: context.signal });
+        items.push(...page.rows.map(({ rowId, value, ownerAccountId }) => ({ rowId, value, ownerAccountId })));
+        cursor = page.nextCursor;
+      } while (cursor);
+    } catch (error) {
+      // Own records stay readable when shared reads are unavailable; coverage says so.
+      if (context.signal.aborted) throw error;
+      return null;
+    }
+    return items.sort(newestFirst);
+  };
+  const [own, shared] = await Promise.all([ownPages(), sharedPages()]);
+  return shared === null ? { items: own, sharedUnavailable: true } : { items: [...own, ...shared], sharedUnavailable: false };
 }
 
 export async function scanTelemetryExceptions(

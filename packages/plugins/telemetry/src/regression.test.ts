@@ -17,6 +17,9 @@ describe('retained regression Actions', () => {
         for (const migration of captureMigrations) await migration.up(fixture.db);
         const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
         const calls: string[] = [];
+        const detailIds: (string | undefined)[] = [];
+        let releaseLive!: () => void;
+        const pendingLive = new Promise<void>(resolve => { releaseLive = resolve; });
         const catalog: UsageModelPriceCatalog = { v: 1, models: { reference: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } },
             provenance: { source: 'litellm', origin: 'fetched', asOfMs: 1, revision: 'regression-cost-fixture', fetchStatus: 'ready' } };
         // Only the authenticated host Action and daemon SQLite adapters are substituted.
@@ -27,9 +30,13 @@ describe('retained regression Actions', () => {
                 { id: 'live', state: 'succeeded', operation: 'deploy', settledAtMs: 2000 },
                 { id: 'old', state: 'succeeded', operation: 'deploy', settledAtMs: 500 },
             ], nextCursor: null };
-            if (id === 'deployments.receipts.get') return { ok: true, investigation: {
+            if (id === 'deployments.receipts.get') {
+                detailIds.push(input.deploymentId);
+                if (input.deploymentId === 'live') await pendingLive;
+                return { ok: true, investigation: {
                 sourceLabel: input.deploymentId === 'old' ? oldLabel : liveLabel,
-            } };
+                } };
+            }
             if (id === 'settings.get') return { anchor: 'usage.modelPrices', value: { 'private-model': { kind: 'map', modelId: 'reference' } } };
             if (id === 'usage.prices.get') return catalog;
             throw new Error(`Unexpected host Action ${id}`);
@@ -57,7 +64,10 @@ describe('retained regression Actions', () => {
             ]);
             const compare = () => host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId: 'env',
                 serviceName: 'checkout', windowMs: 1000, measure: { kind: 'spend', costMode: 'api_equivalent' } });
-            const result = await compare();
+            const comparison = compare();
+            try { await vi.waitFor(() => expect(detailIds).toEqual(['live', 'old']), { timeout: 300 }); }
+            finally { releaseLive(); await comparison; }
+            const result = await comparison;
             expect(result).toMatchObject({ status: 'comparable', change: 4, changePercent: 100,
                 before: { measurements: { measure: 'spend', unit: 'USD', basis: 'catalog_estimate', value: 4 } },
                 after: { measurements: { measure: 'spend', unit: 'USD', basis: 'catalog_estimate', value: 8 } } });

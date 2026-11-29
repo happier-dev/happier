@@ -65,13 +65,20 @@ export const telemetryRegressionActions = {
             if (!live) return inconclusive('previous_deployment_required');
             const older = history.filter(item => item.settledAtMs < live.settledAtMs);
             if (!older.length) return inconclusive('previous_deployment_required');
-            const source = await readDeploymentSourceLabel(context, address, live.id);
+            const [liveSource, firstOlderSource] = await Promise.allSettled([
+                readDeploymentSourceLabel(context, address, live.id),
+                readDeploymentSourceLabel(context, address, older[0]!.id),
+            ]);
+            if (liveSource.status === 'rejected') throw liveSource.reason;
+            const source = liveSource.value;
             if (!source) return inconclusive('deployment_source_unavailable');
+            if (firstOlderSource.status === 'rejected') throw firstOlderSource.reason;
             let boundary = live.settledAtMs;
             let previous: SettledReceipt | undefined;
             // A repeat Receipt keeps the previous start of this release. Stop at the first different release.
             for (const receipt of older) {
-                const sameRelease = areDeploymentSourceLabelsEqualV1(source, await readDeploymentSourceLabel(context, address, receipt.id));
+                const label = receipt === older[0] ? firstOlderSource.value : await readDeploymentSourceLabel(context, address, receipt.id);
+                const sameRelease = areDeploymentSourceLabelsEqualV1(source, label);
                 if (sameRelease === null) return inconclusive('deployment_source_unavailable');
                 if (!sameRelease) {
                     previous = receipt;
