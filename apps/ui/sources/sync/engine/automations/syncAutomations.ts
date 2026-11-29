@@ -17,7 +17,6 @@ import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, type AutomationDefinitionListResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     resolveValidatedAutomationAccountEncryptionV1,
-    sameAutomationAccountContentIdentityV1,
     type AvailableAutomationAccountEncryptionV1,
 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import {
@@ -69,11 +68,6 @@ async function openAutomationListDisplays<T extends AutomationDefinitionListResp
         }
         return { ...automation, name: display.display.name, description: display.display.description };
     });
-    if (!params.shouldContinue()) return automations;
-    const current = await resolveEncryption();
-    if (!sameAutomationAccountContentIdentityV1(opened.witness, current.witness)) {
-        throw Object.assign(new Error('automation_stored_content_unavailable'), { code: 'automation_stored_content_unavailable' });
-    }
     return automations;
 }
 

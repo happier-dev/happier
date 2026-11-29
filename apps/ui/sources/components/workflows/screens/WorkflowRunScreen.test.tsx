@@ -457,6 +457,7 @@ async function renderSelectedPermissionRequests(contentRevision = '0') {
 async function renderRunScreen(overrides: Readonly<{
     run?: ReturnType<typeof createWorkflowRunSummaryFixture>;
     invocations?: readonly unknown[];
+    invocationPageParentRevision?: number;
     invocationDetails?: readonly WorkflowInvocationGetResultV1['invocation'][];
     memberInvocationDetails?: readonly WorkflowInvocationGetResultV1['invocation'][];
     failedInvocationDetails?: readonly WorkflowInvocationGetResultV1['invocation'][];
@@ -528,6 +529,7 @@ async function renderRunScreen(overrides: Readonly<{
                     ...invocationPage(input.cursor === undefined
                         ? input.lifecycles === undefined ? invocations : overrides.attentionInvocations ?? invocations
                         : []),
+                    ...(overrides.invocationPageParentRevision === undefined ? {} : { parentRevision: overrides.invocationPageParentRevision }),
                     ...(input.includeContent && overrides.invocationDetails ? { invocationDetails: overrides.invocationDetails } : {}),
                     ...(input.cursor === undefined && input.lifecycles === undefined && overrides.historyNextCursor !== undefined
                         ? { nextCursor: overrides.historyNextCursor }
@@ -4966,5 +4968,141 @@ describe('WorkflowRunScreen', () => {
             expect(readContentProps()?.selectedContentUnavailable).toBe(false);
             expect(readContentProps()?.onRespondToRequest).toBeTypeOf('function');
         });
+    });
+
+    it('NDP-04: gates coldAttention on heldCount/invocationAttentionRequired, skips redundant getInvocation, routes interrupted directly, and scopes review buffer selector', async () => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        // 1) Running Run with heldCount: 0 & invocationAttentionRequired: false skips coldAttention,
+        // and unrelated workflowRunReviewBuffers changes cause 0 commits on WorkflowRunScreen.
+        const runningZeroHold = createWorkflowRunSummaryFixture({
+            id: '11111111-1111-4111-8111-111111111111',
+            state: 'running',
+            revision: 3,
+            heldCount: 0,
+            invocationAttentionRequired: false,
+            origin: { kind: 'direct' },
+        });
+        let screenCommits = 0;
+        const screen = await renderRunScreen({
+            run: runningZeroHold,
+            invocations: [createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333' })],
+            wrap: content => {
+                storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(runningZeroHold)]);
+                return <React.Profiler id="run-screen" onRender={() => { screenCommits += 1; }}>{content}</React.Profiler>;
+            },
+        });
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.lifecycles !== undefined)).toHaveLength(0);
+
+        screenCommits = 0;
+        await act(async () => {
+            getStorage().setState((state) => {
+                const next = new Map(state.workflowRunReviewBuffers);
+                next.set('unrelated-run', { drafts: new Map([['inv-x', 'draft']]), readings: new Map() });
+                return { workflowRunReviewBuffers: next };
+            });
+        });
+        expect(screenCommits).toBe(0);
+        await screen.unmount();
+
+        // 2) Interrupted Run opening failure uses direct Machine routing once (no second selection getInvocation),
+        // and avoids Account workflow-storage invocations.get + readRunSummary pre-round-trips.
+        for (const action of Object.values(detailActions)) action.mockReset();
+        homeRequestPaths.length = 0;
+        nativeRecoveryReads.length = 0;
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'failed' });
+        const failedStep = createWorkflowInvocationIndexFixture({
+            id: '44444444-4444-4444-8444-444444444444',
+            parentRecordId: root.id,
+            sequence: '1',
+            lifecycle: 'failed',
+        });
+        const interruptedRun = createWorkflowRunSummaryFixture({
+            id: '11111111-1111-4111-8111-111111111111',
+            state: 'interrupted',
+            revision: 5,
+            machineId: 'machine-1',
+            heldCount: 0,
+            invocationAttentionRequired: false,
+            origin: { kind: 'direct' },
+            availability: { cancel: false, pause: false },
+        });
+        const failedStepDetail = {
+            index: failedStep,
+            parentRevision: interruptedRun.revision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1',
+                blockKind: 'step',
+                attempt: '0',
+                logicalInvocationRecordId: failedStep.id,
+                invocationPath: { blockId: 'analyze', scope: [] },
+                reason: { code: 'step_failed', message: 'Failed' },
+                execution: { kind: 'session', sessionId: 'sess-1', localInputId: 'in-1' },
+            }),
+        };
+        detailActions.getInvocation.mockResolvedValue({ invocation: failedStepDetail });
+        keyInvocationReads([root, failedStep]);
+        const interruptedScreen = await renderRunScreen({
+            run: interruptedRun,
+            invocations: [root, failedStep],
+            failedInvocation: failedStep,
+            failedInvocationDetails: [failedStepDetail],
+            wrap: content => {
+                storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(interruptedRun)]);
+                return content;
+            },
+        });
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(failedStep.id));
+        await act(async () => {});
+        // Only failedPromise ran 1 getInvocation for failedStep (selectedInvocation effect reused it;
+        // getRun runs once for screen getRun and once inside the direct Machine owner's openAccepted — 0 Account pre-reads).
+        expect(detailActions.getInvocation.mock.calls.filter(([input]) => input.invocationId === failedStep.id)).toHaveLength(1);
+        expect(detailActions.getRun).toHaveBeenCalledTimes(2);
+        expect(nativeRecoveryReads).toEqual([failedStep.id]);
+        await interruptedScreen.unmount();
+
+        // 3) Terminal Run with routeState.invocationId hydrated by coldHistory makes 0 getInvocation calls.
+        for (const action of Object.values(detailActions)) action.mockReset();
+        const terminalRun = createWorkflowRunSummaryFixture({
+            id: '11111111-1111-4111-8111-111111111111',
+            state: 'succeeded',
+            revision: 7,
+            heldCount: 0,
+            invocationAttentionRequired: false,
+            origin: { kind: 'direct' },
+        });
+        const doneStep = createWorkflowInvocationIndexFixture({
+            id: '55555555-5555-4555-8555-555555555555',
+            parentRecordId: root.id,
+            sequence: '1',
+            lifecycle: 'completed',
+        });
+        const doneDetail = {
+            index: doneStep,
+            parentRevision: 8,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1',
+                blockKind: 'step',
+                attempt: '0',
+                logicalInvocationRecordId: doneStep.id,
+                invocationPath: { blockId: 'analyze', scope: [] },
+                result: 'Finished',
+            }),
+        };
+        routeState.invocationId = doneStep.id;
+        detailActions.getInvocation.mockResolvedValue({ invocation: doneDetail });
+        const terminalScreen = await renderRunScreen({
+            run: terminalRun,
+            invocations: [root, doneStep],
+            invocationPageParentRevision: terminalRun.revision,
+            invocationDetails: [doneDetail],
+            wrap: content => {
+                storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(terminalRun)]);
+                return content;
+            },
+        });
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(doneStep.id));
+        await act(async () => {});
+        expect(detailActions.getInvocation).toHaveBeenCalledTimes(0);
+        await terminalScreen.unmount();
     });
 });

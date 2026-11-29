@@ -274,7 +274,7 @@ describe('fetchAndApplyAutomations', () => {
         })], null);
         expect(network.httpRequests.filter(({ url }) => new URL(url).pathname.startsWith('/v3/automations'))
             .map(({ url }) => new URL(url).pathname)).toEqual(['/v3/automations']);
-        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(2);
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(1);
     });
 
     it('opens list displays from the held Account observation: repeated syncs add no currentness reads', async () => {
@@ -336,7 +336,7 @@ describe('fetchAndApplyAutomations', () => {
         })], null);
         expect(network.httpRequests.filter(({ url }) => new URL(url).pathname.startsWith('/v3/automations'))
             .map(({ url }) => new URL(url).pathname)).toEqual(['/v3/automations']);
-        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(2);
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(1);
     });
 
     it('opens one current observation-only Event display carrier for the list without a detail fanout', async () => {
@@ -374,7 +374,7 @@ describe('fetchAndApplyAutomations', () => {
         })], null);
         expect(network.httpRequests.filter(({ url }) => new URL(url).pathname.startsWith('/v3/automations'))
             .map(({ url }) => new URL(url).pathname)).toEqual(['/v3/automations']);
-        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(2);
+        expect(network.httpRequests.filter(({ url }) => new URL(url).pathname === '/v1/account/encryption/currentness')).toHaveLength(1);
     });
 
     it('refreshes already-loaded run lists through the shared request-concurrency owner', async () => {

@@ -556,13 +556,16 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const ordinaryAccountCredential = account.credentialAuthorityKind === 'account' || account.credentialAuthorityKind === 'terminal';
     const resolveExecutionPlacement = (args: WorkflowActionExecuteArgs) => {
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';
+        const directMachineInvocationGet = args.actionId === 'workflow.run.invocations.get'
+            && args.context.externalActionTarget?.kind === 'machine';
         const recoveryRunId = args.actionId === WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1
             || (args.actionId === WORKFLOW_RUN_RESUME_ACTION_ID_V1 && args.input.mode === 'recover') ? args.input.runId : undefined;
         const machineOrHostOperation = args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
             || recoveryRunId !== undefined
+            || directMachineInvocationGet
             || (args.actionId === 'workflow.trigger.run_now' && isWorkflowTriggerAgentCallerV1(args.context))
             || (isWorkflowHostAdmittedChildActionIdV1(args.actionId) && args.context.authority !== 'present_user');
-        return { accountOperation: ordinaryAccountCredential && !restrictedResource && !machineOrHostOperation, recoveryRunId };
+        return { accountOperation: ordinaryAccountCredential && !restrictedResource && !machineOrHostOperation, recoveryRunId, directMachineInvocationGet };
     };
     const execute = async (rawArgs: WorkflowActionExecuteArgs,
         confirmation?: WorkflowStartConfirmation): ReturnType<WorkflowActionExecute> => {
@@ -578,7 +581,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         // and materializer.
         let result: unknown;
         try {
-            const { accountOperation, recoveryRunId } = resolveExecutionPlacement(args);
+            const { accountOperation, recoveryRunId, directMachineInvocationGet } = resolveExecutionPlacement(args);
             // Account reads are admitted by the Workflow executor; ordinary Machine operations
             // consume the same UI policy before relaying. Scoped credentials keep host admission.
             if (ordinaryAccountCredential && !accountOperation && !await isWorkflowFeatureEnabled()) return unavailable;
@@ -607,9 +610,28 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 relayArgs = { ...args, context: { ...args.context,
                     externalActionTarget: { kind: 'machine', machineId: run.machineId } } };
             }
-            result = await (accountOperation
-                ? executeAccount(args) : executeRelay(relayArgs));
-            if (ordinaryAccountCredential && !restrictedResource && args.actionId === 'workflow.run.invocations.get') {
+            if (ordinaryAccountCredential && !restrictedResource && directMachineInvocationGet) {
+                // Target Machine is already known: route directly to the Machine and fall back to Account
+                // once only if the Machine is unreachable or returns a failure, avoiding readRunSummary and extra Account reads.
+                let directSucceeded = false;
+                try {
+                    const observed = await executeRelay(relayArgs);
+                    if (!ActionExecuteFailureSchema.safeParse(observed).success) {
+                        result = observed;
+                        directSucceeded = true;
+                    }
+                } catch (error) {
+                    account.assertCurrent();
+                    if ((args.signal ?? args.context.signal)?.aborted) throw error;
+                }
+                if (!directSucceeded) {
+                    result = await executeAccount(args);
+                }
+            } else {
+                result = await (accountOperation
+                    ? executeAccount(args) : executeRelay(relayArgs));
+            }
+            if (ordinaryAccountCredential && !restrictedResource && !directMachineInvocationGet && args.actionId === 'workflow.run.invocations.get') {
                 const opened = WorkflowInvocationGetResultV1Schema.safeParse(result);
                 const retry = opened.success ? opened.data.invocation.recoveryAvailability?.retry : undefined;
                 if (opened.success && retry && !(retry.kind === 'unavailable' && retry.reason === 'run_not_interrupted')) {

@@ -43,6 +43,37 @@ function projectWorkflowSections(serverId: string, folders: Readonly<Record<stri
     });
 }
 
+type WorkflowSectionsTracker = {
+    lifetime: ServerAccountScopeLifetime;
+    status: 'loading' | 'settled' | 'failed';
+    stale: false | 'all' | Set<string>;
+    readerCount: number;
+    pending: { controller: AbortController; ids?: readonly string[] } | undefined;
+    unsubscribe: (() => void) | null;
+    retirement: Readonly<{ dispose(): void }> | null;
+};
+
+const workflowSectionsByServerId = new Map<string, WorkflowSectionsTracker>();
+
+function disposeSectionsTracker(serverId: string, entry: WorkflowSectionsTracker): void {
+    entry.retirement?.dispose();
+    entry.retirement = null;
+    entry.pending?.controller.abort();
+    entry.pending = undefined;
+    entry.unsubscribe?.();
+    entry.unsubscribe = null;
+    if (workflowSectionsByServerId.get(serverId) === entry) {
+        workflowSectionsByServerId.delete(serverId);
+    }
+}
+
+export function resetWorkflowSectionsForTests(): void {
+    for (const [serverId, entry] of [...workflowSectionsByServerId.entries()]) {
+        disposeSectionsTracker(serverId, entry);
+    }
+    workflowSectionsByServerId.clear();
+}
+
 /** Workflow memberships in the same Account sections used by Sessions. */
 export function useWorkflowSections(focused: boolean, lifetime: ServerAccountScopeLifetime | null, ids: readonly string[]) {
     const serverId = lifetime?.scope.serverId ?? null;
@@ -54,31 +85,85 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
     const { executeValue } = useMountedActionExecution(lifetime?.scope);
     React.useEffect(() => {
         if (!demanded || !lifetime) return;
-        let pending: { controller: AbortController; ids?: readonly string[] } | undefined;
+        const activeServerId = lifetime.scope.serverId;
+        const existing = workflowSectionsByServerId.get(activeServerId);
+        if (existing && existing.lifetime !== lifetime) {
+            disposeSectionsTracker(activeServerId, existing);
+        }
+        let entry = workflowSectionsByServerId.get(activeServerId);
+        if (!entry) {
+            entry = {
+                lifetime,
+                status: 'loading',
+                stale: 'all',
+                readerCount: 0,
+                pending: undefined,
+                unsubscribe: null,
+                retirement: null,
+            };
+            workflowSectionsByServerId.set(activeServerId, entry);
+        }
+        const tracker = entry;
         const refresh = (changedIds?: readonly string[]) => {
             if (!lifetime.isCurrent()) return;
-            const haveAssignments = store.getState().organizationWorkflowFolderAssignmentsByServerId[lifetime.scope.serverId] !== undefined;
-            let ids: readonly string[] | undefined;
-            if (changedIds && haveAssignments && (!pending || pending.ids)) {
-                const combined = [...new Set([...(pending?.ids ?? []), ...changedIds])];
-                if (combined.length <= SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS) ids = combined;
+            const haveAssignments = store.getState().organizationWorkflowFolderAssignmentsByServerId[activeServerId] !== undefined;
+            let changed: readonly string[] | undefined;
+            if (changedIds && haveAssignments && (!tracker.pending || tracker.pending.ids)) {
+                const combined = [...new Set([...(tracker.pending?.ids ?? []), ...changedIds])];
+                if (combined.length <= SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS) changed = combined;
             }
-            pending?.controller.abort();
-            const attempt = { controller: new AbortController(), ids };
-            pending = attempt;
-            void readWorkflowSections(lifetime, ids, attempt.controller.signal).catch(() => {
+            tracker.pending?.controller.abort();
+            const attempt = { controller: new AbortController(), ids: changed };
+            tracker.pending = attempt;
+            tracker.stale = false;
+            void readWorkflowSections(lifetime, changed, attempt.controller.signal).then(() => {
+                if (tracker.pending === attempt && !attempt.controller.signal.aborted && lifetime.isCurrent()) {
+                    tracker.status = 'settled';
+                }
+            }).catch(() => {
                 // Keep admitted memberships. Move offers retry if no snapshot has settled.
-            }).finally(() => { if (pending === attempt) pending = undefined; });
+                if (tracker.pending === attempt && !attempt.controller.signal.aborted) {
+                    tracker.status = 'failed';
+                    tracker.stale = 'all';
+                }
+            }).finally(() => {
+                if (tracker.pending === attempt) tracker.pending = undefined;
+            });
         };
-        const unsubscribe = subscribeHomeAccountChange(event => {
-            const changes = event.workflowSectionChanges;
-            if (event.entityIds === undefined || event.source === 'connected' || event.source === 'snapshot'
-                || changes === 'all' || (changes === undefined && event.entityIds.includes('session-organization'))) refresh();
-            else if (changes && changes !== 'none') refresh(changes);
-        }, { serverIds: [lifetime.scope.serverId], reconnect: 'refresh', includeCatchUpPending: 'recovery' });
-        const retirement = lifetime.onRetire(() => { pending?.controller.abort(); unsubscribe(); });
-        refresh();
-        return () => { retirement.dispose(); pending?.controller.abort(); unsubscribe(); };
+        if (tracker.unsubscribe === null) {
+            tracker.unsubscribe = subscribeHomeAccountChange(event => {
+                const changes = event.workflowSectionChanges;
+                const full = event.entityIds === undefined || event.source === 'connected' || event.source === 'snapshot'
+                    || changes === 'all' || (changes === undefined && event.entityIds.includes('session-organization'));
+                if (!full && (!changes || changes === 'none')) return;
+                if (tracker.readerCount > 0) {
+                    refresh(full ? undefined : changes);
+                } else if (full || tracker.stale === 'all') {
+                    tracker.stale = 'all';
+                } else {
+                    const nextStale = tracker.stale === false ? new Set<string>() : new Set(tracker.stale);
+                    for (const id of changes) nextStale.add(id);
+                    tracker.stale = nextStale;
+                }
+            }, { serverIds: [activeServerId], reconnect: 'refresh', includeCatchUpPending: 'recovery' });
+            tracker.retirement = lifetime.onRetire(() => disposeSectionsTracker(activeServerId, tracker));
+        }
+        tracker.readerCount += 1;
+        const haveAssignments = store.getState().organizationWorkflowFolderAssignmentsByServerId[activeServerId] !== undefined;
+        const pendingStale = tracker.stale;
+        if (!haveAssignments || (tracker.status !== 'settled' && !tracker.pending) || pendingStale === 'all') {
+            refresh();
+        } else if (pendingStale instanceof Set && pendingStale.size > 0) {
+            refresh([...pendingStale]);
+        }
+        return () => {
+            tracker.readerCount = Math.max(0, tracker.readerCount - 1);
+            if (tracker.readerCount === 0 && tracker.pending) {
+                tracker.stale = 'all';
+                tracker.pending.controller.abort();
+                tracker.pending = undefined;
+            }
+        };
     }, [demanded, lifetime, store]);
 
     const assignmentFor = React.useCallback((id: string) => assignments === undefined ? undefined

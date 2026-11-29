@@ -98,8 +98,12 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
          * The server authorizes and validates the outer envelope; opening it is
          * the authorized client's own Account-content step, never the server's.
          */
-        getInvocation: (input: Readonly<{ runId: string; invocationId: string }>, signal?: AbortSignal) =>
-            call('workflow.run.invocations.get', input, (value) => WorkflowInvocationGetResultV1Schema.parse(value), signal),
+        getInvocation: (
+            input: Readonly<{ runId: string; invocationId: string }>,
+            signal?: AbortSignal,
+            context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
+        ) =>
+            call('workflow.run.invocations.get', input, (value) => WorkflowInvocationGetResultV1Schema.parse(value), signal, context),
 
         pauseRun: (input: Readonly<{ runId: string; expectedRevision: number }>, signal?: AbortSignal) =>
             call('workflow.run.pause', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal),

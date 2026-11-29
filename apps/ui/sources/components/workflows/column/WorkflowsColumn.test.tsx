@@ -1873,6 +1873,60 @@ describe('WorkflowsColumn', () => {
         }
     });
 
+    it('NDP-07c: isolates hidden runs/events hooks inside RetainedPanelSurface so Run list updates never re-render definitions or list chrome', async () => {
+        answerLists();
+        let listCommits = 0;
+        const screen = await renderScreen(
+            <React.Profiler id="workflows-column" onRender={() => { listCommits += 1; }}>
+                <WorkflowsColumn />
+            </React.Profiler>,
+            { wrapper: TestAuth },
+        );
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findByTestId('workflows-column:builtin:builtin:plan-with-a-panel')).not.toBeNull();
+            expect(screen.findByTestId('workflows-column:library:empty')).not.toBeNull();
+            expect(executeMock.mock.calls.some(([actionId]) => actionId === 'workflow.definition.list')).toBe(true);
+        });
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        // Before visiting Runs or Events, neither panel is mounted yet (0 workflow.run.list calls from WorkflowsColumn).
+        expect(executeMock.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list')).toHaveLength(0);
+
+        listCommits = 0;
+        const nextRun = createWorkflowRunSummaryFixture({
+            id: '99999999-9999-4999-8999-999999999999',
+            state: 'running',
+            ownerAccountId: 'account-a',
+            startedBy: 'user',
+        });
+        await act(async () => {
+            storage.getState().applyWorkflowRunListPage({
+                windowId: 'all',
+                runs: [nextRun],
+                nextCursor: null,
+                mode: 'replace',
+            });
+        });
+        expect(listCommits).toBe(0);
+
+        const definitionsGroup = screen.findHostByTestId('workflows-column:group:library');
+        // Switch to Runs then back to Definitions, keeping Runs retained under Activity hidden mode.
+        await pressView(screen, 'runs');
+        await vi.waitFor(() => expect(executeMock.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list')).toHaveLength(1));
+        await pressView(screen, 'definitions');
+        await act(async () => {
+            storage.getState().applyWorkflowRunListPage({
+                windowId: 'all',
+                runs: [{ ...nextRun, revision: nextRun.revision + 1 }],
+                nextCursor: null,
+                mode: 'replace',
+            });
+        });
+        expect(screen.findHostByTestId('workflows-column:group:library')).toBe(definitionsGroup);
+        expect(executeMock.mock.calls.filter(([actionId]) => actionId === 'workflow.run.list')).toHaveLength(1);
+    });
+
+
 });
 // Third-party rendering boundary; the collection does not render Markdown.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));

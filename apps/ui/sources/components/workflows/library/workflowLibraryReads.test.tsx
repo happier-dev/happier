@@ -522,6 +522,22 @@ describe('Workflow section membership through real Account HTTP', () => {
             await act(async () => publish(workflowChange, { sessionOrganization: true, scope: 'folderAssignments', resourceIds: [definitionId] }));
             await waitForHomeGovernance(() => expect(hook.getCurrent().assignmentFor(definitionId)).toBeNull());
             expect(reads()).toHaveLength(3);
+
+            // NDP-07b: remounting with settled store assignments and no invalidation makes 0 snapshot reads.
+            await hook.unmount();
+            const remounted = await renderHook(() => useWorkflowSections(true, lifetime, [definitionId]));
+            await waitForHomeGovernance(() => expect(remounted.getCurrent().assignmentFor(definitionId)).toBeNull());
+            expect(reads()).toHaveLength(3);
+
+            // Invalidation received while unmounted triggers exact refresh on next focus/mount.
+            await remounted.unmount();
+            entityFolderAssignments = [{ entityKind: 'workflow', entityId: definitionId, folderId: 'section' }];
+            await act(async () => publish(workflowChange, { sessionOrganization: true, scope: 'folderAssignments', resourceIds: [definitionId] }));
+            expect(reads()).toHaveLength(3);
+            const reopened = await renderHook(() => useWorkflowSections(true, lifetime, [definitionId]));
+            await waitForHomeGovernance(() => expect(reopened.getCurrent().assignmentFor(definitionId)).toBe('section'));
+            expect(reads()).toHaveLength(4);
+            await reopened.unmount();
         } finally {
             await hook.unmount();
         }
@@ -2384,5 +2400,29 @@ describe('Automation attention through real HTTP and the shared Run store', () =
         await act(async () => { accountId = 'account-b'; await home.switchAccount(serverId, accountId); storage.setState({ profileScope: { serverId, accountId } }); });
         await waitLoaded(hook); await act(async () => pending.resolve());
         expect(hook.getCurrent().rows).toEqual([]); expect(storage.getState().workflowRunsById['foreign-late']).toBeUndefined();
+    });
+
+    it('NDP-07a: reuses activeDefinitionLibrary for scoped definitionIds without duplicate workflow.definition.list calls', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        await saved(definitionId, 'First workflow');
+        await saved(secondId, 'Second workflow');
+        const listRequests = () => home.requests.filter(req => req.path.startsWith('/v1/artifacts') && req.method === 'GET').length;
+        const catalogHook = await renderHook(() => useWorkflowDefinitionLibrary());
+        await waitForHomeGovernance(() => expect(catalogHook.getCurrent().status).toBe('loaded'));
+        const afterCatalogCount = listRequests();
+        expect(afterCatalogCount).toBeGreaterThanOrEqual(1);
+        expect(catalogHook.getCurrent().definitions.map(d => d.definitionId)).toEqual(expect.arrayContaining([definitionId, secondId]));
+
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const scopedHook = await renderHook(() => useWorkflowDefinitionLibrary({
+            enabled: true,
+            definitionIds: [definitionId],
+            accountLifetime: lifetime,
+        }));
+        await waitForHomeGovernance(() => expect(scopedHook.getCurrent().status).toBe('loaded'));
+        expect(listRequests()).toBe(afterCatalogCount);
+        expect(scopedHook.getCurrent().definitions.map(d => d.definitionId)).toEqual([definitionId]);
+        await scopedHook.unmount();
+        await catalogHook.unmount();
     });
 });

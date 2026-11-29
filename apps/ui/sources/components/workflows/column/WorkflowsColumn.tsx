@@ -195,6 +195,125 @@ export const WorkflowsColumn = React.memo(function WorkflowsColumn(props: Readon
     </View>;
 });
 
+type WorkflowsColumnTabChrome = Readonly<{
+    titleControl?: React.ReactNode;
+    search: React.ComponentProps<typeof CollectionList>['search'];
+    strip?: React.ReactNode;
+    conditionsHead?: React.ReactNode;
+    conditionRow?: React.ReactNode;
+    overlays?: React.ReactNode;
+    filterButton?: React.ReactNode;
+    viewMenu?: React.ReactNode;
+}>;
+
+const WorkflowsColumnDefinitionsPanel = React.memo(function WorkflowsColumnDefinitionsPanel(props: Readonly<{
+    active: boolean;
+    onChrome: (view: WorkflowsColumnView, chrome: WorkflowsColumnTabChrome) => void;
+}>) {
+    const presented = useLayoutPresentationActive();
+    const libraryView = useWorkflowLibraryView(presented && props.active);
+    const header = useWorkflowLibrarySpaceHeader(libraryView, 'workflows-column-space');
+    const display = useCollectionDisplayOptions('workflow', false);
+    const extensions = useWorkflowLibraryRowExtensions();
+    const rowDisplay = React.useMemo(() => ({ lines: display.lines, details: resolveWorkflowRowDetails(display.details),
+        stored: display.details, pluginDetails: extensions.details }), [display.details, display.lines, extensions.details]);
+    const { searchQuery, setSearchQuery } = libraryView;
+    const search = React.useMemo(() => ({
+        value: searchQuery, onChangeText: setSearchQuery,
+        placeholder: t('workflows.destination.searchPlaceholder'), testID: 'workflows-column:search',
+    }), [searchQuery, setSearchQuery]);
+    const viewMenu = React.useMemo(() => (
+        <CollectionColumnsMenuTrigger testID="workflows-column:view-menu" iconName="sliders-horizontal" label={t('workflows.destination.columns.view')}>
+            <WorkflowsViewLines lines={display.lines} onChange={display.setLines} testIDPrefix="workflows-column:view-menu:lines" />
+            <WorkflowsViewRowDetails choices={workflowRowDetailChoices(display.details, extensions.details)} onChange={display.setDetail}
+                testIDPrefix="workflows-column:view-menu:detail" />
+            <WorkflowsViewNewSection onPress={libraryView.workflowSections.create} testID="workflows-column:view-menu:new-section" />
+        </CollectionColumnsMenuTrigger>
+    ), [display.details, display.lines, display.setDetail, display.setLines, extensions.details, libraryView.workflowSections.create]);
+    const chrome = React.useMemo<WorkflowsColumnTabChrome>(() => ({
+        titleControl: header.titleControl,
+        search,
+        strip: header.strip,
+        conditionRow: header.conditionRow,
+        overlays: header.overlays,
+        filterButton: header.filterButton,
+        viewMenu,
+    }), [header, search, viewMenu]);
+    React.useLayoutEffect(() => {
+        if (props.active) props.onChrome('definitions', chrome);
+    }, [chrome, props.active, props.onChrome]);
+    return <ItemList presentation="grouped" style={styles.definitionsList}>
+        <WorkflowColumnRowDisplayContext.Provider value={rowDisplay}>
+            <WorkflowsColumnDefinitions libraryView={libraryView} groupBy={display.groupBy} />
+        </WorkflowColumnRowDisplayContext.Provider>
+    </ItemList>;
+});
+
+const WorkflowsColumnRunsPanel = React.memo(function WorkflowsColumnRunsPanel(props: Readonly<{
+    active: boolean;
+    pathname: string;
+    onChrome: (view: WorkflowsColumnView, chrome: WorkflowsColumnTabChrome) => void;
+}>) {
+    const presented = useLayoutPresentationActive();
+    const runs = useWorkflowRunCollection(presented && props.active);
+    const runHeader = useWorkflowRunCollectionHeader(runs, 'workflows-column-runs-space');
+    const runSearchQuery = runs.binding.searchQuery;
+    const setRunSearchQuery = runs.setSearchQuery;
+    const search = React.useMemo(() => ({
+        value: runSearchQuery, onChangeText: setRunSearchQuery,
+        placeholder: t('workflows.destination.display.searchRuns'), testID: 'workflows-column:runs-search',
+    }), [runSearchQuery, setRunSearchQuery]);
+    const viewMenu = React.useMemo(() => (
+        <WorkflowRunsViewMenu groupBy={runs.display.groupBy} onGroupBy={runs.display.setGroupBy} trigger="icon" testID="workflows-column:runs-view-menu"
+            rows={{ lines: runs.display.lines, onLines: runs.display.setLines,
+                details: workflowRunRowDetailChoices(runs.display.details, runs.extensions.details), onDetail: runs.display.setDetail }} />
+    ), [runs.display.details, runs.display.groupBy, runs.display.lines, runs.display.setDetail, runs.display.setGroupBy, runs.display.setLines, runs.extensions.details]);
+    const chrome = React.useMemo<WorkflowsColumnTabChrome>(() => ({
+        titleControl: runHeader.titleControl,
+        search,
+        strip: runHeader.strip,
+        conditionRow: runHeader.conditionRow,
+        overlays: runHeader.overlays,
+        filterButton: runHeader.filterButton,
+        viewMenu,
+    }), [runHeader, search, viewMenu]);
+    React.useLayoutEffect(() => {
+        if (props.active) props.onChrome('runs', chrome);
+    }, [chrome, props.active, props.onChrome]);
+    return <ItemList presentation="grouped" style={styles.definitionsList}>
+        {/* Beside the Runs table the column navigates rather than listing the same runs again (lab `queue:A`);
+            beside one open run it keeps the run rows, so the next run is one press away. */}
+        {isRunsTablePath(props.pathname)
+            ? <WorkflowRunsColumnNavigation model={runs} testIDPrefix="workflows-column:runs-nav" />
+            : <WorkflowRunsColumnRows model={runs} selectedRunId={readOpenWorkflowRun(props.pathname)} testIDPrefix="workflows-column:runs" />}
+    </ItemList>;
+});
+
+const WorkflowsColumnEventsPanel = React.memo(function WorkflowsColumnEventsPanel(props: Readonly<{
+    active: boolean;
+    surface: 'plane' | 'page';
+    onChrome: (view: WorkflowsColumnView, chrome: WorkflowsColumnTabChrome) => void;
+}>) {
+    const presented = useLayoutPresentationActive();
+    const events = useWorkflowsColumnEvents(presented && props.active);
+    const chrome = React.useMemo<WorkflowsColumnTabChrome>(() => ({
+        search: null,
+        conditionsHead: (
+            <View style={styles.eventsHead}>
+                <WorkflowsColumnEventsListening state={events} />
+                <WorkflowsColumnEventsFilters state={events} />
+            </View>
+        ),
+    }), [events]);
+    React.useLayoutEffect(() => {
+        if (props.active) props.onChrome('events', chrome);
+    }, [chrome, props.active, props.onChrome]);
+    return <ItemList presentation="grouped" style={styles.definitionsList}>
+        <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface={props.surface}
+            active={presented && props.active} />
+    </ItemList>;
+});
+
 /**
  * The column's one list (R9, R8-7): Definitions and Runs switch inside the same list and header, so the
  * switch's thumb glides and nothing above it moves: it lives in the band under the title in both views. Definitions carry the saved-space title, strip and
@@ -208,49 +327,26 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
     headerAction: React.ReactNode;
     pathname: string;
 }>) {
-    const presented = useLayoutPresentationActive();
     const definitions = props.view === 'definitions';
-    const eventsShown = props.view === 'events';
-    const libraryView = useWorkflowLibraryView(presented && definitions);
-    const events = useWorkflowsColumnEvents(presented && eventsShown);
-    const header = useWorkflowLibrarySpaceHeader(libraryView, 'workflows-column-space');
-    // The sidebar keeps its own search beside "+" and its spaces strip, as the Sessions sidebar does, also beside the
-    // index page (owner 2026-11-19 15:10Z, over the lab's navigation-only column). Both places narrow through the one
-    // Workflow library draft, so a space or search set in either reads the same in both.
-    const spaceControls = definitions;
-    // Runs keep the same sidebar controls over the one `workflowRun` collection the Runs table reads (scene 8 D2).
     const runsShown = props.view === 'runs';
-    const runs = useWorkflowRunCollection(presented && runsShown);
-    const runHeader = useWorkflowRunCollectionHeader(runs, 'workflows-column-runs-space');
-    const shownHeader = definitions ? header : runsShown ? runHeader : null;
-    // The sidebar's View menu (scene 8 column): Lines and Row details for its workflow rows, New section; Runs group by.
-    const display = useCollectionDisplayOptions('workflow', false);
-    // The same Row details the page and the phone sheet offer: the built-ins, then the plugin details the list admits.
-    const extensions = useWorkflowLibraryRowExtensions();
-    const rowDisplay = React.useMemo(() => ({ lines: display.lines, details: resolveWorkflowRowDetails(display.details),
-        stored: display.details, pluginDetails: extensions.details }), [display.details, display.lines, extensions.details]);
-    const viewMenu = definitions ? (
-        <CollectionColumnsMenuTrigger testID="workflows-column:view-menu" iconName="sliders-horizontal" label={t('workflows.destination.columns.view')}>
-            <WorkflowsViewLines lines={display.lines} onChange={display.setLines} testIDPrefix="workflows-column:view-menu:lines" />
-            <WorkflowsViewRowDetails choices={workflowRowDetailChoices(display.details, extensions.details)} onChange={display.setDetail}
-                testIDPrefix="workflows-column:view-menu:detail" />
-            <WorkflowsViewNewSection onPress={libraryView.workflowSections.create} testID="workflows-column:view-menu:new-section" />
-        </CollectionColumnsMenuTrigger>
-    ) : runsShown ? (
-        <WorkflowRunsViewMenu groupBy={runs.display.groupBy} onGroupBy={runs.display.setGroupBy} trigger="icon" testID="workflows-column:runs-view-menu"
-            rows={{ lines: runs.display.lines, onLines: runs.display.setLines,
-                details: workflowRunRowDetailChoices(runs.display.details, runs.extensions.details), onDetail: runs.display.setDetail }} />
-    ) : null;
-    const { searchQuery, setSearchQuery } = libraryView;
-    const runSearchQuery = runs.binding.searchQuery;
-    const setRunSearchQuery = runs.setSearchQuery;
-    const search = React.useMemo(() => spaceControls ? {
-        value: searchQuery, onChangeText: setSearchQuery,
-        placeholder: t('workflows.destination.searchPlaceholder'), testID: 'workflows-column:search',
-    } : runsShown ? {
-        value: runSearchQuery, onChangeText: setRunSearchQuery,
-        placeholder: t('workflows.destination.display.searchRuns'), testID: 'workflows-column:runs-search',
-    } : null, [runSearchQuery, runsShown, searchQuery, setRunSearchQuery, setSearchQuery, spaceControls]);
+    const eventsShown = props.view === 'events';
+    const [chromeByTab, setChromeByTab] = React.useState<Partial<Record<WorkflowsColumnView, WorkflowsColumnTabChrome>>>({});
+    const updateTabChrome = React.useCallback((tab: WorkflowsColumnView, chrome: WorkflowsColumnTabChrome) => {
+        setChromeByTab((current) => current[tab] === chrome ? current : { ...current, [tab]: chrome });
+    }, []);
+    const activeChrome = chromeByTab[props.view];
+    const definitionsPanel = React.useMemo(
+        () => <WorkflowsColumnDefinitionsPanel active={definitions} onChrome={updateTabChrome} />,
+        [definitions, updateTabChrome],
+    );
+    const runsPanel = React.useMemo(
+        () => <WorkflowsColumnRunsPanel active={runsShown} pathname={props.pathname} onChrome={updateTabChrome} />,
+        [props.pathname, runsShown, updateTabChrome],
+    );
+    const eventsPanel = React.useMemo(
+        () => <WorkflowsColumnEventsPanel active={eventsShown} surface={props.surface} onChrome={updateTabChrome} />,
+        [eventsShown, props.surface, updateTabChrome],
+    );
     const { theme } = useUnistyles();
     const viewSwitch = <SegmentedTabBar<WorkflowsColumnView>
         testIDPrefix="workflows-column:view"
@@ -271,45 +367,29 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
         testID="workflows-column:list"
         surface={props.surface}
         title={t('workflows.title')}
-        {...(shownHeader ? { titleControl: shownHeader.titleControl } : {})}
-        search={search}
+        {...(activeChrome?.titleControl ? { titleControl: activeChrome.titleControl } : {})}
+        search={activeChrome?.search ?? null}
         strip={<View testID="workflows-column:view-band" style={styles.viewBand}>{viewSwitch}</View>}
         // Under the switch, never in its slot: the switch stands in the same place on every view (DA-3 F5).
         conditions={<>
             {/* The spaces take their own line under the switch (scene 8 column), so neither squeezes the other. */}
-            {shownHeader ? <View style={styles.viewBandStrip}>{shownHeader.strip}</View> : null}
+            {activeChrome?.strip ? <View style={styles.viewBandStrip}>{activeChrome.strip}</View> : null}
             {/* The listening line takes its own line under the switch: beside it, its time would be cut (r3 live). */}
-            {eventsShown ? <View style={styles.eventsHead}>
-                <WorkflowsColumnEventsListening state={events} />
-                <WorkflowsColumnEventsFilters state={events} />
-            </View> : null}
-            {shownHeader ? shownHeader.conditionRow : null}
-            {shownHeader ? shownHeader.overlays : null}
+            {activeChrome?.conditionsHead ?? null}
+            {activeChrome?.conditionRow ?? null}
+            {activeChrome?.overlays ?? null}
         </>}
-        headerAction={<View style={styles.headerActions}>{shownHeader ? shownHeader.filterButton : null}{viewMenu}{props.headerAction}</View>}
+        headerAction={<View style={styles.headerActions}>{activeChrome?.filterButton ?? null}{activeChrome?.viewMenu ?? null}{props.headerAction}</View>}
         // Both lists stay built once shown and the switch only presents one: a switch never rebuilds a list.
         scrollContent={<>
             <RetainedPanelSurface isActive={definitions} hiddenMode="activity" testID="workflows-column:definitions">
-                <ItemList presentation="grouped" style={styles.definitionsList}>
-                    <WorkflowColumnRowDisplayContext.Provider value={rowDisplay}>
-                        <WorkflowsColumnDefinitions libraryView={libraryView} groupBy={display.groupBy} />
-                    </WorkflowColumnRowDisplayContext.Provider>
-                </ItemList>
+                {definitionsPanel}
             </RetainedPanelSurface>
-            <RetainedPanelSurface isActive={props.view === 'runs'} hiddenMode="activity" testID="workflows-column:runs">
-                <ItemList presentation="grouped" style={styles.definitionsList}>
-                    {/* Beside the Runs table the column navigates rather than listing the same runs again (lab `queue:A`);
-                        beside one open run it keeps the run rows, so the next run is one press away. */}
-                    {isRunsTablePath(props.pathname)
-                        ? <WorkflowRunsColumnNavigation model={runs} testIDPrefix="workflows-column:runs-nav" />
-                        : <WorkflowRunsColumnRows model={runs} selectedRunId={readOpenWorkflowRun(props.pathname)} testIDPrefix="workflows-column:runs" />}
-                </ItemList>
+            <RetainedPanelSurface isActive={runsShown} hiddenMode="activity" testID="workflows-column:runs">
+                {runsPanel}
             </RetainedPanelSurface>
             <RetainedPanelSurface isActive={eventsShown} hiddenMode="activity" testID="workflows-column:events">
-                <ItemList presentation="grouped" style={styles.definitionsList}>
-                    <WorkflowsColumnEventsRows feed={events.feed} scope={events.scope} filter={events.filter} surface={props.surface}
-                        active={presented && eventsShown} />
-                </ItemList>
+                {eventsPanel}
             </RetainedPanelSurface>
         </>}
     />;

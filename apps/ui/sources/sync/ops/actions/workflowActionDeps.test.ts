@@ -2956,4 +2956,79 @@ describe('UI Workflow Action front door', () => {
             await TokenStorage.removeCredentialsForServerUrl(h.home.serverUrl, { serverId: h.account.serverId });
         }
     });
+
+    it('NDP-04: routes Machine-targeted workflow.run.invocations.get directly without Account invocations.get or readRunSummary, and falls back to Account when unreachable', async () => {
+        const h = await createHarness('plain');
+        try {
+            const invocationId = '44444444-4444-4444-8444-444444444444';
+            const index = createWorkflowInvocationIndexFixture({ id: invocationId, runId, lifecycle: 'needs_attention' });
+            const progress = {
+                kind: 'happier.workflow-progress.v1' as const,
+                invocationPath: { blockId: 'work', scope: [] },
+                blockKind: 'step' as const,
+                attempt: '0',
+                logicalInvocationRecordId: invocationId,
+            };
+            const accountDetail = { index, parentRevision: 1, progress };
+            const relayedResult = {
+                invocation: {
+                    ...accountDetail,
+                    recoveryAvailability: {
+                        retry: { kind: 'available' as const, causalInvocationIds: [invocationId] },
+                        reattach: { kind: 'unavailable' as const, reason: 'no_reattach_target' as const },
+                        continueSameConversation: { kind: 'unavailable' as const, reason: 'no_continuation_target' as const },
+                        continueFreshAgent: { kind: 'available' as const },
+                        restoreWorkspace: { kind: 'unavailable' as const, reason: 'workspace_unavailable' as const },
+                    },
+                },
+            };
+            const priorFetch = runtimeFetch.getMockImplementation()!;
+            runtimeFetch.mockImplementation(async (url, init) => {
+                if (new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage') {
+                    const op = JSON.parse(String(init?.body)) as Record<string, unknown>;
+                    if (op.operation === 'invocations.get') {
+                        h.operations.push(op);
+                        return json({
+                            invocation: {
+                                index, parentRevision: 1,
+                                contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                                    mode: 'plain',
+                                    binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: invocationId,
+                                        sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+                                    progress,
+                                })),
+                            },
+                        });
+                    }
+                }
+                return priorFetch(url, init);
+            });
+
+            // 1) Machine relay reachable: 1 relay transport call, 0 Account workflow-storage calls.
+            h.transport.mockResolvedValueOnce(relayedResult);
+            const action = h.createUiWorkflowAction({ account: h.account, transport: h.transport });
+            const direct = await action({
+                actionId: 'workflow.run.invocations.get',
+                input: { runId, invocationId },
+                context: { ...h.context, externalActionTarget: { kind: 'machine', machineId: 'machine-a' } },
+            });
+            expect(direct).toEqual(relayedResult);
+            expect(h.transport).toHaveBeenCalledTimes(1);
+            expect(h.operations).toEqual([]);
+
+            // 2) Machine relay unavailable: falls back to Account invocations.get (no readRunSummary extra 'get').
+            h.transport.mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
+            const fallback = await action({
+                actionId: 'workflow.run.invocations.get',
+                input: { runId, invocationId },
+                context: { ...h.context, externalActionTarget: { kind: 'machine', machineId: 'machine-a' } },
+            });
+            expect(fallback).toMatchObject({ invocation: { index } });
+            expect(h.operations.filter(op => op.operation === 'invocations.get')).toHaveLength(1);
+            // Only openAccepted('get'), never readRunSummary('get') — at most one 'get'.
+            expect(h.operations.filter(op => op.operation === 'get')).toHaveLength(1);
+        } finally {
+            h.account.dispose();
+        }
+    });
 });

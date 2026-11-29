@@ -36,6 +36,7 @@ import {
 } from '@/sync/domains/workflows/workflowRunListActions';
 import { subscribeVisibleWorkflowRunListInvalidation, type WorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { assertWorkflowRunWindowScope, refreshWorkflowRunWindowChanges } from './workflowRunWindowChanges';
+import { resetWorkflowSectionsForTests } from './useWorkflowSections';
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -522,6 +523,12 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
     return {
         cell: definitionsCell, subscribe: subscribeDefinitions,
         demand: demandDefinitions,
+        holdsDefinitions(lifetime: ServerAccountScopeLifetime, ids: readonly string[]): boolean {
+            const current = definitionsCell.get();
+            if (current.scopeKey !== scopeKeyOf(lifetime) || current.status !== 'loaded' || current.loadMoreFailed) return false;
+            if (followedLifetime !== lifetime || !lifetime.isCurrent()) return false;
+            return ids.every(id => current.definitions.some(row => row.definitionId === id));
+        },
         retry: () => { definitionsInFlight?.controller.abort(); void refreshDefinitions(); },
         loadMore: () => { void loadMoreDefinitions(); },
         dismissDeletion,
@@ -540,7 +547,11 @@ const activeDefinitionLibrary = createDefinitionLibraryReader(captureActiveServe
 let addressedDefinitionLibraries = new WeakMap<ServerAccountScopeLifetime, Map<string, ReturnType<typeof createDefinitionLibraryReader>>>();
 function definitionLibraryForLifetime(lifetime: ServerAccountScopeLifetime | null | undefined, definitionIds?: readonly string[]) {
     if (!lifetime || definitionIds?.length === 0) return activeDefinitionLibrary;
-    if (definitionIds === undefined && areServerAccountScopesEqual(lifetime.scope, captureActiveServerAccountScopeLifetime()?.scope)) return activeDefinitionLibrary;
+    const sameActiveScope = areServerAccountScopesEqual(lifetime.scope, captureActiveServerAccountScopeLifetime()?.scope);
+    if (definitionIds === undefined && sameActiveScope) return activeDefinitionLibrary;
+    if (definitionIds !== undefined && sameActiveScope && activeDefinitionLibrary.holdsDefinitions(lifetime, definitionIds)) {
+        return activeDefinitionLibrary;
+    }
     let windows = addressedDefinitionLibraries.get(lifetime);
     if (!windows) { windows = new Map(); addressedDefinitionLibraries.set(lifetime, windows); }
     const key = definitionIds === undefined ? '' : JSON.stringify(definitionIds);
@@ -598,7 +609,13 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
     const lifetime = addressedLifetime === undefined ? activeLifetime : addressedLifetime;
     const definitionIds = React.useMemo(() => options?.definitionIds === undefined ? undefined
         : [...new Set(options.definitionIds)].sort(), [options?.definitionIds]);
-    const reader = definitionLibraryForLifetime(definitionIds === undefined ? addressedLifetime : lifetime, definitionIds);
+    const readerRef = React.useRef<Readonly<{ key: string; reader: ReturnType<typeof createDefinitionLibraryReader> }> | null>(null);
+    const readerKey = `${lifetime ? serverAccountScopeKeySuffix(lifetime.scope) : ''}\u0000${definitionIds === undefined ? '' : JSON.stringify(definitionIds)}`;
+    const resolvedReader = definitionLibraryForLifetime(definitionIds === undefined ? addressedLifetime : lifetime, definitionIds);
+    if (readerRef.current?.key !== readerKey) {
+        readerRef.current = { key: readerKey, reader: resolvedReader };
+    }
+    const reader = readerRef.current.reader;
     const observable = enabled && (definitionIds === undefined ? addressedLifetime === undefined || lifetime?.isCurrent() === true
         : definitionIds.length > 0 && lifetime?.isCurrent() === true);
     // A reader subscription is demand (its wakes read); the cell alone only observes held rows.
@@ -610,12 +627,19 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
         observable ? reader.cell.get : readInactiveDefinitions,
     );
     React.useEffect(() => { if (readable && lifetime) reader.demand(); }, [readable, lifetime, reader]);
+    const owned = enabled && state.scopeKey === scopeKey;
+    const rawDefinitions = owned ? state.definitions : INITIAL_DEFINITIONS.definitions;
+    const filteredDefinitions = React.useMemo(
+        () => definitionIds === undefined
+            ? rawDefinitions
+            : rawDefinitions.filter(row => definitionIds.includes(row.definitionId)),
+        [definitionIds, rawDefinitions],
+    );
     if (!enabled) return INACTIVE_DEFINITION_LIBRARY;
-    const owned = state.scopeKey === scopeKey;
     return {
         status: owned ? state.status : 'loading',
         failure: owned ? state.failure : null,
-        definitions: owned ? state.definitions : INITIAL_DEFINITIONS.definitions,
+        definitions: filteredDefinitions,
         pluginWorkflows: owned ? state.pluginWorkflows : INITIAL_DEFINITIONS.pluginWorkflows,
         deletedDefinitionId: owned ? state.deletedDefinitionId : null,
         deletedDefinitionTitle: owned ? state.deletedDefinitionTitle : null,
@@ -1087,6 +1111,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
 export function resetWorkflowLibraryReadsForTests(): void {
     activeDefinitionLibrary.reset();
     addressedDefinitionLibraries = new WeakMap();
+    resetWorkflowSectionsForTests();
     runWindowStatusCell.set({});
     for (const reader of runWindowReaders.values()) { reader.read?.controller.abort(); reader.unsubscribe?.(); }
     runWindowReaders.clear();
