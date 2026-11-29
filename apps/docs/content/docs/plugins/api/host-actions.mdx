@@ -6396,6 +6396,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text, required): Home
 - `environmentId` (text, required): Environment
 - `includeRetainedTargetLinkCleanup` (boolean): Include retained target link cleanup
+- `linkCoordinatesForPlugin` (text): Link coordinates for plugin
 - `backupPolicy` (json): Backup policy
 
 ## `deployments.environments.list`
@@ -6515,6 +6516,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `patch.ingress` (json): Ingress
 - `patch.ownServer` (json): Own server
 - `patch.definition` (json): Definition
+- `patch.railpack` (json): Railpack
 - `patch.bindings` (json): Bindings
 - `patch.retainPreviousDeployments` (integer): Retain previous deployments
 - `patch.previewTemplate` (json): Preview template
@@ -6718,6 +6720,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `requestedAtToMs` (integer): Requested at to ms
 - `operation` (select): Operation
 - `inProgressOnly` (boolean): In progress only
+- `attemptsOnly` (boolean): Attempts only
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
 
@@ -12421,6 +12424,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sinceRevision` (number): Observed revision
 - `refresh` (boolean): Refresh native sources
 
+## `machines.security.inspect`
+
+**Inspect Machine security** — Read the Machine’s observed security grade, coverage and repair hints. Open any repair through its own reviewed Action.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text): Home ID
+- `machineId` (text, required): Machine ID
+- `observation` (text): Observation
+
 ## `machines.services.adopt`
 
 **Adopt a Compose project** — Review a watched Compose project and create its Environment without changing the running project.
@@ -15409,7 +15428,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `projects.compute.exec`
 
-**Run a command in a project** — Run an explicitly requested ad-hoc command on the exact qualified checkout. Read projects.worker.preferences.get first: allowAdHoc must be enabled in ready current preferences; opted-out and unavailable settings are distinct refusals. Commands follow configurable Action approval and reviewed setup consent, and arbitrary shell commands are not automatically offloaded. Observe the chosen target through projects.worker.status or finite-purpose machines.pools.resolve. Acceptance is an inspectable operation, not completion; read its exact-target state and output, and never repeat or change targets after possible acceptance without renewed explicit intent.
+**Run a command in a project** — Run an ad-hoc command (such as heavy tests, builds, or typechecks) on a configured compute worker or checkout when allowAdHoc is enabled in workspace worker preferences. Defaults workspace from the current session context when available; supply executable, argv, cwd, and optional env or choice. Use env for literal non-secret overrides only (e.g. CI=1, NODE_ENV=test); never put secrets or tokens in env (use environmentBindings for saved secrets). Follows configured approval policy and setup review, returns an inspectable operation (read via action.operations.get and projects.execution.output.read), and never automatically offloads arbitrary shell commands.
 
 - Safety: `danger`; side effect: `external`.
 - Approval: `required` result; `blocking` flow.
@@ -15423,6 +15442,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `executable` (text, required): Executable
 - `argv` (json, required): Arguments
 - `cwd` (text, required): Working directory
+- `env` (json): Environment overrides — Literal non-secret environment overrides only (e.g. CI=1, NODE_ENV=test). Never place secrets or tokens in env; use environmentBindings for saved secrets.
 - `environmentBindings` (json): Saved Secret references
 - `execution` (select): Execution constraint
 - `choice` (json): Execution placement
@@ -18043,6 +18063,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `reviewId` (text, required): Review
+- `includeContentArtifact` (boolean): Include content artifact
 
 ## `review.history.list`
 
@@ -21423,7 +21444,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.coordinator.enable`
 
-**Make coordinator** — Configure this session through existing role, Bot, pin, manager and Important Follow rule Actions; returns each effect separately.
+**Make coordinator** — Configure this session through existing role, list pin, manager and Important Follow rule Actions; returns each effect separately.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `optional` result; `deferred` flow.
@@ -24238,7 +24259,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `pageId` (text): Settings page — Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: appearance, session, settings, keyboard, sourceControl, desktop, coordination, deployments, connectedServices, machines, externalSessions, account, permissions, providers, agents, transcript, actions, usage, homeAdministration, teams, accountSecurity, apiTokens, embeds, machinesAdd, machinesThisComputer, remoteHosts, pets, features, language, subAgent, profiles, mcp, skills, plugins, memory, search, prompts, handoff, toolRendering, servers, serversAdd, systemStatus, notifications, notificationsPush, diagnosis, attachments, connectedServicesAgentSignIn, voiceDictation, voiceConversations, voicePrivacy, voiceAdvanced
+- `pageId` (text): Settings page — Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: keyboard, appearance, session, settings, sourceControl, desktop, coordination, deployments, connectedServices, machines, externalSessions, account, permissions, providers, agents, transcript, actions, usage, homeAdministration, teams, accountSecurity, apiTokens, embeds, machinesAdd, machinesThisComputer, remoteHosts, pets, features, language, subAgent, profiles, mcp, skills, plugins, memory, search, prompts, handoff, toolRendering, servers, serversAdd, systemStatus, notifications, notificationsPush, diagnosis, attachments, connectedServicesAgentSignIn, voiceDictation, voiceConversations, voicePrivacy, voiceAdvanced
 - `query` (text): Search settings — Search the app catalog by displayed title, keywords or description. For example, search Waiting sound for the Voice waiting cue.
 - `maxBytes` (number): Result byte budget — Optional UTF-8 JSON result budget supplied by the delivery caller. Full declarations are paged, never truncated. Omit for the complete catalog.
 - `cursor` (number): Discovery continuation — Continue with nextCursor from the previous result, keeping the same pageId, query and byte budget. total counts all matching declarations; absent nextCursor means discovery is complete.
@@ -26543,7 +26564,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `template.instantiate`
 
-**Make my own Bot** — Create an independent Bot with the reviewed instructions, skills and memory, then start its greeting on the selected Machine. Restricted tokens with this grant are class-scoped: they can write any editable Artifact. Software setup uses the token’s ordinary Machine setup grants and approval policy.
+**Make my own Bot** — Create an independent Bot with the reviewed instructions, skills, memory and suggested automations, then start its greeting on the selected Machine. Restricted tokens with this grant are class-scoped: they can write any editable Artifact. Software setup uses the token’s ordinary Machine setup grants and approval policy. Scheduled and Session lifecycle suggestions start off. Weekly memory upkeep follows the Account preference. Conversation needs and source-bound automation suggestions are set up after creation.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -29228,6 +29249,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `knownContentRevisions` (json): Known content revisions
 - `memberOrdinal` (text): Member ordinal
 - `lifecycles` (multiselect): Lifecycles
+- `knownProgressRevisions` (json): Known progress revisions
 
 ## `workflow.run.invocations.publish_draft`
 

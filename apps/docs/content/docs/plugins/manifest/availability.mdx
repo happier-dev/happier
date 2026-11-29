@@ -47,6 +47,7 @@ and **57 of 57 SDK entrypoints** are implemented.
 | `composerRegions` | `available` | `composer` | `.` | any |
 | `connectedAccountDescriptors` | `available` | `connectedAccountDescriptors` | `.` | any |
 | `daemonDatabases` | `preview` | `daemonDatabases` | `.` | any |
+| `databaseEngines` | `available` | `databaseEngines` | `.` | any |
 | `deploymentTargets` | `preview` | `deploymentTargets` | `.` | any |
 | `dragSources` | `available` | `dragSources` | `.` | any |
 | `dropTargets` | `available` | `dropTargets` | `.` | any |
@@ -117,6 +118,7 @@ Reached through `context.services` inside a plugin invocation.
 | `context.services.backgroundServices` | `available` | `BackgroundServicesService` | `./background-services` | invocation-scoped |
 | `context.services.composerContent` | `available` | `ComposerContentService` | `.` | invocation-scoped |
 | `context.services.connectedAccounts` | `available` | `ConnectedAccountsService` | `./connected-accounts` | invocation-scoped |
+| `context.services.databaseEngines` | `available` | `DatabaseEnginesServiceV1` | `.` | invocation-scoped |
 | `context.services.deploymentDatabases` | `available` | `DeploymentDatabasesServiceV1` | `.` | invocation-scoped |
 | `context.services.deploymentExecEnv` | `preview` | `DeploymentExecEnvPortV1` | `./exec` | invocation-scoped |
 | `context.services.deploymentSource` | `preview` | `DeploymentSourceMaterializationPortV1` | `.` | invocation-scoped |
@@ -190,6 +192,7 @@ names suggest.
 | `./connected-accounts` | `available` | daemon |
 | `./connected-accounts/request-auth` | `available` | daemon |
 | `./contributions` | `available` | any |
+| `./database` | `available` | any |
 | `./deployment-targets` | `available` | any |
 | `./errors` | `available` | any |
 | `./events` | `available` | any |
@@ -201,7 +204,7 @@ names suggest.
 | `./interactions` | `available` | any |
 | `./machine-provisioners` | `available` | any |
 | `./machine-provisioners/lima` | `available` | daemon |
-| `./machine-provisioners/ssh` | `available` | any |
+| `./machine-provisioners/ssh` | `available` | daemon |
 | `./managed-services` | `available` | daemon |
 | `./managed-services/native` | `available` | daemon |
 | `./manifest` | `available` | any |
@@ -228,6 +231,7 @@ names suggest.
 | `./ui` | `available` | any |
 | `./ui/build` | `available` | daemon |
 | `./ui/client` | `available` | browser |
+| `./usage` | `available` | any |
 | `./voice` | `available` | any |
 | `./voice/client` | `available` | client |
 | `./voice/speech` | `available` | any |
