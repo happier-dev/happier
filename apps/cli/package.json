@@ -473,10 +473,8 @@
     "@happier-dev/plugins-machine-ssh": "0.0.0",
     "@happier-dev/plugins-bot-templates": "0.0.0"
   },
-  "optionalDependencies": {
-    "@huggingface/transformers": "^3.8.1"
-  },
   "devDependencies": {
+    "@huggingface/transformers": "^3.8.1",
     "@anthropic-ai/sdk": "0.91.1",
     "@types/archiver": "^7.0.0",
     "@types/node": ">=20",
