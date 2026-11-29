@@ -214,6 +214,13 @@ acceptance or settlement; an absent server row with a stale mounted Pending row
 points to client convergence. Host contention can delay either path and is not
 itself evidence of a projection defect.
 
+In development source, a Pending claim that conflicts with the transcript at
+the same `localId` moves to blocked delivery. The server preserves both
+records and publishes the new Pending version and blocked count. The conflict
+cannot establish whether the provider previously saw the input. Dismiss the
+blocked item to resume queued delivery, or use Send as new after checking the
+transcript for prior delivery.
+
 Accepted settlement retries transient server `internal` errors, transaction
 unavailability, and lost socket acknowledgements through the same exact-`localId`
 operation while its session/runtime authority remains current. This retries only

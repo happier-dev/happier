@@ -1,6 +1,9 @@
 import { type SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { markPendingStateChangedParticipants } from "@/app/session/pending/markPendingStateChangedParticipants";
+import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
+import { markPendingDeliveryRowBlocked } from "@/app/session/pending/markPendingDeliveryRowBlocked";
 import {
+    afterTx,
     inTx,
     isTransactionAcquisitionUnavailableError,
     isTransactionDeadlineExceededError,
@@ -25,6 +28,7 @@ import { resolvePendingTranscriptCompatibility } from "@/app/session/pending/pen
 import { logger } from "@/utils/logging/log";
 import { readStoredSessionRuntimeActivityProjectionResult } from "@/app/session/runtimeActivity/projection";
 import {
+    acquireTrustedPendingPublisherAuthority,
     isTrustedPendingPublisherFenceCurrent,
     type TrustedPendingPublisherFence,
 } from "@/app/session/pending/pendingPublisherAuthority";
@@ -79,7 +83,7 @@ export type MaterializeNextPendingMessageResult =
         deliveryState?: PendingMaterializationDeliveryState;
       }
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number }
-    | { ok: false; error: "session-not-found" | "forbidden" | "invalid-params" | "requested-action-conflict" | "transcript-conflict" | "internal" };
+    | { ok: false; error: "session-not-found" | "forbidden" | "invalid-params" | "requested-action-conflict" | "internal" };
 
 function toSessionMessageContentFromPending(content: PrismaJson.SessionPendingMessageContent): PrismaJson.SessionMessageContent {
     return content;
@@ -622,7 +626,34 @@ async function materializeNextPendingMessageInTx(
                         pending: { content, messageRole },
                     });
                     if (!compatibility.ok) {
-                        return { ok: false, error: "transcript-conflict" } as const;
+                        if (!await acquireTrustedPendingPublisherAuthority({
+                            tx, actorUserId, sessionId, fence: params.trustedPublisherFence,
+                        })) return { ok: false, error: "forbidden" } as const;
+
+                        // A conflicting transcript row cannot establish what previously reached the provider.
+                        const pendingBlockedCountDelta = await markPendingDeliveryRowBlocked(tx, {
+                            sessionId, row: nextPending, reason: "unknown",
+                        });
+                        if (pendingBlockedCountDelta === null) {
+                            const current = await tx.session.findUniqueOrThrow({
+                                where: { id: sessionId },
+                                select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true },
+                            });
+                            return { ok: true, didMaterialize: false, ...current, deliveryState: noopDeliveryState } as const;
+                        }
+                        const { participantCursors, ...state } = await applyPendingSessionStateChange({
+                            tx, sessionId, pendingBlockedCountDelta,
+                        });
+                        afterTx(tx, () => logger.warn({ sessionId, localId, conflict: compatibility.conflict },
+                            "Pending materialization blocked by a transcript conflict"));
+                        return {
+                            ok: true,
+                            didMaterialize: false,
+                            ...state,
+                            pendingStateChanged: true,
+                            participantCursorsPending: participantCursors,
+                            deliveryState: noopDeliveryState,
+                        } as const;
                     }
                 }
 
