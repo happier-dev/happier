@@ -3911,6 +3911,12 @@ reviewed-child issuer. They do not require a managed Machine row or mint another
 Account root. The same Connected Account purpose owner materializes the selected
 provider credentials outside the credential-free image input.
 
+The shared preparation installer gives the CLI supplier a temporary Happier home
+and discards its startup state when the installer exits. The supplier still
+installs to the provisioner's selected image path. In Lima, the bootstrap user
+can create its own `.happier` directory after cloning and run the shared CLI
+from `/opt/happier`. [Shared installer](../packages/plugin-sdk/src/machine-provisioners/guestShell.ts)
+
 The shared preset owner compares authored launch, setup and source-review content,
 and the required captured Connected Account configuration revisions. Names and
 operational preset revisions do not invalidate an image. Reconnecting the same

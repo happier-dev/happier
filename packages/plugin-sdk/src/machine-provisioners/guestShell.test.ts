@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ExecService, PluginExecSpawnRequest, PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '../exec.js';
 import {
   assertMachineProvisionerGuestCommandSucceeded,
+  buildMachineProvisionerPreparationInstallScript,
   buildMachineProvisionerPosixLifetimeArgv,
   quoteMachineProvisionerShellArgument,
   runMachineProvisionerPosixCommandWithEofLifetime,
@@ -15,6 +16,43 @@ import {
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const dispose of cleanup.splice(0)) await dispose();
+});
+
+it.skipIf(process.platform === 'win32')('installs a shared preparation payload without writing CLI state into the bootstrap home', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'guest-preparation-'));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, 'bootstrap home');
+  const stage = join(root, 'staging');
+  const installRoot = join(root, 'opt-happier');
+  const binaryPath = join(installRoot, 'happier');
+  await mkdir(home);
+  await mkdir(stage);
+  await writeFile(join(stage, 'payload'), '#!/bin/sh\nprintf "%s\\n" prepared\n');
+
+  // The supplier has an absolute payload destination. Its CLI process still
+  // initializes runtime state, preferring the sudo invoker over plain HOME.
+  const quote = quoteMachineProvisionerShellArgument;
+  const installScript = [
+    'umask 077',
+    'mkdir -p "${HAPPIER_HOME_DIR:-$SUDO_INVOKER_HOME/.happier}/logs"',
+    `mkdir -p ${quote(installRoot)}`,
+    `cp payload ${quote(binaryPath)}`,
+    `chmod 700 ${quote(binaryPath)}`,
+  ].join('\n');
+  const script = buildMachineProvisionerPreparationInstallScript({
+    cli: { installScript, binaryPath }, stageDirectory: stage, readableRoot: installRoot,
+  });
+  execFileSync('sh', ['-s'], {
+    input: script,
+    env: { ...process.env, HOME: home, SUDO_INVOKER_HOME: home, HAPPIER_HOME_DIR: '', TMPDIR: root },
+    encoding: 'utf8',
+  });
+
+  expect((await stat(installRoot)).mode & 0o777).toBe(0o755);
+  expect((await stat(binaryPath)).mode & 0o777).toBe(0o755);
+  expect(execFileSync(binaryPath, [], { encoding: 'utf8' })).toBe('prepared\n');
+  expect(await readdir(home)).toEqual([]);
+  expect((await readdir(root)).sort()).toEqual(['bootstrap home', 'opt-happier', 'staging']);
 });
 
 it('projects native guest stderr through the public plugin failure boundary', () => {

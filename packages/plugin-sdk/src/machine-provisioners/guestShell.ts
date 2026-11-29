@@ -187,7 +187,13 @@ export function buildMachineProvisionerPreparationInstallScript(input: Readonly<
   return [
     'set -e',
     ...(input.stageDirectory === undefined ? [] : ['cd -- ' + quote(input.stageDirectory)]),
-    'sh -ec ' + quote(input.cli.installScript),
+    // The supplier selects the payload destination separately. Isolate CLI
+    // startup state even when it would resolve the sudo invoker's home.
+    '(',
+    '  preparation_home=$(mktemp -d)',
+    '  trap \'rm -rf -- "$preparation_home" || :\' EXIT',
+    '  HAPPIER_HOME_DIR="$preparation_home" sh -ec ' + quote(input.cli.installScript),
+    ')',
     'test -x ' + quote(input.cli.binaryPath),
     ...(input.readableRoot === undefined ? [] : ['chmod -R a+rX ' + quote(input.readableRoot)]),
     ...(input.setupScript === undefined ? [] : ['sh -ec ' + quote(input.setupScript)]),
