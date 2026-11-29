@@ -21097,6 +21097,8 @@ settingsSession: {
     forgetTrust: "信頼を解除",
     rollback: "ロールバック",
     uninstall: "アンインストール",
+    bulkRemoveTitle: ({ count }: { count: number }) => `${count} 件のプラグインをアンインストールしますか？`,
+    bulkRemoveBody: ({ count }: { count: number }) => `このマシンで選択した ${count} 件のプラグインを確認してアンインストールします。各プラグインの確認手順は維持されます。`,
     marketplaceUpdateVersion: ({ installedVersion, availableVersion }: { installedVersion: string; availableVersion: string }) => `バージョン ${installedVersion} から ${availableVersion} に更新します。`,
     marketplaceCommunityUnreviewedTitle: "未審査のコミュニティコード",
     marketplaceCommunityUnreviewedBody: "このサードパーティ製 npm パッケージは Happier による審査を受けていません。「インストールして信頼」は、デーモンがこの正確なバージョンと整合性を検証した後、宣言された実行可能コードとホストアクセスを承認します。信頼されたデーモンおよび React Native コードはアプリまたはプロセスの権限で実行され、表示されるホストアクセスはサンドボックスではありません。",

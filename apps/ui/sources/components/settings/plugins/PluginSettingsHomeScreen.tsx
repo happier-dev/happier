@@ -423,6 +423,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                   */}
                 {activeView === 'installed' ? (
                     <InstalledPluginsSection
+                        key={state.installedSelectionScopeKey}
                         // A registry or snapshot notice means the machine could not say what was added.
                         // A background refresh keeps the machine's answer standing; only a real notice withholds it.
                         machineAnswered={state.readOnlySnapshotNotice === null

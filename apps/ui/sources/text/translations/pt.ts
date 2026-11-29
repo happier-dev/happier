@@ -21289,6 +21289,8 @@ settingsSession: {
     forgetTrust: "Esquecer confiança",
     rollback: "Reverter",
     uninstall: "Desinstalar",
+    bulkRemoveTitle: ({ count }: { count: number }) => `Desinstalar ${count} plugins?`,
+    bulkRemoveBody: ({ count }: { count: number }) => `Revê e desinstala os ${count} plugins selecionados nesta máquina. Cada plugin mantém a sua própria revisão.`,
     marketplaceUpdateVersion: ({ installedVersion, availableVersion }: { installedVersion: string; availableVersion: string }) => `Atualizar da versão ${installedVersion} para ${availableVersion}.`,
     marketplaceCommunityUnreviewedTitle: "Código da comunidade não revisado",
     marketplaceCommunityUnreviewedBody: "Este pacote npm de terceiros não foi revisado pela Happier. «Instalar e confiar» aprova o código executável e o acesso ao host declarados depois que o daemon verifica a versão e a integridade exatas. O código confiável do daemon e do React Native é executado com a autoridade da aplicação ou do processo; o acesso ao host listado não é uma sandbox.",

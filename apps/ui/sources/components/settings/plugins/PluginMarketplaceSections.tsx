@@ -76,6 +76,9 @@ import {
 import type { DevelopmentStartUnavailableReason } from './development/developmentStartAvailability';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import type { RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { StoreInstalledPluginSelection } from '@/components/store/StoreInstalledPluginSelection';
 
 /** Grid (cards, the default) or List (rows) — the Plugins page's two presentations of one collection. */
 export type PluginsCollectionPresentation = 'grid' | 'list';
@@ -117,7 +120,7 @@ export function InstalledPluginsSection(props: Readonly<{
     onNavigateToPlugin: (pluginId: string) => void;
     /** The open plugin closes (Escape inside the collection). */
     onClosePlugin?: () => void;
-    onRunAction: (action: InstalledPluginActionId, pluginId: string) => void;
+    onRunAction: (action: InstalledPluginActionId, pluginId: string) => void | Promise<PluginRoutineOperationSettlement | null>;
     /** The page above and below the plugins, in the page's one scroller. */
     header?: React.ReactNode;
     footer?: React.ReactNode;
@@ -156,6 +159,7 @@ export function InstalledPluginsSection(props: Readonly<{
     const model = useHappierCollection<InstalledPluginRow>({
         items: rows,
         keyOf: readInstalledPluginRowKey,
+        selection: 'multiple',
         groups,
         order: orderInstalledPluginRows,
         ...(filter ? { filter } : {}),
@@ -239,12 +243,19 @@ export function InstalledPluginsSection(props: Readonly<{
             <PluginsPageCollection<InstalledPluginRow>
                 testID="settings.plugins.marketplace.installed"
                 model={model}
+                selection={{ multiple: { store: model.selectionStore!, isItemSelectable: isInstalledPluginSelectable } }}
                 anatomy={anatomy}
                 presentation={props.presentation}
                 accessibilityLabel={t('settingsPlugins.surfaces.navigationTitle')}
                 // Nothing added yet: the invitation leads, above the line that holds what ships with Happier.
                 header={nothingAdded && !filtering ? <>{props.header}{installedInvite(props.onDiscover, maxWidthStyle, true)}</> : props.header}
-                footer={props.footer}
+                footer={<>
+                    <StoreInstalledPluginSelection key={`${props.serverId}:${props.machineId}`} store={model.selectionStore!}
+                        plugins={props.installedPlugins} enabled={props.canRunActions && ready && !offline}
+                        isPluginActionInFlight={props.isPluginActionInFlight} onRunAction={props.onRunAction}
+                        renderOutcome={renderInstalledPluginOutcome} />
+                    {props.footer}
+                </>}
                 groupAction={groupAction}
                 loading={props.collectionState === 'loading'}
                 {...(empty === undefined ? {} : { empty })}
@@ -296,6 +307,11 @@ const NO_INSTALLED_ROWS: readonly InstalledPluginRow[] = Object.freeze([]);
 const NO_ROW_ACTIONS = Object.freeze({});
 
 const readInstalledPluginRowKey = (row: InstalledPluginRow) => row.entry.pluginId;
+const isInstalledPluginSelectable = (row: InstalledPluginRow) => {
+    const capabilities = projectInstalledPluginLifecycleCapabilities(row.entry);
+    return capabilities.canUpdate || capabilities.canUninstall;
+};
+const renderInstalledPluginOutcome = (settlement: PluginRoutineOperationSettlement) => <PluginRoutineOperationSettlementRow settlement={settlement} scope="installed" />;
 
 /**
  * Within a shelf, plugins that say what they are for come first, then compact tiles, each in their given
@@ -653,6 +669,7 @@ export function PluginRoutineOperationSettlementRow(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     if (props.settlement?.scope !== props.scope) return null;
+    const errorCode = props.settlement.errorCode;
     return (
         <View
             testID={`settings.plugins.${props.scope}.operationSettlement`}
@@ -665,6 +682,8 @@ export function PluginRoutineOperationSettlementRow(props: Readonly<{
                     testID={`settings.plugins.${props.scope}.operationSettlement.row`}
                     title={props.settlement.message}
                     subtitle={props.settlement.detail}
+                    rightElement={errorCode ? <TextLinkButton testID={`settings.plugins.${props.scope}.operationSettlement.details`}
+                        label={t('approvals.technicalDetails')} onPress={() => showActionFailureDetails({ code: errorCode })} /> : undefined}
                     subtitleLines={0}
                     icon={props.settlement.outcome === 'withdrawn'
                         // Nothing changed: a quiet mark, never the success check.

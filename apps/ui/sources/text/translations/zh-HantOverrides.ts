@@ -15698,6 +15698,8 @@ settingsSession: {
     forgetTrust: "忘記信任",
     rollback: "回復版本",
     uninstall: "解除安裝",
+    bulkRemoveTitle: ({ count }: { count: number }) => `解除安裝 ${count} 個外掛程式？`,
+    bulkRemoveBody: ({ count }: { count: number }) => `檢閱並解除安裝這台機器上選取的 ${count} 個外掛程式。每個外掛程式仍保留各自的檢閱步驟。`,
     marketplaceUpdateVersion: ({ installedVersion, availableVersion }: { installedVersion: string; availableVersion: string }) => `從版本 ${installedVersion} 更新至 ${availableVersion}。`,
     marketplaceCommunityUnreviewedTitle: "未經審核的社群程式碼",
     marketplaceCommunityUnreviewedBody: "此第三方 npm 套件尚未經過 Happier 審核。「安裝並信任」會在守護程式驗證此確切版本與完整性後，核准其宣告的可執行程式碼與主機存取權限。受信任的守護程式與 React Native 程式碼會以應用程式或程序的權限執行；列出的主機存取權限並非沙箱。",

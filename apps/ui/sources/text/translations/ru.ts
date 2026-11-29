@@ -21137,6 +21137,8 @@ settingsSession: {
     forgetTrust: "Забыть доверие",
     rollback: "Откатить",
     uninstall: "Удалить плагин",
+    bulkRemoveTitle: ({ count }: { count: number }) => `Удалить ${count} плагинов?`,
+    bulkRemoveBody: ({ count }: { count: number }) => `Проверьте и удалите ${count} выбранных плагинов на этой машине. Каждый плагин сохраняет собственный этап проверки.`,
     marketplaceUpdateVersion: ({ installedVersion, availableVersion }: { installedVersion: string; availableVersion: string }) => `Обновить с версии ${installedVersion} до ${availableVersion}.`,
     marketplaceCommunityUnreviewedTitle: "Непроверенный код сообщества",
     marketplaceCommunityUnreviewedBody: "Этот сторонний npm-пакет не проверен Happier. «Установить и доверять» разрешает объявленный исполняемый код и доступ к хосту после проверки демоном точной версии и целостности. Доверенный код демона и React Native выполняется с полномочиями приложения или процесса; указанный доступ к хосту не является песочницей.",

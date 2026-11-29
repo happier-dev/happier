@@ -21185,6 +21185,8 @@ settingsSession: {
     forgetTrust: "Dimentica attendibilità",
     rollback: "Ripristina versione",
     uninstall: "Disinstalla",
+    bulkRemoveTitle: ({ count }: { count: number }) => `Disinstallare ${count} plugin?`,
+    bulkRemoveBody: ({ count }: { count: number }) => `Verifica e disinstalla i ${count} plugin selezionati su questa macchina. Ogni plugin mantiene la propria verifica.`,
     marketplaceUpdateVersion: ({ installedVersion, availableVersion }: { installedVersion: string; availableVersion: string }) => `Aggiorna dalla versione ${installedVersion} alla ${availableVersion}.`,
     marketplaceCommunityUnreviewedTitle: "Codice della community non verificato",
     marketplaceCommunityUnreviewedBody: "Questo pacchetto npm di terze parti non è stato verificato da Happier. «Installa e considera attendibile» approva il codice eseguibile e l'accesso host dichiarati dopo che il daemon ha verificato esattamente versione e integrità. Il codice daemon e React Native considerato attendibile viene eseguito con l'autorità dell'applicazione o del processo; l'accesso host elencato non è una sandbox.",

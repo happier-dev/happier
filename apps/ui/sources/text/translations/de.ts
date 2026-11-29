@@ -21242,6 +21242,8 @@ settingsSession: {
       forgetTrust: "Vertrauen entziehen",
       rollback: "Zurückrollen",
       uninstall: "Deinstallieren",
+      bulkRemoveTitle: ({ count }: { count: number }) => `${count} Plugins deinstallieren?`,
+      bulkRemoveBody: ({ count }: { count: number }) => `Prüfe und deinstalliere ${count} ausgewählte Plugins auf dieser Maschine. Jedes Plugin behält seine eigene Prüfung.`,
       marketplaceUpdateVersion: ({ installedVersion, availableVersion }: { installedVersion: string; availableVersion: string }) => `Aktualisieren von Version ${installedVersion} zu ${availableVersion}.`,
       marketplaceCommunityUnreviewedTitle: "Ungeprüfter Community-Code",
       marketplaceCommunityUnreviewedBody: "Dieses Drittanbieter-npm-Paket wurde von Happier nicht geprüft. „Installieren & vertrauen“ gibt seinen angegebenen ausführbaren Code und Host-Zugriff frei, nachdem der Daemon genau diese Version und ihre Integrität verifiziert hat. Vertrauenswürdiger Daemon- und React-Native-Code läuft mit den Rechten der App bzw. des Prozesses; der aufgeführte Host-Zugriff ist keine Sandbox.",

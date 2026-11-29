@@ -107,6 +107,8 @@ export type PluginRoutineOperationSettlement = Readonly<{
      * success is the default. An install's failure or unknown outcome shows inline where Install was pressed.
      */
     outcome?: 'withdrawn' | 'failed' | 'unknown';
+    /** The Action or plugin mutation owner's cause, retained for per-plugin results. */
+    errorCode?: string;
     /** The catalog listing this install outcome belongs to. */
     pluginId?: string;
     sourceId?: string;
@@ -158,6 +160,8 @@ export type PluginSettingsScreenState = Readonly<{
     executionServerIdentityId: string | null;
     executionServerId: string | null;
     executionMachineId: string | null;
+    /** The administration owner's exact Account/Machine lifetime for installed selection. */
+    installedSelectionScopeKey: string | null;
     /**
      * The selected machine's reported home directory, so a canonical
      * development root can be shown `~`-relative exactly as an ordinary Session
@@ -239,7 +243,7 @@ export type PluginSettingsScreenState = Readonly<{
             ? TDiagnostics
             : readonly []
         : readonly [];
-    runCatalogAction: (params: PluginMarketplaceActionRequest) => void;
+    runCatalogAction: (params: PluginMarketplaceActionRequest) => Promise<PluginRoutineOperationSettlement | null>;
     /**
      * Browse's "+" ("Install on <machine>"): the press is the consent, as Install & Trust on the listing is (owner
      * 2026-11-19), so it installs this exact catalog release at once; its outcome settles inline on the card.
@@ -257,7 +261,7 @@ export type PluginSettingsScreenState = Readonly<{
     /** What a Git link resolves to on the selected Machine (`plugins.git.preview`), before Review; nothing installs. */
     previewGitSource: (source: PluginGitSourceV1) => Promise<PluginGitSourcePreviewResult | null>;
     runDevelopmentAction: (action: 'test' | 'pack' | 'unregister', sourceRootPath: string) => void;
-    runInstalledPluginAction: (action: InstalledPluginActionId, pluginId: string, scope?: 'account' | 'machine') => void;
+    runInstalledPluginAction: (action: InstalledPluginActionId, pluginId: string, scope?: 'account' | 'machine') => Promise<PluginRoutineOperationSettlement | null>;
     setInstalledPluginUpdatePolicy: (pluginId: string, policy: PluginUpdatePolicyV1) => void;
     setActiveView: (view: PluginSettingsViewId) => void;
     setDiscoverSearchText: (value: string) => void;
@@ -503,10 +507,10 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
             && selectedMachineScopeKeyRef.current === selectedMachineScopeKey;
     }, [installedExecution.isCurrent, selectedMachineScopeKey]);
 
-    const runCatalogAction = React.useCallback((
+    const runCatalogAction = React.useCallback(async (
         params: PluginMarketplaceActionRequest,
         reviewedInstallEntry?: PluginMarketplaceCatalogEntry,
-    ) => {
+    ): Promise<PluginRoutineOperationSettlement | null> => {
         const initialTarget = resolveCurrentExecutionTarget(executionTarget);
         const isAuthorityCurrent = captureMutationPublication();
         if (
@@ -515,7 +519,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
             || !initialTarget
             || isPluginActionInFlight(params.pluginId)
         ) {
-            return;
+            return null;
         }
         const installedBefore = installedPluginByIdRef.current.get(params.pluginId) ?? null;
         // Only an exact catalog install is answerable from a listing. An update is
@@ -528,18 +532,18 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
             params.method === 'rollback'
             && installedBefore?.rollbackAvailability !== 'available'
         ) {
-            return;
+            return null;
         }
         if (params.method === 'install') {
             if (
                 !exactInstallEntry
                 || indexInstalledPluginIdsByCatalogEntry(installedPluginByIdRef.current)(exactInstallEntry) !== null
             ) {
-                return;
+                return null;
             }
         }
         if (params.method === 'update' && installedBefore === null) {
-            return;
+            return null;
         }
         if (
             params.method === 'setUpdatePolicy'
@@ -549,10 +553,15 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                 || installedBefore.install.updatePolicy === params.policy
             )
         ) {
-            return;
+            return null;
         }
 
-        void (async () => {
+        let settlement: PluginRoutineOperationSettlement | null = null;
+        const settle = (value: PluginRoutineOperationSettlement) => {
+            settlement = { ...value, pluginId: params.pluginId };
+            setRoutineOperationSettlement(settlement);
+        };
+        await (async () => {
             markPluginActionStarted(selectedMachineScopeKey, params.pluginId, exactInstallEntry?.sourceId);
             try {
                 // An install's outcome reads inline under the Install that was pressed (and on its card), in one
@@ -560,7 +569,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                 const installMachine = resolveMachineAdministrationTargetLabel({
                     target: initialTarget.target, candidates: administrationCandidatesRef.current,
                 })?.machine ?? initialTarget.machine.id;
-                const settleInstall = (outcome: 'failed' | 'unknown', detail?: string | null) => setRoutineOperationSettlement({
+                const settleInstall = (outcome: 'failed' | 'unknown', detail?: string | null) => settle({
                     scope: 'discover',
                     message: outcome === 'unknown'
                         ? t('settingsPlugins.surfaces.installOutcomeUnknown', { machine: installMachine })
@@ -576,6 +585,8 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                         return;
                     }
                     const action = resolvePluginChangeActionLabel(params.method);
+                    settle({ scope: 'installed', outcome: 'failed',
+                        errorCode: outcome, message: t('settingsPlugins.marketplaceChangeRefused', { action, reason: reason ?? t('common.unavailable') }) });
                     Modal.alert(
                         t('common.error'),
                         reason
@@ -589,7 +600,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                 };
                 const isMutationOutcomeUnknown = (code: string | undefined) => code === 'outcomeUnknown'
                     || code === 'plugin_change_outcomeUnknown' || isActionOutcomeUnknownErrorCodeV1(code);
-                const reportAmbiguousMutation = () => {
+                const reportAmbiguousMutation = (errorCode = 'outcomeUnknown') => {
                     if (params.method === 'install') {
                         refreshPluginTruth();
                         settleInstall('unknown');
@@ -600,6 +611,8 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                         actionLabel: resolvePluginChangeActionLabel(params.method),
                         name: installedBefore?.title ?? exactInstallEntry?.title ?? params.pluginId,
                     });
+                    settle({ scope: 'installed', outcome: 'unknown', errorCode,
+                        message: t('settingsPlugins.pluginChangeOutcomeUnknownTitle') });
                 };
                 const requestChange = async (managedResourceDispositions?: readonly ManagedResourceDispositionV1[]): Promise<
                     | { supported: false; reason: 'cancelled' }
@@ -618,11 +631,12 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                             }
                         }
                         if (isActionApprovalDeclinedErrorCode(execution.errorCode)) {
-                            setRoutineOperationSettlement({
+                            settle({
                                 scope: params.method === 'install' ? 'discover' : 'installed',
                                 // The settlement names what did not happen, not only the approval's status.
                                 message: describeDeclinedPluginChange(params.method, execution.errorCode === 'approval_rejected'),
                                 outcome: 'withdrawn',
+                                errorCode: execution.errorCode,
                             });
                             return { supported: false as const, reason: 'cancelled' as const };
                         }
@@ -631,6 +645,8 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                             if (params.method === 'install') settleInstall('failed');
                             else Modal.alert(t('common.error'), execution.error);
                         }
+                        if (params.method !== 'install') settle({ scope: 'installed', outcome: 'failed',
+                            message: execution.error, errorCode: execution.errorCode });
                         return { supported: true as const, response: { ok: false as const,
                             error: { code: execution.errorCode, message: execution.error } } };
                     };
@@ -723,7 +739,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                 }
                 if (!response.response.ok) {
                     if (isMutationOutcomeUnknown(response.response.error.code)) {
-                        reportAmbiguousMutation();
+                        reportAmbiguousMutation(response.response.error.code);
                     }
                     return;
                 }
@@ -746,7 +762,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                     }
                     return;
                 }
-                setRoutineOperationSettlement({
+                settle({
                     scope: params.method === 'install' ? 'discover' : 'installed',
                     message: t('common.done'),
                 });
@@ -755,6 +771,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
                 markPluginActionFinished(selectedMachineScopeKey, params.pluginId);
             }
         })();
+        return settlement;
     }, [administrationTargetSelection, daemonAdministrationAvailable, catalog.resolveInstallEntry, executionTarget, installedExecution.execute, captureMutationPublication, isPluginActionInFlight, markPluginActionFinished, markPluginActionStarted, reportUnknownMutation, refreshPluginTruth, resolveCurrentExecutionTarget, selectedMachineScopeKey]);
 
     const installFromBrowse = React.useCallback((listing: Readonly<{ pluginId: string; sourceId: string }>) => {
@@ -763,18 +780,18 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         if (entry) runCatalogAction({ method: 'install', ...listing }, entry);
     }, [canRunDiscoverActions, catalog.resolveInstallEntry, runCatalogAction]);
 
-    const runInstalledPluginAction = React.useCallback((
+    const runInstalledPluginAction = React.useCallback(async (
         action: InstalledPluginActionId,
         pluginId: string,
         scope?: 'account' | 'machine',
-    ) => {
+    ): Promise<PluginRoutineOperationSettlement | null> => {
         const installed = installedPluginByIdRef.current.get(pluginId) ?? null;
         if (
             !installed
             || !selectedMachineScopeKey
             || isPluginActionInFlight(pluginId)
         ) {
-            return;
+            return null;
         }
         const capabilities = projectInstalledPluginLifecycleCapabilities(installed, scope);
         if (
@@ -785,11 +802,11 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
             || (action === 'uninstall' && !capabilities.canUninstall)
             || (action === 'forgetTrust' && !capabilities.canForgetTrust)
         ) {
-            return;
+            return null;
         }
         // Action policy owns confirmation. Retained-resource responsibility is
         // a distinct daemon-issued review handled by the mutation loop above.
-        runCatalogAction({ method: action, pluginId, ...(scope ? { scope } : {}) });
+        return runCatalogAction({ method: action, pluginId, ...(scope ? { scope } : {}) });
     }, [isPluginActionInFlight, selectedMachineScopeKey, runCatalogAction]);
 
     const setInstalledPluginUpdatePolicy = React.useCallback((
@@ -1064,6 +1081,7 @@ export function usePluginSettingsScreenState(params: Readonly<{ focused?: boolea
         executionServerIdentityId,
         executionServerId,
         executionMachineId,
+        installedSelectionScopeKey: selectedMachineScopeKey,
         executionMachineHomeDir,
         isDaemonSettingsTargetCurrent,
         ...catalog,

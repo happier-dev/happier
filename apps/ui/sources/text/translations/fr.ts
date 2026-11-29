@@ -21057,6 +21057,8 @@ settingsSession: {
     forgetTrust: "Oublier l’approbation",
     rollback: "Revenir en arrière",
     uninstall: "Désinstaller",
+    bulkRemoveTitle: ({ count }: { count: number }) => `Désinstaller ${count} plugins ?`,
+    bulkRemoveBody: ({ count }: { count: number }) => `Vérifiez et désinstallez les ${count} plugins sélectionnés sur cette machine. Chaque plugin conserve sa propre vérification.`,
     marketplaceUpdateVersion: ({ installedVersion, availableVersion }: { installedVersion: string; availableVersion: string }) => `Mise à jour depuis la version ${installedVersion} vers ${availableVersion}.`,
     marketplaceCommunityUnreviewedTitle: "Code communautaire non examiné",
     marketplaceCommunityUnreviewedBody: "Ce package npm tiers n’a pas été examiné par Happier. « Installer et approuver » approuve son code exécutable et ses accès hôte déclarés après que le daemon a vérifié cette version exacte et son intégrité. Le code daemon et React Native approuvé s’exécute avec l’autorité de l’app ou du processus ; les accès hôte listés ne constituent pas un sandbox.",

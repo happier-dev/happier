@@ -20803,6 +20803,8 @@ settingsSession: {
     forgetTrust: "忘记信任",
     rollback: "回滚",
     uninstall: "卸载",
+    bulkRemoveTitle: ({ count }: { count: number }) => `卸载 ${count} 个插件？`,
+    bulkRemoveBody: ({ count }: { count: number }) => `审核并卸载此机器上选定的 ${count} 个插件。每个插件仍保留各自的审核步骤。`,
     marketplaceUpdateVersion: ({ installedVersion, availableVersion }: { installedVersion: string; availableVersion: string }) => `从版本 ${installedVersion} 更新到 ${availableVersion}。`,
     marketplaceCommunityUnreviewedTitle: "未经审核的社区代码",
     marketplaceCommunityUnreviewedBody: "此第三方 npm 包尚未经过 Happier 审核。“安装并信任”会在守护程序验证此确切版本和完整性后，批准其声明的可执行代码和主机访问权限。受信任的守护程序和 React Native 代码会以应用或进程的权限运行；列出的主机访问权限并非沙箱。",

@@ -21008,6 +21008,8 @@ settingsSession: {
           forgetTrust: "Usuń zaufanie",
           rollback: "Wycofaj",
           uninstall: "Odinstaluj",
+          bulkRemoveTitle: ({ count }: { count: number }) => `Odinstalować ${count} wtyczek?`,
+          bulkRemoveBody: ({ count }: { count: number }) => `Sprawdź i odinstaluj ${count} wybranych wtyczek na tej maszynie. Każda wtyczka zachowuje własny etap sprawdzenia.`,
           marketplaceUpdateVersion: ({ installedVersion, availableVersion }: { installedVersion: string; availableVersion: string }) => `Zaktualizuj z wersji ${installedVersion} do ${availableVersion}.`,
           marketplaceCommunityUnreviewedTitle: "Niezweryfikowany kod społeczności",
           marketplaceCommunityUnreviewedBody: "Ten zewnętrzny pakiet npm nie został sprawdzony przez Happier. „Zainstaluj i zaufaj” zatwierdza zadeklarowany kod wykonywalny i dostęp do hosta po zweryfikowaniu przez demona dokładnej wersji i integralności. Zaufany kod demona i React Native działa z uprawnieniami aplikacji lub procesu; wymieniony dostęp do hosta nie jest piaskownicą.",

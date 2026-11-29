@@ -446,6 +446,15 @@ async function renderRemovalOwner(
 }
 
 describe('Plugin install/update originating approval state', () => {
+    it.each(['update', 'uninstall'] as const)('returns the typed %s settlement after the existing controller finishes', async method => {
+        const { hook, actionRequests } = await renderRemovalOwner('uninstall', [], { actionError: 'machine_unavailable' });
+        let result: unknown;
+        await act(async () => { result = await hook.getCurrent().runInstalledPluginAction(method, 'example.compute'); });
+        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        expect(result).toMatchObject({ scope: 'installed', pluginId: 'example.compute', outcome: 'failed', errorCode: 'machine_unavailable' });
+        expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false);
+    });
+
     it('keeps Browse search editable alongside catalog installs without a contribution projection', async () => {
         const { censusReads } = await renderRemovalOwner('disable', [], {
             catalog: true, browse: true, management: false,
@@ -612,7 +621,8 @@ describe('Plugin install/update originating approval state', () => {
         const { hook, artifacts, nativeInstallCommitCount, actionRequests, nativeExecutions, nativeInvocations } =
             await renderRemovalOwner('disable', [], { deferredInstall: true });
         const { Modal } = await import('@/modal');
-        await act(async () => hook.getCurrent().runInstalledPluginAction('update', 'example.compute'));
+        // Dispatch now returns settlement; the approval must be decided before awaiting completion.
+        await act(async () => { void hook.getCurrent().runInstalledPluginAction('update', 'example.compute'); });
         await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls.filter(([config]) =>
             config.chrome?.testID === 'actions.confirmation-review.modal')).toHaveLength(1));
         const review = vi.mocked(Modal.show).mock.calls.find(([config]) =>
@@ -691,7 +701,11 @@ describe('Plugin install/update originating approval state', () => {
         const { PluginListingPane } = await import('../listing/PluginListingScreen');
         const screen = await renderSettingsView(React.createElement(ModalProvider, null, React.createElement(PluginListingPane, {
             sourceId: owner.catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3' })));
-        await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.listing.installOnMachines')?.props.disabled).toBe(false));
+        await vi.waitFor(() => {
+            const install = screen.findByTestId('settings.plugins.listing.installOnMachines');
+            expect(install).not.toBeNull();
+            expect(install?.props.disabled).not.toBe(true);
+        });
         await act(async () => { screen.pressByTestId('settings.plugins.listing.installOnMachines'); });
         await waitForControl(screen, 'settings.plugins.installOnMachines.target.controller-2');
         await act(async () => { screen.findByTestId('settings.plugins.installOnMachines.target.controller-2.switch')!
@@ -787,7 +801,7 @@ describe('My plugins presented demand and shared Add continuation', () => {
             expect(issuedSignal?.aborted).toBe(false);
         } finally { release(); }
         await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
-        expect(hook.getCurrent().routineOperationSettlement).toBeNull();
+        expect(hook.getCurrent().routineOperationSettlement).toMatchObject({ outcome: 'unknown', errorCode: 'outcomeUnknown' });
         expect(boundary.alert).toHaveBeenCalledWith('settingsPlugins.pluginChangeOutcomeUnknownTitle',
             expect.stringContaining('settingsPlugins.pluginChangeOutcomeUnknownBody'));
         await hook.rerender({ focused: true });
@@ -931,7 +945,7 @@ describe('development Settings through the real UI Action wiring', () => {
         await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
         await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
         expect(boundary.alert).toHaveBeenCalledWith('common.error', 'approval_context_unavailable');
-        expect(hook.getCurrent().routineOperationSettlement).toBeNull();
+        expect(hook.getCurrent().routineOperationSettlement).toMatchObject({ outcome: 'failed', errorCode: 'approval_context_unavailable' });
     });
 
     it.each(['daemon generation', 'installation', 'reconnect'] as const)('settles an admitted exact install once across %s', async change => {
@@ -1159,7 +1173,7 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
         await vi.waitFor(() => expect(boundary.confirm).toHaveBeenCalledTimes(2));
         await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
         expect(boundary.confirm, JSON.stringify({ requests, alerts: boundary.alert.mock.calls })).toHaveBeenCalledTimes(2);
-        expect(boundary.confirm.mock.calls[0]?.[1]).toContain('native-1');
+        expect(boundary.confirm.mock.calls[0]?.[2]?.messageParagraphs?.map(paragraph => paragraph.text).join('\n')).toContain('native-1');
         const disposition = (resource: typeof first) => ({
             managedId: resource.managedId, expectedIntentRevision: resource.intentRevision,
             expectedAllocation: resource.allocation, expectedResource: resource.resource,
@@ -1235,7 +1249,7 @@ describe('local plugin removal at the actual settings hook and machine RPC bound
         expect(boundary.confirm).not.toHaveBeenCalled();
         expect(boundary.alert).toHaveBeenCalledWith('settingsPlugins.pluginChangeOutcomeUnknownTitle',
             expect.stringContaining('settingsPlugins.pluginChangeOutcomeUnknownBody'));
-        expect(hook.getCurrent().routineOperationSettlement).toBeNull();
+        expect(hook.getCurrent().routineOperationSettlement).toMatchObject({ outcome: 'unknown', errorCode: 'outcomeUnknown' });
         await vi.waitFor(() => expect(hook.getCurrent().installedPlugins.find(entry => entry.pluginId === 'example.compute')?.enabled).toBe(false));
     });
 

@@ -209,6 +209,16 @@ plugin's update policy. See [Install and trust](/plugins/packaging/install-trust
 Installed plugins keep working and updating under their own policy when a
 publisher withdraws a curated listing. New installs of that listing stop.
 
+In **0.3 development source**, the installed plugins collection also lets you
+select several added plugins and choose **Update** or **Uninstall**. Choose
+the machine first. Uninstall confirms the selected count, then each plugin
+uses its normal review, including any managed resources it owns. Reviews run
+one at a time. Each plugin shows its own outcome; unsuccessful plugins stay
+selected so you can review the cause and retry. Plugins included with Happier
+and observed installations managed by another integration cannot be selected
+for these operations. Update is available when every selected plugin is trusted
+and can be updated through Happier.
+
 In 0.3 development source, open a plugin listing and select a suggested
 automation to start an unsaved draft in the Workflow Sentence editor. Review
 and edit the draft there. Saving and enabling an automation are separate

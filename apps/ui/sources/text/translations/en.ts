@@ -24683,6 +24683,8 @@ const enSettingsPlugins = {
   forgetTrust: 'Forget trust',
   rollback: 'Roll back',
   uninstall: 'Uninstall',
+  bulkRemoveTitle: ({ count }: { count: number }) => `Uninstall ${count} plugins?`,
+  bulkRemoveBody: ({ count }: { count: number }) => `Review and uninstall ${count} selected plugins on this machine. Each plugin keeps its own review.`,
   marketplaceUpdateVersion: ({
     installedVersion,
     availableVersion,

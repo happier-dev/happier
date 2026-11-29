@@ -31,6 +31,7 @@ function renderPluginsPageScroller(children: React.ReactNode, pageNoticeActive: 
  */
 export function PluginsPageCollection<Item>(props: Readonly<{
     model: HappierCollectionModel<Item>;
+    selection?: React.ComponentProps<typeof Collection<Item>>['selection'];
     anatomy: CollectionAnatomy<Item>;
     presentation: PluginsCollectionPresentation;
     accessibilityLabel: string;
@@ -52,6 +53,7 @@ export function PluginsPageCollection<Item>(props: Readonly<{
         <CoreCollectionScope renderPageScroller={renderPageScroller}>
             <Collection<Item>
                 model={props.model}
+                selection={props.selection}
                 anatomy={props.anatomy}
                 accessibilityLabel={props.accessibilityLabel}
                 presentation={props.presentation}

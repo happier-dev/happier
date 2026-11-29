@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { ListSelectionActionBar } from '@happier-dev/plugin-ui/components';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { PluginProjectionInstalledPackageV2Schema, type PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -7,6 +9,7 @@ import { activateStorageAccountScope } from '@/dev/testkit/mocks/storage';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 import type { InstalledPluginEntry } from './model/pluginMarketplaceModel';
 import type { PluginsCollectionState } from './model/pluginsCollectionState';
+import type { PluginSettingsScreenState } from './model/usePluginSettingsScreenState';
 
 installSettingsViewCommonModuleMocks();
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
@@ -30,7 +33,7 @@ async function renderInstalled(params: Readonly<{
     onClearSearch?: () => void;
     onRetry?: () => void;
     onNavigateToPlugin?: (pluginId: string) => void;
-    onRunAction?: (action: 'enable' | 'disable', pluginId: string) => void;
+    onRunAction?: PluginSettingsScreenState['runInstalledPluginAction'];
     machineCoverageByPluginId?: Readonly<Record<string, string>>;
     projectionByPluginId?: Readonly<Record<string, Readonly<{
         iconAgentId?: string | null;
@@ -59,7 +62,7 @@ async function renderInstalled(params: Readonly<{
         canRunActions
         isPluginActionInFlight={() => false}
         onNavigateToPlugin={params.onNavigateToPlugin ?? (() => {})}
-        onRunAction={(action, pluginId) => params.onRunAction?.(action as 'enable' | 'disable', pluginId)}
+        onRunAction={params.onRunAction ?? (() => {})}
     /></ListPresentationProvider>);
     await measureMountedCollections(screen);
     if (!params.includedClosed && screen.findByTestId(INCLUDED_ACTION) && !params.filtering) {
@@ -73,6 +76,42 @@ const INCLUDED_ACTION = 'settings.plugins.marketplace.installed:group:included:a
 
 describe('Installed plugins collection', () => {
     afterEach(standardCleanup);
+
+    it.each(['machine_unavailable', 'action_forbidden'])('discloses original per-plugin cause %s through the settlement presenter', async errorCode => {
+        const { Modal } = await import('@/modal');
+        const { PluginRoutineOperationSettlementRow } = await import('./PluginMarketplaceSections');
+        const screen = await renderScreen(<PluginRoutineOperationSettlementRow scope="installed" settlement={{
+            scope: 'installed', pluginId: 'example.compute', outcome: 'failed', message: 'Plugin action failed', errorCode,
+        }} />);
+        expect(screen.findByTestId('settings.plugins.installed.operationSettlement.details')).not.toBeNull();
+        await screen.pressByTestIdAsync('settings.plugins.installed.operationSettlement.details');
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain(errorCode);
+    });
+
+    it.each(['update', 'uninstall'] as const)('offers selected %s once and keeps mixed per-plugin outcomes', async action => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        const onRunAction = vi.fn<PluginSettingsScreenState['runInstalledPluginAction']>(async (_action, pluginId) => ({
+            scope: 'installed', pluginId, message: pluginId === 'first' ? 'common.done' : 'machine_unavailable',
+            ...(pluginId === 'first' ? {} : { outcome: 'failed', errorCode: 'machine_unavailable' }),
+        }));
+        const screen = await renderInstalled({ collectionState: 'ready', presentation: 'list',
+            plugins: [installed('first'), installed('second'), installed('included', { source: { kind: 'bundled', locator: 'included' } })], onRunAction });
+        const collection = screen.findAll(node => node.props.testID === 'settings.plugins.marketplace.installed' && node.props.model).at(0)!;
+        expect(collection.props.selection?.multiple).toBeDefined();
+        await act(async () => collection.props.selection.multiple.store.setSelectedKeys(['first', 'second']));
+        const bars = screen.findAll(node => node.type === ListSelectionActionBar && node.props.testID === 'settings.plugins.installed.selection');
+        expect(bars).toHaveLength(1);
+        await act(async () => { await bars[0]!.props.onAction(action, ['first', 'second']); });
+        expect(onRunAction.mock.calls).toEqual([[action, 'first'], [action, 'second']]);
+        expect(screen.getTextContent()).toContain('machine_unavailable');
+        expect(screen.findByTestId('settings.plugins.installed.selection.outcome.first')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.installed.selection.outcome.second')).not.toBeNull();
+        expect([...collection.props.selection.multiple.store.getSnapshot().selectedKeys]).toEqual(['second']);
+        expect(collection.props.selection.multiple.isItemSelectable({ entry: installed('included', { source: { kind: 'bundled', locator: 'included' } }) })).toBe(false);
+        if (action === 'uninstall') expect(Modal.confirm).toHaveBeenCalledWith(
+            expect.any(String), expect.stringContaining('2'), expect.objectContaining({ destructive: true }));
+    });
 
     it('keeps admitted Agent artwork when the same included items gain their by-kind Machine projection', async () => {
         const active = await activateStorageAccountScope({ serverId: 'server-a', accountId: 'account-a' });
