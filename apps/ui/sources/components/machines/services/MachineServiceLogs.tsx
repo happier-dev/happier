@@ -423,7 +423,7 @@ const NO_RANGES: readonly FindTextRange[] = [];
 /** The newest `count` lines, drawn as the scroller draws them; a line that arrives after the first paint rises 4 px. */
 function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCiLogLineV1[]; count: number }>) {
   const reducedMotion = useReducedMotionPreference();
-  const shown = props.lines.slice(-props.count);
+  const shown = newestWrittenLines(props.lines, props.count);
   const digits = String(props.lines[props.lines.length - 1]?.number ?? 1).length;
   // Lines present at the first paint simply show; only later arrivals move.
   const firstIds = React.useRef<ReadonlySet<string> | null>(null);
@@ -442,6 +442,18 @@ function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCi
     </View>
     </CorePluginUiPresentationScope>
   );
+}
+
+/**
+ * The band's newest `count` lines that carry text: a blank line spends a numbered row on nothing in a six-line
+ * preview (DR4 D6). The whole log, blank lines included, stays one press away.
+ */
+function newestWrittenLines(lines: readonly ForgeCiLogLineV1[], count: number): readonly ForgeCiLogLineV1[] {
+  const shown: ForgeCiLogLineV1[] = [];
+  for (let index = lines.length - 1; index >= 0 && shown.length < count; index -= 1) {
+    if (lines[index]!.plainText.trim().length > 0) shown.push(lines[index]!);
+  }
+  return shown.reverse();
 }
 
 /** The newest line rises 4 px as it fades in (lab siaR3 `r3-log`), on the owner's fast duration and standard curve. */

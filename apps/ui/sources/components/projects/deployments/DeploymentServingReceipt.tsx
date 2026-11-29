@@ -196,7 +196,7 @@ export const DeploymentServingReceipt = React.memo(
               // The log folded into one line (lab siaR3 `r3-rcpt`): what the deploy did, how it was built, and its log.
               <View style={styles.receiptLine} testID="project-deployments.environment.serving.built">
                 {built.glyph ? <WorkStatusGlyph status={built.glyph} testIDSuffix="deployment-serving-built" /> : null}
-                <Text variant="meta" numberOfLines={1} style={styles.receiptText}>{`${built.text} ·`}</Text>
+                {built.text ? <Text variant="meta" numberOfLines={1} style={styles.receiptText}>{`${built.text} ·`}</Text> : null}
                 <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
                   label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}
                   onPress={props.onOpenReceipt} />
@@ -259,26 +259,29 @@ function RunActions(props: Readonly<{ run: DeploymentCardRun }>) {
 
 /**
  * The receipt line under the serving cells: whether every step passed, then what the target built (the services a
- * machine built images for, or the platform that built it). Nothing when the receipt recorded neither.
+ * machine built images for, or the platform that built it) and the images it pulled. A receipt that recorded none of
+ * these still ends in its log, so a settled card always says where its deploy is told (DR4 D5).
  */
 function receiptLine(receipt: DeploymentServingReceiptValue, platformTitle: string | null) {
   const steps = receipt.content.steps;
   const caption = deploymentStepCaption(steps);
   const railpack = receipt.content.ownServer?.railpackBuilds?.[0];
-  const builtServices = receipt.content.images.filter((image) => image.registryReference === undefined)
-    .map((image) => image.service);
+  const services = (pulled: boolean) => [...new Set(receipt.content.images
+    .filter((image) => (image.registryReference !== undefined) === pulled).map((image) => image.service))].join(', ');
+  const builtServices = services(false);
+  const pulledServices = services(true);
   const parts = railpack ? [
     `Railpack ${railpack.railpackVersion}`, railpack.framework, railpack.manifestDigest.replace(/^sha256:/u, '').slice(0, 12),
   ].filter(Boolean) : [
     caption,
-    builtServices.length > 0
-      ? t('projects.deployments.overviewStatus.builtServices', { services: [...new Set(builtServices)].join(', ') })
+    builtServices
+      ? t('projects.deployments.overviewStatus.builtServices', { services: builtServices })
       : platformTitle ? t('projects.deployments.overviewStatus.builtOn', { platform: platformTitle }) : null,
+    pulledServices ? t('projects.deployments.overviewStatus.pulledServices', { services: pulledServices }) : null,
   ].filter((part): part is string => part !== null);
-  if (parts.length === 0) return null;
   const passed = steps.length > 0 && steps.every((step) => step.state === 'succeeded');
   return {
-    text: parts.join(' · '),
+    text: parts.length > 0 ? parts.join(' · ') : null,
     glyph: passed ? deploymentStepWorkStatus(steps[steps.length - 1]!) : null,
     railpack: railpack !== undefined,
   };

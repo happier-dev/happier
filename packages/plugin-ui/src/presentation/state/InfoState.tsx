@@ -6,6 +6,7 @@ import { useHappierPageSection } from '../layout/PageSection.js';
 import { HappierBodyEdgeContext, useHappierColumnEdgePx } from '../layout/columnEdge.js';
 import { HAPPIER_COLLECTION_LIST_METRICS, useHappierCollectionListRow } from '../collection/CollectionList.js';
 import { HappierText } from '../text/Text.js';
+import { HAPPIER_TYPE_SCALE } from '../text/typeScale.js';
 import { HAPPIER_BALANCED_TEXT_WRAP } from '../text/balancedTextWrap.js';
 import type { HappierTone } from '../semantics.js';
 import { HAPPIER_MENU_ROW_METRICS } from '../interaction/Menu.js';
@@ -527,10 +528,11 @@ export const HAPPIER_FRESHNESS_LINE_METRICS = Object.freeze({
 export const HAPPIER_STATE_LINE_METRICS = Object.freeze({
   minHeightPx: 32,
   paddingHorizontalPx: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
-  paddingVerticalPx: 7,
+  /** The meta step's line plus this air on each side makes the 32 pt line (DR4 D7: on the type and spacing scales). */
+  paddingVerticalPx: 8,
   gapPx: 8,
   glyphPx: 14,
-  text: Object.freeze({ fontSize: 12.5, lineHeight: 17 }),
+  text: Object.freeze({ fontSize: HAPPIER_TYPE_SCALE.meta.fontSize, lineHeight: HAPPIER_TYPE_SCALE.meta.lineHeight }),
 });
 
 export type HappierInfoTileProps = Readonly<{

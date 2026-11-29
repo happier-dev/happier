@@ -4080,6 +4080,58 @@ describe('Deployment receipt step logs', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
+  it('keeps a running deploy that records no steps visibly at work, naming its revision once (DR4 D3, D4)', async () => {
+    const { deploymentRevisionLabelV1 } = await import('@happier-dev/deployments');
+    const { t } = await import('@/text');
+    const stepped = withStepLogs('running');
+    // An image-only Compose deploy: no steps, one operation log that wrote two lines and then nothing new.
+    const receipt = createDeploymentReceiptDetailV1({ ...stepped, content: { ...stepped.content, steps: [],
+      ownServer: { ...stepped.content.ownServer!, stageLogs: stepped.content.ownServer!.stageLogs!.map(({ steps: _steps, ...log }) => log) },
+    } as never });
+    const base = environmentDetailForHome();
+    const detail = { ...base, targetLinks: base.targetLinks.map(row => ({ ...row,
+      targetLink: { ...row.targetLink, activeDeploymentId: undefined } })) };
+    const { controller } = controllerFor({ detail, receipt, history: [receipt] });
+    const readLogs = vi.fn<DeploymentReadLogs>(async input => logsRead(input, 'Exporting exact source\nMaterializing exact source'));
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller}
+        environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} readLogs={readLogs} />);
+      await waitForContent(screen, 'project-deployments.environment.run.log.log.lines');
+      // The band's last row says the deploy is still at work while its log stands still.
+      expect(screen.findByTestId('project-deployments.environment.run.log.log.working')).not.toBeNull();
+      const card = screen.findByTestId('project-deployments.environment.serving.card')!;
+      const strings = card.findAll(node => typeof node.props?.children === 'string').map(node => node.props.children as string);
+      const label = deploymentRevisionLabelV1(projectDeploymentReceiptHistoryEntryV1(receipt).source!);
+      // The title names the revision ("Deploying aaaaaaa"); with no commit subject no line beneath repeats it.
+      expect(strings.some(text => text.includes(label))).toBe(true);
+      expect(strings.filter(text => text.startsWith(label))).toEqual([]);
+      expect(strings).toContain(t('projects.deployments.overviewStatus.runLogWaiting'));
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('ends a settled card whose receipt recorded no steps and pulled its images in a receipt line (DR4 D5)', async () => {
+    const { t } = await import('@/text');
+    const running = withStepLogs('running');
+    const receipt = createDeploymentReceiptDetailV1({ ...running,
+      deployment: createDeploymentReceiptHeaderV1({ ...running.deployment, state: 'succeeded', settledAtMs: 2_000 }),
+      content: { ...running.content, steps: [], images: running.content.images.map(image => ({ ...image,
+        registryReference: `docker.io/library/nginx@${image.manifestDigest}` })) },
+    });
+    const base = environmentDetailForHome();
+    const detail = { ...base, targetLinks: base.targetLinks.map(row => ({ ...row,
+      targetLink: { ...row.targetLink, activeDeploymentId: receipt.deployment.id } })) };
+    const { controller } = controllerFor({ detail, receipt, history: [receipt] });
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller}
+        environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} readLogs={null} />);
+      await waitForContent(screen, 'project-deployments.environment.serving.built');
+      expect(screen.findByTestId('project-deployments.environment.serving.log')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.pulledServices', { services: 'app' }));
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
   it.each(['succeeded', 'failed', 'cancelled'] as const)('stops retained step activity when the receipt is %s', async (state) => {
     const base = withStepLogs('running');
     const receipt = createDeploymentReceiptDetailV1({ ...base,

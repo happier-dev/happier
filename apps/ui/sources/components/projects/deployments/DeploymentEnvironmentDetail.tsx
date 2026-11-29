@@ -108,6 +108,7 @@ import {
   deploymentReadIssue,
   keptForRollbackValue,
   readDeploymentRefusalRecovery,
+  deploymentHistorySubject,
 } from './deploymentPresentation';
 import {
   useDeploymentPress,
@@ -1065,8 +1066,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       if (attention?.kind !== 'deploying' && attention?.kind !== 'latestFailed') return null;
       const runId = attention.deploymentId;
       const failure = latest?.failure ?? null;
-      // Running, the commit it deploys; failed, the cause in words (History's lead for it).
-      const lead = attention.kind === 'deploying' ? latest?.title ?? null
+      // Running, the commit subject it deploys (the title already names its revision); failed, the cause in words.
+      const lead = attention.kind === 'deploying' ? (latest ? deploymentHistorySubject(latest) : null)
         : latest ? deploymentHistoryLead(latest, failure)?.text ?? null : null;
       const openRun = { label: t('projects.deployments.overviewStatus.openReceipt'), testID: 'project-deployments.environment.run.receipt',
         onPress: () => props.onOpenReceipt(runId) };
@@ -2012,7 +2013,8 @@ const styles = StyleSheet.create((theme) => ({
   factsLine: { color: theme.colors.text.secondary },
   mono: Typography.mono(),
   // The facts are their own card a grid gap under the receipt (lab `envOv`), not a second half of it.
-  factsGroup: { marginTop: PAGE_LIST_METRICS.cardGapPx },
+  // The facts strip stands a section apart from the deploy card, on the page's one rhythm (DR4 D7).
+  factsGroup: { marginTop: PAGE_LIST_METRICS.sectionGapPx },
   cellQuiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
   serviceByline: { minWidth: 0, maxWidth: '100%', alignSelf: 'stretch' },
   rowMeta: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },

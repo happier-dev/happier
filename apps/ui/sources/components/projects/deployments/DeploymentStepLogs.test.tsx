@@ -103,7 +103,8 @@ it.each([false, true])('holds the newest lines on the Environment card (failed a
     };
   }
   const facts = projectDeploymentReceiptFactsV1(receipt);
-  const text = ['line one', 'line two', 'line three', 'line four', 'line five'].join('\n');
+  // Blank lines stay in the log but never spend one of the band's numbered rows (DR4 D6).
+  const text = ['line one', 'line two', 'line three', '', 'line five', '  '].join('\n');
   const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentLogBand>['readLogs']>>(async input => ({
     ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
       sourceRevision: 'page-1', text, truncated: false, nextCursor: null,
@@ -116,10 +117,10 @@ it.each([false, true])('holds the newest lines on the Environment card (failed a
       facts={failed ? facts : { ...facts, placement: 'machine', logs: [{ scope: 'operation', reference, excerpt: null }] }}
       readLogs={readLogs} lines={3} active />);
     await vi.waitFor(() => expect(screen!.findByTestId('band.log.lines')).not.toBeNull());
-    // The band's gutter numbers say which lines it holds: the newest three, nothing older.
+    // The band's gutter numbers say which lines it holds: the newest three written lines, nothing older or blank.
     const numbers = new Set(screen.findByTestId('band.log.lines')!.findAll(node => typeof node.props?.children === 'string')
       .map(node => node.props.children as string));
-    expect([...numbers].sort()).toEqual(['3', '4', '5']);
+    expect([...numbers].sort()).toEqual(['2', '3', '5']);
     expect(readLogs.mock.calls[0]?.[0].ref).toBe(failed ? 'activate' : undefined);
     expect(readLogs).toHaveBeenCalledTimes(1);
   } finally {

@@ -96,6 +96,9 @@ const LOG_TAIL: Partial<Record<ReceiptState, string>> = {
  * long enough to page; the reader below serves them the way `deployments.logs.read` does (tail or cursor pages).
  */
 const STEP_LOGS: Record<string, readonly string[]> = {
+  // A stepless operation log (`?state=images`): the image-only Compose deploy writes its source lines, then nothing
+  // new until it settles (DR4 D3).
+  '': ['Exporting exact source', 'Materializing exact source'],
   railwayBuild: [
     '10:08:10 Checkout release at 7f3e2b1',
     '10:08:13 Installing dependencies with pnpm',
@@ -582,7 +585,15 @@ function transportFor(
     receiptFor('deployment-c', 'failed', 30, 'deploy', 'deployment-d', RECEIPT_TITLES[2]),
     receiptFor('deployment-d', 'succeeded', 52, 'rollback', null, undefined),
   ];
-  const delivered = (receipt: (typeof receiptFixtures)[number]) => telemetry || railpack ? { ...receipt, content: { ...receipt.content,
+  // `?state=images`: an image-only Compose deploy (nginx + postgres pulled, nothing built): its receipts record no steps
+  // and no commit subject, and its log writes only the source lines (DR4 D3–D5).
+  const imagesOnly = state === 'images';
+  const delivered = (receipt: (typeof receiptFixtures)[number]) => telemetry || railpack || imagesOnly ? { ...receipt, content: { ...receipt.content,
+    ...(imagesOnly ? { steps: [], commitSubject: undefined,
+      images: SPECIMEN_IMAGES.map(image => ({ ...image, registryReference: image.registryReference
+        ?? `docker.io/library/nginx:alpine@${image.manifestDigest}` })),
+      ...(receipt.content.ownServer ? { ownServer: { ...receipt.content.ownServer,
+        stageLogs: receipt.content.ownServer.stageLogs?.map(({ steps: _steps, ...log }) => log) } } : {}) } : {}),
     // The serving deploy delivered the collector's credential, so the tab reads the collector's status.
     ...(telemetry ? { machineResults: receipt.content.machineResults.map(result => ({ ...result,
       telemetryMachineId: stagingHeader.telemetryMachineId, telemetryTokenHash: '7'.repeat(64) })) } : {}),

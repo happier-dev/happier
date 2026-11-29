@@ -223,6 +223,22 @@ export function deploymentHistoryLead(
   return deploymentRailState(deploymentSettledReceiptState(receipt.state));
 }
 
+/**
+ * What a History attempt deployed, in words: its commit subject. Its title is the revision label and that subject
+ * ("015fda9 · fix: menu"); a card already titled by the revision ("Deploying 015fda9") reads only the subject, and
+ * says nothing more when there is none (DR4 D4).
+ */
+export function deploymentHistorySubject(
+  attempt: Readonly<{ title?: string | undefined; source?: Parameters<typeof deploymentRevisionLabel>[0] | null | undefined }>,
+): string | null {
+  if (attempt.source?.kind === 'repository' && attempt.source.subject?.trim()) return attempt.source.subject.trim();
+  const title = attempt.title?.trim() || null;
+  const label = attempt.source ? deploymentRevisionLabel(attempt.source) : null;
+  if (title === null || label === null) return title;
+  if (title === label) return null;
+  return title.startsWith(`${label} · `) ? title.slice(label.length + 3) : title;
+}
+
 const receiptTitleCopy = {
   headline: t,
   state: deploymentStateLabel,

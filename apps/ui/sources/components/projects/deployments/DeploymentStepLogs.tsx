@@ -34,6 +34,8 @@ import { Modal } from '@/modal';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { t } from '@/text';
+import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 
 import {
   useDeploymentStepLog,
@@ -129,10 +131,39 @@ export function DeploymentLogBand(
     containsFocus: alwaysFalse,
     isInputFocused: alwaysFalse,
   });
-  if (!open || !props.readLogs) return null;
+  if (!props.readLogs) return null;
+  // A running deploy keeps its band even before it has written a log of its own: the card says it is at work
+  // instead of standing still (DR4 D3: an image-only Compose deploy records no steps and few lines).
+  if (!open) return props.running ? <DeploymentLogBandWaiting testID={props.testID} style={props.style} /> : null;
   return (
     <View testID={props.testID} style={[styles.band, props.style]}>
-      <StepLogBody testID={props.testID} logs={logs} machineName={null} offlineLogMachine={null} tail={props.lines} />
+      {/* With steps, the running step's track says it is at work; a deploy that records none says it on its log. */}
+      <StepLogBody testID={props.testID} logs={logs} machineName={null} offlineLogMachine={null} tail={props.lines}
+        working={props.running && facts.steps.length === 0} />
+    </View>
+  );
+}
+
+/** The band of a running deploy whose log is not readable yet: the same place, one quiet working line. */
+function DeploymentLogBandWaiting(props: Readonly<{ testID: string; style?: StyleProp<ViewStyle> }>) {
+  return (
+    <View testID={props.testID} style={[styles.band, props.style]}>
+      <View style={styles.bandBody}><BandWorkingLine testID={`${props.testID}.log`} /></View>
+    </View>
+  );
+}
+
+/**
+ * The band's last line while a deploy that records no steps runs: the running glyph where the next line will stand,
+ * then the words, quiet, on the log lines' own edge. It says the deploy is at work whether or not it wrote anything new.
+ */
+function BandWorkingLine(props: Readonly<{ testID: string }>) {
+  const label = t('projects.deployments.overviewStatus.runLogWaiting');
+  const status = React.useMemo(() => resolveWorkStatusTone({ kind: 'deployment', facts: { state: 'running', word: label } }), [label]);
+  return (
+    <View testID={`${props.testID}.working`} style={styles.bandWorking}>
+      <WorkStatusGlyph status={status} testIDSuffix="deployment-log-band-working" />
+      <Text variant="meta" numberOfLines={1} style={styles.bandWorkingText}>{label}</Text>
     </View>
   );
 }
@@ -158,7 +189,7 @@ export function DeploymentReceiptLogBand(
   }>,
 ) {
   const value = useReceiptRead(props.controller, props.environmentId, props.deploymentId, props.demand).snapshot.value;
-  if (!value?.content) return null;
+  if (!value?.content) return props.running && props.readLogs ? <DeploymentLogBandWaiting testID={props.testID} style={props.style} /> : null;
   return (
     <DeploymentLogBand testID={props.testID} serverId={props.serverId} facts={value.facts}
       running={props.running} readLogs={props.readLogs} lines={props.lines}
@@ -436,6 +467,8 @@ function StepLogBody(
     offlineLogMachine: string | null;
     /** The deploy card's band: only the newest lines, no scroll. */
     tail?: number;
+    /** The band's deploy is still running: its last row says so, in the place of one log line. */
+    working?: boolean;
   }>,
 ) {
   const { logs, machineName } = props;
@@ -552,23 +585,24 @@ function StepLogBody(
           {t('machineServices.logs.truncated')}
         </Text>
       ) : null}
-      {isNativeLogBlank(viewer.lines) ? (
+      {isNativeLogBlank(viewer.lines) ? (props.working ? null : (
         <SurfaceStateCard
           testID={`${id}.empty`}
           kind="empty"
           size="line"
           title={t('projects.deployments.stepLogEmpty')}
         />
-      ) : (
+      )) : (
         <NativeLogLines
           testID={`${id}.lines`}
           lines={viewer.lines}
           getLineRanges={viewer.getLineRanges}
           revealedLine={viewer.viewState?.revealedLine ?? null}
           navigation={logs.navigation}
-          {...(props.tail !== undefined ? { tail: props.tail } : {})}
+          {...(props.tail !== undefined ? { tail: props.working ? Math.max(1, props.tail - 1) : props.tail } : {})}
         />
       )}
+      {props.working ? <BandWorkingLine testID={id} /> : null}
     </View>
   );
 }
@@ -620,4 +654,6 @@ const styles = StyleSheet.create((theme) => ({
   // The card's floor (lab siaR3 `r3-log`): the inset surface edge to edge under the strip.
   band: { backgroundColor: theme.colors.surface.inset },
   bandBody: { gap: theme.space.s8, paddingHorizontal: PAGE_LIST_METRICS.cardPaddingPx, paddingVertical: theme.space.s12 },
+  bandWorking: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minWidth: 0 },
+  bandWorkingText: { color: theme.colors.text.tertiary, flexShrink: 1 },
 }));

@@ -94,6 +94,10 @@ type DeploymentOverviewTranslations = Readonly<{
   builtServices: (params: { services: string }) => string;
   /** The serving receipt's line: the platform that built it. */
   builtOn: (params: { platform: string }) => string;
+  /** The receipt line's images a deploy pulled rather than built (DR4 D5). */
+  pulledServices: (params: { services: string }) => string;
+  /** The deploy card's live log while the deploy works and writes nothing new (DR4 D3). */
+  runLogWaiting: string;
   activityTitle: string;
   activityDescription: string;
   agentActionsTitle: string;
@@ -127,6 +131,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `Kept: ${version}`,
     builtServices: ({ services }) => `Built ${services}`,
     builtOn: ({ platform }) => `Built on ${platform}`,
+    pulledServices: ({ services }) => `Pulled images for ${services}`,
+    runLogWaiting: 'Waiting for more output',
     activityTitle: "Recent activity",
     activityDescription: "Who deployed, rolled back and promoted here, newest first.",
     agentActionsTitle: "Ask an agent",
@@ -236,6 +242,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `Conservée : ${version}`,
     builtServices: ({ services }) => `Construit : ${services}`,
     builtOn: ({ platform }) => `Construit sur ${platform}`,
+    pulledServices: ({ services }) => `Images récupérées : ${services}`,
+    runLogWaiting: 'En attente de la suite',
     activityTitle: "Activité récente",
     activityDescription: "Qui a déployé, restauré et promu ici, du plus récent au plus ancien.",
     agentActionsTitle: "Demander à un agent",
@@ -345,6 +353,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `Behalten: ${version}`,
     builtServices: ({ services }) => `Gebaut: ${services}`,
     builtOn: ({ platform }) => `Gebaut auf ${platform}`,
+    pulledServices: ({ services }) => `Images geladen: ${services}`,
+    runLogWaiting: 'Warte auf weitere Ausgabe',
     activityTitle: "Letzte Aktivität",
     activityDescription: "Wer hier bereitgestellt, zurückgesetzt und übernommen hat, neueste zuerst.",
     agentActionsTitle: "Einen Agenten fragen",
@@ -454,6 +464,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `Conservada: ${version}`,
     builtServices: ({ services }) => `Compilado: ${services}`,
     builtOn: ({ platform }) => `Compilado en ${platform}`,
+    pulledServices: ({ services }) => `Imágenes descargadas: ${services}`,
+    runLogWaiting: 'Esperando más salida',
     activityTitle: "Actividad reciente",
     activityDescription: "Quién desplegó, revirtió y promovió aquí, lo más reciente primero.",
     agentActionsTitle: "Pedir a un agente",
@@ -563,6 +575,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `Conservata: ${version}`,
     builtServices: ({ services }) => `Compilato: ${services}`,
     builtOn: ({ platform }) => `Compilato su ${platform}`,
+    pulledServices: ({ services }) => `Immagini scaricate: ${services}`,
+    runLogWaiting: 'In attesa di altro output',
     activityTitle: "Attività recente",
     activityDescription: "Chi ha distribuito, ripristinato e promosso qui, dal più recente.",
     agentActionsTitle: "Chiedi a un agente",
@@ -672,6 +686,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `Mantida: ${version}`,
     builtServices: ({ services }) => `Compilado: ${services}`,
     builtOn: ({ platform }) => `Compilado na ${platform}`,
+    pulledServices: ({ services }) => `Imagens baixadas: ${services}`,
+    runLogWaiting: 'Aguardando mais saída',
     activityTitle: "Atividade recente",
     activityDescription: "Quem implantou, reverteu e promoveu aqui, do mais recente.",
     agentActionsTitle: "Pedir a um agente",
@@ -781,6 +797,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `Conservada: ${version}`,
     builtServices: ({ services }) => `Compilat: ${services}`,
     builtOn: ({ platform }) => `Compilat a ${platform}`,
+    pulledServices: ({ services }) => `Imatges baixades: ${services}`,
+    runLogWaiting: 'Esperant més sortida',
     activityTitle: "Activitat recent",
     activityDescription: "Qui ha desplegat, revertit i promogut aquí, el més recent primer.",
     agentActionsTitle: "Demanar a un agent",
@@ -890,6 +908,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `Zachowana: ${version}`,
     builtServices: ({ services }) => `Zbudowano: ${services}`,
     builtOn: ({ platform }) => `Zbudowano w ${platform}`,
+    pulledServices: ({ services }) => `Pobrane obrazy: ${services}`,
+    runLogWaiting: 'Czekam na dalsze dane',
     activityTitle: "Ostatnia aktywność",
     activityDescription: "Kto tu wdrażał, cofał i promował, od najnowszych.",
     agentActionsTitle: "Zapytaj agenta",
@@ -999,6 +1019,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `Сохранена: ${version}`,
     builtServices: ({ services }) => `Собрано: ${services}`,
     builtOn: ({ platform }) => `Собрано в ${platform}`,
+    pulledServices: ({ services }) => `Загружены образы: ${services}`,
+    runLogWaiting: 'Ждём новый вывод',
     activityTitle: "Недавние действия",
     activityDescription: "Кто развёртывал, откатывал и продвигал здесь, сначала новые.",
     agentActionsTitle: "Спросить агента",
@@ -1108,6 +1130,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `保持: ${version}`,
     builtServices: ({ services }) => `ビルド済み: ${services}`,
     builtOn: ({ platform }) => `${platform} でビルド`,
+    pulledServices: ({ services }) => `イメージを取得: ${services}`,
+    runLogWaiting: '次の出力を待っています',
     activityTitle: "最近のアクティビティ",
     activityDescription: "ここでのデプロイ、ロールバック、昇格。新しい順。",
     agentActionsTitle: "エージェントに頼む",
@@ -1217,6 +1241,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `保留：${version}`,
     builtServices: ({ services }) => `已构建：${services}`,
     builtOn: ({ platform }) => `在 ${platform} 上构建`,
+    pulledServices: ({ services }) => `已拉取镜像：${services}`,
+    runLogWaiting: '等待更多输出',
     activityTitle: "最近活动",
     activityDescription: "谁在这里部署、回滚和提升，最新的在前。",
     agentActionsTitle: "询问智能体",
@@ -1326,6 +1352,8 @@ export const deploymentOverviewTranslations = {
     keptVersion: ({ version }) => `保留：${version}`,
     builtServices: ({ services }) => `已建置：${services}`,
     builtOn: ({ platform }) => `在 ${platform} 上建置`,
+    pulledServices: ({ services }) => `已拉取映像：${services}`,
+    runLogWaiting: '等待更多輸出',
     activityTitle: "最近活動",
     activityDescription: "誰在這裡部署、回滾和提升，最新的在前。",
     agentActionsTitle: "詢問代理",
