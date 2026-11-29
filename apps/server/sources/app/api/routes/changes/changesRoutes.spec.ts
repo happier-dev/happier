@@ -82,6 +82,7 @@ function credentialRestrictedTeamSession(accountId: string, id = "session-restri
 
 vi.mock("@/utils/logging/log", () => ({
     debug: debugSpy,
+    logger: { isLevelEnabled: (level: string) => level === "debug" },
     warn: warnSpy,
 }));
 
@@ -200,8 +201,14 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
         expect(changesRequestsInc).toHaveBeenCalledWith({ result: "ok" });
         expect(changesReturnedInc).toHaveBeenCalledWith(2);
         expect(debugSpy).toHaveBeenCalledWith(
-            expect.objectContaining({ module: "changes", userId: "u1…", after: 10, nextCursor: 12, returned: 2, limit: 10 }),
-            expect.any(String),
+            {
+                module: "changes", userId: "u1…", after: 10, nextCursor: 12, returned: 2, limit: 10,
+                rows: [
+                    { kind: "session", count: 1, hintKeys: ["pendingExecutionRunIds"], otherHintKeys: false },
+                    { kind: "machine", count: 1, hintKeys: [], otherHintKeys: true },
+                ],
+            },
+            "Served /v2/changes",
         );
     });
 

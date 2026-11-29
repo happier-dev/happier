@@ -2,7 +2,7 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { z } from "zod/mini";
 import { type Fastify } from "../../types";
 import { changesRequestsCounter, changesReturnedChangesCounter } from "@/app/monitoring/metrics/index";
-import { debug, warn } from "@/utils/logging/log";
+import { debug, logger, warn } from "@/utils/logging/log";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { readAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { resolveSessionHostReferenceForAuthenticationInTx } from "@/app/session/pluginCollectionHostReferenceAdapter";
@@ -10,6 +10,7 @@ import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access
 import { asServerProtocolZod } from "@/app/api/utils/protocolComposableZodAdapter";
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, ChangeKindSchema, CHANGES_AFTER_CURSOR_HTTP_HEADER } from '@happier-dev/protocol/changes';
+import { summarizeAccountChangeRowsForLog } from "@/app/changes/accountChangeDiagnostic";
 import { readAccountChangesPage } from "@/app/changes/readAccountChangesPage";
 
 function redactIdForLogs(id: string): string {
@@ -188,10 +189,10 @@ export function changesRoutes(app: Fastify) {
 
         changesRequestsCounter.inc({ result: 'ok' });
         changesReturnedChangesCounter.inc(page.changes.length);
-        debug(
-            { module: 'changes', userId: userIdRedacted, after, nextCursor, returned: page.changes.length, limit },
-            'Served /v2/changes'
-        );
+        if (logger.isLevelEnabled('debug')) debug({
+            module: 'changes', userId: userIdRedacted, after, nextCursor, returned: page.changes.length, limit,
+            rows: summarizeAccountChangeRowsForLog(page.changes),
+        }, 'Served /v2/changes');
 
         return reply.send(page);
     });

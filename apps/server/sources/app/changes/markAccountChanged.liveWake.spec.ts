@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { Tx } from '@/storage/inTx';
+import { logger } from '@/utils/logging/log';
 
 import { createDbMocks, installDbModuleMock } from "../api/testkit/dbMocks";
 
@@ -41,6 +42,31 @@ describe("markAccountChanged live wake", () => {
         txDbMocks.db.session.findUnique.mockResolvedValue({ id: 'session-one' });
         txDbMocks.db.machine.findUnique.mockResolvedValue({ id: 'machine-one' });
         txDbMocks.db.artifact.findUnique.mockResolvedValue({ id: 'artifact-one', kind: 'v1:other:bot_template.v1' });
+    });
+
+    it('diagnoses committed wake kinds and known hint keys without recording IDs or hint content', async () => {
+        const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        const isLevelEnabled = vi.spyOn(logger, 'isLevelEnabled').mockReturnValue(true);
+        eventRouter.setIo({ to: () => ({ emit: vi.fn(), disconnectSockets: vi.fn() }) });
+        const { inTx } = await import('@/storage/inTx');
+        const { markAccountChanged } = await import('./markAccountChanged');
+        const hint = { archivedAt: 27, 'unknown-fixture-private-key': 'private-value' };
+        txDbMocks.db.accountChange.upsert.mockResolvedValueOnce({ hint: null }).mockResolvedValueOnce({ hint });
+        try {
+            await inTx(async tx => {
+                await markAccountChanged(tx, { accountId: 'private-account', kind: 'machine', entityId: 'machine-one' });
+                await markAccountChanged(tx, { accountId: 'private-account', kind: 'session', entityId: 'session-one', hint });
+            });
+            expect(debug).toHaveBeenCalledWith({ module: 'changes', fromCursor: 7, throughCursor: 7,
+                changeKinds: ['machine', 'session'], rows: [
+                    { kind: 'machine', count: 1, hintKeys: [], otherHintKeys: false },
+                    { kind: 'session', count: 1, hintKeys: ['archivedAt'], otherHintKeys: true },
+                ],
+            }, 'Published Account change wake');
+        } finally {
+            debug.mockRestore();
+            isLevelEnabled.mockRestore();
+        }
     });
 
     it('publishes row-only Session routing only when every coalesced Session write is row-only', async () => {

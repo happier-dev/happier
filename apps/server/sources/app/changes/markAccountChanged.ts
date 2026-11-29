@@ -14,6 +14,8 @@ import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/session
 import { coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint, sessionChangeHint,
     mergeSessionCoalescedHint, sessionCoalescedHintSql } from './sessionProjectionChangeHint';
 import { acquireAccountSessionOwnerMetadataFencesInTx, acquireAccountSessionOwnerMetadataPublicationFencesInTx, type AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { logger } from '@/utils/logging/log';
+import { summarizeAccountChangeRowsForLog } from './accountChangeDiagnostic';
 import type { AccountChangeRowFacts } from './readAccountChangesPage';
 
 /** An allocation intent, resolved only by the transaction's publication phase. */
@@ -294,6 +296,13 @@ function scheduleAccountChangeWake(
             recipientFilter: { type: 'account-stored-content-v3' },
         });
         if (wake.changeKinds.size === 0) return;
+        if (logger.isLevelEnabled('debug')) logger.debug({
+            module: 'changes',
+            fromCursor: wake.fromCursor,
+            throughCursor: wake.cursor,
+            changeKinds: [...wake.changeKinds],
+            rows: summarizeAccountChangeRowsForLog(wake.rows?.values()),
+        }, 'Published Account change wake');
         eventRouter.emitUpdate({
             userId: accountId,
             accountChangeFromCursor: wake.fromCursor,
