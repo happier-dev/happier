@@ -1,13 +1,14 @@
-import { ComposerRefV1Schema } from '@happier-dev/protocol/plugins/ui/composerRef';
-import { PluginHostedWebBridgeBootstrapPayloadV1Schema, PluginUiHostApiWireIdentityV1Schema, PluginUiLaunchInputV1Schema, PluginUiSubPathV1Schema } from '@happier-dev/protocol/plugins/ui/client';
-import type { ComposerRefV1, PluginUiHostApiWireIdentityV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { ComposerRefV1Schema, type ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
+import { PluginHostedWebBridgeBootstrapPayloadV1Schema } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
+import { PluginUiHostApiWireIdentityV1Schema, type PluginUiHostApiWireIdentityV1 } from '@happier-dev/protocol/plugins/ui/hostApiWire';
+import { PluginUiLaunchInputV1Schema, PluginUiSubPathV1Schema } from '@happier-dev/protocol/plugins/ui/semanticCommands';
 
 import type { JsonValue } from '../identity.js';
 import type { PluginUiHostApiClientTransport } from './clientTransport.js';
 import type { RenderContext } from './hostApi.js';
 
-/** Host-private bootstrap seam installed inside an isolated hosted-web realm. */
-export const PLUGIN_UI_HOST_API_CLIENT_BOOTSTRAP_KEY = '__HAPPIER_PLUGIN_UI_HOST_API_CLIENT_V1__';
+import { PLUGIN_UI_HOST_API_CLIENT_BOOTSTRAP_KEY } from './clientBootstrapKey.js';
+export { PLUGIN_UI_HOST_API_CLIENT_BOOTSTRAP_KEY };
 
 export interface PluginUiHostApiClientBootstrap {
     readonly identity: PluginUiHostApiWireIdentityV1;

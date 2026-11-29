@@ -502,4 +502,74 @@ describe('hosted-web host->frame push channel (§3.12, EU-8)', () => {
         await expect(client.watchResource('live-status', () => undefined))
             .rejects.toMatchObject({ code: 'unsupported_method' });
     });
+
+    it('boots a callerPresentation guest in 1 round-trip with theme applied before first heightChanged (zero FOUC)', async () => {
+        const surface = createHostSurface({ themeProfileIndex: 0, locale: 'en' });
+        const styles = new Map<string, string>();
+        const listeners = new Set<(event: unknown) => void>();
+        const sentEnvelopes: Array<{ kind: string; payload?: unknown }> = [];
+        let themeAppliedAtFirstHeight: boolean | null = null;
+        let presented!: () => void;
+        let failed!: (error: Error) => void;
+        const presentation = new Promise<void>((resolve, reject) => { presented = resolve; failed = reject; });
+        const realm = createContext({
+            TextEncoder, TextDecoder, AbortController, URL,
+            addEventListener: (_type: string, listener: (event: unknown) => void) => listeners.add(listener),
+            removeEventListener: (_type: string, listener: (event: unknown) => void) => listeners.delete(listener),
+            document: {
+                documentElement: {
+                    style: { setProperty: (key: string, value: string) => {
+                        styles.set(key, value);
+                        if (key === 'color') presented();
+                    } },
+                    // Simulate font/theme changing intrinsic height once theme vars are applied.
+                    getBoundingClientRect: () => ({ height: styles.has('--happier-plugin-color-text') ? 140 : 100 }),
+                },
+            },
+            ReactNativeWebView: { postMessage: (raw: string) => {
+                const envelope = JSON.parse(raw);
+                sentEnvelopes.push(envelope);
+                if (envelope.kind === 'heightChanged' && themeAppliedAtFirstHeight === null) {
+                    themeAppliedAtFirstHeight = styles.get('--happier-plugin-color-text') === surface.theme.colors.text
+                        && styles.get('color') === surface.theme.colors.text;
+                }
+                if (envelope.kind === 'error') failed(new Error(envelope.payload.code));
+                void handler(envelope).then(dispatch);
+            } },
+        });
+        const dispatch = (message: unknown) => {
+            const data: unknown = runInContext(`JSON.parse(${JSON.stringify(JSON.stringify(message))})`, realm);
+            for (const listener of listeners) listener({ data });
+        };
+        const handler = createPluginHostedWebHostApiBridgeHandler({
+            surface: requestSurface,
+            requestIdPrefix: 'generated-guest-1rtt',
+            identity,
+            bootstrap: { frameOrigin: 'null' },
+            canonicalHostApi: { identity, surface: surface as unknown as PluginUiJsonValueV1, methods: [...PLUGIN_UI_HOST_METHODS_V1] },
+            postToFrame: dispatch,
+        });
+        runInContext(`globalThis.window = globalThis; globalThis.__HAPPIER_UI_FRAME_BOOTSTRAP_V1__ = ${JSON.stringify({
+            identity, frameOrigin: 'null', hostOrigin: 'https://host.test',
+        })};\n${HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT}`, realm);
+        await presentation;
+        await vi.waitFor(() => {
+            expect(sentEnvelopes.some((e) => e.kind === 'hostApi' && (e.payload as { method?: string })?.method === 'watchContext')).toBe(true);
+        });
+        const hostApiEnvelopes = sentEnvelopes
+            .filter((e) => e.kind === 'hostApi')
+            .map((e) => e.payload as { kind?: string; method?: string });
+        expect(themeAppliedAtFirstHeight).toBe(true);
+        expect(sentEnvelopes.filter((e) => e.kind === 'heightChanged')).toHaveLength(1);
+        expect(hostApiEnvelopes.filter((w) => w.kind === 'negotiate')).toHaveLength(0);
+        expect(hostApiEnvelopes.filter((w) => w.kind === 'request' && w.method === 'context')).toHaveLength(0);
+        expect(hostApiEnvelopes.filter((w) => w.kind === 'subscribe' && w.method === 'watchContext')).toHaveLength(1);
+
+        // Live theme updates continue to flow through watchContext.
+        const updatedSurface = createHostSurface({ themeProfileIndex: 1, locale: 'en' });
+        handler.pushSurfaceContext(updatedSurface as unknown as PluginUiJsonValueV1, { active: true });
+        await vi.waitFor(() => {
+            expect(styles.get('--happier-plugin-color-text')).toBe(updatedSurface.theme.colors.text);
+        });
+    });
 });

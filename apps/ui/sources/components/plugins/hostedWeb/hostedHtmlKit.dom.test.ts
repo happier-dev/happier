@@ -89,6 +89,35 @@ describe('hosted HTML kit', () => {
       dom.window.close();
     }
   });
+
+  it('hoists slider stylesheet data-URL encoding instead of re-encoding per slider instance', async () => {
+    const dom = await openKitDocument('');
+    try {
+      const { document } = dom.window;
+      const originalEncode = dom.window.encodeURIComponent;
+      let encodeCalls = 0;
+      dom.window.encodeURIComponent = ((value: string | number | boolean) => {
+        encodeCalls += 1;
+        return originalEncode(value);
+      }) as typeof encodeURIComponent;
+      const hrefs = new Set<string | null>();
+      for (let i = 0; i < 5; i += 1) {
+        const slider = document.createElement('happier-slider');
+        slider.setAttribute('label', `Slider ${i}`);
+        const input = document.createElement('input');
+        input.type = 'range';
+        input.value = String(i * 10);
+        slider.append(input);
+        document.body.append(slider);
+        hrefs.add(slider.shadowRoot?.querySelector('link[rel=stylesheet]')?.getAttribute('href') ?? null);
+      }
+      expect(encodeCalls).toBe(0);
+      expect(hrefs.size).toBe(1);
+      expect([...hrefs][0]).toMatch(/^data:text\/css/u);
+    } finally {
+      dom.window.close();
+    }
+  });
 });
 
 async function openKitDocument(body: string): Promise<JSDOM> {

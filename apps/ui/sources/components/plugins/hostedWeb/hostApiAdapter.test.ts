@@ -2624,4 +2624,77 @@ describe('hosted web plugin host API adapter', () => {
         expect(handleRequest).not.toHaveBeenCalled();
     });
 
+    it('trusts host-constructed outgoing envelopes without redundant Zod re-parsing while validating untrusted guest ingress', async () => {
+        const protocolUi = await import('@happier-dev/protocol/plugins/ui');
+        const hostMsgSpy = vi.spyOn(protocolUi.PluginHostedWebBridgeHostMessageEnvelopeV1Schema, 'safeParse');
+        const responseSpy = vi.spyOn(protocolUi.PluginHostedWebBridgeResponseEnvelopeV1Schema, 'parse');
+        const wireParseSpy = vi.spyOn(protocolUi.PluginUiHostApiWireEnvelopeV1Schema, 'parse');
+        const postToFrame = vi.fn();
+        try {
+            const handler = createPluginHostedWebHostApiBridgeHandler({
+                surface,
+                requestIdPrefix: 'hosted-web',
+                identity: canonicalIdentity,
+                handleRequest: async () => ({ accepted: true }),
+                canonicalHostApi: {
+                    identity: canonicalIdentity,
+                    surface: canonicalSurface,
+                    methods: ['context', 'watchContext', 'watchComposer'],
+                },
+                postToFrame,
+                bootstrap: { frameOrigin: 'https://preview.happier.test' },
+            });
+
+            await handler(createEnvelope('ready', { ready: true }));
+            await handler(createEnvelope('hostApi', {
+                wireVersion: 1,
+                kind: 'subscribe',
+                identity: canonicalIdentity,
+                requestId: 'sub-ctx-req',
+                subscriptionId: 'sub-ctx',
+                method: 'watchContext',
+            }));
+            await handler(createEnvelope('hostApi', {
+                wireVersion: 1,
+                kind: 'subscribe',
+                identity: canonicalIdentity,
+                requestId: 'sub-comp-req',
+                subscriptionId: 'sub-comp',
+                method: 'watchComposer',
+            }));
+            handler.pushSurfaceContext({ ...canonicalSurface, updated: true }, { active: true });
+            for (let i = 0; i < 5; i += 1) {
+                handler.publishComposerSubscriptionEvent({
+                    subscriptionId: 'sub-comp',
+                    snapshot: {
+                        version: 1,
+                        composerRef: { kind: 'session', sessionId: 'session-1' },
+                        text: `draft-${i}`,
+                        selection: { start: 0, end: 0 },
+                        attachments: [],
+                        capabilities: { canSend: true, canAttach: false },
+                        updatedAtMs: 1000 + i,
+                    } as never,
+                });
+            }
+
+            expect(hostMsgSpy).toHaveBeenCalledTimes(0);
+            expect(responseSpy).toHaveBeenCalledTimes(0);
+            expect(wireParseSpy).toHaveBeenCalledTimes(0);
+
+            // Untrusted guest ingress must still be strictly validated and rejected on invalid wire payloads.
+            await expect(handler(createEnvelope('hostApi', {
+                wireVersion: 999,
+                kind: 'invalid_kind',
+            }))).resolves.toMatchObject({
+                kind: 'error',
+                payload: { code: 'invalid_payload' },
+            });
+        } finally {
+            hostMsgSpy.mockRestore();
+            responseSpy.mockRestore();
+            wireParseSpy.mockRestore();
+        }
+    });
+
 });

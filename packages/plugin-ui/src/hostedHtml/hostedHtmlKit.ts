@@ -194,6 +194,9 @@ const SLIDER_SHADOW_CSS = [
   `.value{flex:none;font-weight:${HAPPIER_TYPE_WEIGHT.semiBold};font-variant-numeric:tabular-nums;white-space:nowrap}`,
 ].join('');
 
+const HAPPIER_HTML_KIT_HREF = toStylesheetDataUrl(HAPPIER_HTML_KIT_CSS);
+const SLIDER_SHADOW_HREF = toStylesheetDataUrl(SLIDER_SHADOW_CSS);
+
 /** The realm surface the kit needs; a realm without custom elements (a test VM) gets nothing. */
 export type HappierHtmlKitRealm = Readonly<{
   document?: Document;
@@ -215,7 +218,7 @@ export function installHappierHtmlKit(realm: HappierHtmlKitRealm): void {
     customElements.get('happier-slider')
   )
     return;
-  document.head.prepend(createStylesheetLink(document, HAPPIER_HTML_KIT_CSS));
+  document.head.prepend(createStylesheetLink(document, HAPPIER_HTML_KIT_HREF));
 
   class HappierSliderElement extends Base {
     static readonly observedAttributes = ['label', 'unit'];
@@ -241,7 +244,7 @@ export function installHappierHtmlKit(realm: HappierHtmlKitRealm): void {
       const slot = ownerDocument.createElement('slot');
       slot.addEventListener('slotchange', () => this.#sync());
       root.append(
-        createStylesheetLink(ownerDocument, SLIDER_SHADOW_CSS),
+        createStylesheetLink(ownerDocument, SLIDER_SHADOW_HREF),
         this.#head,
         slot,
       );
@@ -304,12 +307,16 @@ export function installHappierHtmlKit(realm: HappierHtmlKitRealm): void {
   customElements.define('happier-slider', HappierSliderElement);
 }
 
+function toStylesheetDataUrl(css: string): string {
+  return `data:text/css;charset=utf-8,${encodeURIComponent(css)}`;
+}
+
 function createStylesheetLink(
   document: Document,
-  css: string,
+  href: string,
 ): HTMLLinkElement {
   const link = document.createElement('link');
   link.rel = 'stylesheet';
-  link.href = `data:text/css;charset=utf-8,${encodeURIComponent(css)}`;
+  link.href = href;
   return link;
 }

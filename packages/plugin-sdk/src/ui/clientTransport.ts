@@ -14,6 +14,8 @@ import { PluginUiActionControlRequestV1Schema } from '@happier-dev/protocol/plug
 import { createPluginUiActionControlBinding } from '@happier-dev/cli-common/plugins/ui';
 
 import { PluginError } from '../errors.js';
+import { PluginUiHostApiClientError } from './clientError.js';
+export { PluginUiHostApiClientError };
 import { projectNativeJsonValueForTransport } from '../protocol/strictJsonValue.js';
 import { resolvePluginUiHostApiVersionV1, isPluginUiHostMethodSupportedInVersionV1, PluginUiHostApiWireIdentityV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenAutomationEventRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
@@ -126,29 +128,6 @@ export interface CreatePluginUiHostApiClientFromTransportOptions {
     readonly onDisconnected?: (reason: string) => void;
     /** Host-private projection of the current retained-mount activity fact. */
     readonly onContextActivity?: (activity: Readonly<{ active: boolean }>) => void;
-}
-
-export class PluginUiHostApiClientError extends PluginError {
-    constructor(
-        code: string,
-        message?: string,
-        retryable = false,
-        data: Pick<PluginErrorData, 'details' | 'failureCause' | 'remediation' | 'diagnostics' | 'actionHandlerInvocation'> = {},
-    ) {
-        super({
-            code,
-            ...(message === undefined ? {} : { message }),
-            retryable,
-            ...(data.details === undefined ? {} : { details: data.details }),
-            ...(data.failureCause === undefined ? {} : { failureCause: data.failureCause }),
-            ...(data.remediation === undefined ? {} : { remediation: data.remediation }),
-            ...(data.diagnostics === undefined ? {} : { diagnostics: data.diagnostics }),
-        });
-        if (data.actionHandlerInvocation === 'notStarted') {
-            Object.defineProperty(this, 'actionHandlerInvocation', { value: 'notStarted', enumerable: true });
-            Object.defineProperty(this, 'data', { value: Object.freeze({ ...this.data, actionHandlerInvocation: 'notStarted' }), enumerable: true });
-        }
-    }
 }
 
 type PendingRequest = Readonly<{

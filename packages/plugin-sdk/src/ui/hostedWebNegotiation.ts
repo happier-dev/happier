@@ -1,4 +1,4 @@
-import type { PluginUiHostApiWireEnvelopeV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type { PluginUiHostApiWireEnvelopeV1 } from '@happier-dev/protocol/plugins/ui/hostApiWire';
 
 type NegotiationRequest = Extract<PluginUiHostApiWireEnvelopeV1, { kind: 'negotiate' }>;
 type NegotiationReply = Extract<PluginUiHostApiWireEnvelopeV1, { kind: 'negotiated' }>;

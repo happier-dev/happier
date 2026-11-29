@@ -5,10 +5,7 @@ import {
     PLUGIN_UI_HOST_API_BASE_VERSION_V1,
     PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
     ComposerSnapshotV1Schema,
-    PluginHostedWebBridgeAccountDataMessageEnvelopeV1Schema,
-    PluginHostedWebBridgeHostMessageEnvelopeV1Schema,
     PluginHostedFrameOpenExternalPayloadV1Schema,
-    PluginHostedWebBridgeResponseEnvelopeV1Schema,
     PluginHostedWebAccountDataBridgeRequestV1Schema,
     PluginUiHostApiRequestEnvelopeV1Schema,
     PluginUiHostApiWireEnvelopeV1Schema,
@@ -229,14 +226,14 @@ function createBridgeResponse(params: Readonly<{
     kind: PluginHostedWebBridgeResponseEnvelopeV1['kind'];
     payload: PluginUiJsonValueV1;
 }>): PluginHostedWebBridgeResponseEnvelopeV1 {
-    return PluginHostedWebBridgeResponseEnvelopeV1Schema.parse({
+    return {
         version: 1,
         identity: params.envelope.identity,
         sequence: params.envelope.sequence,
         requestSequence: params.envelope.sequence,
         kind: params.kind,
         payload: params.payload,
-    });
+    };
 }
 
 function createBridgeError(
@@ -482,7 +479,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         const sink = params.postToFrame;
         if (!sink || (!terminal && !isCurrent())) return;
         pushSequence += 1;
-        const envelope = PluginHostedWebBridgeHostMessageEnvelopeV1Schema.safeParse({
+        sink({
             version: 1,
             direction: 'hostToFrame',
             identity: params.identity,
@@ -490,9 +487,6 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             kind: 'hostApi',
             payload: wire,
         });
-        // A host that cannot build a valid envelope pushes nothing rather than
-        // shipping an unparseable message the guest would silently drop.
-        if (envelope.success) sink(envelope.data);
     }
 
     /** The Data wakeup uses the exact same mounted host->frame sink and nonce. */
@@ -502,7 +496,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         const sink = params.postToFrame;
         if (disposed || !sink || !isCurrent()) return;
         pushSequence += 1;
-        const envelope = PluginHostedWebBridgeAccountDataMessageEnvelopeV1Schema.safeParse({
+        sink({
             version: 1,
             direction: 'hostToFrame',
             identity: params.identity,
@@ -510,16 +504,18 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             kind: PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1,
             payload: change,
         });
-        if (envelope.success) sink(envelope.data);
     }
 
-    function pushBootstrapToFrame(): void {
+    function pushBootstrapToFrame(
+        options?: Readonly<{ includeInitialContext?: boolean }>,
+    ): void {
         const sink = params.postToFrame;
         const binding = params.canonicalHostApi;
         const bootstrap = currentBootstrap;
         if (disposed || !sink || !binding || !bootstrap || !isCurrent()) return;
         pushSequence += 1;
-        const envelope = PluginHostedWebBridgeHostMessageEnvelopeV1Schema.safeParse({
+        const includeInitialContext = options?.includeInitialContext === true;
+        sink({
             version: 1,
             direction: 'hostToFrame',
             identity: params.identity,
@@ -535,9 +531,17 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 ...(bootstrap.launchInput === undefined ? {} : { launchInput: bootstrap.launchInput }),
                 ...(bootstrap.launch === undefined ? {} : { launch: bootstrap.launch }),
                 ...(bootstrap.composerRef === undefined ? {} : { composerRef: bootstrap.composerRef }),
+                ...(includeInitialContext
+                    ? {
+                        capabilities: { accountData: accountDataBridge !== undefined },
+                        initialContext: {
+                            surface: currentSurface ?? binding.surface,
+                            activity: currentActivity,
+                        },
+                    }
+                    : {}),
             },
         });
-        if (envelope.success) sink(envelope.data);
     }
 
     // The Data adapter is created once for this mounted transport, over the
@@ -579,12 +583,12 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
     ): PluginHostedWebBridgeResponseEnvelopeV1 {
         const binding = params.canonicalHostApi;
         if (!binding) return createBridgeError(envelope, 'unsupported_method');
-        return canonicalBridgeResponse(envelope, PluginUiHostApiWireEnvelopeV1Schema.parse({
+        return canonicalBridgeResponse(envelope, {
             wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
             kind: 'disconnected',
             identity: binding.identity,
             reason,
-        }));
+        });
     }
 
     function canonicalRequestError(
@@ -602,14 +606,14 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         messageText?: string,
         metadata?: Pick<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'retryable' | 'details' | 'requestId'>,
     ): PluginHostedWebBridgeResponseEnvelopeV1 {
-        return canonicalBridgeResponse(envelope, PluginUiHostApiWireEnvelopeV1Schema.parse({
+        return canonicalBridgeResponse(envelope, {
             wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
             kind: 'error',
             identity: message.identity,
             requestId: message.requestId,
             method: message.method,
             error: createPluginSurfaceHostApiPluginErrorData(code, diagnostics, messageText, { requestId: message.requestId, ...metadata }),
-        }));
+        });
     }
 
     async function handleCanonicalWireEnvelope(
@@ -633,13 +637,13 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             }
             const negotiatedMethods = resolveCanonicalMethods();
             canonicalMethods = negotiatedMethods;
-            return canonicalBridgeResponse(envelope, PluginUiHostApiWireEnvelopeV1Schema.parse({
+            return canonicalBridgeResponse(envelope, {
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'negotiated',
                 identity: binding.identity,
                 apiVersion,
                 methods: [...canonicalMethods].filter(method => isPluginUiHostMethodSupportedInVersionV1(method, apiVersion)),
-            }));
+            });
         }
         if (message.kind === 'cancel') {
             retireSelectedTargetedOperationBySelectionRequestId(message.requestId);
@@ -728,15 +732,26 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                         publish: (event: import('@happier-dev/protocol/plugins/ui').PluginUiActionControlEventV1) => {
                             if (!isPublishableHostResourceState(hostResourceState(message.subscriptionId))) return;
                             const parsed = PluginUiActionControlEventV1Schema.parse(event);
-                            pushToFrame(PluginUiHostApiWireEnvelopeV1Schema.parse({ wireVersion: 1, kind: 'subscription',
-                                identity: binding.identity, subscriptionId: message.subscriptionId, event: parsed }));
+                            pushToFrame({
+                                wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
+                                kind: 'subscription',
+                                identity: binding.identity,
+                                subscriptionId: message.subscriptionId,
+                                event: parsed,
+                            });
                         },
                     } } } : {}),
                     ...(message.method === 'watchEntityDragDrop' ? { options: { entityDragDropSubscription: {
                         retain: (release: () => void) => { hostResourceSubscriptions.set(message.subscriptionId, { state: 'pending', release }); },
                         publish: (state: import('@happier-dev/protocol/plugins/ui').PluginUiEntityDragDropStateV1) => {
                             if (!isPublishableHostResourceState(hostResourceState(message.subscriptionId))) return;
-                            pushToFrame(PluginUiHostApiWireEnvelopeV1Schema.parse({ wireVersion: 1, kind: 'subscription', identity: binding.identity, subscriptionId: message.subscriptionId, event: state }));
+                            pushToFrame({
+                                wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
+                                kind: 'subscription',
+                                identity: binding.identity,
+                                subscriptionId: message.subscriptionId,
+                                event: state,
+                            });
                         },
                     } } } : {}),
                 });
@@ -775,7 +790,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             } else {
                 contextSubscriptions.add(message.subscriptionId);
             }
-            return canonicalBridgeResponse(envelope, PluginUiHostApiWireEnvelopeV1Schema.parse({
+            return canonicalBridgeResponse(envelope, {
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'result',
                 identity: binding.identity,
@@ -787,14 +802,14 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 // SDK client can match its exact subscription and validate the
                 // canonical digest before using it as a baseline.
                 ...(admission === undefined ? {} : { result: admission }),
-            }));
+            });
         }
         if (message.kind !== 'request') return canonicalBridgeAck(envelope);
         if (!canonicalMethods.has(message.method)) {
             return canonicalRequestError(envelope, message, 'unsupported_method');
         }
         if (message.method === 'context') {
-            return canonicalBridgeResponse(envelope, PluginUiHostApiWireEnvelopeV1Schema.parse({
+            return canonicalBridgeResponse(envelope, {
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'result',
                 identity: binding.identity,
@@ -804,7 +819,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                     surface: currentSurface ?? binding.surface,
                     activity: currentActivity,
                 },
-            }));
+            });
         }
         if (!hasMountedRequestHandler) return canonicalRequestError(envelope, message, 'unavailable');
         const selectionRequest = message.method === 'selectActionInput'
@@ -908,14 +923,14 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                     }
                 }
             }
-            return canonicalBridgeResponse(envelope, PluginUiHostApiWireEnvelopeV1Schema.parse({
+            return canonicalBridgeResponse(envelope, {
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'result',
                 identity: binding.identity,
                 requestId: message.requestId,
                 method: message.method,
                 ...(result === undefined ? {} : { result }),
-            }));
+            });
         } catch {
             return canonicalRequestError(envelope, message, 'internal_error', ['host_api_handler_failed']);
         } finally {
@@ -1001,7 +1016,11 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 // The strict guest-ready message is the only bootstrap trigger.
                 // It has already passed source/origin/nonce/address validation
                 // in the frame adapter before reaching this owner.
-                pushBootstrapToFrame();
+                const includeInitialContext = envelope.payload !== null
+                    && typeof envelope.payload === 'object'
+                    && !Array.isArray(envelope.payload)
+                    && Reflect.get(envelope.payload, 'bootstrapContext') === true;
+                pushBootstrapToFrame({ includeInitialContext });
                 params.onReadyStateChange?.({
                     state: 'ready',
                     surface: authority,
@@ -1080,26 +1099,26 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             currentActivity = Object.freeze({ active: activity.active });
             currentSurfaceSemanticKey = surfaceSemanticKey;
             for (const subscriptionId of [...contextSubscriptions]) {
-                pushToFrame(PluginUiHostApiWireEnvelopeV1Schema.parse({
+                pushToFrame({
                     wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                     kind: 'subscription',
                     identity: binding.identity,
                     subscriptionId,
                     event: { surface, activity: currentActivity },
-                }));
+                });
             }
         },
         publishResourceSubscriptionEvent: (event: PluginUiResourceSubscriptionEventV1): boolean => {
             const binding = params.canonicalHostApi;
             const state = hostResourceState(event.subscriptionId);
             if (disposed || !binding || !isCurrent() || !isPublishableHostResourceState(state)) return false;
-            pushToFrame(PluginUiHostApiWireEnvelopeV1Schema.parse({
+            pushToFrame({
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'subscription',
                 identity: binding.identity,
                 subscriptionId: event.subscriptionId,
                 event: event as unknown as PluginUiJsonValueV1,
-            }));
+            });
             // A terminal arm ends the subscription at the host too, so a later
             // event cannot address a subscription the guest already retired.
             // While the establishment is still in flight the id must stay
@@ -1124,13 +1143,13 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 || !isPublishableHostResourceState(hostResourceState(input.subscriptionId))) {
                 return false;
             }
-            pushToFrame(PluginUiHostApiWireEnvelopeV1Schema.parse({
+            pushToFrame({
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'subscription',
                 identity: binding.identity,
                 subscriptionId: input.subscriptionId,
                 event: snapshot.data,
-            }));
+            });
             return true;
         },
         recordReadyTimeout: (): PluginUiHostReadyStateSnapshot<TAuthority> => {
@@ -1154,12 +1173,12 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             // makes a retired surface inert instead of quietly stale. Pushed
             // BEFORE `disposed` flips so the envelope is still built.
             if (binding) {
-                pushToFrame(PluginUiHostApiWireEnvelopeV1Schema.parse({
+                pushToFrame({
                     wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                     kind: 'disconnected',
                     identity: binding.identity,
                     reason: 'host_api_handler_disposed',
-                }), true);
+                }, true);
             }
             disposed = true;
             contextSubscriptions.clear();

@@ -1,4 +1,4 @@
-import { isPluginError as isCanonicalPluginError } from '@happier-dev/protocol/plugins/errors';
+import { isPluginError as isCanonicalPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';

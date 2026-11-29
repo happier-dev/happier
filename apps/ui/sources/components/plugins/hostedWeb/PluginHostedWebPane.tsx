@@ -931,24 +931,33 @@ export function PluginHostedWebPane(props: Readonly<{
     // diagnostics) are delivered through `watchContext`; keying the guest by
     // the whole snapshot would disconnect those subscriptions before the PUSH
     // that reports the change can reach them.
-    const bridgeSurfaceIdentityKey = stableJsonStringify({
+    const bridgeSurfaceIdentityKey = React.useMemo(() => stableJsonStringify({
         pluginId: props.surfaceContext.pluginId,
         contributionId: props.surfaceContext.contributionId,
         surfaceId: props.surfaceContext.surfaceId,
         sessionId: props.surfaceContext.sessionId ?? null,
-    });
-    const bridgeDescriptorKey = stableJsonStringify(descriptor
+    }), [
+        props.surfaceContext.pluginId,
+        props.surfaceContext.contributionId,
+        props.surfaceContext.surfaceId,
+        props.surfaceContext.sessionId,
+    ]);
+    const bridgeDescriptorKey = React.useMemo(() => stableJsonStringify(descriptor
         ? {
             pluginId: descriptor.pluginId,
             contributionId: descriptor.contributionId,
             bridge: descriptor.bridge,
         }
-        : null);
+        : null), [
+        descriptor?.pluginId,
+        descriptor?.contributionId,
+        descriptor?.bridge,
+    ]);
     // This is the bound bridge lifetime, not a second currentness owner. Every
     // fact here already causes the handler below to represent a different
     // ready/bootstrap contract; keying the guest by the same facts prevents a
     // retired handler's terminal packet from being delivered into a new one.
-    const bridgeLifetimeKey = stableJsonStringify({
+    const bridgeLifetimeKey = React.useMemo(() => stableJsonStringify({
         bridgeNonce,
         canonicalBindingKey,
         descriptor: bridgeDescriptorKey,
@@ -961,7 +970,20 @@ export function PluginHostedWebPane(props: Readonly<{
         handleRequestInstalled,
         accountDataBridgeAllowed,
         surfaceIdentity: bridgeSurfaceIdentityKey,
-    });
+    }), [
+        bridgeNonce,
+        canonicalBindingKey,
+        bridgeDescriptorKey,
+        frameOrigin,
+        launchInputSemanticKey,
+        props.subPath,
+        props.mountInstanceKey,
+        opaqueArtifactFrame,
+        occurrenceId,
+        handleRequestInstalled,
+        accountDataBridgeAllowed,
+        bridgeSurfaceIdentityKey,
+    ]);
     const heightReporter = React.useMemo(() => createHostedFrameIntrinsicHeightReporter({
         publish: (height) => {
             if (isSurfaceCurrent()) onIntrinsicHeightChangeRef.current?.(height);

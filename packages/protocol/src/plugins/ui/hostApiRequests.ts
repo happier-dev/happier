@@ -444,45 +444,13 @@ export type PluginUiRespondToSessionPermissionResultV1 =
  * wire error envelope, mounted UI host, and SDK fixture all decode the exact
  * same author payload.
  */
-const PluginUiHostApiDiagnosticContributionRefV1Schema = lazyZodSchema(() => z.strictObject({
-  pluginId: z.string().check(z.trim(), z.minLength(1)),
-  localId: z.string().check(z.trim(), z.minLength(1)),
-}));
-export const PluginUiHostApiDiagnosticRemediationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('retry') }),
-  z.strictObject({ kind: z.literal('openSettings'), path: z.string().check(z.trim(), z.minLength(1)) }),
-  z.strictObject({ kind: z.literal('selectAccount'), service: PluginUiHostApiDiagnosticContributionRefV1Schema }),
-  z.strictObject({ kind: z.literal('installDependency'), dependencyId: z.string().check(z.trim(), z.minLength(1)) }),
-  z.strictObject({ kind: z.literal('openUrl'), url: z.string().check(z.trim(), z.minLength(1)) }),
-]));
-export type PluginUiHostApiDiagnosticRemediationV1 =
-  z.infer<typeof PluginUiHostApiDiagnosticRemediationV1Schema>;
-
-/** A plugin diagnostic must remain bounded before a mounted host logs it. */
-export const PLUGIN_UI_HOST_API_DIAGNOSTIC_MAX_UTF8_BYTES_V1 = 8 * 1024;
-export const PluginUiHostApiDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
-  code: z.string().check(z.trim(), z.minLength(1)),
-  severity: z.enum(['info', 'warning', 'error']),
-  message: z.optional(z.string()),
-  details: zMini.optional(PluginUiJsonValueV1Schema),
-  remediation: z.optional(PluginUiHostApiDiagnosticRemediationV1Schema),
-}).check(z.superRefine((value, context) => {
-  if (
-    measureSerializedStrictPluginJsonUtf8Bytes(
-      value,
-      'diagnostic',
-      PLUGIN_UI_HOST_API_DIAGNOSTIC_MAX_UTF8_BYTES_V1,
-    )
-    > PLUGIN_UI_HOST_API_DIAGNOSTIC_MAX_UTF8_BYTES_V1
-  ) {
-    context.addIssue({
-      code: "custom",
-      message: `Plugin UI diagnostic exceeds the ${PLUGIN_UI_HOST_API_DIAGNOSTIC_MAX_UTF8_BYTES_V1}-byte UTF-8 limit.`,
-    });
-  }
-})));
-export type PluginUiHostApiDiagnosticV1 =
-  z.infer<typeof PluginUiHostApiDiagnosticV1Schema>;
+export {
+  PLUGIN_UI_HOST_API_DIAGNOSTIC_MAX_UTF8_BYTES_V1,
+  PluginUiHostApiDiagnosticRemediationV1Schema,
+  PluginUiHostApiDiagnosticV1Schema,
+  type PluginUiHostApiDiagnosticRemediationV1,
+  type PluginUiHostApiDiagnosticV1,
+} from './hostApiWireDiagnostics.js';
 
 /** The public utility-effect payloads remain strict even though their effects are host-owned. */
 export const PluginUiHostApiWriteClipboardRequestV1Schema = lazyZodSchema(() => z.strictObject({

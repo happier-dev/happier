@@ -100,3 +100,32 @@ test('guest generation applies Protocol TS settings through both import forms', 
   runInNewContext(script, realm);
   assert.deepEqual(Array.from(realm.observed), [7, 7]);
 });
+
+test('production hosted HTML guest bootstrap stays lean and excludes unrelated protocol graphs', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-guest-size-contract-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const packageRoot = join(import.meta.dirname, '..');
+  const repoRoot = join(packageRoot, '../..');
+  const outputFile = join(root, 'guestBootstrap.generated.ts');
+  const presentationKit = join(repoRoot, 'packages/plugin-ui/src/hostedHtml/hostedHtmlKit.ts');
+
+  const built = await guest.buildHostedHtmlGuestBootstrap({
+    packageRoot,
+    outputFile,
+    presentationKit,
+    metafile: true,
+  });
+
+  assert.ok(
+    built.scriptBytes <= 150_000,
+    `Expected decoded guest bootstrap JS <= 150000 bytes, got ${built.scriptBytes} bytes`,
+  );
+  const inputs = Object.keys(built.metafile?.inputs ?? {});
+  const forbidden = inputs.filter(input =>
+    /(?:^|\/)(?:workflows|deployments|automations)\//u.test(input)
+    || /(?:^|\/)machines\/peer\//u.test(input)
+    || /(?:^|\/)actions\/externalActionApi/u.test(input)
+    || /(?:^|\/)clientTransport\.ts$/u.test(input),
+  );
+  assert.deepEqual(forbidden, [], `Unexpected unrelated modules bundled into guest bootstrap: ${forbidden.join(', ')}`);
+});

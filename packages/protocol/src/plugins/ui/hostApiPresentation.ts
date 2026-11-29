@@ -1,5 +1,5 @@
 import type { PluginUiJsonValueV1 } from '../contributions/ui/json.js';
-import { PLUGIN_UI_HOST_API_BASE_VERSION_V1 } from './hostApiDefinition.js';
+import { PLUGIN_UI_HOST_API_BASE_VERSION_V1 } from './hostApiVersions.js';
 
 function isObject(value: PluginUiJsonValueV1 | undefined): value is { [key: string]: PluginUiJsonValueV1 } {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

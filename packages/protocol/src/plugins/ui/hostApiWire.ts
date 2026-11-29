@@ -12,9 +12,9 @@ import {
 } from './hostApiDefinition.js';
 import {
   PluginUiHostApiDiagnosticRemediationV1Schema,
-  PluginUiHostApiErrorPayloadV1Schema,
   PluginUiHostApiDiagnosticV1Schema,
-} from './hostApiRequests.js';
+} from './hostApiWireDiagnostics.js';
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { PluginUiSelectActionInputTargetedSubmittedV1Schema, pluginUiSelectedActionInputMatchesOperation } from './selectedActionInput.js';
 import { PluginUiTargetedContributionOperationV1Schema } from './targetedContributions.js';
 
@@ -156,7 +156,7 @@ export const PluginUiHostApiWireEnvelopeV1Schema = z.discriminatedUnion('kind', 
       message: z.optional(z.string()),
       retryable: z.optional(z.boolean()),
       details: z.optional(PluginUiJsonValueV1Schema),
-      failureCause: PluginUiHostApiErrorPayloadV1Schema.shape.failureCause,
+      failureCause: z.optional(ActionFailureCauseV1Schema),
       remediation: z.optional(PluginUiHostApiDiagnosticRemediationV1Schema),
       diagnostics: z.optional(z.array(PluginUiHostApiDiagnosticV1Schema)),
       actionHandlerInvocation: z.optional(z.literal('notStarted')),
