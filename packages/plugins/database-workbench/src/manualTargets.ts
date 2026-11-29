@@ -146,8 +146,9 @@ export function createManualDatabaseTargets(options: Readonly<{
             let cursor: string | undefined;
             do {
                 const page = await daemonStorage.list({ prefix, cursor, signal });
-                for (const item of page.items) {
-                    const record = parseRecord(await daemonStorage.get(item.key, { signal }));
+                const records = await Promise.all(page.items.map(async item =>
+                    ({ item, record: parseRecord(await daemonStorage.get(item.key, { signal })) })));
+                for (const { item, record } of records) {
                     if (record && targetKey(record.target) === item.key && (scope.kind === 'project'
                         ? record.target.accountId === scope.accountId && record.target.installationId === scope.installationId && record.target.projectKey === scope.projectKey
                         : scopePrefix(targetScope(record.target)) === prefix)) {

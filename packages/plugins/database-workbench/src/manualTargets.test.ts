@@ -31,7 +31,7 @@ const scope = (accountId: string, projectKey = 'project', workspaceId = 'workspa
     workspace: { serverId: 'profile', machineId: 'machine', workspaceId, rootPath },
 });
 
-async function fixture() {
+async function fixture(pageSize = 1) {
     const directory = await mkdtemp(join(tmpdir(), 'dbw-manual-store-')); directories.push(directory);
     const sqlite = new DatabaseSync(join(directory, 'daemon-kv.sqlite')); databases.push(sqlite);
     sqlite.exec('CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
@@ -48,9 +48,9 @@ async function fixture() {
         async list(options) {
             reads.push(options?.prefix ?? '');
             const prefix = options?.prefix ?? '';
-            const rows = sqlite.prepare('SELECT key FROM kv WHERE substr(key,1,length(?))=? AND key>? ORDER BY key LIMIT 2').all(prefix, prefix, options?.cursor ?? '');
-            const items = rows.slice(0, 1).map(row => ({ key: String(row.key) }));
-            return { items, ...(rows.length > 1 ? { nextCursor: items[0]!.key } : {}) };
+            const rows = sqlite.prepare('SELECT key FROM kv WHERE substr(key,1,length(?))=? AND key>? ORDER BY key LIMIT ?').all(prefix, prefix, options?.cursor ?? '', pageSize + 1);
+            const items = rows.slice(0, pageSize).map(row => ({ key: String(row.key) }));
+            return { items, ...(rows.length > pageSize ? { nextCursor: items.at(-1)!.key } : {}) };
         },
     };
     const path = join(directory, 'selected database.sqlite');
@@ -116,8 +116,17 @@ describe('manual target associations in the persistent daemon KV boundary', () =
     });
 
     it('lists a Project across worktrees without acquiring secrets or disclosing another scope', async () => {
-        const state = await fixture();
-        const owner = createManualDatabaseTargets({ storage: state.storage, identity: identity('owner') });
+        const state = await fixture(2);
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        let startedReads = 0;
+        const owner = createManualDatabaseTargets({ identity: identity('owner'), storage: {
+            ...state.storage,
+            async get<T extends JsonValue>(key: string): Promise<T | null> {
+                if (++startedReads === 1) { entered.resolve(); await release.promise; }
+                return state.storage.get<T>(key);
+            },
+        } });
         const first = scope('owner');
         const second = scope('owner', 'project', 'second', '/second');
         // Persisted v1 KV boundary fixture; listing must work without opening a driver.
@@ -136,11 +145,16 @@ describe('manual target associations in the persistent daemon KV boundary', () =
         const input = DatabaseTargetsListInputV1Schema.parse({ scope: {
             kind: 'project', accountId: 'owner', installationId: 'installation', projectKey: 'project',
         } });
-        const listed = await owner.list({ input, requester: 'person' });
+        const listing = owner.list({ input, requester: 'person' });
+        await entered.promise;
+        const pendingPageReads = startedReads;
+        release.resolve();
+        const listed = await listing;
         expect(DatabaseTargetsConnectInputV1Schema.safeParse({ ...input, savedSecretRef: 'first', label: 'Selected' }).success).toBe(false);
         expect(listed.targets.map(target => target.label).sort()).toEqual(['First checkout', 'Second checkout']);
         expect(listed.completeness).toEqual({ complete: true });
         expect(state.acquisitions).toHaveLength(before);
+        expect(pendingPageReads).toBe(2);
         expect((await owner.list({ input: { scope: first }, requester: 'person' })).targets.map(target => target.label)).toEqual(['First checkout']);
         const beforeReads = state.reads.length;
         await expect(visitor.list({ input, requester: 'person' })).rejects.toMatchObject({ code: 'database_target_unavailable' });
