@@ -5,10 +5,17 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
-import { getReviewHistorySnapshot, reviewHistoryKey, subscribeReviewHistory, type ReviewHistorySnapshot } from '@/sync/store/domains/reviews/history';
+import { applyReviewHistory, getReviewHistorySnapshot, reviewHistoryKey, subscribeReviewHistory, type ReviewHistorySnapshot } from '@/sync/store/domains/reviews/history';
 import { observeReviewHistory, refreshReviewHistory } from '@/sync/engine/reviews/history';
 
-const noop = () => {};
+import { useReviewSnapshotContinuity } from './useReviewSnapshotContinuity';
+
+const snapshotOwner = {
+    get: getReviewHistorySnapshot, subscribe: subscribeReviewHistory,
+    restore: (key: string, snapshot: ReturnType<typeof getReviewHistorySnapshot>) => {
+        if (snapshot.data) applyReviewHistory(key, snapshot.data, false);
+    },
+};
 type WorkflowHistoryInput = Readonly<{ workflowId: string | null | undefined; reviewId: string }>;
 type HistoryOptions = Readonly<{ scope?: ServerAccountScope | null; enabled?: boolean }>;
 type HistoryResult<TData> = Omit<ReviewHistorySnapshot, 'data'> & Readonly<{
@@ -33,10 +40,7 @@ export function useReviewHistory(input: WorkflowHistoryInput | ReviewSeenBeforeR
         : null, [workflowId, input.reviewId, findingIdentity]);
     const enabled = options?.enabled !== false && presented && request !== null;
     const key = lifetime && request ? reviewHistoryKey(lifetime.scope, request) : '';
-    const subscribe = React.useCallback((listener: () => void) => enabled && key
-        ? subscribeReviewHistory(key, listener) : noop, [enabled, key]);
-    const getSnapshot = React.useCallback(() => getReviewHistorySnapshot(key), [key]);
-    const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    const snapshot = useReviewSnapshotContinuity(key, enabled, lifetime, snapshotOwner);
     React.useEffect(() => {
         if (!enabled || !request || !lifetime?.isCurrent()) return;
         return observeReviewHistory(lifetime.scope, request);

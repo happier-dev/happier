@@ -2,7 +2,6 @@ import * as React from 'react';
 import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ReviewListRequestV1Schema, type ReviewListItemV1, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -103,13 +102,13 @@ describe('mounted encrypted Review candidate paging', () => {
             expect(screen.findHostByTestId('reviews:row:matching')).toBeNull();
             expect(screen.getTextContent()).toContain(t('ui.pluginUi.empty'));
             expect(screen.findHostByTestId('reviews:list:continuation:more')).not.toBeNull();
-            expect(requests).toEqual([{ limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 }]);
+            expect(requests).toEqual([{ limit: 50 }]);
             expect(openedTitles()).toEqual(['earlier']);
             await screen.pressByTestIdAsync('reviews:list:continuation:more');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Needle in captured changes'));
             expect(screen.findHostByTestId('reviews:row:earlier')).toBeNull();
             expect(screen.findHostByTestId('reviews:row:matching')).not.toBeNull();
-            expect(requests).toEqual([{ limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 }, { limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, cursor: 'next' }]);
+            expect(requests).toEqual([{ limit: 50 }, { limit: 50, cursor: 'next' }]);
             expect(openedTitles()).toEqual(['earlier', 'matching']);
             let continuation: Promise<void> | undefined;
             await act(async () => {
@@ -121,7 +120,7 @@ describe('mounted encrypted Review candidate paging', () => {
             await screen.unmount();
             expect(heldSignal?.aborted).toBe(true);
             await act(async () => { releaseHeld(); await continuation; });
-            const snapshot = getReviewListSnapshot(reviewListKey({ serverId, accountId: 'alice' }, { limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 }));
+            const snapshot = getReviewListSnapshot(reviewListKey({ serverId, accountId: 'alice' }, { limit: 50 }));
             expect(snapshot.items?.map(row => row.reviewId)).toEqual(['earlier', 'matching']);
             expect(snapshot.cursor).toBe('retiring');
             expect(storage.getState().artifacts.retired).toBeUndefined();

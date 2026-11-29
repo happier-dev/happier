@@ -14,9 +14,12 @@ export type ReviewListSnapshot = Readonly<{
 const EMPTY: ReviewListSnapshot = Object.freeze({ items: null, cursor: null, status: 'idle', error: null, stale: true });
 const snapshots = new Map<string, ReviewListSnapshot>();
 const listeners = new Map<string, Set<() => void>>();
+const requestFields = Object.keys(ReviewListRequestV1Schema.shape).sort() as (keyof ReviewListRequestV1)[];
 
 export function reviewListKey(scope: ServerAccountScope, input: ReviewListRequestV1): string {
-    return serverAccountScopedResourceKey(scope, 'reviews.list', JSON.stringify(ReviewListRequestV1Schema.parse(input)));
+    return serverAccountScopedResourceKey(scope, 'reviews.list', JSON.stringify(Object.fromEntries(requestFields.map(field => [field, input[field]])), (_key, value: unknown) =>
+        value && typeof value === 'object' && !Array.isArray(value)
+            ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right))) : value));
 }
 export function getReviewListSnapshot(key: string): ReviewListSnapshot { return snapshots.get(key) ?? EMPTY; }
 export function subscribeReviewList(key: string, listener: () => void): () => void {
@@ -54,4 +57,7 @@ export function invalidateReviewList(key: string): void {
     const previous = getReviewListSnapshot(key);
     if (!previous.stale) write(key, { ...previous, stale: true });
 }
-export function retireReviewList(key: string): void { write(key, EMPTY); }
+export function retireReviewList(key: string): void {
+    if (!snapshots.delete(key)) return;
+    for (const listener of listeners.get(key) ?? []) listener();
+}

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ReviewListRequestV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { applyReviewListPage, getReviewListSnapshot, reviewListKey, subscribeReviewList } from './list';
 
 const scope = { serverId: 'reviews-list-home', accountId: 'alice' };
@@ -12,6 +13,18 @@ function row(reviewId: string): ReviewListResponseV1['items'][number] {
 }
 
 describe('Review list header publication', () => {
+    it('keys equal typed queries deterministically without revalidating them on each render', () => {
+        const parse = vi.spyOn(ReviewListRequestV1Schema, 'parse');
+        try {
+            const first = reviewListKey(scope, { limit: 50, state: 'completed' });
+            for (let render = 0; render < 20; render++) {
+                expect(reviewListKey(scope, { state: 'completed', limit: 50 })).toBe(first);
+            }
+            expect(reviewListKey(scope, { state: 'running', limit: 50 })).not.toBe(first);
+            expect(parse).not.toHaveBeenCalled();
+        } finally { parse.mockRestore(); }
+    });
+
     it('retains unchanged rows and nested facts, suppresses equal publication, and isolates Accounts', () => {
         const key = reviewListKey(scope, input);
         const otherKey = reviewListKey({ ...scope, accountId: 'bob' }, input);

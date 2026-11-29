@@ -24,7 +24,10 @@ export function subscribeReviewHistory(key: string, listener: () => void): () =>
     const set = listeners.get(key) ?? new Set<() => void>();
     listeners.set(key, set);
     set.add(listener);
-    return () => { set.delete(listener); if (!set.size) listeners.delete(key); };
+    return () => {
+        set.delete(listener);
+        if (!set.size) { listeners.delete(key); snapshots.delete(key); }
+    };
 }
 function write(key: string, next: ReviewHistorySnapshot): void {
     const previous = getReviewHistorySnapshot(key);
@@ -49,4 +52,7 @@ export function invalidateReviewHistory(key: string): void {
     const previous = getReviewHistorySnapshot(key);
     if (!previous.stale) write(key, { ...previous, stale: true });
 }
-export function retireReviewHistory(key: string): void { write(key, EMPTY); }
+export function retireReviewHistory(key: string): void {
+    if (!snapshots.delete(key)) return;
+    for (const listener of listeners.get(key) ?? []) listener();
+}

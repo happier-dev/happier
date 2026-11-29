@@ -16,7 +16,6 @@ import { sync } from '@/sync/sync';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { getReviewListSnapshot, retireReviewList, reviewListKey } from '@/sync/store/domains/reviews/list';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
@@ -274,6 +273,8 @@ describe('/reviews live host', () => {
             expect(textIn(region('test:page'))).toContain('Exact latest');
             expect(screen.findByTestId('reviews:none-open')).toBeNull();
             expect(opened).toEqual(['latest']);
+            expect(homes.requests.filter(request => request.serverId === serverId && request.path === '/v1/artifacts/read')
+                .flatMap(request => (request.input as { artifactIds: string[] }).artifactIds)).toEqual(['older']);
             expect(homes.requests.filter(request => request.serverId === serverId && request.path === '/v1/artifacts/read'
                 && (request.input as { projection?: string })?.projection !== 'headers')).toEqual([]);
             await screen.pressByTestIdAsync('review-detail:more.trigger');
@@ -354,7 +355,7 @@ describe('/reviews live host', () => {
             expect(screen.findAllHostsByTestId('reviews:scope-line')).toHaveLength(1);
             const reads = () => homes.requests.slice(before);
             expect(reads().filter(request => request.path === '/v1/reviews/list').map(request => request.input)).toEqual([
-                { limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 },
+                { limit: 50 },
             ]);
             const paths = () => reads().map(request => new URL(request.path, serverUrl).pathname);
             expect(paths().filter(path => path.startsWith('/v1/projects/sources/')).sort()).toEqual([
@@ -456,7 +457,7 @@ describe('/reviews live host', () => {
         try {
             await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:list')).not.toBeNull());
             await waitForHomeGovernance(() => expect(reads).toBe(1));
-            const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 });
+            const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: 50 });
             await waitForHomeGovernance(() => expect(getReviewListSnapshot(key).items?.[0]?.reviewId).toBe('review-live'));
             await reportCollectionLayout(screen, 'reviews:list');
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-live')).not.toBeNull());

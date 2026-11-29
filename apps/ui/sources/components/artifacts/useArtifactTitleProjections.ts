@@ -8,7 +8,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/dom
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /** Exact Doc labels consume the canonical opened header, never an independently retained title. */
-export function useArtifactTitleProjections(scope: ServerAccountScope | null, artifactIds: readonly string[], active = true): readonly (string | null | undefined)[] {
+export function useArtifactTitleProjections(scope: ServerAccountScope | null, artifactIds: readonly string[], active = true, openedArtifactId?: string | null): readonly (string | null | undefined)[] {
     const presentedSignal = useLayoutPresentationSignal();
     const current = storage(state => areServerAccountScopesEqual(state.profileScope, scope));
     // `undefined` while the Artifact hasn't been opened yet (its title is on its way); `null` once opened without one
@@ -22,7 +22,7 @@ export function useArtifactTitleProjections(scope: ServerAccountScope | null, ar
         // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.
         const start = (presented: boolean): (() => void) | void => {
             if (!active || !presented || !scope || !current) return;
-            const missingIds = artifactIds.filter(id => !storage.getState().artifacts[id]?.isDecrypted);
+            const missingIds = artifactIds.filter(id => id !== openedArtifactId && !storage.getState().artifacts[id]?.isDecrypted);
             if (missingIds.length === 0) return;
             const controller = new AbortController();
             fireAndForget(sync.refreshArtifactsByIds(missingIds, { signal: controller.signal }), { tag: 'artifacts.hydrateTitles' });
@@ -37,6 +37,6 @@ export function useArtifactTitleProjections(scope: ServerAccountScope | null, ar
             stop = start(presented);
         });
         return () => { unsubscribe(); stop?.(); };
-    }, [active, scope?.serverId, scope?.accountId, current, artifactIds, presentedSignal]);
+    }, [active, scope?.serverId, scope?.accountId, current, artifactIds, openedArtifactId, presentedSignal]);
     return titles;
 }

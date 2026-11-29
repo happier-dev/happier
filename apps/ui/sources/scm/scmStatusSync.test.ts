@@ -307,9 +307,9 @@ describe('changed-file delivery follows consumption', () => {
                 edits += 1;
                 await syncer.invalidateFromMutationAndAwait(session.id, serverId);
             }
-            expect(details()).toEqual(['summary', 'summary', 'summary', 'summary']);
+            expect(details()).toEqual(['summary']);
             expect(storage.getState().getSessionProjectScmSnapshot(session.id, serverId)?.detail).toBe('summary');
-            expect(storage.getState().getSessionProjectScmSnapshot(session.id, serverId)?.summary?.changedFiles).toBe(4);
+            expect(storage.getState().getSessionProjectScmSnapshot(session.id, serverId)?.summary?.changedFiles).toBe(1);
 
             // The Git/Review pane is presented (list demand + its visible refresh): one full read, and
             // edits read the list while it stays.
@@ -330,7 +330,7 @@ describe('changed-file delivery follows consumption', () => {
             machineRpc.mockClear();
             edits += 1;
             await syncer.invalidateFromMutationAndAwait(session.id, serverId);
-            expect(details()).toEqual(['summary']);
+            expect(details()).toEqual([]);
         } finally {
             syncer.stop(session.id, serverId);
         }
@@ -345,7 +345,7 @@ describe('a retained Session surface holds its list without reading it', () => {
         vi.restoreAllMocks();
     });
 
-    it('keeps rows hidden, reads counts while hidden, re-reads on show only if moved, and frees them on close', async () => {
+    it('keeps rows hidden without RPCs, revalidates stale mutations on show, and frees them on close', async () => {
         const machine = createMachineFixture({ id: 'retained-machine' });
         const base = createSessionFixture();
         const rootPath = '/retained-repo';
@@ -377,30 +377,30 @@ describe('a retained Session surface holds its list without reading it', () => {
             await vi.waitFor(() => expect(hook.getCurrent()?.entries).toHaveLength(1));
             const shown = hook.getCurrent();
 
-            // Hidden with nothing moved: rows stay everywhere, and the read carries counts only.
+            // Hidden with nothing moved: rows stay everywhere and mutations issue no reads.
             presented = false;
             await hook.rerender();
             expect(hook.getCurrent()).toBe(shown);
             machineRpc.mockClear();
             await syncer.invalidateFromMutationAndAwait(session.id, null);
-            expect(details()).toEqual(['summary']);
+            expect(details()).toEqual([]);
             expect(stored()?.entries).toHaveLength(1);
 
-            // Shown again unchanged: no read.
+            // Showing a mutation-stale slot revalidates once, even when its files remain equal.
             machineRpc.mockClear();
             presented = true;
             await hook.rerender();
             await syncer.getSync(session.id, null).awaitQueue();
             await new Promise((resolve) => setTimeout(resolve, 20));
-            expect(details()).toEqual([]);
+            expect(details()).toEqual(['full']);
             expect(hook.getCurrent()).toBe(shown);
 
-            // Hidden while an edit lands: the slot moves to counts, the hidden reader keeps its rows.
+            // Hidden while an edit lands: the slot stays stale and the hidden reader keeps its rows.
             presented = false;
             await hook.rerender();
             edits += 1;
             await syncer.invalidateFromMutationAndAwait(session.id, null);
-            expect(stored()).toMatchObject({ detail: 'summary', summary: { changedFiles: 2 } });
+            expect(stored()?.entries).toHaveLength(1);
             expect(hook.getCurrent()).toBe(shown);
 
             // Shown after moving: rows at once, one background list read, then the new rows.

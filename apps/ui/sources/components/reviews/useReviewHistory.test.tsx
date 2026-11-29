@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useReviewHistory } from './useReviewHistory';
+import { getReviewHistorySnapshot, reviewHistoryKey } from '@/sync/store/domains/reviews/history';
 import '@/sync/ops/actions/defaultActionExecutor';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -140,12 +141,15 @@ describe('demanded Hunt history through the real Action transport', () => {
         const requests: unknown[] = [];
         const unrelatedRequests: unknown[] = [];
         let runs = 2;
+        let held: Promise<void> | undefined;
+        let releaseHeld = () => {};
         homes.answer(otherHome, 'POST /v1/reviews/history/list', { select: input => {
             unrelatedRequests.push(input);
             return { body: { previousReviewId: null, items: [] } };
         } });
-        homes.answer(serverId, 'POST /v1/reviews/history/list', { select: input => {
+        homes.answer(serverId, 'POST /v1/reviews/history/list', { select: async input => {
             requests.push(input);
+            await held;
             return { body: { previousReviewId: 'previous', items: [{ findingIdentity: 'same-finding', priorReviewCount: 2,
                 priorRunCount: runs, firstObservedAt: 1, inCurrentReview: true, inPreviousReview: false,
                 currentAppearances: [], previousAppearances: [], newSincePrevious: true, openReviewCount: 1 }] } };
@@ -181,16 +185,21 @@ describe('demanded Hunt history through the real Action transport', () => {
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('first')?.props.children).toBe('3:true'));
             expect(requests).toHaveLength(2);
             await act(async () => { screen.update(page(false)); });
+            expect(getReviewHistorySnapshot(reviewHistoryKey(scope, { workflowId: 'hunt', reviewId: 'current' })).data).toBeNull();
+            expect(screen.findHostByTestId('first')?.props.children).toBe('3:true');
             runs = 4;
             await act(async () => { publishHomeAccountChange(serverId, ['earlier-review'], { changeKinds: ['artifact'],
                 artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })] }); });
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(requests).toHaveLength(2);
+            held = new Promise<void>(resolve => { releaseHeld = resolve; });
             await act(async () => { screen.update(page(true)); });
+            expect(screen.findHostByTestId('first')?.props.children).toBe('3:true');
+            await act(async () => { releaseHeld(); });
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('first')?.props.children).toBe('4:true'));
             await act(async () => { screen.update(page(true, 'different-account')); });
             expect(screen.findHostByTestId('first')?.props.children).toBe('idle');
             expect(requests).toHaveLength(3);
-        } finally { await screen.unmount(); await connection.dispose(); }
+        } finally { releaseHeld(); await screen.unmount(); await connection.dispose(); }
     });
 });

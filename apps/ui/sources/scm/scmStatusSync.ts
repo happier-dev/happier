@@ -667,13 +667,17 @@ export class ScmStatusSync {
         if (slot.kind === 'workspace') {
             const snapshot = storage.getState().getWorkspaceScmSnapshot(slot.scope);
             const pageSize = readScmEntriesPageSize(slot);
-            if (snapshot?.detail || snapshot?.entriesPage?.nextCursor != null
+            const projectKey = this.workspaceProjectKey(slot.scope);
+            if (projectKey && this.projectLastInvalidationSource.get(projectKey) === 'mutation'
+                || snapshot?.detail || snapshot?.entriesPage?.nextCursor != null
                 && (pageSize === undefined || snapshot.entries.length < pageSize)) this.getWorkspaceSync(slot.scope).invalidateCoalesced();
             return;
         }
         for (const { sessionId, serverId } of this.getMappedSessions()) {
             if (!isSameScmEntriesDemandSlot(slot, this.readEntriesDemandSlot(sessionId, serverId))) continue;
-            if (!storage.getState().getSessionProjectScmSnapshot(sessionId, serverId)?.detail) return;
+            const projectKey = this.getProjectKeyForSession(sessionId, serverId);
+            if (!storage.getState().getSessionProjectScmSnapshot(sessionId, serverId)?.detail
+                && !(projectKey && this.projectLastInvalidationSource.get(projectKey) === 'mutation')) return;
             // Coalesces with a refresh the consumer's own mount already queued.
             this.getSync(sessionId, serverId).invalidateCoalesced();
             return;
@@ -783,40 +787,22 @@ export class ScmStatusSync {
         }
     }
 
-    invalidateFromMutation(sessionId: string, serverId?: string | null): void {
+    private mutationSync(sessionId: string, serverId?: string | null): InvalidateSync | null {
         const exactServerId = serverId?.trim();
-        if (exactServerId) {
-            const projectKey = this.getProjectKeyForSession(sessionId, exactServerId);
-            if (!projectKey || this.projectAutoRefreshSuspended.has(projectKey)) return;
-            recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, 'mutation');
-            this.getSync(sessionId, exactServerId).invalidate();
-            return;
-        }
-        const projectKey = this.getProjectKeyForSession(sessionId);
-        if (!projectKey) return;
-        if (this.projectAutoRefreshSuspended.has(projectKey)) {
-            return;
-        }
-        this.invalidateWithSource(sessionId, 'mutation');
+        const projectKey = this.getProjectKeyForSession(sessionId, exactServerId);
+        if (!projectKey || this.projectAutoRefreshSuspended.has(projectKey)) return null;
+        // The existing source marker makes hidden data stale; its next presented admission consumes it.
+        recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, 'mutation');
+        if (!this.autoRefresh.hasDemand(projectKey) && !this.projectNeedsEntries(projectKey)) return null;
+        return this.getSync(sessionId, exactServerId);
+    }
+
+    invalidateFromMutation(sessionId: string, serverId?: string | null): void {
+        this.mutationSync(sessionId, serverId)?.invalidate();
     }
 
     async invalidateFromMutationAndAwait(sessionId: string, serverId?: string | null): Promise<void> {
-        const exactServerId = serverId?.trim();
-        if (exactServerId) {
-            const projectKey = this.getProjectKeyForSession(sessionId, exactServerId);
-            if (!projectKey || this.projectAutoRefreshSuspended.has(projectKey)) return;
-            recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, 'mutation');
-            return await this.getSync(sessionId, exactServerId).invalidateAndAwait();
-        }
-        const projectKey = this.getProjectKeyForSession(sessionId);
-        if (!projectKey) return;
-        if (this.projectAutoRefreshSuspended.has(projectKey)) {
-            return;
-        }
-
-        recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, 'mutation');
-        const sync = this.getSync(sessionId);
-        await sync.invalidateAndAwait();
+        await this.mutationSync(sessionId, serverId)?.invalidateAndAwait();
     }
 
     /**

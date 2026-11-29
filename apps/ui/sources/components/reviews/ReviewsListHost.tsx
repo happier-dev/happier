@@ -74,7 +74,8 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     // the person, then running.
     const besideColumn = surface === 'home' && columnVisible;
     const overview = surface === 'hub';
-    const view = useReviewsCollectionView(focused, surface === 'home');
+    const pathname = usePathname();
+    const view = useReviewsCollectionView(focused, surface === 'home', besideColumn || surface === 'column' && columnVisible && pathname === REVIEWS_ROUTE);
     const { list } = view;
     const router = useRouter();
     const scope = useActiveServerAccountScope();
@@ -108,7 +109,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const projectIds = React.useMemo(() => [...new Set(list.items?.map(item => item.projectSourceId) ?? [])], [list.items]);
     const sourceIds = React.useMemo(() => projectIds.filter((id): id is string => id !== null), [projectIds]);
     const lifetime = useActiveServerAccountScopeLifetime();
-    const names = useProjectSourceNames(lifetime, sourceIds, !overview && projectIds.length > 1 && focused && presented);
+    const names = useProjectSourceNames(lifetime, sourceIds, !besideColumn && !overview && projectIds.length > 1 && focused && presented);
     const sourceNames = React.useMemo(() => new Map(sourceIds.map((id, index) => [id, names[index]])), [names, sourceIds]);
     // Home's section is one short list under its own title; the page's overview bands it by what the person does next.
     const groups = React.useMemo((): HappierCollectionGrouping<ReviewRow> | undefined => surface === 'hub' ? undefined : overview ? {
@@ -121,7 +122,6 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
         groupOf: item => item.projectSourceId ?? '',
     } : undefined, [overview, projectIds, sourceNames, surface]);
     // The column marks the Review the page beside it opened; peeked over another page, nothing of its own is open.
-    const pathname = usePathname();
     const openKey = surface === 'column' && pathname === REVIEWS_ROUTE ? latestOpenReview(items)?.reviewId ?? null : null;
     const model = useHappierCollection<ReviewRow>({
         items, keyOf, groups, window, openKey, onOpenChange: open,

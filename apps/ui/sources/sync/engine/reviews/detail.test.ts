@@ -78,6 +78,37 @@ describe('demanded Review detail through the real Action and Account transport',
         } finally { finishRead(); releases.forEach(release => release()); }
     });
 
+    it('opens completed pull-request round evidence with its host read instead of a serial Artifact read', async () => {
+        const serverId = await homes.addHome({ serverUrl: 'https://review-resource-round.example', name: 'Review round', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const account = await resolveServerCredentialAccountScope(serverId);
+        if (account.kind !== 'bound') throw new Error('Missing captured Review Account');
+        const response = detail('round-record');
+        const pullRequestResponse = { ...response, review: { ...response.review, subjectKind: 'pull_request' as const } };
+        const artifact = createPlainArtifactHttpFixture({
+            id: 'round-record', title: 'Round evidence', header: { kind: 'review.v1', v: 1, reviewId: 'round-record', title: 'Round evidence' },
+            body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+                reviewerIds: ['reviewer'], runs: [], reviewerQuality: [{ reviewerId: 'reviewer', displayName: 'Reviewer', score: 4, rationale: 'Ready' }] }] }), ownerAccountId: 'alice', access: 'owner', storageMode: 'plain',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
+        }, 'alice');
+        homes.artifacts(serverId).replaceStoredRow(artifact);
+        homes.answer(serverId, 'POST /v1/reviews/get', { body: pullRequestResponse });
+        homes.answer(serverId, 'POST /v1/reviews/get?includeContentArtifact=true', {
+            body: { ...pullRequestResponse, contentArtifact: projectArtifactBoundaryReadRow(artifact) },
+        });
+        const { createPluginReviewDetailHostReadStore } = await import('@/components/plugins/surfaces/pluginReviewDetailHostRead');
+        const store = createPluginReviewDetailHostReadStore({ lifetime: captureServerCredentialAccountScopeLifetime(account) });
+        const selected = store.getEntry({ hostRead: 'review.get', input: { reviewId: 'round-record' } }).select({
+            decode: (content: { bytes: Uint8Array }): unknown => JSON.parse(new TextDecoder().decode(content.bytes)),
+        }, value => value);
+        const before = homes.requests.length;
+        const release = selected.subscribe(() => {}, true);
+        try {
+            await waitForHomeGovernance(() => expect(selected.getSnapshot().value).toMatchObject({ review: { reviewId: 'round-record' }, roundQuality: { roundOrdinal: 1, score: 4 } }));
+            expect(homes.requests.slice(before).map(request => request.path).filter(path => path.startsWith('/v1/reviews/get') || path.startsWith('/v1/artifacts')))
+                .toEqual(['/v1/reviews/get?includeContentArtifact=true']);
+        } finally { release(); store.dispose(); }
+    });
     it('opens the Review record only while a consumer demands it, sharing metadata with the summary', async () => {
         const serverId = await homes.addHome({ serverUrl: 'https://review-record.example', name: 'Review record', accountId: 'alice' });
         await setActiveServerId(serverId, { scope: 'device' });

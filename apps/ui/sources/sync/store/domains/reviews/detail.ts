@@ -35,7 +35,10 @@ export function subscribeReviewDetail(key: string, listener: () => void): () => 
     const set = listeners.get(key) ?? new Set<() => void>();
     listeners.set(key, set);
     set.add(listener);
-    return () => { set.delete(listener); if (!set.size) listeners.delete(key); };
+    return () => {
+        set.delete(listener);
+        if (!set.size) { listeners.delete(key); snapshots.delete(key); }
+    };
 }
 function write(key: string, next: ReviewDetailSnapshot): void {
     const previous = getReviewDetailSnapshot(key);
@@ -60,4 +63,7 @@ export function invalidateReviewDetail(key: string): void {
     const previous = getReviewDetailSnapshot(key);
     if (!previous.stale) write(key, { ...previous, stale: true });
 }
-export function retireReviewDetail(key: string): void { write(key, EMPTY); }
+export function retireReviewDetail(key: string): void {
+    if (!snapshots.delete(key)) return;
+    for (const listener of listeners.get(key) ?? []) listener();
+}

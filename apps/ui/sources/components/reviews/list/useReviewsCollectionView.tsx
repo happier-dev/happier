@@ -10,7 +10,6 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 import { entityDragScopesEqualV1 } from '@happier-dev/protocol/plugins/ui';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import {
   DEFAULT_REVIEW_LIST_FILTER_V1,
   ReviewListFilterV1Schema,
@@ -91,7 +90,7 @@ export function reviewRowWords(item: ReviewListItemV1, title: string | null | un
  * Review query (filters are server-readable metadata; manual members are the Account's own associations). Search
  * narrows only the loaded rows, and says so.
  */
-export function useReviewsCollectionView(focused: boolean, commandOwner = true) {
+export function useReviewsCollectionView(focused: boolean, commandOwner = true, openLatest = false) {
   const lifetime = useActiveServerAccountScopeLifetime();
   const binding = useCollectionSpaceFilter('review', {
     lifetime,
@@ -103,7 +102,7 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true) 
   const request = React.useMemo(
     (): ReviewListRequestV1 => ({
       ...(binding.filters as ReviewListFilterV1),
-      limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1,
+      limit: 50,
       ...(reviewSpaceTakesMembers(activeSpace)
         ? {
             spaceId: activeSpace.id,
@@ -117,7 +116,7 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true) 
   const list = useReviewList(request, { enabled: focused });
   const setMembership = useReviewSpaceMembership();
   const artifactIds = React.useMemo(() => list.items?.map(item => item.reviewId) ?? [], [list.items]);
-  const openedTitles = useArtifactTitleProjections(list.scope, artifactIds, focused);
+  const openedTitles = useArtifactTitleProjections(list.scope, artifactIds, focused, openLatest ? artifactIds[0] : undefined);
   // `undefined`: the sealed title hasn't opened yet; `null`: opened without one.
   const titles = React.useMemo(() => new Map(artifactIds.map((id, index) =>
     [id, openedTitles[index]] as const)), [artifactIds, openedTitles]);

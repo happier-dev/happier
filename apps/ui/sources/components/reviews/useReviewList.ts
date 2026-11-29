@@ -20,7 +20,7 @@ export function useReviewList(input: ReviewListRequestV1, options?: Readonly<{ e
     const presented = useLayoutPresentationActive();
     const enabled = options?.enabled !== false && presented;
     const key = scope ? reviewListKey(scope, input) : '';
-    // The schema-normalized key holds a stable request (and scope) even if the caller constructs them inline.
+    // The deterministic query key holds a stable request (and scope) even if the caller constructs them inline.
     const request = React.useMemo(() => input, [key]);
     const target = React.useMemo(() => scope, [key]);
     const subscribe = React.useCallback((listener: () => void) => enabled && key

@@ -1,6 +1,6 @@
 import { createPluginUiResourceStore, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
-import { openReviewArtifactV1, projectReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { projectReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewPrRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewQualityPresentationV1';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -37,12 +37,12 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
                             code: isAuthoritativeScopedSnapshotRefusalKind(snapshot.error.kind) ? 'permission_denied' : snapshot.error.code ?? snapshot.error.kind,
                             retryable: snapshot.error.retryable,
                         }));
-                    } else if (snapshot.status === 'ready' && !snapshot.stale && snapshot.data) resolve(snapshot.data);
+                    } else if (snapshot.status === 'ready' && !snapshot.stale && snapshot.data && snapshot.data.record !== undefined) resolve(snapshot.data);
                 };
                 unsubscribe = subscribeReviewDetail(key, settle);
                 // Invalidations consume a settled refusal instead of issuing another request.
                 // Explicit recovery below is the canonical owner's refresh operation.
-                if (!getReviewDetailSnapshot(key).error) release = engine.observeReviewDetail(input.lifetime.scope, reviewId);
+                if (!getReviewDetailSnapshot(key).error) release = engine.observeReviewDetail(input.lifetime.scope, reviewId, { includeRecord: true });
                 settle();
             });
         } finally { signal?.removeEventListener('abort', abort); unsubscribe(); release(); }
@@ -51,14 +51,7 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
         const { review } = value;
         if (review.subjectKind !== 'pull_request' || (review.state !== 'completed' && review.state !== 'partial')) return undefined;
         try {
-            const { sync } = await import('@/sync/sync');
-            const artifact = await sync.fetchArtifactWithBody(review.reviewId, {
-                expectedScope: input.lifetime.scope, signal, prepareRecipientKeys: false,
-            });
-            if (!artifact?.isDecrypted || !input.lifetime.isCurrent() || signal?.aborted) return undefined;
-            const record = openReviewArtifactV1({ artifactId: artifact.id,
-                header: artifact.rawHeader ?? artifact.header ?? {}, body: artifact.body });
-            const round = record.rounds.find(candidate => candidate.ordinal === review.currentRoundOrdinal);
+            const round = value.record?.rounds.find(candidate => candidate.ordinal === review.currentRoundOrdinal);
             const { settings, settingsScope } = getStorage().getState();
             const aggregation = areServerAccountScopesEqual(settingsScope, input.lifetime.scope)
                 ? settings.reviewQualityAggregation : 'lowest';
@@ -97,7 +90,7 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
             const engine = await owner();
             if (options?.signal?.aborted) return { dispose() {} };
             const key = reviewDetailKey(input.lifetime.scope, reviewId);
-            const release = engine.observeReviewDetail(input.lifetime.scope, reviewId);
+            const release = engine.observeReviewDetail(input.lifetime.scope, reviewId, { includeRecord: true });
             const unsubscribe = subscribeReviewDetail(key, () => {
                 const snapshot = getReviewDetailSnapshot(key);
                 if (snapshot.error || snapshot.status === 'ready' && !snapshot.stale) listener({ kind: 'invalidated' });
