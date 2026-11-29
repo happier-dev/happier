@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, PluginReleaseFactsV1Schema } from "@happier-dev/protocol";
+import { createPackageAssetArchiveV1, encodePackageAssetArchiveBodyV1 } from "@happier-dev/protocol/plugins/availability";
+import { encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import type { PluginAvailabilityIntentSetActionInputV1, PluginAvailabilityReleasePublishActionInputV1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { decodeBase64 } from "privacy-kit";
 
+import { initEncrypt } from "@/modules/encrypt";
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
+import { createDbMaintenanceClient } from "@/storage/prismaClientConstruction";
+import { recordDriverStatements } from "@/testkit/driverStatements";
 import type { Tx } from "@/storage/inTx";
 
 import { createPluginAvailabilityOperations } from "./operations";
@@ -88,6 +93,94 @@ describe("plugin Availability report transaction contract", () => {
         const released = await db.accountPluginIntent.findUniqueOrThrow({ where: { accountId_pluginId: { accountId, pluginId } } });
         expect(released.releaseLessDeclaration).toBeNull();
         expect(released.writableCollections).toEqual([]);
+    });
+
+    it("measures both kinds of hosted archives without reading their contents", async () => {
+        vi.stubEnv("HANDY_MASTER_SECRET", "availability-hosting-capacity-test");
+        try {
+            await initEncrypt();
+        } finally {
+            vi.unstubAllEnvs();
+        }
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
+        activeAccountId = accountId;
+        const ref = { pluginId: "acme.hosting-capacity", version: "1.0.0" };
+        const manifest = {
+            schemaVersion: 2, id: ref.pluginId, version: ref.version, displayName: "Hosting capacity",
+            engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 },
+            contributes: { resources: [{ id: "logo", kind: "asset", path: "logo.png", contentType: "image/png" }] },
+        };
+        const archive = createPackageAssetArchiveV1({
+            manifest, files: [{ path: "logo.png", bytes: new Uint8Array([1, 2, 3]) }],
+        });
+        if (!archive) throw new Error("Expected a package Asset archive");
+        const artifact = {
+            header: encodePlainArtifactStoredContent(archive.header),
+            body: encodePlainArtifactStoredContent({ body: encodePackageAssetArchiveBodyV1(archive.body) }),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        };
+        const candidateBytes = Object.values(artifact).reduce((sum, bytes) => sum + decodeBase64(bytes).byteLength, 0);
+        const existingBytes = new Uint8Array(1024);
+        const usedBytes = 6 * existingBytes.byteLength;
+        const operations = (maxAccountBytes: number) => createPluginAvailabilityOperations({
+            resolveHostingCapability: () => ({ enabled: true, maxArtifactBytes: candidateBytes, maxAccountBytes }),
+        });
+        const facts = PluginReleaseFactsV1Schema.parse({
+            ref, archiveDigestSha256: "sha256:" + "a".repeat(64), normalizedManifest: manifest,
+            collectionContracts: [], uiSlots: [], packageAssetArchive: archive.descriptor,
+        });
+        await operations(usedBytes + candidateBytes).publishRelease({ accountId, input: { facts, sourceClass: "registryPackage" } });
+        await db.accountPluginIntent.create({ data: {
+            accountId, pluginId: ref.pluginId, desiredVersion: ref.version, enabled: true,
+            offlineUiHosting: "enabled", writableCollections: [],
+        } });
+        const [uiId, packageId, artifactId] = [randomUUID(), randomUUID(), randomUUID()];
+        await db.artifact.createMany({ data: [uiId, packageId].map(id => ({
+            id, accountId, header: existingBytes, body: existingBytes, dataEncryptionKey: existingBytes,
+        })) });
+        const retained = await db.accountPluginRelease.create({ data: {
+            accountId, pluginId: "acme.retained-hosting", version: ref.version,
+            archiveDigestSha256: facts.archiveDigestSha256,
+            normalizedManifest: {}, collectionContracts: [], uiSlots: [],
+            packageAssetArtifactId: packageId,
+        } });
+        await db.accountPluginUiArtifact.create({ data: {
+            releaseId: retained.id, artifactId: uiId, contributionId: "panel", tier: "hostedWeb",
+            platform: "web", artifactDigest: facts.archiveDigestSha256, compatibility: {},
+        } });
+        const statements: string[] = [];
+        const client = provider === "postgres" ? await createDbMaintenanceClient("postgres", undefined, {
+            onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
+        }) : null;
+        const transaction = db.$transaction;
+        try {
+            if (client) db.$transaction = new Proxy(transaction, {
+                apply(_target, _receiver, args) {
+                    return Reflect.apply(client.$transaction, client, args);
+                },
+            });
+            const publish = (maxAccountBytes: number) => operations(maxAccountBytes)
+                .publishPackageAsset({ accountId, input: { release: ref, artifactId, artifact } });
+            await expect(publish(usedBytes + candidateBytes - 1)).rejects.toMatchObject({
+                code: "plugin_package_asset_hosting_limit_exceeded",
+            });
+            const refusedStatements = statements.slice();
+            await expect(publish(usedBytes + candidateBytes)).resolves.toMatchObject({ outcome: "created" });
+            if (client) {
+                const artifactReads = refusedStatements.filter(sql => /^\s*SELECT\b/i.test(sql) && /"Artifact"/.test(sql));
+                expect(artifactReads.filter(sql => /\bSUM\s*\(/i.test(sql))).toHaveLength(1);
+                // The incumbent exact-link read fetches versioned content. Capacity owns only the size projection.
+                expect(artifactReads.filter(sql => /"body"/.test(sql)
+                    && !/"headerVersion"|\bSUM\s*\(/i.test(sql))).toEqual([]);
+            }
+        } finally {
+            db.$transaction = transaction;
+            await client?.$disconnect();
+            await db.accountPluginUiArtifact.deleteMany({ where: { releaseId: retained.id } });
+            await db.accountPluginRelease.deleteMany({ where: { accountId } });
+            await db.accountChange.deleteMany({ where: { accountId } });
+            await db.artifact.deleteMany({ where: { id: { in: [uiId, packageId, artifactId] } } });
+        }
     });
 
     it.skipIf(provider !== "postgres").each([

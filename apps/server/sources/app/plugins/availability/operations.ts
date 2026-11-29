@@ -55,6 +55,7 @@ import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
+import { storageSql } from "@/app/artifacts/artifactStorageService";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from "@/utils/logging/log";
 
@@ -1127,48 +1128,27 @@ async function assertHostingCapacityTx(params: Readonly<{
             hostedArtifactPolicyError(params.kind, "limitExceeded"),
         );
     }
-    const [uiArtifacts, packageAssetReleases] = await Promise.all([
-        params.tx.accountPluginUiArtifact.findMany({
-            where: { release: { accountId: params.accountId } },
-            select: {
-                artifact: {
-                    select: {
-                        header: true,
-                        body: true,
-                        dataEncryptionKey: true,
-                    },
-                },
-            },
-        }),
-        params.tx.accountPluginRelease.findMany({
-            where: {
-                accountId: params.accountId,
-                packageAssetArtifactId: { not: null },
-            },
-            select: {
-                packageAssetArtifact: {
-                    select: {
-                        header: true,
-                        body: true,
-                        dataEncryptionKey: true,
-                    },
-                },
-            },
-        }),
-    ]);
-    const existing = [
-        ...uiArtifacts.map((link) => link.artifact),
-        ...packageAssetReleases.flatMap((release) => (
-            release.packageAssetArtifact ? [release.packageAssetArtifact] : []
-        )),
-    ];
-    const usedBytes = existing.reduce((total, artifact) => (
-        total
-        + artifact.header.byteLength
-        + artifact.body.byteLength
-        + artifact.dataEncryptionKey.byteLength
-    ), 0);
-    if (usedBytes + params.candidateBytes > params.capability.maxAccountBytes) {
+    const { sql, identifier, bytes } = storageSql();
+    const artifactBytes = sql.sql`${bytes("header")} + ${bytes("body")} + ${bytes("dataEncryptionKey")}`;
+    const release = identifier("AccountPluginRelease");
+    const artifact = identifier("Artifact");
+    const [capacity] = await params.tx.$queryRaw<Array<{ used_bytes: unknown }>>(sql.sql`
+        SELECT
+            COALESCE((
+                SELECT SUM(${artifactBytes})
+                FROM ${release} AS release_row
+                JOIN ${identifier("AccountPluginUiArtifact")} AS link
+                    ON link.${identifier("releaseId")} = release_row.${identifier("id")}
+                JOIN ${artifact} AS artifact_row ON artifact_row.${identifier("id")} = link.${identifier("artifactId")}
+                WHERE release_row.${identifier("accountId")} = ${params.accountId}
+            ), 0) + COALESCE((
+                SELECT SUM(${artifactBytes})
+                FROM ${release} AS release_row
+                JOIN ${artifact} AS artifact_row ON artifact_row.${identifier("id")} = release_row.${identifier("packageAssetArtifactId")}
+                WHERE release_row.${identifier("accountId")} = ${params.accountId}
+            ), 0) AS used_bytes
+    `);
+    if (BigInt(String(capacity.used_bytes)) + BigInt(params.candidateBytes) > BigInt(params.capability.maxAccountBytes)) {
         throw new PluginAvailabilityOperationError(
             hostedArtifactPolicyError(params.kind, "limitExceeded"),
         );
