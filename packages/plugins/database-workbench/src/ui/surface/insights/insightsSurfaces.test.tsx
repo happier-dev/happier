@@ -276,6 +276,34 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it('reads Statements when the retained Insights surface becomes active', async () => {
+    const nativeRead = daemon(statements);
+    let active = false;
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'retained-statements', mountNonce: 'retained-statements' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => renderPage({ ...context, activity: { active } }),
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction: nativeRead },
+    });
+    const statsReads = () => nativeRead.mock.calls.filter(([request]) =>
+      request.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1));
+    try {
+      await settle();
+      expect(statsReads()).toHaveLength(0);
+      active = true;
+      await act(async () => { await page.updateSurface(pageContext()); });
+      await settle();
+      expect(statsReads()).toHaveLength(1);
+      expect(await page.getByRole('button', { name: SLOW })).toBeTruthy();
+    } finally {
+      await page.dispose();
+    }
+  });
+
   it('opens the selected statement and its actions in the host details pane', async () => {
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'hosted-statement', mountNonce: 'hosted-statement' },

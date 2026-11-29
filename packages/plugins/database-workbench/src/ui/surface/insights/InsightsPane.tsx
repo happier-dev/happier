@@ -38,8 +38,8 @@ type InsightsTab = 'statements' | 'tables' | 'activity' | 'sources' | 'findings'
 const NO_KEYS: readonly string[] = Object.freeze([]);
 
 /** Statements read once per open; the comparison is the host's device-local last look (R13). */
-export function useInsightsStatements(targetKey: string, shownRows?: number) {
-  const stats = useDatabaseInsights(targetKey, STATEMENTS_BY_TOTAL_TIME);
+export function useInsightsStatements(targetKey: string, { shownRows, presented = true }: Readonly<{ shownRows?: number; presented?: boolean }> = {}) {
+  const stats = useDatabaseInsights(targetKey, STATEMENTS_BY_TOTAL_TIME, presented);
   const observation = stats.observation as
     | DatabaseStatsObservationV1
     | undefined;
@@ -55,7 +55,7 @@ export function useInsightsStatements(targetKey: string, shownRows?: number) {
   );
   const look = useStatementsLastLook(
     targetKey,
-    available ?? unavailable ?? undefined,
+    presented ? available ?? unavailable ?? undefined : undefined,
     keys,
   );
   const views = React.useMemo(
@@ -139,8 +139,8 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
   const worktree = descriptor.target.kind === 'worktree' ? descriptor.target : null;
   const tab = (selectedTab === 'sources' && sources.length === 0) || (selectedTab === 'queries' && !worktree)
     ? 'statements' : selectedTab;
-  const statements = useInsightsStatements(props.targetKey);
   const presented = usePluginSurfaceActivity().active;
+  const statements = useInsightsStatements(props.targetKey, { presented: presented && tab === 'statements' });
   const activity = useDatabaseActivity(props.targetKey, ACTIVITY_READ, tab === 'activity' && presented);
   const openConsole = React.useCallback(
     async (sql: string) => {

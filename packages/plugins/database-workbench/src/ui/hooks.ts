@@ -281,10 +281,10 @@ export function useWorkbenchCellState(rowKey: string, column: string) {
 }
 
 /** Statements, tables or indexes: one read per open or Refresh. Unavailable is an answer, not a failure. */
-export function useDatabaseInsights(targetKey: string, request: Exclude<DatabaseStatsReadV1, { group: 'activity' }>) {
+export function useDatabaseInsights(targetKey: string, request: Exclude<DatabaseStatsReadV1, { group: 'activity' }>, presented = true) {
     const instance = useWorkbenchInstance();
     const resource = instance.stats(targetKey, request);
-    const snapshot = useResource(resource);
+    const snapshot = useResource(resource, presented);
     return useMemo(() => ({ observation: snapshot.data, status: projectWorkbenchStatus(snapshot), error: snapshot.error,
         refresh: () => {
             if (request.group === 'statements' && snapshot.data?.status !== 'available') {
