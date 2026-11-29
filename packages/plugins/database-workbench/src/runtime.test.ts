@@ -47,11 +47,11 @@ afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(p
 const runId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
 
 describe('semantic database Action runtime', () => {
-    it('returns completed stats while observation delivery is pending and logs unsettled delivery', async () => {
+    it('settles finding delivery within the Action lifetime and preserves stats when delivery fails', async () => {
         const native = await createNativeFindingFixture();
         const entered = Promise.withResolvers<void>();
         const catalog = Promise.withResolvers<never>();
-        const warned = Promise.withResolvers<void>();
+        const invocation = new AbortController();
         const warnings: unknown[] = [];
         const unavailable = async (): Promise<never> => { throw new Error('Unexpected Action service operation'); };
         const actions: ActionsService = {
@@ -63,19 +63,20 @@ describe('semantic database Action runtime', () => {
         const runtime = createDatabaseRuntime({ async admit() {}, resolve: native.resolve });
         const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions,
-            logger: { debug() {}, info() {}, error() {}, diagnostic() {}, warn(_message, fields) { warnings.push(fields); warned.resolve(); } },
+            logger: { debug() {}, info() {}, error() {}, diagnostic() {}, warn(_message, fields) { warnings.push(fields); } },
         } });
         const action = kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1), { operation: 'stats.read', target,
             request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20 } } } },
         { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
-            agentCaller: false, authority: 'present_user' });
+            agentCaller: false, authority: 'present_user', signal: invocation.signal }).finally(() => invocation.abort());
         const failDelivery = () => catalog.reject(new PluginError({ code: 'plugin_service_unavailable' }));
         try {
             await entered.promise;
             expect(await Promise.race([action, new Promise(resolve => setImmediate(() => resolve('pending')))]))
-                .toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'available' } });
+                .toBe('pending');
+            expect(invocation.signal.aborted).toBe(false);
             failDelivery();
-            await warned.promise;
+            expect(await action).toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'available' } });
             expect(warnings).toEqual([{ code: 'action_failed' }]);
         } finally { failDelivery(); await action.catch(() => {}); await kit.dispose(); await native.dispose(); }
     });
