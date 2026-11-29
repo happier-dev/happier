@@ -33,6 +33,36 @@ export type InstalledPluginSetup = Readonly<{
     settingsPending: boolean;
 }>;
 
+type ConnectionStep = Extract<SetupStepDetails, { kind: 'connectedAccount' | 'mcpSignIn' }>;
+
+export function readInstalledPluginSetupDeclarations(pluginId: string, projection: PluginProjectionV2 | null) {
+    const connections: (ConnectionStep & Readonly<{ key: string }>)[] = [];
+    if (projection) {
+        const requiredServices = new Map<string, PluginContributionIdentityV1>();
+        for (const agent of Object.values(projection.agentsById)) {
+            if (agent.identity?.pluginId !== pluginId) continue;
+            for (const purpose of agent.connectedAccounts ?? []) {
+                if (purpose.required === true) requiredServices.set(buildQualifiedPluginContributionKey(purpose.service), purpose.service);
+            }
+        }
+        for (const [key, service] of requiredServices) {
+            const declared = Object.values(projection.familiesById.connectedAccounts?.entriesById ?? {})
+                .find(entry => entry.pluginId === service.pluginId && entry.serviceId === service.localId);
+            connections.push({ kind: 'connectedAccount', key, service, title: declared?.title ?? null });
+        }
+        for (const entry of Object.values(projection.familiesById.mcp?.entriesById ?? {})) {
+            if (entry.pluginId !== pluginId || entry.contributionKind !== 'server' || typeof entry.localId !== 'string') continue;
+            const id = mcpPluginItemIdV1({ pluginId, localId: entry.localId });
+            const [item] = readMcpPluginItemMetadataFromProjectionV1(projection, id);
+            if (!item?.remote) continue;
+            connections.push({ kind: 'mcpSignIn', key: id, serverId: id, title: item.title ?? item.name });
+        }
+    }
+    const recipes = Object.values(projection?.familiesById.machineRecipes?.entriesById ?? {})
+        .filter(entry => entry.pluginId === pluginId);
+    return { connections, recipes };
+}
+
 /** Project settled observations only. Completed and skipped steps count toward progress. */
 export function projectInstalledPluginSetup(input: Readonly<{
     pluginId: string;
@@ -45,7 +75,7 @@ export function projectInstalledPluginSetup(input: Readonly<{
     machineId: string | null;
     machineSetup: MachineSetupObservationV1 | null;
     skippedStepIds?: readonly string[];
-}>): InstalledPluginSetup {
+}>, declarations = readInstalledPluginSetupDeclarations(input.pluginId, input.projection)): InstalledPluginSetup {
     const rows: InstalledPluginSetupRow[] = [];
     const steps: InstalledPluginSetupStep[] = [];
     const skipped = new Set(input.skippedStepIds);
@@ -56,32 +86,15 @@ export function projectInstalledPluginSetup(input: Readonly<{
         steps.push(observed);
         if (status === 'pending') rows.push(observed);
     };
-    const { pluginId, projection, connections } = input;
-    if (projection && connections) {
-        const requiredServices = new Map<string, PluginContributionIdentityV1>();
-        for (const agent of Object.values(projection.agentsById)) {
-            if (agent.identity?.pluginId !== pluginId) continue;
-            for (const purpose of agent.connectedAccounts ?? []) {
-                if (purpose.required === true) requiredServices.set(buildQualifiedPluginContributionKey(purpose.service), purpose.service);
-            }
-        }
-        for (const [serviceKey, service] of requiredServices) {
-            const targets = connectedAccountPurposeServiceTargets(connections.profiles, connections.groups, service);
-            const done = targets.groups.length > 0 || targets.accounts.some(account => !isConnectedAccountSignedOut(account.status));
-            const declared = Object.values(projection.familiesById.connectedAccounts?.entriesById ?? {})
-                .find(entry => entry.pluginId === service.pluginId && entry.serviceId === service.localId);
-            addStep({ kind: 'connectedAccount', service, title: declared?.title ?? null },
-                ['connectedAccount', serviceKey], done);
-        }
-
-        for (const entry of Object.values(projection.familiesById.mcp?.entriesById ?? {})) {
-            if (entry.pluginId !== pluginId || entry.contributionKind !== 'server' || typeof entry.localId !== 'string') continue;
-            const id = mcpPluginItemIdV1({ pluginId, localId: entry.localId });
-            const [item] = readMcpPluginItemMetadataFromProjectionV1(projection, id);
-            if (!item?.remote) continue;
-            const grant = findMcpSignInGrant(connections.profiles, id);
-            addStep({ kind: 'mcpSignIn', serverId: id, title: item.title ?? item.name },
-                ['mcpSignIn', id], grant !== null && !isConnectedAccountSignedOut(grant.status));
+    const { pluginId, connections } = input;
+    if (connections) for (const { key, ...step } of declarations.connections) {
+        if (step.kind === 'connectedAccount') {
+            const targets = connectedAccountPurposeServiceTargets(connections.profiles, connections.groups, step.service);
+            addStep(step, [step.kind, key], targets.groups.length > 0
+                || targets.accounts.some(account => !isConnectedAccountSignedOut(account.status)));
+        } else {
+            const grant = findMcpSignInGrant(connections.profiles, step.serverId);
+            addStep(step, [step.kind, key], grant !== null && !isConnectedAccountSignedOut(grant.status));
         }
     }
 
@@ -102,9 +115,7 @@ export function projectInstalledPluginSetup(input: Readonly<{
         (input.machineSetup?.recipes ?? []).flatMap(({ ref, status }) =>
             ref.pluginId === pluginId && status === 'satisfied' ? [[ref.recipeId, ref.revision] as const] : []),
     );
-    for (const declared of Object.values(projection?.familiesById.machineRecipes?.entriesById ?? {})) {
-        if (declared.pluginId !== pluginId) continue;
-        const { definition } = declared;
+    for (const { definition } of declarations.recipes) {
         const ref = { pluginId, recipeId: definition.id, revision: definition.revision };
         const item: MachineSetupRecipeItemV1 = {
             kind: definition.software ? 'softwareRecipe' : 'setupRecipe',

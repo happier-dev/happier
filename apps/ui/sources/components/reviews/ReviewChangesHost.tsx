@@ -14,7 +14,7 @@ import type { useScmDiffSummaryBinding } from '@/components/sessions/files/compa
 import { useSessionScmDiffSummaryBinding } from '@/components/sessions/files/comparison/useSessionScmDiffSummaryBinding';
 import { useWorkspaceScmDiffSummaryBinding } from '@/components/projects/scm/useWorkspaceScmDiffSummaryBinding';
 import { useScmReviewedMarks } from '@/components/sessions/files/comparison/useScmReviewedMarks';
-import { ScmWalkthroughView } from '@/components/sessions/files/walkthrough/ScmWalkthroughView';
+import { ScmWalkthroughEntry } from '@/components/sessions/files/walkthrough/ScmWalkthroughEntry';
 import type { SessionScmReviewComparison, SessionScmReviewView } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -252,6 +252,6 @@ function WorkspaceReviewChangesWalkthrough(props: ReviewChangesWalkthroughProps)
 }
 
 function ReviewChangesWalkthroughView(props: ReviewChangesWalkthroughProps & Readonly<{ bound: ReturnType<typeof useScmDiffSummaryBinding> }>) {
-    return <ScmWalkthroughView {...props.context} bound={props.bound} comparison={props.comparison} scopeLabel={props.scopeLabel}
+    return <ScmWalkthroughEntry {...props.context} bound={props.bound} comparison={props.comparison} scopeLabel={props.scopeLabel}
         sessionId={resolveReviewSourceSessionIdV1(props.capture)} displayMachineId={props.machine.machineId} serverId={props.serverId} onOpenFile={props.onOpenFile} />;
 }

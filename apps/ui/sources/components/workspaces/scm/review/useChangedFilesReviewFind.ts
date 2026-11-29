@@ -8,7 +8,7 @@ import { expandUnifiedDiffContext } from '@/components/ui/code/model/expandUnifi
 import { reconcileCodeLineFindRanges } from '@/components/ui/code/model/reconcileCodeLineFindRanges';
 
 export type ReviewFindTarget = Readonly<{ filePath: string; lineId: string }>;
-type FileSnapshot = Readonly<{ count: number; ranges: ReadonlyMap<string, readonly FindTextRange[]>; lines?: readonly CodeLine[] }>;
+type FileSnapshot = Readonly<{ targetLineId?: string; count: number; ranges: ReadonlyMap<string, readonly FindTextRange[]>; lines?: readonly CodeLine[] }>;
 export type ReviewFindSnapshot = Readonly<{ open: boolean; query: string; options: FindOptions; status: FindStatus }>;
 type Input = Readonly<{
     paths: readonly string[];
@@ -23,7 +23,8 @@ const EMPTY_FILE: FileSnapshot = { count: 0, ranges: new Map() };
 type Match = ReviewFindTarget & Readonly<{ start: number; end: number }>;
 
 function sameFile(left: FileSnapshot, right: FileSnapshot): boolean {
-    return left.count === right.count && left.ranges === right.ranges && left.lines === right.lines;
+    return left.count === right.count && left.ranges === right.ranges && left.lines === right.lines
+        && left.targetLineId === right.targetLineId;
 }
 
 /** Ephemeral projection of the review loader's bytes; the loader remains the only fetch owner. */
@@ -61,6 +62,7 @@ export function createChangedFilesReviewFind() {
             const ranges = draft ? reconcileCodeLineFindRanges((files.get(path) ?? EMPTY_FILE).ranges, draft) : EMPTY_FILE.ranges;
             const lines = snapshot.open ? parsed.get(path)?.lines : undefined;
             const next = ranges.size === 0 && !lines ? EMPTY_FILE : {
+                targetLineId: current?.filePath === path ? current.lineId : undefined,
                 count: [...ranges.values()].reduce((sum, line) => sum + line.length, 0), ranges, ...(lines ? { lines } : {}),
             };
             if (sameFile(files.get(path) ?? EMPTY_FILE, next)) continue;

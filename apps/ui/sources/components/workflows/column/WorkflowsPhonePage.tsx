@@ -52,7 +52,7 @@ export const WorkflowsPhonePage = React.memo(function WorkflowsPhonePage(
   const presented = useLayoutPresentationActive();
   const phone = props.phone;
   const definitions = props.view === 'definitions';
-  const libraryView = useWorkflowLibraryView(presented && phone && definitions);
+  const libraryView = useWorkflowLibraryView(presented && phone && definitions, phone);
   const eventsShown = props.view === 'events';
   const events = useWorkflowsColumnEvents(presented && phone && eventsShown);
   const spaceHeader = useWorkflowLibrarySpaceHeader(

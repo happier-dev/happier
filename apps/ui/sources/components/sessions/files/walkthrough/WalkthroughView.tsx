@@ -236,7 +236,6 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   // Find over every stop's code and the changes outside stops, through the Files review's Find owner. A step
   // into an other change opens its code in place of its row; those stay open until Find closes, so nothing above the
   // reader jumps as they step on.
-  const [findTarget, setFindTarget] = React.useState<ReviewFindTarget | null>(null);
   // The reading's caption pairing; each stop card draws the captions located in its own hunks.
   const [captionFocus] = React.useState(createWalkthroughCaptionFocus);
   const captions = React.useMemo(() => reading.captionsByPath.size > 0 ? { byPath: reading.captionsByPath, focus: captionFocus } : null,
@@ -247,7 +246,6 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   });
   const [revealedOthers, setRevealedOthers] = React.useState<ReadonlySet<string>>(EMPTY_KEYS);
   const revealFindTarget = React.useCallback((target: ReviewFindTarget | null) => {
-    setFindTarget((previous) => previous?.filePath === target?.filePath && previous?.lineId === target?.lineId ? previous : target);
     if (target && isWalkthroughOtherFindKey(target.filePath))
       setRevealedOthers((previous) => previous.has(target.filePath) ? previous : new Set([...previous, target.filePath]));
   }, []);
@@ -264,8 +262,8 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     });
   }, [phone]);
   const findProps = React.useMemo<WalkthroughFindProps>(() => ({
-    model: find, active: findOpen, target: findOpen ? findTarget : null, onScrollToLine: scrollToFindLine,
-  }), [find, findOpen, findTarget, scrollToFindLine]);
+    model: find, active: findOpen, onScrollToLine: scrollToFindLine,
+  }), [find, findOpen, scrollToFindLine]);
 
   // An edit chosen from the comparison menu opens under the header: bring it into view, wherever the reader is.
   const headerOffset = React.useRef(0);

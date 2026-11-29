@@ -109,7 +109,6 @@ export function PluginSetupSection(
   const { rows, steps, progress, settingsPending, open, skip, recipeScope } = useInstalledPluginSetup({
     pluginId: props.pluginId,
     host: props.host,
-    installed: true,
     projection: props.projection,
     machineId: props.machineId,
     serverId: props.serverId,

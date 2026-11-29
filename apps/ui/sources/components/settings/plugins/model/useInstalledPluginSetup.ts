@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { shallow } from 'zustand/shallow';
 import { findConnectedAccountRefForService } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
@@ -9,13 +10,13 @@ import { areServerAccountScopesEqual, serverAccountScopedResourceKey } from '@/s
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { useActiveServerAccountScopeLifetime, useMachineField, useProfile } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useMachineField } from '@/sync/store/hooks';
 
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 
-import { projectInstalledPluginSetup, type InstalledPluginSetupRow } from './installedPluginSetup';
-import type { PluginSettingSetupObservation, PublishPluginSettingSetup } from './pluginSettingSetupObservation';
+import { projectInstalledPluginSetup, readInstalledPluginSetupDeclarations, type InstalledPluginSetupRow } from './installedPluginSetup';
+import { requiresPluginSettingSetup, type PluginSettingSetupObservation, type PublishPluginSettingSetup } from './pluginSettingSetupObservation';
 import { installedPluginSetupDismissals, skipInstalledPluginSetupStep } from './installedPluginSetupDismissals';
 import { buildPluginDetailRoute, type PluginsSurfaceHost } from './pluginsSurfaceRoutes';
 
@@ -50,43 +51,42 @@ export function usePluginSettingSetupObservations() {
 export function useInstalledPluginSetup(input: Readonly<{
     pluginId: string;
     host: PluginsSurfaceHost;
-    installed: boolean;
     projection: PluginProjectionV2 | null;
     machineId: string | null;
     serverId: string | null;
     settings: readonly PluginSettingSetupObservation[] | null;
 }>) {
-    const { installed, pluginId, projection, machineId, serverId, host, settings } = input;
+    const { pluginId, projection, machineId, serverId, host, settings } = input;
     const router = useRouter();
-    const lifetime = useActiveServerAccountScopeLifetime();
-    const canUseAccountFacts = installed && lifetime !== null && (serverId === null
+    const declarations = React.useMemo(() => readInstalledPluginSetupDeclarations(pluginId, projection), [pluginId, projection]);
+    const needsConnections = declarations.connections.length > 0;
+    const needsMachineSetup = declarations.recipes.length > 0;
+    const hasSettingsSteps = settings?.some(({ field }) => requiresPluginSettingSetup(field)) === true;
+    const lifetime = useActiveServerAccountScopeLifetime(needsConnections || needsMachineSetup || hasSettingsSteps);
+    const canUseAccountFacts = lifetime !== null && (serverId === null
         || areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, serverId));
-    const profileScope = getStorage()(state => state.profileScope, { profileScope: true });
-    const profile = useProfile(current => ({
-        id: current.id,
-        accounts: current.connectedAccountsV4,
-        groups: current.connectedAccountGroupsV4,
-    }), ['id', 'connectedAccountsV4', 'connectedAccountGroupsV4']);
-    const profileCurrent = canUseAccountFacts && areServerAccountScopesEqual(profileScope, lifetime.scope)
-        && profile.id === lifetime.scope.accountId;
-    const profiles = profileCurrent ? profile.accounts : null;
-    const groups = profileCurrent ? profile.groups : null;
+    const observeConnections = needsConnections && canUseAccountFacts;
+    const connections = getStorage()(state => {
+        if (!observeConnections || !areServerAccountScopesEqual(state.profileScope, lifetime.scope)) return null;
+        const profile = state.profile;
+        return profile.id === lifetime.scope.accountId
+            ? { profiles: profile.connectedAccountsV4, groups: profile.connectedAccountGroupsV4 }
+            : null;
+    }, observeConnections ? { profileScope: true, profile: ['id', 'connectedAccountsV4', 'connectedAccountGroupsV4'] } : {}, shallow);
     const machineSetup = useMachineField(machineId ?? '', 'daemonState', 'setup', {
-        enabled: installed && machineId !== null && serverId !== null, serverId,
-    }) ?? null;
+        enabled: needsMachineSetup && machineId !== null && serverId !== null, serverId,
+    });
     const dismissalKey = canUseAccountFacts ? serverAccountScopedResourceKey(lifetime.scope, pluginId) : null;
     const skippedStepIds = usePersistentUiStateValue(installedPluginSetupDismissals, dismissalKey);
-    const setup = React.useMemo(() => installed ? projectInstalledPluginSetup({
+    const setup = React.useMemo(() => projectInstalledPluginSetup({
         pluginId,
         projection,
-        connections: profiles && groups ? { profiles, groups } : null,
+        connections,
         settings,
         machineId,
         machineSetup,
         skippedStepIds,
-    }) : { rows: [], steps: [], progress: { done: 0, total: 0 }, settingsPending: false }, [
-        installed, groups, profiles, pluginId, projection, settings, machineId, machineSetup, skippedStepIds,
-    ]);
+    }, declarations), [connections, declarations, pluginId, projection, settings, machineId, machineSetup, skippedStepIds]);
     const skip = React.useCallback((row: InstalledPluginSetupRow) => {
         if (dismissalKey === null || lifetime?.isCurrent() !== true) return;
         skipInstalledPluginSetupStep(dismissalKey, row.id);
@@ -97,7 +97,7 @@ export function useInstalledPluginSetup(input: Readonly<{
             case 'connectedAccount': {
                 if (!canUseAccountFacts) return;
                 // This pending step has no usable account for the service.
-                const account = findConnectedAccountRefForService(profiles ?? [], row.service);
+                const account = findConnectedAccountRefForService(connections?.profiles ?? [], row.service);
                 await presentConnectSheet({
                     scope: lifetime.scope,
                     service: row.service,
@@ -120,7 +120,7 @@ export function useInstalledPluginSetup(input: Readonly<{
                     });
                 }
         }
-    }, [canUseAccountFacts, lifetime, profiles, router, host, pluginId]);
+    }, [canUseAccountFacts, connections, lifetime, router, host, pluginId]);
     return { ...setup, open, skip: dismissalKey === null ? null : skip,
         recipeScope: canUseAccountFacts ? lifetime.scope : null } as const;
 }

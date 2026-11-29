@@ -353,3 +353,25 @@ it('saves and reads back the carried Software with the exact Lima #131 fields an
         expect(next.findByTestId('managed-config.create')?.props.disabled).toBe(true);
     } finally { await next.unmount(); }
 });
+
+it('leaves profile publications out of a settings-only installed setup', async () => {
+    const { useInstalledPluginSetup } = await import('@/components/settings/plugins/model/useInstalledPluginSetup');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { renderHook } = await import('@/dev/testkit');
+    const pluginId = 'example.settings-only';
+    const serverId = await home.addHome({ name: 'Settings Home', serverUrl: 'https://setup-observers.test',
+        serverIdentityId: 'srv_setup_observers', accountId: 'owner', currentAccount: true, accountEncryptionMode: 'plain' });
+    await act(async () => { storage.getState().activateProfileScope({ serverId, accountId: 'owner' }); });
+    let projections = 0;
+    const setup = await renderHook(() => {
+        projections++;
+        return useInstalledPluginSetup({ pluginId, host: 'app', projection: null,
+            machineId: 'first-machine', serverId, settings });
+    });
+    expect(setup.getCurrent().rows).toMatchObject([{ kind: 'setting', fieldId: 'workspace' }]);
+    projections = 0;
+    await act(async () => {
+        storage.setState(state => ({ profile: { ...state.profile, connectedAccountsV4: [] } }));
+    });
+    expect(projections).toBe(0);
+});

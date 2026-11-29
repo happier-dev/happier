@@ -742,9 +742,12 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
 
     // Find searches the canonical corpus: the patch's rows plus the omitted unchanged rows its model filled in.
     const findLines = props.findActive && props.mode === 'unified' ? props.precomputedLines : undefined;
+    // Sanitization can select a different segment; only the exact patch shares source-index IDs.
+    const interactionLines = props.mode === 'unified' && patch === sanitizedPatch ? props.interactionLines : undefined;
     const codeLines: readonly CodeLine[] | null = React.useMemo(() => {
         if (!needsCodeLines) return null;
         if (findLines) return findLines;
+        if (interactionLines) return interactionLines;
         if (props.mode === 'text') return buildCodeLinesFromTextDiff({
             oldText: props.oldText,
             newText: props.newText,
@@ -754,7 +757,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             unifiedDiff: sanitizedPatch,
             hideFilePrelude: true,
         });
-    }, [findLines, needsCodeLines, sanitizedPatch, props.mode, props.mode === 'text' ? props.oldText : null,
+    }, [findLines, interactionLines, needsCodeLines, sanitizedPatch, props.mode, props.mode === 'text' ? props.oldText : null,
         props.mode === 'text' ? props.newText : null, props.mode === 'text' ? props.contextLines : null]);
 
     // A match in omitted text opens its fold in place; Find's refold command (or stepping on) closes it again.

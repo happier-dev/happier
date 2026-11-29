@@ -128,6 +128,8 @@ export type UnifiedDiffViewerProps = DiffViewerBaseProps & Readonly<{
     mode: 'unified';
     unifiedDiff: string;
     precomputedLines?: readonly CodeLine[];
+    /** Canonical patch rows already projected by a line adornment, for Pierre's interaction mapping. */
+    interactionLines?: readonly CodeLine[];
     /**
      * Find: this patch's before revision, the text its omitted unchanged rows come from. A renderer that
      * folds against the patch alone (Pierre) completes its diff from it to reveal a match in omitted text.

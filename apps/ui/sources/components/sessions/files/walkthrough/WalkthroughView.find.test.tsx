@@ -23,12 +23,15 @@ vi.mock('@/components/ui/code/diff/DiffViewer', () => ({
     filePath?: string;
     scrollToLineId?: string;
     findRangesByLineId?: ReadonlyMap<string, unknown>;
-  }) =>
-    React.createElement('div', {
+  }) => {
+    const path = props.filePath ?? '';
+    diffRenders.set(path, (diffRenders.get(path) ?? 0) + 1);
+    return React.createElement('div', {
       'data-testid': `diff:${props.filePath}`,
       'data-target': props.scrollToLineId ?? '',
       'data-marked': String(props.findRangesByLineId?.size ?? 0),
-    }),
+    });
+  },
 }));
 vi.mock('@/components/markdown/MarkdownView', () => ({
   MarkdownView: () => null,
@@ -36,6 +39,8 @@ vi.mock('@/components/markdown/MarkdownView', () => ({
 // The web reading mounts code through the web lazy-mount owner; jsdom has no IntersectionObserver, so it mounts at once
 // unless a test drives intersection itself.
 vi.mock('@/components/ui/performance/LazyMountOnScreen', async () => await import('@/components/ui/performance/LazyMountOnScreen.web'));
+
+const diffRenders = new Map<string, number>();
 
 const { WalkthroughView } = await import('./WalkthroughView');
 
@@ -92,6 +97,29 @@ const find = (input: Record<string, unknown>) =>
   });
 
 describe('Find in the walkthrough reading', () => {
+  it('updates only the previous and next code cards when stepping across mounted stops', async () => {
+    const stops = Array.from({ length: 7 }, (_, index) => ({
+      ...reading.stops[0]!,
+      id: `cost-stop-${index}`,
+      number: index + 1,
+      files: [{ ...reading.stops[0]!.files[0]!, path: `cost-${index}.ts`,
+        unifiedDiff: `@@ -1 +1 @@\n-before\n+${index < 2 ? 'needle' : 'unrelated'}\n` }],
+    }));
+    const view = await mount(<WalkthroughView reading={{ ...reading, stops, code: { stops, others: [] }, others: [] }}
+      scopeLabel="This session" layout="wide" findSurfaceId="walkthrough:test" />);
+    try {
+      await act(async () => { await find({ op: 'set', query: 'needle' }); });
+      expect(view.container.querySelectorAll('[data-testid^="diff:cost-"]')).toHaveLength(7);
+      for (const direction of [1, -1]) {
+        diffRenders.clear();
+        await act(async () => { await find({ op: 'step', direction }); });
+        expect([...diffRenders.keys()].sort()).toEqual(['cost-0.ts', 'cost-1.ts']);
+      }
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it('opens the code of a change outside the stops when Find lands on it, and folds it again when Find closes', async () => {
     const view = await mount(
       <WalkthroughView

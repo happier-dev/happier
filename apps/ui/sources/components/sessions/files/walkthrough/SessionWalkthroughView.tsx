@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { useSessionScmDiffSummaryBinding } from '@/components/sessions/files/comparison/useSessionScmDiffSummaryBinding';
 import { useSessionMachineDisplayIdentity } from '@/components/sessions/model/useSessionMachineTarget';
-import { ScmWalkthroughView, type ScmWalkthroughViewProps } from './ScmWalkthroughView';
+import { ScmWalkthroughEntry } from './ScmWalkthroughEntry';
+import type { ScmWalkthroughViewProps } from './ScmWalkthroughView';
 import type { ScmWalkthroughRestorationProps } from './useSessionScmWalkthrough';
 
 export type SessionWalkthroughViewProps = Omit<ScmWalkthroughViewProps, 'bound' | 'displayMachineId' | 'sessionId' | 'onAskStop'> & Readonly<{
@@ -16,5 +17,5 @@ export const SessionWalkthroughView = React.memo(function SessionWalkthroughView
             restoreState: props.restoreState, retryRestore: props.retryRestore, machineReachability: props.machineReachability,
         } });
     const display = useSessionMachineDisplayIdentity(props.sessionId, props.serverId);
-    return <ScmWalkthroughView {...props} bound={bound} displayMachineId={display.machineId} />;
+    return <ScmWalkthroughEntry {...props} bound={bound} displayMachineId={display.machineId} />;
 });

@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { buildWalkthroughReading, type WalkthroughReading, type WalkthroughReadingInput } from './walkthroughReading';
+import { buildWalkthroughComparisonEvidence, buildWalkthroughReading, type WalkthroughReading, type WalkthroughReadingInput } from './walkthroughReading';
 import { createWalkthroughReviewedSource } from './walkthroughReviewedProjection';
 
 export function useWalkthroughReading(input: WalkthroughReadingInput, observation?: 'keyed'): WalkthroughReading;
@@ -14,9 +14,18 @@ export function useWalkthroughReading(input: WalkthroughReadingInput | null, obs
     const provenance = input?.provenance;
     // Code/evidence has its own lifetime. A mark changes only the personal facts
     // projected below; it cannot invalidate hunk parsing, Find or code-card props.
-    const base = React.useMemo(() => comparison
-        ? buildWalkthroughReading({ comparison, walkthrough, analysis, reviewed: null, provenance }) : null,
-    [comparison, walkthrough, analysis, provenance]);
+    const [projection, setProjection] = React.useState(() => ({
+        comparison,
+        evidence: comparison ? buildWalkthroughComparisonEvidence(comparison) : null,
+    }));
+    let { evidence } = projection;
+    if (projection.comparison !== comparison) {
+        evidence = comparison ? buildWalkthroughComparisonEvidence(comparison, evidence?.evidenceByPath) : null;
+        setProjection({ comparison, evidence });
+    }
+    const base = React.useMemo(() => comparison && evidence
+        ? buildWalkthroughReading({ comparison, walkthrough, analysis, reviewed: null, provenance }, evidence) : null,
+    [comparison, evidence, walkthrough, analysis, provenance]);
     // Only captured structure replaces the source. Initialize from the current record so restored
     // readings choose the same first unread stop; subsequent records arrive through the subscription.
     const source = React.useMemo(() => {

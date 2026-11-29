@@ -152,7 +152,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const lent = useWorkflowsColumnLentLibrary();
     // The page's toolbar owns the one scope, filter and search, also beside the column (owner 2026-11-12: the column
     // is navigation and carries no second copy); only a phone's main-screen head lends its own.
-    const ownLibraryView = useWorkflowLibraryView(focused && lent === null);
+    const ownLibraryView = useWorkflowLibraryView(focused && lent === null, lent === null);
     const libraryView = lent?.libraryView ?? ownLibraryView;
     const { library, filter, needle, searchQuery: query } = libraryView;
     const columnListsBuiltins = useAppShellColumn().columnVisible;

@@ -33,7 +33,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { WorkspaceScmReviewBody } from '@/components/projects/scm/WorkspaceScmReviewBody';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { useWorkspaceScmDiffSummaryBinding } from '@/components/projects/scm/useWorkspaceScmDiffSummaryBinding';
-import { ScmWalkthroughView } from '@/components/sessions/files/walkthrough/ScmWalkthroughView';
+import { ScmWalkthroughEntry } from '@/components/sessions/files/walkthrough/ScmWalkthroughEntry';
 import { useCapturedScmComparison } from '@/components/sessions/files/comparison/useCapturedScmComparison';
 import { CapturedComparisonFilesView } from '@/components/sessions/files/comparison/CapturedComparisonFilesView';
 import { listFilesComparisonScopeOptions, resolveFilesComparisonLabel } from '@/components/sessions/files/comparison/filesComparison';
@@ -451,7 +451,7 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                 onExplainDraft={!props.workspace && bound.scope && bound.machine && comparison.kind !== 'session' && comparison.kind !== 'turnCheckpoint'
                     ? onExplainDraft : undefined}
                 renderWalkthrough={({ layout, renderBar, onShowFiles }) => <View testID="workspace-walkthrough" style={{ flex: 1, minHeight: 0 }}>
-                    <ScmWalkthroughView bound={bound} displayMachineId={props.machineId} serverId={props.serverId}
+                    <ScmWalkthroughEntry bound={bound} displayMachineId={props.machineId} serverId={props.serverId}
                         sessionId={props.host.sessionId} startedReviewRunIds={props.host.sessionId ? startedReviewRunIds : null}
                         comparison={comparison} scopeLabel={scopeLabel} scopeDetail={scopeDetail} layout={layout}
                         renderBar={renderBar} onShowFiles={onShowFiles} onOpenFile={layout === 'phone' ? openCapturedFile : (path) => props.onOpenFile?.(path)}

@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyScmReviewedMarkIntent } from '@happier-dev/protocol/scm/reviewedMarks';
+import * as diffHunks from '@happier-dev/protocol/diff/hunks';
 import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
@@ -87,12 +88,56 @@ describe('useWalkthroughReading', () => {
         disposers.forEach(dispose => dispose());
 
         const changed = { ...comparison, inventory: { ...comparison.inventory, files: files.map((file, index) => index === 0
-            ? { ...file, evidence: { state: 'available' as const, unifiedDiff: file.evidence.unifiedDiff.replace('+after', '+changed') } }
+            ? {
+                ...file, evidence: {
+                    get state() { evidenceReads += 1; return 'available' as const; },
+                    unifiedDiff: file.evidence.unifiedDiff.replace('+after', '+changed'),
+                },
+            }
             : file) } };
         await hook.rerender({ ...input, comparison: changed, reviewed: firstMark });
         expect(hook.getCurrent()!.stops[0]!.files[0]!.unifiedDiff).toContain('+changed');
         expect(hook.getCurrent()!.stops[0]!.reviewed).toBe(false);
-        expect(evidenceReads).toBeGreaterThan(0);
+        expect(evidenceReads).toBe(1);
+    });
+
+    it('reuses parsed comparison evidence when analysis changes independently of the patch', async () => {
+        const parse = vi.spyOn(diffHunks, 'parseUnifiedDiffHunks');
+        const input: WalkthroughReadingInput = { comparison: SPECIMEN_COMPARISON, walkthrough: null, analysis: null, reviewed: null };
+        try {
+            const hook = await renderHook(useWalkthroughReading, { initialProps: input });
+            const first = hook.getCurrent()!;
+            expect(parse).toHaveBeenCalledTimes(input.comparison.inventory.files.length);
+            parse.mockClear();
+            const ref = input.comparison.inventory.files[0]!.occurrences[0]!.id;
+            await hook.rerender({ ...input, analysis: {
+                suppliedChangeRefs: [ref], analysedChangeRefs: [ref], remainingChangeRefs: [],
+            } });
+            expect(hook.getCurrent()!.inventory[0]!.added).toBe(first.inventory[0]!.added);
+            expect(parse).toHaveBeenCalledTimes(0);
+        } finally {
+            parse.mockRestore();
+        }
+    });
+
+    it('parses only the file whose patch is replaced', async () => {
+        const parse = vi.spyOn(diffHunks, 'parseUnifiedDiffHunks');
+        const input: WalkthroughReadingInput = { comparison: SPECIMEN_COMPARISON, walkthrough: null, analysis: null, reviewed: null };
+        try {
+            const hook = await renderHook(useWalkthroughReading, { initialProps: input });
+            const [file, ...unchanged] = input.comparison.inventory.files;
+            const refreshed = { ...file!, evidence: {
+                state: 'available' as const, unifiedDiff: '@@ -1 +1,2 @@\n-old\n+replacement\n+extra\n',
+            } };
+            parse.mockClear();
+            await hook.rerender({ ...input, comparison: { ...input.comparison,
+                inventory: { ...input.comparison.inventory, files: [refreshed, ...unchanged] },
+            } });
+            expect(hook.getCurrent()!.inventory[0]).toMatchObject({ added: 2, removed: 1 });
+            expect(parse).toHaveBeenCalledTimes(1);
+        } finally {
+            parse.mockRestore();
+        }
     });
 
     it('withdraws and recovers the projection when evidence is unavailable', async () => {

@@ -70,6 +70,7 @@ function resolveLibraryViews(rows: readonly WorkflowLibraryRow[], summaries: Rea
 const ACCOUNT_ALL = { scope: 'account_all' } as const;
 const DEMANDED = { demanded: true } as const;
 const UNDEMANDED = { demanded: false } as const;
+const UNOBSERVED = { demanded: false, observed: false } as const;
 
 /** The one Workflow draft every mounted library list narrows through (column and library home, R8-7). */
 const workflowLibraryDraft = createCollectionSpaceDraftStore<'workflow'>();
@@ -79,7 +80,7 @@ const workflowLibraryDraft = createCollectionSpaceDraftStore<'workflow'>();
  * narrowed by the selected space, its added conditions and the free-text search. The Workflows column and
  * the library home both read it; presented columns and focused homes answer the same Workflow scope Actions.
  */
-export function useWorkflowLibraryView(focused: boolean) {
+export function useWorkflowLibraryView(focused: boolean, observesSummaries = true) {
     const language = usePreferredLanguage();
     // Unfocused, the library releases its demand but keeps its last-good rows: a hidden list that
     // returns shows them as they stood rather than rebuilding every row (P03-TAB-CONTENT-2 W6).
@@ -90,9 +91,10 @@ export function useWorkflowLibraryView(focused: boolean) {
     // The same per-definition summary read for every reader (one request owner, shared demand).
     const summaryIds = React.useMemo(() => [...split.library, ...split.sharedWithYou].map((definition) => definition.definitionId),
         [split.library, split.sharedWithYou]);
-    const { summaries } = useWorkflowLibrarySummaries(summaryIds, demand);
+    const summaryObservation = observesSummaries ? demand : UNOBSERVED;
+    const { summaries } = useWorkflowLibrarySummaries(summaryIds, summaryObservation);
     const automationIds = React.useMemo(() => accountWorkflows.sets.map(set => set.automationId), [accountWorkflows.sets]);
-    const automationSummaries = useWorkflowAutomationSummaries(automationIds, demand);
+    const automationSummaries = useWorkflowAutomationSummaries(automationIds, summaryObservation);
     const lifetime = useActiveServerAccountScopeLifetime();
     const savedLibraryIncomplete = library.status === 'loading' || library.hasMore;
     const inventoryPending = library.status === 'loading' || accountWorkflows.status === 'loading';

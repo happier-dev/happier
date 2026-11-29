@@ -50,6 +50,18 @@ const RECENT_RUN_OPACITY = 0.45;
 
 type BlameLine = Readonly<{ run: FileBlameRun; start: boolean; index: number }>;
 
+function findBlameLine(runs: readonly FileBlameRun[], line: number | null): BlameLine | null {
+  if (line === null) return null;
+  // Capture ranges normally do not overlap. A later run keeps precedence if they do.
+  for (let index = runs.length - 1; index >= 0; index--) {
+    const run = runs[index]!;
+    if (line >= run.startLine && line < run.startLine + run.lineCount) {
+      return { run, start: line === run.startLine, index };
+    }
+  }
+  return null;
+}
+
 function runAge(run: FileBlameRun, nowMs: number): string | null {
   return run.ageMs === undefined
     ? null
@@ -528,14 +540,6 @@ export function useFileBlameRegion(
     },
     [],
   );
-  const linesByNumber = React.useMemo(() => {
-    const map = new Map<number, BlameLine>();
-    blame.runs.forEach((run, index) => {
-      for (let offset = 0; offset < run.lineCount; offset++)
-        map.set(run.startLine + offset, { run, start: offset === 0, index });
-    });
-    return map;
-  }, [blame.runs]);
   const ages = React.useMemo(
     () =>
       [
@@ -596,9 +600,7 @@ export function useFileBlameRegion(
     () =>
       active
         ? (line: CodeLine) => {
-            const entry = line.newLine
-              ? (linesByNumber.get(line.newLine) ?? null)
-              : null;
+            const entry = findBlameLine(blame.runs, line.newLine);
             return (
               <BlameCell
                 line={entry}
@@ -619,7 +621,7 @@ export function useFileBlameRegion(
       agentId,
       ages,
       input.compact,
-      linesByNumber,
+      blame.runs,
       nowMs,
       openRun,
       openRunId,

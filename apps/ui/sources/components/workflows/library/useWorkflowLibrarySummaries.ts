@@ -258,11 +258,11 @@ const owners = new WeakMap<ActiveServerAccountScopeLifetime, ReturnType<typeof c
  * Account wake refreshes current demand and equal replies retain row/map identities. An undemanded
  * reader keeps selecting the held summaries for its ids without demanding them. */
 function useWorkflowSummaries<T>(requestedIds: readonly string[], selector: SummarySelection<T>, explicitLifetime?: ServerAccountScopeLifetime | null,
-    demanded = true): SummaryRead<T> {
-    const activeLifetime = useActiveServerAccountScopeLifetime();
+    demanded = true, observed = true): SummaryRead<T> {
+    const activeLifetime = useActiveServerAccountScopeLifetime(observed);
     const addressedLifetime = useWorkflowAccountLifetime(explicitLifetime);
     const selectedLifetime = addressedLifetime === undefined ? activeLifetime : addressedLifetime;
-    const uniqueIds = [...new Set(requestedIds)];
+    const uniqueIds = observed ? [...new Set(requestedIds)] : [];
     // Source rows retain their incumbent canonical ordering; Automation demand and all
     // server continuations preserve input order.
     const key = JSON.stringify(selector.kind === 'source' ? uniqueIds.sort() : uniqueIds);
@@ -305,10 +305,10 @@ function useWorkflowSummaries<T>(requestedIds: readonly string[], selector: Summ
     return React.useSyncExternalStore(selection.owner?.subscribe ?? subscribeInactive, selection.get, selection.get);
 }
 
-export function useWorkflowLibrarySummaries(sourceArtifactIds: readonly string[], options?: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; demanded?: boolean }>): SummaryRead<WorkflowLibraryRunSummary> {
-    return useWorkflowSummaries(sourceArtifactIds, SOURCE_SELECTION, options?.accountLifetime, options?.demanded !== false);
+export function useWorkflowLibrarySummaries(sourceArtifactIds: readonly string[], options?: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null; demanded?: boolean; observed?: boolean }>): SummaryRead<WorkflowLibraryRunSummary> {
+    return useWorkflowSummaries(sourceArtifactIds, SOURCE_SELECTION, options?.accountLifetime, options?.demanded !== false, options?.observed !== false);
 }
 
-export function useWorkflowAutomationSummaries(automationIds: readonly string[], options?: Readonly<{ demanded?: boolean }>): SummaryRead<WorkflowAutomationRunSummary> {
-    return useWorkflowSummaries(automationIds, AUTOMATION_SELECTION, undefined, options?.demanded !== false);
+export function useWorkflowAutomationSummaries(automationIds: readonly string[], options?: Readonly<{ demanded?: boolean; observed?: boolean }>): SummaryRead<WorkflowAutomationRunSummary> {
+    return useWorkflowSummaries(automationIds, AUTOMATION_SELECTION, undefined, options?.demanded !== false, options?.observed !== false);
 }

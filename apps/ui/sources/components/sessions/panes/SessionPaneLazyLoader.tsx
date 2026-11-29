@@ -9,6 +9,7 @@ export type SessionPaneLazyLoaderProps<TProps extends object> = Readonly<{
     load: () => Promise<React.ComponentType<TProps>>;
     props: TProps;
     loadingFallback?: React.ReactElement;
+    renderFallback?: (fallback: React.ReactElement) => React.ReactElement;
 }>;
 
 type PaneFailureCode = 'pane_module_load_failed' | 'pane_render_failed';
@@ -31,7 +32,7 @@ function PaneFailure(props: Readonly<{ testID: string; code: PaneFailureCode; on
 }
 
 export class SessionPaneErrorBoundary extends React.Component<
-    Readonly<{ testID: string; children: React.ReactNode }>,
+    Readonly<{ testID: string; children: React.ReactNode; renderFallback?: SessionPaneLazyLoaderProps<object>['renderFallback'] }>,
     Readonly<{ failed: boolean }>
 > {
     state = { failed: false };
@@ -39,9 +40,9 @@ export class SessionPaneErrorBoundary extends React.Component<
     static getDerivedStateFromError() { return { failed: true }; }
 
     render() {
-        return this.state.failed
-            ? <PaneFailure testID={this.props.testID} code="pane_render_failed" onRetry={() => this.setState({ failed: false })} />
-            : this.props.children;
+        if (!this.state.failed) return this.props.children;
+        const failure = <PaneFailure testID={this.props.testID} code="pane_render_failed" onRetry={() => this.setState({ failed: false })} />;
+        return this.props.renderFallback ? this.props.renderFallback(failure) : failure;
     }
 }
 
@@ -72,13 +73,16 @@ export function SessionPaneLazyLoader<TProps extends object>(input: SessionPaneL
         };
     }, [input.load, retryNonce]);
 
-    if (error) return <PaneFailure testID={input.testID} code="pane_module_load_failed" onRetry={() => {
-        setLoaded(null);
-        setError(null);
-        setRetryNonce((value) => value + 1);
-    }} />;
+    if (!Impl || error) {
+        const fallback = error ? <PaneFailure testID={input.testID} code="pane_module_load_failed" onRetry={() => {
+            setLoaded(null);
+            setError(null);
+            setRetryNonce((value) => value + 1);
+        }} /> : input.loadingFallback ?? <PaneLoadingFallback testID={input.testID} />;
+        return input.renderFallback ? input.renderFallback(fallback) : fallback;
+    }
 
-    if (!Impl) return input.loadingFallback ?? <PaneLoadingFallback testID={input.testID} />;
-
-    return <SessionPaneErrorBoundary testID={input.testID}>{React.createElement(Impl, input.props)}</SessionPaneErrorBoundary>;
+    return <SessionPaneErrorBoundary testID={input.testID} renderFallback={input.renderFallback}>
+        {React.createElement(Impl, input.props)}
+    </SessionPaneErrorBoundary>;
 }

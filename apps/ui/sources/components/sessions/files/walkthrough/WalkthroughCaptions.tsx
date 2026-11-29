@@ -5,7 +5,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import type { DiffViewerBaseProps } from '@/components/ui/code/diff/diffViewerTypes';
+import type { UnifiedDiffViewerProps } from '@/components/ui/code/diff/diffViewerTypes';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
 import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
 import { CODE_LINE_BASE_HEIGHT } from '@/components/ui/code/view/CodeLineRow';
@@ -30,8 +30,8 @@ import type { WalkthroughLetteredCaption } from './walkthroughReading';
 
 /** The code view's leading-lane cell and line tint, as the diff viewer takes them. */
 export type WalkthroughCaptionLaneProps = Pick<
-  DiffViewerBaseProps,
-  'renderLeadingLane' | 'highlightLineIds' | 'scrollToLineId' | 'scrollToLineRequestId'
+  UnifiedDiffViewerProps,
+  'renderLeadingLane' | 'highlightLineIds' | 'scrollToLineId' | 'scrollToLineRequestId' | 'interactionLines'
 >;
 
 type ActiveCaption = Readonly<{ key: string; mode: 'preview' | 'open' }>;
@@ -556,8 +556,8 @@ export function WalkthroughCaptionLane(
     if (lineId) setScrollRequest((current) => ({ lineId, requestId: (current?.requestId ?? 0) + 1 }));
   }, [placement]);
   const lane = React.useMemo<WalkthroughCaptionLaneProps>(
-    () => ({ renderLeadingLane, highlightLineIds, scrollToLineId: scrollRequest?.lineId, scrollToLineRequestId: scrollRequest?.requestId }),
-    [highlightLineIds, renderLeadingLane, scrollRequest],
+    () => ({ renderLeadingLane, highlightLineIds, interactionLines: lines, scrollToLineId: scrollRequest?.lineId, scrollToLineRequestId: scrollRequest?.requestId }),
+    [highlightLineIds, lines, renderLeadingLane, scrollRequest],
   );
 
   const index = placed.findIndex((caption) => caption.key === activeKey);

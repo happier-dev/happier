@@ -37,7 +37,6 @@ import { useWalkthroughReviewedStop } from './useWalkthroughReviewed';
 export type WalkthroughFindProps = Readonly<{
     model: ChangedFilesReviewFindModel;
     active: boolean;
-    target: Readonly<{ filePath: string; lineId: string }> | null;
     /** Native: lands a find target's window offset in the reading's one scroll owner. */
     onScrollToLine?: (windowY: number) => void;
 }>;
@@ -115,7 +114,7 @@ function renderWithCaptions(captions: WalkthroughCardCaptions | null | undefined
 
 /** One file's exact hunks for a stop, as a quiet card: path, range, counts and the shared diff renderer. */
 export const WalkthroughHunkCard = React.memo(function WalkthroughHunkCard(props: Readonly<{
-    file: Pick<WalkthroughStopFile, 'path' | 'changeKind' | 'unifiedDiff' | 'rangeLabel' | 'added' | 'removed' | 'unavailableReason'> & Partial<Pick<WalkthroughStopFile, 'previousPath' | 'deferred'>>;
+    file: Pick<WalkthroughStopFile, 'path' | 'changeKind' | 'unifiedDiff' | 'rangeLabel' | 'added' | 'removed' | 'unavailableReason'> & Partial<Pick<WalkthroughStopFile, 'previousPath' | 'deferred' | 'reservedRows'>>;
     phone?: boolean;
     onOpenFile?: (path: string) => void;
     /** This card's Find key and the reading's Find state; absent draws the code without Find. */
@@ -137,8 +136,8 @@ export const WalkthroughHunkCard = React.memo(function WalkthroughHunkCard(props
     );
     const registerFindRefold = React.useCallback((refold: Parameters<ChangedFilesReviewFindModel['registerRefold']>[1]) =>
         findModel?.registerRefold(findKey, refold), [findModel, findKey]);
-    const findTargetLineId = find?.target?.filePath === findKey ? find.target.lineId : undefined;
-    const rows = React.useMemo(() => file.unifiedDiff ? reservedDiffRows(file.unifiedDiff) : 0, [file.unifiedDiff]);
+    const findTargetLineId = findSnapshot?.targetLineId;
+    const rows = React.useMemo(() => file.unifiedDiff ? file.reservedRows ?? reservedDiffRows(file.unifiedDiff) : 0, [file.reservedRows, file.unifiedDiff]);
     const reservedHeight = rows * CODE_LINE_BASE_HEIGHT;
     // Web code typography follows the canonical font-scale variable; native rows use the same base metric.
     const bodyStyle = Platform.OS === 'web'
@@ -196,6 +195,7 @@ export const WalkthroughHunkCard = React.memo(function WalkthroughHunkCard(props
                                 errorFallback={evidence('render_failed')}
                                 findActive={find?.active}
                                 precomputedLines={find?.active ? findSnapshot?.lines : undefined}
+                                interactionLines={lane?.interactionLines}
                                 registerFindRefold={find ? registerFindRefold : undefined}
                                 findRangesByLineId={findSnapshot?.ranges}
                                 scrollToLineId={lane?.scrollToLineId ?? findTargetLineId}

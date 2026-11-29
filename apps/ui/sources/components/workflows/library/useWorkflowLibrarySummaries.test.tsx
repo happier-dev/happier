@@ -462,6 +462,26 @@ describe('workflow library run summaries', () => {
         await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(second)?.needsYouCount).toBe(1));
     });
 
+    it('does not project summary publications for the unused controller of a loaned library', async () => {
+        executeMock.mockResolvedValueOnce(reply);
+        const live = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId]));
+        await waitForHomeGovernance(() => expect(live.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(1));
+        const options = { demanded: false, observed: false };
+        let projections = 0;
+        const unused = await renderHook(() => {
+            projections++;
+            return useWorkflowLibrarySummaries([sourceArtifactId], options);
+        });
+        projections = 0;
+        executeMock.mockResolvedValueOnce({ ok: true, result: { summaries: [{ ...item, needsYouCount: 0, needsYouRunId: null }],
+            remainingSourceArtifactIds: [] } });
+        await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:loaned-refresh']); });
+        await waitForHomeGovernance(() => expect(live.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(0));
+        expect(projections).toBe(0);
+        expect(unused.getCurrent().summaries?.has(sourceArtifactId)).toBe(false);
+        expect(executeMock.mock.calls.filter(([id]) => id === 'workflow.run.summaries')).toHaveLength(2);
+    });
+
     it('refreshes an idle summary owner when visible demand returns', async () => {
         executeMock.mockResolvedValueOnce(reply);
         const first = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId]));

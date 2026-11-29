@@ -448,3 +448,21 @@ test('Settings presentation declarations are reachable only on demand', () => {
     assert.ok(graph.has(presentation), 'Settings presentation stays reachable on demand');
     assert.deepEqual(eagerEdges, []);
 });
+
+test('plain Changes defers the shared Walkthrough presentation on web and native', () => {
+    const entries = [
+        'reviews/ReviewChangesHost.tsx',
+        'sessions/files/views/SessionScmReviewDetailsView.tsx',
+        'sessions/files/views/SessionCapturedScmReviewDetailsView.tsx',
+        'projects/panes/details/views/WorkspaceScmReviewDetailsView.tsx',
+    ].map(file => `apps/ui/sources/components/${file}`);
+    const isPresentation = file => file.endsWith('/walkthrough/ScmWalkthroughView.tsx');
+    for (const platform of ['web', 'ios']) {
+        const { graph, required } = collectUiWebGraph(entries, platform);
+        const eager = [...required].filter(isPresentation).length;
+        const demand = [...graph.values()].flat().filter(edge => edge.dynamic && isPresentation(edge.file)).length;
+        console.log(JSON.stringify({ feature: 'Changes Walkthrough', platform, eager, demand }));
+        assert.equal(eager, 0);
+        assert.equal(demand, 1);
+    }
+});
