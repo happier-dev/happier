@@ -358,9 +358,11 @@ describe('List multi-selection capability', () => {
 
     await pressKey(mounted.container, 'Alpha', 'a', { ctrlKey: true });
     expect(selectedLabels(mounted.container)).toEqual(['Alpha', 'Bravo', 'Delta', 'Echo']);
+    expect(mounted.container.querySelector('[data-happier-selection-mode="true"]')).not.toBeNull();
 
     await pressKey(mounted.container, 'Alpha', 'Escape');
     expect(selectedLabels(mounted.container)).toEqual([]);
+    expect(mounted.container.querySelector('[data-happier-selection-mode="true"]')).toBeNull();
     mounted.unmount();
   });
 

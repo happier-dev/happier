@@ -24,6 +24,35 @@ function EscapeLayerProbe(props: Readonly<{ onEscape: (event: unknown) => boolea
 }
 
 describe('useEscapeLayer', () => {
+    it('leaves Escape on a live Collection row before closing its pane, while menus still dismiss first', async () => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        const closed: string[] = [];
+        function Layers({ menu = false }: { menu?: boolean }) {
+            useEscapeLayer({ priority: ESCAPE_LAYER_PRIORITIES.overlay + 1, onEscape: () => { closed.push('pane'); } });
+            useEscapeLayer({ enabled: menu, priority: ESCAPE_LAYER_PRIORITIES.popover, onEscape: () => { closed.push('menu'); } });
+            return <div data-happier-selection-mode="true"><div role="row"><button>Artifact</button></div><button>Toolbar</button></div>;
+        }
+        try {
+            await act(async () => root.render(<Layers />));
+            const row = container.querySelector('button')!;
+            const received = vi.fn();
+            row.addEventListener('keydown', received);
+            row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(received).toHaveBeenCalledOnce();
+            expect(closed).toEqual([]);
+            await act(async () => root.render(<Layers menu />));
+            row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(closed).toEqual(['menu']);
+            await act(async () => root.render(<Layers />));
+            container.querySelectorAll('button')[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(closed).toEqual(['menu', 'pane']);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
     it('yields a claimed native-widget Escape to its target without dismissing or restoring the pane', async () => {
         const container = document.createElement('div');
         document.body.append(container);

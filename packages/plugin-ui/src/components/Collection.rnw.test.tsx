@@ -1516,7 +1516,7 @@ describe('Collection table', () => {
       canonical.unmount();
     }
   });
-  it.each(['board', 'grid'] as const)(
+  it.each(['list', 'board', 'grid'] as const)(
     'shares the complete multi-selection inventory across %s cells and view switches',
     async (presentation) => {
       const store = createListMultiSelectionStore({
@@ -1556,6 +1556,17 @@ describe('Collection table', () => {
         'b',
         'c',
       ]);
+      expect(view.query('row:b')!.closest('[data-happier-selection-mode="true"]')).not.toBeNull();
+      act(() => {
+        view.query('row:b')!.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape', bubbles: true, cancelable: true,
+          }),
+        );
+      });
+      expect(store.getSnapshot().count).toBe(0);
+      expect(store.getSnapshot().isSelectionMode).toBe(false);
+      expect(view.query('row:b')!.closest('[data-happier-selection-mode="true"]')).toBeNull();
       view.unmount();
     },
   );

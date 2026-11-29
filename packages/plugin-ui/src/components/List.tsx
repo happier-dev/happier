@@ -2335,6 +2335,7 @@ function VirtualizedList<Item>(
       >
       <View
         ref={listRootRef}
+        {...{ dataSet: { happierSelectionMode: multiSnapshot.isSelectionMode ? 'true' : undefined } }}
         testID={props.pageLayout !== undefined && props.testID !== undefined ? `${props.testID}:stage` : undefined}
         onLayout={props.pageLayout === undefined ? undefined : onPageLayout}
         style={[pageScroll ? pageScrollListBoxStyle : virtualizedListBoxStyle, tableSheetStyle, tableSheetStyle && { overflow: 'hidden' }]}

@@ -28,6 +28,7 @@ import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layo
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { CollectionViewSwitch } from '@/components/ui/lists/collection/CollectionViewSwitch';
@@ -71,6 +72,7 @@ import { ArtifactQuotaNotice } from './ArtifactQuotaNotice';
 import { ArtifactView } from './ArtifactView';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useOpenArtifactStorage } from './useOpenArtifactStorage';
+import { ArtifactBrowserSelection } from './ArtifactBrowserSelection';
 
 const SORTS: readonly ArtifactBrowserSort[] = ['updated_desc', 'created_desc', 'title_asc', 'size_desc'];
 /** The narrowest card that still shows a readable preview beside another on a tablet or desktop. */
@@ -164,6 +166,10 @@ export function ArtifactsBrowser(props: Readonly<{
 
     const rows = React.useMemo(() => projectArtifactBrowserRows(artifacts, filter, { folders: props.folders }),
         [artifacts, filter, props.folders]);
+    const eligibleRows = React.useMemo(() => projectArtifactBrowserRows(artifacts, { query: '', kind: 'all', sort }, { folders: props.folders }),
+        [artifacts, props.folders, sort]);
+    const eligibleKeys = React.useMemo(() => eligibleRows.map(readRowKey), [eligibleRows]);
+    const eligibleArtifacts = React.useMemo(() => eligibleRows.map(row => row.artifact), [eligibleRows]);
     const counts = React.useMemo(() => countArtifactBrowserKinds(artifacts), [artifacts]);
     const total = React.useMemo(() => [...counts.values()].reduce((sum, count) => sum + count, 0), [counts]);
     // The count line counts what the page lists: the chosen kinds, narrowed by a search (WAVE-ACCEPT-1118D: never
@@ -187,6 +193,7 @@ export function ArtifactsBrowser(props: Readonly<{
     const model = useHappierCollection<ArtifactBrowserRow>({
         items: rows,
         keyOf: readRowKey,
+        selection: 'multiple',
         openKey: paneOpen ? openId : null,
         onOpenChange: openArtifact,
     });
@@ -291,6 +298,8 @@ export function ArtifactsBrowser(props: Readonly<{
     );
 
     const rowCommands = React.useMemo(() => ({ open: openArtifact, deleted: (id: string) => setOpenId(current => current === id ? null : current) }), [openArtifact]);
+    const selection = React.useMemo(() => ({ store: model.selectionStore!, retainedSelectionKeys: eligibleKeys }), [model.selectionStore, eligibleKeys]);
+    const selectionClearance = model.selection?.count ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
     // An empty or unread library keeps the Collection's own first-visit, failure and loading states.
     const main = presentation === 'folders' && total > 0 ? (
         <CoreCollectionScope>
@@ -308,10 +317,12 @@ export function ArtifactsBrowser(props: Readonly<{
                         selectedArtifactId={paneOpen ? openId : null}
                         onOpenArtifact={openArtifact}
                         onArtifactDeleted={rowCommands.deleted}
+                        selection={selection}
                     />
                     {/* Under any folders left to file into, the same line the List and Grid views give when nothing matches. */}
                     {rows.length === 0 ? empty : null}
                     </ItemGroup>
+                    {selectionClearance}
                 </PageContentColumn>
             </ItemList>
         </CoreCollectionScope>
@@ -321,6 +332,7 @@ export function ArtifactsBrowser(props: Readonly<{
                 <Collection<ArtifactBrowserRow>
                     testID="artifacts:collection"
                     model={model}
+                    selection={{ multiple: selection }}
                     anatomy={anatomy}
                     useRowActions={useArtifactRowActions}
                     accessibilityLabel={t('artifacts.title')}
@@ -336,6 +348,7 @@ export function ArtifactsBrowser(props: Readonly<{
                     sheetAfter="line"
                     loading={!loaded && total === 0 && !loadFailed}
                     empty={empty}
+                    footer={selectionClearance}
                 />
             </CoreCollectionScope>
         </ArtifactRowCommandsContext.Provider>
@@ -371,6 +384,7 @@ export function ArtifactsBrowser(props: Readonly<{
                 content: <ArtifactView key={openRow.id} artifactId={openRow.id} artifact={openRow} presentation="pane" onDeleted={() => setOpenId(null)} />,
             } : null}
         />
+        <ArtifactBrowserSelection store={model.selectionStore!} artifacts={eligibleArtifacts} onDeleted={rowCommands.deleted} />
         </View>
         </NavigationBackChromeProvider>
     );

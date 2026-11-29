@@ -502,6 +502,22 @@ identity merely because its presentation becomes neutral.
 
 Initial landing is optional: when the consumer supplies visit memory, items are ready and the measured mode is split, the model chooses the last visited available item, otherwise the first. Overview indexes may omit this policy. A draft uses a separate key and title store; it is not silently persisted as a real item.
 
+### Discussion and Artifact selection (unreleased 0.3 development)
+
+Discussions and Artifacts bind the shared multi-selection owner. With the list
+focused, `x` or Space toggles a row, Shift+arrows extends a range, Mod+A selects
+visible eligible rows, and Escape clears the selection. Text fields retain their
+ordinary editing keys. Pointer selection and keyboard selection share membership;
+filtering can retain eligible hidden picks, while changing Account or Home clears
+them. Disclosure and pagination controls are not selectable records.
+
+The selection bar offers Discussion archive/restore and Artifact move/delete.
+Mutations retain their domain Action/repository owner, capabilities, revision
+checks and typed failure presenters. Artifact deletion retains each item's
+confirmation and dashboard protection. Selection does not bulk-open sharing.
+Selected typed identities are private focused UI context for catalog Actions;
+they are not part of the public UI snapshot.
+
 ### Workflow selection (unreleased 0.3 development)
 
 Workflow Library and Runs pages and columns use the shared selection owner, with
@@ -543,7 +559,9 @@ list presentation says “close”, including when the enclosing dialog owns Esc
 
 A public `Tree` with no branch item draws no disclosure column, so its rows start on their marks like a list's; a `table` tree starts its rows at the page row inset, on the same edge as page rows in the sheet around it. The public `Tree.renderInlineEdit` slot replaces a row's display content with the caller's editor. The shared row suppresses activation and disclosure while editing, leaves nested controls' keyboard intents alone, and returns focus when an existing row's editor closes. The caller owns draft identity, submission, cancellation and errors. The shared `ArtifactFolderTree` uses this slot for both Artifacts and Prompt Library folders: Save/Enter submits through `artifact.folders.*`, refused writes keep the name and inline error, and Cancel/Escape discards the draft. Delete retains its confirmation. Draft names use the existing collection title store, so typing subscribes only the editing row; Account or folder identity changes retire the draft.
 
-Folder Actions read through the shared Account-scoped Prompt Library catalog loader, which publishes readable destination authority before retained Settings/history maintenance settles. A stale reviewed revision is refused without replaying the mutation; the refreshed catalog supplies the revision for an explicit retry with the draft intact. Row CAS conflicts also refresh through the captured Account's publication owner, without borrowing a replacement Account's authority.
+In 0.3 development source, `Tree.multiple` binds the same selection store as a Collection. Its `keyOf` preserves entity identity across tree occurrence keys, `isItemSelectable` excludes folder disclosures and controls, and `retainedSelectionKeys` keeps eligible filtered or collapsed records selected. Artifacts passes its Collection's store through this capability when presenting Folders.
+
+Folder Actions read through the shared Account-scoped Prompt Library catalog loader, which publishes readable destination authority before retained Settings/history maintenance settles. Each mutation captures the latest acknowledged folder revision when invoked, so sequential selected moves use their preceding acknowledgements. A stale reviewed revision is refused without replaying the mutation; the refreshed catalog supplies the revision for an explicit retry with the draft intact. Row CAS conflicts also refresh through the captured Account's publication owner, without borrowing a replacement Account's authority.
 
 In 0.3 development source, the open prompt picker observes that same catalog and reads its folders and invocations through the Account organization port used by its library-list Action. Optional retained Settings/history cleanup does not hold the usable picker inventory in loading. Closing the picker releases its observation; Account retirement still withdraws its inventory and pending reads.
 

@@ -5,6 +5,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useArtifacts } from '@/sync/domains/state/storage';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
+import { getAcknowledgedPromptLibraryCatalogValue } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
@@ -29,8 +30,10 @@ export function useArtifactFolderActions() {
     const executor = React.useMemo(() => createDefaultActionExecutor(), []);
     const canWrite = Boolean(scope) && catalog.status === 'ready' && !catalog.stale && catalog.value !== null;
     const execute = React.useCallback(async (actionId: ArtifactFolderActionIdV1, input: Readonly<Record<string, unknown>>) => {
-        if (!scope || !canWrite) throw new HappyError('Artifact folder catalog is unavailable', false, { code: 'catalog-unavailable' });
-        const receipt = await executor.execute(actionId, { expectedRevision: catalog.revision, ...input },
+        const current = getAcknowledgedPromptLibraryCatalogValue(scope, 'folders');
+        if (!scope || current.status !== 'ready' || current.stale || current.value === null)
+            throw new HappyError('Artifact folder catalog is unavailable', false, { code: 'catalog-unavailable' });
+        const receipt = await executor.execute(actionId, { ...input, expectedRevision: current.revision },
             { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId }).catch((error: unknown) => {
                 if (error instanceof Error && !(error instanceof HappyError) && 'code' in error && typeof error.code === 'string')
                     throw new HappyError(error.message, false, { code: error.code });
@@ -43,6 +46,6 @@ export function useArtifactFolderActions() {
             code: mutation.status === 'conflict' ? 'revision-conflict' : mutation.reason, details: mutation,
         });
         return mutation;
-    }, [scope, canWrite, catalog.revision, executor]);
+    }, [scope, executor]);
     return { catalog, canWrite, execute };
 }

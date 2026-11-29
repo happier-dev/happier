@@ -222,7 +222,19 @@ export function dispatchEscapeToLayerStack(event: unknown): boolean {
     const target = (event as { target?: unknown } | null | undefined)?.target;
     const editableTarget = isEditableEscapeTarget(target);
 
+    // The Collection publishes its live mode; its row keyboard owner clears it.
+    // Let that target receive the event before pane dismissal, while dialogs
+    // and menus retain their normal first refusal. Toolbar and search keys keep
+    // their own owners, even when the surrounding Collection has a selection.
+    const element = target as { closest?: (selector: string) => Element | null } | null;
+    const row = !editableTarget ? element?.closest?.('[role="row"], [role="option"]') : null;
+    const selectionTarget = row?.closest('[data-happier-selection-mode="true"]') != null;
+
     for (const layer of orderedEscapeLayers()) {
+        if (selectionTarget && layer.priority < ESCAPE_LAYER_PRIORITIES.inputEditing) {
+            markEscapeEventHandled(event);
+            return true;
+        }
         if (editableTarget && !layer.allowEditableTarget) continue;
         const handled = layer.onEscape(event);
         if (handled === false) continue;

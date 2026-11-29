@@ -51,6 +51,7 @@ import { useArtifactCollectionPresentation } from '@/components/ui/lists/collect
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 const initialState = getStorage().getState();
+const initialPlatform = ReactNative.Platform.OS;
 let disposeHome: (() => Promise<void>) | undefined;
 afterEach(async () => {
     await act(async () => {
@@ -61,6 +62,7 @@ afterEach(async () => {
         getStorage().setState(initialState, true);
     });
     vi.restoreAllMocks();
+    Reflect.set(ReactNative.Platform, 'OS', initialPlatform);
 });
 
 function MeterBrowser() {
@@ -112,6 +114,70 @@ function rowMenu(screen: Awaited<ReturnType<typeof renderRows>>, id: string): Re
 }
 
 describe('Artifacts browser folders view', () => {
+    it('deletes selected targets through the document owner, retaining cancellation and typed refusal', async () => {
+        const documents = [artifactFixture('accepted'), artifactFixture('refused'), artifactFixture('cancelled')];
+        const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://artifact-selected-delete.test', accountId: 'owner' }],
+            route: request => {
+                const artifact = documents.find(row => request.path === `/v1/artifacts/${row.id}`);
+                if (artifact && request.method === 'GET') return Response.json(createPlainArtifactHttpFixture(artifact, 'owner'));
+                if (request.method === 'DELETE' && request.path.includes('/accepted/')) return Response.json({ success: true });
+                if (request.method === 'DELETE' && request.path.includes('/refused/'))
+                    return Response.json({ error: 'revision_conflict', requestId: 'delete-refusal' }, { status: 409 });
+                return undefined;
+            } });
+        disposeHome = served.dispose;
+        for (const document of documents) getStorage().getState().addArtifact(document);
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        const hook = await renderHook(() => useArtifactOperations(null));
+        let accepted: unknown; let refused: unknown; let cancelled: unknown;
+        await act(async () => {
+            accepted = await hook.getCurrent().removeArtifact(documents[0]!, false);
+            refused = await hook.getCurrent().removeArtifact(documents[1]!, false);
+            cancelled = await hook.getCurrent().removeArtifact(documents[2]!, false);
+        });
+        expect(accepted).toMatchObject({ ok: true });
+        expect(refused).toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+        expect(cancelled).toBeNull();
+        expect(getStorage().getState().artifacts.accepted).toBeUndefined();
+        expect(getStorage().getState().artifacts.refused).toBeDefined();
+        expect(getStorage().getState().artifacts.cancelled).toBeDefined();
+        expect(served.requests.filter(request => request.method === 'DELETE')).toHaveLength(2);
+        await hook.unmount();
+    });
+    it('retains one selection across grid, table and folder presentations and narrowed results', async () => {
+        Reflect.set(ReactNative.Platform, 'OS', 'web');
+        const screen = await renderRows([artifactFixture('one'), artifactFixture('two', { title: 'Other' })]);
+        await act(async () => { invokeTestInstanceHandler(screen.findHostByTestId('artifacts:row:one'), 'onKeyDown', { key: 'x', preventDefault() {} }); });
+        expect(screen.findHostByTestId('artifacts:selection'), 'selected in grid').not.toBeNull();
+        // Account preferences can arrive while the page is open; the Collection keeps its selection across them.
+        const present = async (presentation: 'list' | 'folders') => act(async () => {
+            const state = getStorage().getState();
+            state.applySettings({ ...state.settings, collectionDisplayPreferencesV1: {
+                ...state.settings.collectionDisplayPreferencesV1, artifact: { presentation },
+            } }, 1);
+        });
+        await present('list');
+        expect(screen.findHostByTestId('artifacts:selection'), 'selected in table').not.toBeNull();
+        await screen.pressByTestIdAsync('artifacts:search:toggle');
+        await act(async () => { invokeTestInstanceHandler(screen.findHostByTestId('artifacts:search'), 'onChangeText', 'Other'); });
+        expect(screen.findHostByTestId('artifacts:row:one')).toBeNull();
+        expect(screen.findHostByTestId('artifacts:selection'), 'retained while narrowed').not.toBeNull();
+        await present('folders');
+        expect(screen.findHostByTestId('artifacts:selection'), 'retained in folders').not.toBeNull();
+        await screen.pressByTestIdAsync('artifacts:selection:dismiss');
+        expect(screen.findHostByTestId('artifacts:selection')).toBeNull();
+    });
+    it('clears selected identities when the same Home changes Account', async () => {
+        Reflect.set(ReactNative.Platform, 'OS', 'web');
+        const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://artifact-selection-scope.test', accountId: 'owner' }],
+            route: () => undefined });
+        disposeHome = served.dispose;
+        const screen = await renderRows([artifactFixture('document')]);
+        await act(async () => { invokeTestInstanceHandler(screen.findHostByTestId('artifacts:row:document'), 'onKeyDown', { key: 'x', preventDefault() {} }); });
+        expect(screen.findHostByTestId('artifacts:selection')).not.toBeNull();
+        await act(async () => { await served.switchAccount('owner', 'replacement'); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('artifacts:selection')).toBeNull());
+    });
     it('deletes a dashboard opened directly, announces success and replaces its destination with Artifacts', async () => {
         let artifact: DecryptedArtifact | undefined;
         let deleted = false;

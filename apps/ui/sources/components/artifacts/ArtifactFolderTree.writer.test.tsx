@@ -3,7 +3,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installWebLockManagerMock, type WebLockManagerMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { renderScreen } from '@/dev/testkit';
+import { renderHook, renderScreen } from '@/dev/testkit';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -132,6 +133,23 @@ async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; nam
             return () => { holdReads = null; release(); };
         } };
 }
+
+it('moves successive selected documents using each acknowledged folder revision', async () => {
+    const state = await setup('all', [{ id: 'destination', name: 'Destination', parentId: null }]);
+    const account = await captureLazyActionAccountContext(fixture!.home.id);
+    try {
+        await account.workflowArtifacts.create({ artifactId: 'first', header: { title: 'First' }, body: 'First' });
+        await account.workflowArtifacts.create({ artifactId: 'second', header: { title: 'Second' }, body: 'Second' });
+        const hook = await renderHook(() => useArtifactFolderCommands());
+        const execute = hook.getCurrent().execute;
+        await act(async () => {
+            await execute('artifact.folder.set', { artifactId: 'first', folderId: 'destination' });
+            await execute('artifact.folder.set', { artifactId: 'second', folderId: 'destination' });
+        });
+        expect(state.read().artifactHeadersById).toMatchObject({ first: { folderId: 'destination' }, second: { folderId: 'destination' } });
+        await hook.unmount();
+    } finally { account.dispose(); await state.screen.unmount(); }
+});
 
 it('Retry requests fresh folder authority instead of only joining the read already on screen', async () => {
     const state = await setup('all', [{ id: 'original', name: 'Original', parentId: null }]);

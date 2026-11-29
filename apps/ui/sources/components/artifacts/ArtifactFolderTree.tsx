@@ -5,6 +5,7 @@ import { happierPageTextMetrics, resolveHappierTreeRowIndentPx, useHappierTreeRo
 
 import { Typography } from '@/constants/Typography';
 import { Tree, type TreeItem } from '@happier-dev/plugin-ui';
+import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import {
   createHappierCollectionDraftTitleStore,
   type HappierCollectionDraftTitleStore,
@@ -247,6 +248,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
     /** A surface that already holds its Artifacts (the fixture browser); the store is the default. */
     artifacts?: readonly DecryptedArtifact[];
     selectedArtifactId?: string | null;
+    selection?: Readonly<{ store: ListMultiSelectionStore; retainedSelectionKeys: readonly string[] }>;
     onOpenArtifact: (artifactId: string) => void;
     onArtifactDeleted?: (artifactId: string) => void;
   }>,
@@ -646,6 +648,11 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
 
   // With no folder to disclose the tree is a list: its rows start on their marks (the shared Tree drops the column).
   const flat = !items.some((item) => item.kind === 'branch');
+  const multiple = React.useMemo(() => props.selection ? {
+    ...props.selection,
+    keyOf: (item: TreeItem) => { const node = nodesByKey.get(item.key); return node?.kind === 'leaf' ? node.row.key : item.key; },
+    isItemSelectable: (item: TreeItem) => nodesByKey.get(item.key)?.kind === 'leaf',
+  } : undefined, [nodesByKey, props.selection]);
   const unavailable =
     scope !== null && !canWrite && (catalog.value !== null || catalog.status !== 'loading');
   const folderPending = catalog.value === null && catalog.status === 'loading';
@@ -699,6 +706,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
           testID={props.testID}
           accessibilityLabel={props.accessibilityLabel}
           items={items}
+          multiple={multiple}
           presentation="table"
           selectedKey={
             props.selectedArtifactId

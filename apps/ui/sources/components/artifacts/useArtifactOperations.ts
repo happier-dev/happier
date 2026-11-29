@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
@@ -25,7 +27,7 @@ import { presentArtifactActionFailure } from './artifactActionFailure';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 
 /** The same access, sharing, history and confirmed delete operations for a row, pane and page. */
-export function useArtifactOperations(artifact: DecryptedArtifact | null, onDeleted?: () => void) {
+export function useArtifactOperations(artifact: DecryptedArtifact | null, onDeleted?: (artifactId: string) => void) {
     const commandBridge = useCurrentUiContextCommandBridge();
     const router = useRouter();
     const scope = useActiveServerAccountScope();
@@ -59,8 +61,12 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
         if (artifact && canRead) showArtifactHistorySheet({ artifactId: artifact.id, name, canRestore: canEdit, commandBridge,
             ...(acceptedVersions ? { acceptedVersions } : {}) });
     };
-    const remove = async () => {
-        if (!artifact || !canManage || deleting) return;
+    const prepareRemoval = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> =>
+        target.bodyVersion === undefined ? sync.fetchArtifactWithBody(target.id) : target;
+    const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true): Promise<ActionExecuteResult | null> => {
+        if (artifact.isDecrypted === false || !readArtifactAccessCapabilities(artifact.access).canManage || deleting) return null;
+        const header = artifact.rawHeader ?? artifact.header ?? {};
+        const name = artifact.title || t('artifacts.untitled');
         const dashboard = header.kind === WIDGET_SURFACE_ARTIFACT_KIND_V1;
         let current: DecryptedArtifact | null = artifact;
         let layout: ReturnType<typeof readWidgetSurfaceArtifactV1> = null;
@@ -73,12 +79,12 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
                 layout = current ? readWidgetSurfaceArtifactV1({ artifactId: artifact.id, header: current.rawHeader ?? current.header ?? {}, body: current.body ?? null }) : null;
                 if (layout && current?.access === 'owner' && layout.surface.accountId === scope?.accountId
                     && await readWidgetAreaLayoutDeleteProtectionV1(layout.surface)) {
-                    if (mounted.isCurrent()) Modal.alert(name, t('projects.dashboard.defaultProtected'));
-                    return;
+                    if (presentFailure && mounted.isCurrent()) Modal.alert(name, t('projects.dashboard.defaultProtected'));
+                    return { ok: false, error: 'widget_area_layout_default_protected', errorCode: 'widget_area_layout_default_protected' };
                 }
             } catch (error) {
-                if (mounted.isCurrent()) Modal.alert(resolveActionExecutionFailureTitle(error, t('common.error')), resolveActionExecutionErrorMessage(error, t('artifacts.deleteError')));
-                return;
+                if (presentFailure && mounted.isCurrent()) Modal.alert(resolveActionExecutionFailureTitle(error, t('common.error')), resolveActionExecutionErrorMessage(error, t('artifacts.deleteError')));
+                return { ok: false, ...normalizeActionExecutorThrownError(error, 'artifact.delete') };
             } finally {
                 if (mounted.isCurrent()) setDeleting(false);
             }
@@ -87,28 +93,31 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             : await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'), {
                 confirmText: t('artifacts.delete'), destructive: true,
             });
-        if (!confirmed || !mounted.isCurrent()) return;
+        if (!confirmed || !mounted.isCurrent()) return null;
         setDeleting(true);
         try {
-            if (!dashboard && artifact.bodyVersion === undefined) current = await sync.fetchArtifactWithBody(artifact.id);
+            if (!dashboard) current = await prepareRemoval(artifact);
             if (!client || !current || current.bodyVersion === undefined) throw new Error('artifact_content_unavailable');
             const expectedRevision = { headerVersion: current.headerVersion, bodyVersion: current.bodyVersion };
             // Dashboard policy remains with the widget owner. Other callers retain generic internal-kind exclusion.
             const outcome = layout && current.access === 'owner' && layout.surface.accountId === scope?.accountId
                 ? await client.deleteDashboard({ surface: layout.surface, expectedRevision }, { confirmed: true })
                 : await client.deleteArtifact({ artifactId: artifact.id, expectedRevision }, { confirmed: true });
-            if (!mounted.isCurrent() || 'approvalId' in outcome) return;
+            if (!mounted.isCurrent() || 'approvalId' in outcome) return null;
             if (!outcome.ok) {
-                alertActionFailure(presentArtifactActionFailure(outcome.failure, t('artifacts.deleteError')));
-                return;
+                if (presentFailure) alertActionFailure(presentArtifactActionFailure(outcome.failure, t('artifacts.deleteError')));
+                return { ...outcome.failure, ok: false, error: outcome.failure.error ?? outcome.failure.code, errorCode: outcome.failure.code };
             }
-            if (onDeleted) onDeleted();
+            if (onDeleted) onDeleted(artifact.id);
             else router.replace('/artifacts');
+            return { ok: true, result: outcome.value };
         } catch (error) {
-            if (mounted.isCurrent()) Modal.alert(resolveActionExecutionFailureTitle(error, t('common.error')), resolveActionExecutionErrorMessage(error, t('artifacts.deleteError')));
+            if (presentFailure && mounted.isCurrent()) Modal.alert(resolveActionExecutionFailureTitle(error, t('common.error')), resolveActionExecutionErrorMessage(error, t('artifacts.deleteError')));
+            return { ok: false, ...normalizeActionExecutorThrownError(error, 'artifact.delete') };
         } finally {
             if (mounted.isCurrent()) setDeleting(false);
         }
     };
-    return { canRead, canEdit, canManage, canShare, deleting, share, history, remove, approval: mounted.approval };
+    const remove = async () => artifact ? removeArtifact(artifact) : null;
+    return { canRead, canEdit, canManage, canShare, deleting, share, history, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
 }
