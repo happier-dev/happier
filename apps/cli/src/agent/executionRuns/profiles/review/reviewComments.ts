@@ -310,25 +310,41 @@ export function createReviewRunCommentService(deps: Readonly<{
         if (!targets.length) return { ok: true, result: { triage: projectReviewRunTriage([]), commentIds: [] } };
         const listed = await deps.execute('reviews.comments.list', { commentIds: [...new Set(targets.map(target => target.commentId!))], includeHistory: true, allPages: true }, options);
         const currentById = new Map(ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(listed).items.map(comment => [comment.id, comment]));
+        const missingIds = [...new Set(targets.map(target => target.commentId!))].filter(id => !currentById.has(id));
+        const missing = await Promise.allSettled(missingIds.map(async commentId =>
+          resultComment(await deps.execute('reviews.comments.get', { commentId, includeHistory: true }, options))));
+        for (const result of missing) {
+          if (result.status === 'rejected') throw result.reason;
+          currentById.set(result.value.id, result.value);
+        }
         const requests = [];
         for (const { finding, commentId } of targets) {
-          const current = currentById.get(commentId!) ?? resultComment(await deps.execute('reviews.comments.get', { commentId, includeHistory: true }, options));
-          currentById.set(current.id, current);
+          const current = currentById.get(commentId!)!;
           requests.push(buildReviewTriageTransitionRequestV1({ comment: current, decision: finding.status,
             ...(finding.comment ? { note: finding.comment } : {}), clientMutationId: `review-triage:${randomUUID()}` }));
         }
         const commonFields = ({ commentId: _id, expectedServerRevision: _revision, clientMutationId: _mutation, ...fields }: typeof requests[number]) => fields;
-        const first = requests[0]!;
-        const common = commonFields(first);
-        if (requests.length > 1 && currentById.size === requests.length
-          && requests.every(request => stringifyReviewCommentPrincipalCanonicalJsonV1(commonFields(request)) === stringifyReviewCommentPrincipalCanonicalJsonV1(common))) {
-          const result = ReviewCommentBulkTransitionResponseV1Schema.parse(await deps.execute('reviews.comments.bulkTransition', {
-            ...common, commentIds: requests.map(request => request.commentId),
-            expectedServerRevisions: Object.fromEntries(requests.map(request => [request.commentId, request.expectedServerRevision])),
-            clientMutationId: `review-triage:${randomUUID()}`,
-          }, options));
-          if (result.failed.length) throw createActionExecuteFailureError({ ok: false, ...result.failed[0]! });
-          const updatedById = new Map(result.updated.map(comment => [comment.id, comment]));
+        if (requests.length > 1 && new Set(requests.map(request => request.commentId)).size === requests.length) {
+          const groups = new Map<string, typeof requests>();
+          for (const request of requests) {
+            const key = stringifyReviewCommentPrincipalCanonicalJsonV1(commonFields(request));
+            const group = groups.get(key);
+            if (group) group.push(request);
+            else groups.set(key, [request]);
+          }
+          const results = await Promise.allSettled([...groups.values()].map(async group =>
+            ReviewCommentBulkTransitionResponseV1Schema.parse(await deps.execute('reviews.comments.bulkTransition', {
+              ...commonFields(group[0]!), commentIds: group.map(request => request.commentId),
+              expectedServerRevisions: Object.fromEntries(group.map(request => [request.commentId, request.expectedServerRevision])),
+              clientMutationId: `review-triage:${randomUUID()}`,
+            }, options))));
+          const updatedById = new Map<string, ReviewCommentV1>();
+          for (const settled of results) {
+            if (settled.status === 'rejected') throw settled.reason;
+            const result = settled.value;
+            if (result.failed.length) throw createActionExecuteFailureError({ ok: false, ...result.failed[0]! });
+            for (const comment of result.updated) updatedById.set(comment.id, comment);
+          }
           for (const { finding, commentId } of targets) comments.push({ ...ReviewCommentV1Schema.parse(updatedById.get(commentId!)), findingId: finding.id });
         } else for (const { finding, commentId } of targets) {
           const current = currentById.get(commentId!)!;

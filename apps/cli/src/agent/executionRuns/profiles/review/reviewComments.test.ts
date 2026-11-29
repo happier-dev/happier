@@ -13,6 +13,7 @@ import {
   ReviewCommentCreateRequestV1Schema,
   ReviewCommentPrincipalHeaderV1Schema,
   ReviewCommentTransitionRequestV1Schema,
+  ReviewCommentActionInputSchemasV1,
   ReviewCommentV1Schema,
   ReviewCommentPrepareMutationRequestV1Schema,
   ReviewCommentCommitMutationRequestV1Schema,
@@ -242,6 +243,77 @@ describe('canonical review Run comments', () => {
       triage: { findings: comments.map((_, index) => ({ id: `finding-${index}`, status: 'accept' })) } } });
     expect(axios.get).toHaveBeenCalledTimes(1);
     expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['updated', 'refused'] as const)('starts missing triage comment reads together and preserves their first result: %s', async outcome => {
+    const comments = [0, 1].map(index => commentForCreate({ workspace, sessionId: 'session-1', runId: 'review-run',
+      findingId: `finding-${index}`, anchor: { kind: 'finding', runId: 'review-run', findingId: `finding-${index}` },
+      snapshot: { kind: 'none', capturedAt: 1 }, body: 'Finding', clientMutationId: `fixture-${index}` }));
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const started: string[] = [];
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith('/v1/reviews/comments')) return { status: 200, data: { items: [], cursor: null } };
+      const id = String(url).split('/').at(-1)!;
+      started.push(id);
+      if (id === comments[0]!.id) await pending;
+      if (outcome === 'refused') return { status: id === comments[0]!.id ? 403 : 404, data: { ok: false,
+        errorCode: id === comments[0]!.id ? 'review_comment_permission_denied' : 'review_comment_not_found', error: id } };
+      return { status: 200, data: { comment: plainStoredComment(comments.find(comment => comment.id === id)!) } };
+    });
+    vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { bulkActionId: 'bulk-fallback', failed: [],
+      updated: comments.toReversed().map(comment => ({ ...comment, state: 'open', reviewTriageStatus: 'accept', serverRevision: 4 })) } });
+    const running = service().triage('review-run', { findings: comments.map((comment, index) => ({
+      id: `finding-${index}`, commentId: comment.id, status: 'accept' })) });
+    try { await vi.waitFor(() => expect(started).toEqual(comments.map(comment => comment.id))); }
+    finally { release(); }
+    expect(await running).toMatchObject(outcome === 'refused'
+      ? { ok: false, errorCode: 'review_comment_permission_denied', error: comments[0]!.id }
+      : { ok: true, result: { commentIds: comments.map(comment => comment.id), triage: { findings: [
+        { id: 'finding-0', status: 'accept' }, { id: 'finding-1', status: 'accept' },
+      ] } } });
+    expect(axios.post).toHaveBeenCalledTimes(outcome === 'refused' ? 0 : 1);
+  });
+
+  it.each(['updated', 'conflict', 'permission-denied'] as const)('triages mixed decisions in parallel bulk groups with ordered CAS outcomes: %s', async outcome => {
+    const comments = Array.from({ length: 6 }, (_, index) => ({ ...commentForCreate({ workspace, sessionId: 'session-1',
+      runId: 'review-run', findingId: `finding-${index}`, anchor: { kind: 'finding', runId: 'review-run', findingId: `finding-${index}` },
+      snapshot: { kind: 'none', capturedAt: 1 }, body: 'Finding', clientMutationId: `fixture-${index}` }), serverRevision: index + 3 }));
+    const decisions = ['accept', 'reject', 'defer'] as const;
+    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { items: comments.map(plainStoredComment), cursor: null } });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const started: string[] = [];
+    const refusal = { ok: false as const, errorCode: 'review_comment_permission_denied', error: 'Triage custody refused',
+      requestId: 'triage-custody', failureCause: { phase: 'dispatch', errorClass: 'HttpStatusError',
+        errorCode: 'review_comment_permission_denied', httpStatus: 403 } };
+    vi.mocked(axios.post).mockImplementation(async (url, body) => {
+      expect(String(url)).toContain('/bulkTransition');
+      const request = ReviewCommentActionInputSchemasV1['reviews.comments.bulkTransition'].parse(body);
+      started.push(request.reviewTriageStatus!);
+      const group = comments.filter((_, index) => decisions[index % decisions.length] === request.reviewTriageStatus);
+      expect(request.commentIds).toEqual(group.map(comment => comment.id));
+      expect(request.expectedServerRevisions).toEqual(Object.fromEntries(group.map(comment => [comment.id, comment.serverRevision])));
+      if (request.reviewTriageStatus === 'accept') await pending;
+      if (outcome === 'permission-denied' && request.reviewTriageStatus === 'accept') return { status: 403, data: refusal };
+      const failed = outcome === 'conflict' && request.reviewTriageStatus === 'accept'
+        ? [{ commentId: group[0]!.id, errorCode: 'review_comment_conflict', error: 'First decision conflicted' }]
+        : outcome === 'conflict' && request.reviewTriageStatus === 'reject'
+          ? [{ commentId: group[0]!.id, errorCode: 'review_comment_permission_denied', error: 'Later decision refused' }] : [];
+      return { status: 200, data: { bulkActionId: `bulk-${request.reviewTriageStatus}`, failed,
+        updated: group.toReversed().filter(comment => !failed.some(failure => failure.commentId === comment.id)).map(comment => ({ ...comment,
+          state: request.toState, reviewTriageStatus: request.reviewTriageStatus, serverRevision: comment.serverRevision + 1 })) } };
+    });
+    const running = service().triage('review-run', { findings: comments.map((comment, index) => ({
+      id: `finding-${index}`, commentId: comment.id, status: decisions[index % decisions.length] })) });
+    try { await vi.waitFor(() => expect(started).toEqual(['accept', 'reject', 'defer'])); }
+    finally { release(); }
+    expect(await running).toMatchObject(outcome === 'permission-denied' ? refusal : outcome === 'conflict'
+      ? { ok: false, errorCode: 'review_comment_conflict', error: 'First decision conflicted' }
+      : { ok: true, result: { commentIds: comments.map(comment => comment.id), triage: { findings: comments.map((_, index) => ({
+        id: `finding-${index}`, status: decisions[index % decisions.length] })) } } });
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(axios.post).toHaveBeenCalledTimes(3);
   });
 
   it('opens targeted ID-only pages through each Review resource once and still refuses foreign Account content', async () => runWithScmAccountScope('review-list-context', async () => {

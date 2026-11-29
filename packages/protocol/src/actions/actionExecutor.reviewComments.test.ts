@@ -49,7 +49,7 @@ function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutor
 }
 
 describe('createActionExecutor (review comments)', () => {
-  it.each(['accepted', 'missing', 'other-session'] as const)('batches prior-round findings after parallel run scopes: %s', async outcome => {
+  it.each(['accepted', 'fallback', 'missing', 'other-session'] as const)('batches prior-round findings after parallel run scopes: %s', async outcome => {
     const finding = (id: string) => ({ id: `finding-${id}`, title: `Finding ${id}`, summary: `Evidence ${id}`,
       severity: 'high', category: 'correctness', comment: { id: `comment-${id}`, serverRevision: 1, state: 'open',
         workspace: { machineId: 'machine', path: '/repo' } } });
@@ -64,6 +64,8 @@ describe('createActionExecutor (review comments)', () => {
     }));
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
+    let releaseGet!: () => void;
+    const pendingGet = new Promise<void>(resolve => { releaseGet = resolve; });
     const scopes: string[] = [];
     const targeted: string[][] = [];
     const singleton: string[] = [];
@@ -72,16 +74,19 @@ describe('createActionExecutor (review comments)', () => {
     const executor = createActionExecutor(createDeps({
       reviewCommentAction: async ({ actionId, input }) => {
         if (actionId === 'reviews.comments.get') {
-          singleton.push(ReviewCommentActionInputSchemasV1[actionId].parse(input).commentId);
-          return refusal;
+          const id = ReviewCommentActionInputSchemasV1[actionId].parse(input).commentId;
+          singleton.push(id);
+          if (id === 'comment-one') await pendingGet;
+          return outcome === 'fallback' ? { comment: comments.find(comment => comment.id === id) }
+            : id === 'comment-one' ? refusal : { ok: false, errorCode: 'review_comment_permission_denied', error: 'second' };
         }
         const request = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
         expect(request.includeHistory).toBe(true);
         if (request.commentIds) {
           targeted.push(request.commentIds);
           // Transport pages may return a different order than the requested findings.
-          return { items: request.cursor ? [comments[0]] : outcome === 'missing' ? [] : [comments[1]],
-            cursor: request.cursor || outcome === 'missing' ? null : 'prior-page' };
+          return { items: request.cursor ? [comments[0]] : outcome === 'missing' || outcome === 'fallback' ? [] : [comments[1]],
+            cursor: request.cursor || outcome === 'missing' || outcome === 'fallback' ? null : 'prior-page' };
         }
         scopes.push(`${request.runId}:${request.cursor ?? 'first'}`);
         if (request.runId === 'run-one' && !request.cursor) { await pending; return { items: [], cursor: 'next' }; }
@@ -94,19 +99,24 @@ describe('createActionExecutor (review comments)', () => {
     ] }, { surface: 'ui', serverId: 'home' });
     try { await vi.waitFor(() => expect(scopes).toEqual(['run-one:first', 'run-two:first'])); }
     finally { release(); }
+    try {
+      if (outcome === 'missing' || outcome === 'fallback') {
+        await vi.waitFor(() => expect(singleton).toEqual(['comment-one', 'comment-two']));
+      }
+    } finally { releaseGet(); }
     const result = await running;
     expect(scopes).toEqual(['run-one:first', 'run-two:first', 'run-one:next']);
-    expect(targeted).toEqual(outcome === 'missing' ? [['comment-one', 'comment-two']]
+    expect(targeted).toEqual(outcome === 'missing' || outcome === 'fallback' ? [['comment-one', 'comment-two']]
       : [['comment-one', 'comment-two'], ['comment-one', 'comment-two']]);
-    if (outcome === 'accepted') {
+    if (outcome === 'accepted' || outcome === 'fallback') {
       expect(result).toMatchObject({ ok: true });
-      expect(singleton).toEqual([]);
+      expect(singleton).toEqual(outcome === 'fallback' ? ['comment-one', 'comment-two'] : []);
       expect(sent).toHaveLength(1);
       expect(sent[0]!.indexOf('comment-one')).toBeLessThan(sent[0]!.indexOf('comment-two'));
       expect(sent[0]).toContain('"expectedServerRevision": 2');
     } else {
       expect(result).toMatchObject(outcome === 'missing' ? refusal : { ok: false, errorCode: 'review_comment_permission_denied' });
-      expect(singleton).toEqual(outcome === 'missing' ? ['comment-one'] : []);
+      expect(singleton).toEqual(outcome === 'missing' ? ['comment-one', 'comment-two'] : []);
       expect(sent).toEqual([]);
     }
   });

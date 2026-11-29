@@ -188,10 +188,14 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
             for (const comment of listed.comments) listedIds.add(comment.id);
           }
           // Lists omit missing or inaccessible IDs. Preserve the get owner's typed refusal.
-          for (const id of missingIds) {
-            if (listedIds.has(id)) continue;
+          const readComment = deps.reviewCommentAction;
+          const missingResults = await Promise.allSettled(missingIds.filter(id => !listedIds.has(id)).map(async id => {
             ctx.signal?.throwIfAborted();
-            const result = await deps.reviewCommentAction({ actionId: 'reviews.comments.get', input: { commentId: id, includeHistory: true }, ...requestContext });
+            return readComment({ actionId: 'reviews.comments.get', input: { commentId: id, includeHistory: true }, ...requestContext });
+          }));
+          for (const settled of missingResults) {
+            if (settled.status === 'rejected') throw settled.reason;
+            const result = settled.value;
             const failure = readActionFailureEnvelope(result);
             if (failure) return failure;
             comments.push(ReviewCommentGetResponseV1Schema.parse(result).comment);
