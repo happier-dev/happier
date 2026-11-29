@@ -91,6 +91,21 @@ If you already know the path, you can type it directly.
 
 If not, use the **folder browser** from the path field.
 
+#### Start in a sandbox
+
+In unreleased 0.3 development, a Machine that supports local sandbox placement
+can start Sessions in a separate managed Machine. On the host, open
+**Security**, choose **Isolation**, and add a sandbox for sessions. Follow the
+setup for an offered sandbox kind, such as **Docker Sandboxes**, and review
+the preset before using it. The host needs to be online and you need permission
+to manage its isolation settings.
+
+In New Session, review the placement and **Project files** choices before
+sending. They show where the Agent will run and how it will get its starting
+files. With **Copy once**, the sandbox works on a separate copy. Open the
+host's **Sandboxes** tab to inspect a sandbox's state and see whether it is
+kept for reuse or tied to the work that created it.
+
 ### 2. What extra context goes into the first message
 
 Before the session starts, you can also add context such as:
