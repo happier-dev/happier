@@ -888,10 +888,14 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         let availableBytes = 800_000;
         let availableIncludingPurgeableBytes: number | undefined = 850_000;
         let projectsReported = false;
+        let capacityReads = 0;
         const service = createStorageService({ resourcesPolicy: await createStoragePolicyFixture(), catalog: { happyHomeDir: home, activeServerDir: server,
             tempRoot, bootedAt: Date.now(),
             readProjects: () => projectsReported ? { status: 'ready', projects: [] } : { status: 'unavailable' } },
-            readVolumes: () => [{ id: 'fixture-volume', label: 'Fixture', mount: scratch, totalBytes: 1_000_000, availableBytes, availableIncludingPurgeableBytes }],
+            readVolumes: () => {
+                capacityReads++;
+                return [{ id: 'fixture-volume', label: 'Fixture', mount: scratch, totalBytes: 1_000_000, availableBytes, availableIncludingPurgeableBytes }];
+            },
         });
         try {
             const { stdout } = await execute('du', process.platform === 'linux' ? ['-s', '--block-size=1', home] : ['-sk', home]);
@@ -906,7 +910,10 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 .toBeGreaterThanOrEqual((await lstat(shared)).blocks * 512);
             expect(summary.categories.map(category => category.categoryId).sort())
                 .toEqual(['agentHomes', 'caches', 'logs', 'modelPacks', 'ownData', 'recordings', 'sessionFolders', 'temporary', 'trash', 'worktrees'].sort());
+            capacityReads = 0;
             const ownData = await service.categoryList('ownData');
+            expect(ownData).toMatchObject({ revision: summary.revision, sizedAt: summary.sizedAt });
+            expect(capacityReads).toBe(0);
             expect(summary.categories.find(category => category.categoryId === 'worktrees')?.size.atLeast).toBe(true);
             expect(ownData.items.every(item => !item.collectable && item.verdict === 'forbidden')).toBe(true);
             expect(ownData.items.some(item => item.path === uidRoot)).toBe(true);

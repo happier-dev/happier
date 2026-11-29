@@ -181,12 +181,12 @@ it('projects no process rows while an unchanged watch parks and projects each ch
         minuteCounters: { monotonicMs: input.monotonicMs, cpu: null, network: null },
     }) }, historyStore: { read: async () => [], append: async () => true, prune: async () => undefined,
         appendAlert: async () => undefined, minutes: () => [], alerts: () => [] } });
-    // This adapter supplies actual fixture ownership identity. Count row projection
-    // work at its input, without replacing the projector, planner or ownership logic.
-    let projectedRows = 0;
+    // This fixture has one owner. A projected answer resolves that owner once
+    // and a parked watch has no attribution work until it has an answer.
+    let requesterReads = 0;
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false,
-        requesterForOwner: () => { projectedRows++; return { accountId: 'a' }; } });
+        requesterForOwner: () => { requesterReads++; return { accountId: 'a' }; } });
     const requester = { accountId: 'a', custodianAccountId: 'a' };
     const request = { machineId: 'm', scope: 'happier' as const, view: 'tree' as const };
     const cancellation = new AbortController();
@@ -195,22 +195,22 @@ it('projects no process rows while an unchanged watch parks and projects each ch
         await sampler.start();
         const initial = await view.watch(request, requester);
         expect(initial.changed && initial.answer.totals.happier.processCount).toBe(processCount);
-        expect(projectedRows).toBe(processCount);
-        projectedRows = 0;
+        expect(requesterReads).toBe(1);
+        requesterReads = 0;
         pending = view.watch({ ...request, since: Date.now() }, requester, cancellation.signal);
         await vi.advanceTimersByTimeAsync(0);
-        expect(projectedRows).toBe(0);
+        expect(requesterReads).toBe(0);
         await vi.advanceTimersByTimeAsync(2000);
         const answer = await pending;
         expect(answer.changed && answer.answer.totals.happier.processCount).toBe(processCount);
-        expect(projectedRows).toBe(processCount);
+        expect(requesterReads).toBe(1);
         expect(MachineProcessesWatchResultV1Schema.safeParse(answer).success).toBe(true);
-        projectedRows = 0;
+        requesterReads = 0;
         pending = view.watch({ ...request, since: Date.now() }, requester, cancellation.signal);
         await vi.advanceTimersByTimeAsync(0);
         cancellation.abort();
         expect(await pending).toEqual({ changed: false });
-        expect(projectedRows).toBe(0);
+        expect(requesterReads).toBe(0);
     } finally {
         cancellation.abort(); await pending;
         view.dispose(); pass.dispose(); await sampler.stop();

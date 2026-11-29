@@ -12,10 +12,10 @@ import { compareProcessPrincipals } from '@/processes/ownership/principal';
 import { readProcessOwnershipBootTimeMs } from '../roots/listHappierProcessRoots';
 import type { createProcessOwnershipRuntime } from '../ownership/processOwnershipRuntime';
 import type { createLeftBehindPass } from '../leftBehind/leftBehindPass';
-import { equalProcessStart, processOwnerKey, type HappierProcessRoot, type ProcessOwnerRef } from '../ownership/types';
+import { equalProcessStart, processOwnerKey } from '../ownership/types';
 import { createProcessMetrics } from './processMetrics';
 import { decodeProcessRef, processRef } from './processRef';
-import { processEnvironmentReadKey, projectMachineProcesses, resolveMachineProcessesUnavailableReason, type ProcessEnvironmentReadTarget, type ProcessRequester, type ProcessRequesterIdentity, type ProcessesProjectionInput, type ProcessesProjectionOptions, type ProcessOwnershipRead } from './projectMachineProcesses';
+import { processEnvironmentReadKey, projectMachineProcesses, resolveMachineProcessesUnavailableReason, type ProcessEnvironmentReadTarget, type ProcessRequester, type ProcessesProjectionInput, type ProcessesProjectionOptions, type ProcessOwnershipRead } from './projectMachineProcesses';
 
 export type MachineProcessesViewOptions = Readonly<{
     processOwnershipRuntime: ReturnType<typeof createProcessOwnershipRuntime>;
@@ -23,7 +23,7 @@ export type MachineProcessesViewOptions = Readonly<{
     machineVitals: Pick<MachineVitalsSampler, 'demand' | 'subscribe' | 'latest' | 'host'>;
     platform: 'linux' | 'darwin' | 'win32'; selfPid?: number; bootTimeMs?: number;
     allProcessesVisible(): boolean;
-    requesterForOwner(owner: ProcessOwnerRef, roots: readonly HappierProcessRoot[]): ProcessRequesterIdentity | null;
+    requesterForOwner: ProcessesProjectionOptions['requesterForOwner'];
     onRequesterEvidenceUnavailable?: ProcessesProjectionOptions['onRequesterEvidenceUnavailable'];
     readRequesterIdentities?: () => Promise<ReadonlyMap<string, Readonly<{ accountId: string; displayName: string }>>>;
     localServiceRoutes?: Pick<LocalServiceInventoryRoutes, 'readCurrentSnapshot' | 'getSnapshot' | 'watchSnapshot'>;

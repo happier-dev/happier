@@ -603,11 +603,12 @@ export function createStorageService(deps: StorageServiceDeps) {
                         evidence: ['trash_entry'], verdict: 'safe', reason: { code: 'old' }, collectable: false })) };
             }
             await readMeasured(options.signal);
-            const current = await summary({ signal: options.signal });
-            // The admitted caller's readonly Session scope filters the snapshot;
-            // keep local lifetime checks before stripping its private bindings.
+            // Capture the measurement and its service revision together after the
+            // caller lifetime check. Category detail has no scan or capacity view.
             await options.assertCurrent?.();
+            assertActive(options.signal);
             requirePolicy();
+            const current = { revision, sizedAt: cached?.sizedAt ?? 0, incomplete: cached?.incomplete };
             const visible = items.filter(item => item.categoryId === categoryId && (options.sessionIds === undefined
                 || item.sessionId !== undefined && options.sessionIds.has(item.sessionId)));
             const groups = new Map<StorageCategoryGroupV1['id'], StorageCategoryGroupV1>();

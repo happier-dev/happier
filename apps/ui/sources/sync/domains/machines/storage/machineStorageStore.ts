@@ -5,6 +5,7 @@ import type { MachineStorageClients, MachineStorageKey, MachineStorageCategoryIn
 import type { MachineStorageScanInput, MachineStorageScanStartInput, MachineStorageScanCancelInput, MachineStorageScanSkipInput,
     MachineStorageItemsInput, MachineStorageCheckInput, MachineStorageApplyInput, MachineStorageTrashEmptyInput, MachineStorageTrashRestoreInput, MachineStorageTrashMoveInput, MachineStorageReadInput } from './machineRpc';
 import { createSharedSubscriptionStore } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { toStorageItemRef } from './pileRef';
 import { storageVerdictStartsTicked } from './storageVerdictSelection';
@@ -172,6 +173,17 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         }
         return retainDeep(state, { status: update.kind, summary: state.summary, ...(update.failure ? { failure: update.failure } : {}) });
     };
+    type PreparedQuickest = {
+        key: string;
+        read: Promise<MachineStorageResult<MachineStorageItemsListResultV1>>;
+        release?: () => void;
+    };
+    const preparedQuickest = new Map<string, PreparedQuickest>();
+    const retirePreparedQuickest = (key: string) => {
+        const preparation = preparedQuickest.get(key);
+        preparedQuickest.delete(key);
+        preparation?.release?.();
+    };
     const refreshChangedDetails = (input: MachineStorageKey, previous: MachineStorageState, incoming: HappierStorageSummaryV1) => {
         const recovered = previous.status === 'policy_unavailable'
             || (previous.summary !== null && incoming.revision < previous.summary.revision);
@@ -186,7 +198,9 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             for (const entry of scanDemands.values()) if (machineKey(entry.input) === machineKey(input)) scans.invalidate(entry.input);
         }
         if (recovered || (previous.summary?.itemsRevision ?? previous.summary?.revision) !== (incoming.itemsRevision ?? incoming.revision)) {
-            for (const entry of itemDemands.values()) if (machineKey(entry.input) === machineKey(input)) itemLists.invalidate(entry.input);
+            const key = machineKey(input);
+            if (recovered || previous.summary) retirePreparedQuickest(key);
+            for (const entry of itemDemands.values()) if (machineKey(entry.input) === key) itemLists.invalidate(entry.input);
         }
     };
     const acceptSummary = (input: MachineStorageKey, incoming: HappierStorageSummaryV1) => {
@@ -329,7 +343,11 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         emptyState: EMPTY_ITEMS, createState: () => EMPTY_ITEMS, storeKey: itemsKey, defaultSnapshotClient: itemsClient, retainState: true,
         normalizeInput: input => ({ ...input, serverId: input.serverId ?? null, expectedAccountId: input.expectedAccountId ?? null }),
         refresh: async ({ input, state, snapshotClient, signal }): Promise<MachineStorageItemsState> => {
-            const response = await snapshotClient({ ...input, signal });
+            const machine = machineKey(input);
+            const preparation = preparedQuickest.get(machine);
+            const prepared = preparation?.key === itemsKey(input) ? preparation : undefined;
+            if (prepared) retirePreparedQuickest(machine);
+            const response = await (prepared?.read ?? snapshotClient({ ...input, signal }));
             if (signal?.aborted) return state;
             const current = itemLists.getState(input);
             if (!response.ok) {
@@ -347,6 +365,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
     const setReceipt = (input: MachineStorageKey, receipt: MachineStorageReceipt | null) => receipts.set(machineKey(input), receipt);
     /** Explicit cleanup still refreshes retained pages if the summary read is unavailable. */
     const afterEffect = (input: MachineStorageKey) => {
+        retirePreparedQuickest(machineKey(input));
         summaries.invalidate(input);
         for (const entry of categoryDemands.values()) if (machineKey(entry.input) === machineKey(input)) categories.invalidate(entry.input);
         for (const entry of scanDemands.values()) if (machineKey(entry.input) === machineKey(input)) scans.invalidate(entry.input);
@@ -512,7 +531,11 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             return () => { if (!active) return; active = false; releaseItems(); releaseSummary();
                 if (--entry.count === 0) itemDemands.delete(key); };
         },
-        retryItems(input: MachineStorageItemsInput) { itemLists.invalidate(input); summaries.invalidate(input); },
+        retryItems(input: MachineStorageItemsInput) {
+            if (preparedQuickest.get(machineKey(input))?.key === itemsKey(input)) retirePreparedQuickest(machineKey(input));
+            itemLists.invalidate(input);
+            summaries.invalidate(input);
+        },
         /** The review sheet's fresh check of the pile on the machine (`machines.storage.items.check`). */
         async checkPile(input: MachineStorageCheckInput): Promise<MachineStorageResult<PileReviewV1>> {
             // Served references only: the machine re-reads identity itself (the pile's own refs carry more).
@@ -537,14 +560,29 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
          * quickest items the machine verified for that disk, Safe and collectable, go in the pile through
          * the ordinary `pile.set`. Returns how many were added.
          */
-        async prepareLowDisk(input: MachineStorageKey & Readonly<{ volumeId: string }>): Promise<number> {
+        async prepareLowDisk(input: MachineStorageKey & Readonly<{ volumeId: string }>, account?: ServerAccountScopeLifetime): Promise<number> {
             const { volumeId, ...target } = input;
-            const listed = await itemsClient({ ...target, list: 'suggestions', quickestForVolume: volumeId });
-            if (!listed.ok) { reportPolicyFailure(input, listed); return 0; }
-            const add = listed.value.items.filter(item => storageVerdictStartsTicked(item.verdict) && item.collectable).map(toStorageItemRef);
-            if (add.length === 0) return 0;
-            const result = await setPile({ ...target, add });
-            return result.ok ? add.length : 0;
+            const request: MachineStorageItemsInput = { ...target, list: 'suggestions', quickestForVolume: volumeId };
+            const key = machineKey(input);
+            retirePreparedQuickest(key);
+            const read = itemsClient(request).then(result => result.ok && account && !account.isCurrent()
+                ? { ok: false as const, reason: 'request_failed' as const } : result);
+            const preparation: PreparedQuickest = { key: itemsKey(request), read };
+            preparedQuickest.set(key, preparation);
+            const lifetime = account?.onRetire(() => retirePreparedQuickest(key));
+            if (lifetime) preparation.release = () => lifetime.dispose();
+            let keep = false;
+            try {
+                const listed = await read;
+                keep = listed.ok;
+                if (!listed.ok) { reportPolicyFailure(input, listed); return 0; }
+                const add = listed.value.items.filter(item => storageVerdictStartsTicked(item.verdict) && item.collectable).map(toStorageItemRef);
+                if (add.length === 0) return 0;
+                const result = await setPile({ ...target, add });
+                return result.ok ? add.length : 0;
+            } finally {
+                if (!keep && preparedQuickest.get(key) === preparation) retirePreparedQuickest(key);
+            }
         },
         getReceipt(input: MachineStorageKey): MachineStorageReceipt | null { return receipts.get(machineKey(input)); },
         observeReceipt(input: MachineStorageKey, listener: () => void) { return receipts.observe(machineKey(input), listener); },
@@ -594,13 +632,14 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         daemonStateChanged(input: MachineStorageKey, version: number | null | undefined) {
             const key = machineKey(input);
             if (daemonVersions.has(key) && daemonVersions.get(key) === version) return;
+            if (daemonVersions.has(key)) retirePreparedQuickest(key);
             daemonVersions.set(key, version);
             const status = summaries.getState(input).status;
             if (status === 'not_reported' || status === 'error' || status === 'policy_unavailable') summaries.invalidate(input);
             for (const entry of categoryDemands.values()) if (machineKey(entry.input) === key && categories.getState(entry.input).status !== 'ready') categories.invalidate(entry.input);
             for (const entry of scanDemands.values()) if (machineKey(entry.input) === key && scans.getState(entry.input).status !== 'ready') scans.invalidate(entry.input);
         },
-        reset() { summaries.reset(); categories.reset(); piles.reset(); scans.reset(); itemLists.reset(); categoryDemands.clear(); pileDemands.clear(); scanDemands.clear(); itemDemands.clear(); pileWrites.clear(); daemonVersions.clear(); receipts.clear(); restoreOutcomes.clear(); scanStartFailures.clear(); },
+        reset() { for (const key of preparedQuickest.keys()) retirePreparedQuickest(key); summaries.reset(); categories.reset(); piles.reset(); scans.reset(); itemLists.reset(); categoryDemands.clear(); pileDemands.clear(); scanDemands.clear(); itemDemands.clear(); pileWrites.clear(); daemonVersions.clear(); receipts.clear(); restoreOutcomes.clear(); scanStartFailures.clear(); },
     };
 }
 

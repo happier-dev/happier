@@ -3050,7 +3050,9 @@ export async function startDaemon(
       processLeftBehindPass.firstPass(),
       readGuardCeilingCapability(),
     ]);
-    const requesterForProcessOwner: Parameters<typeof createProcessActionExecutor>[0]['requesterForOwner'] = (owner, roots) => {
+    const requesterForProcessOwner = (
+      owner: Parameters<typeof resolveProcessOwnerRequester>[0], roots: Parameters<typeof resolveProcessOwnerRequester>[1],
+    ) => {
       const target = machineResourceTarget();
       const serverId = resolveBoundHomeServerIdentityId();
       return target && serverId ? resolveProcessOwnerRequester(owner, roots, {

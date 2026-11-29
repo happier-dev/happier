@@ -3,7 +3,7 @@ import type { ProcessCensusDependencies } from '@/processes/census/processCensus
 import { localServiceProcfsFixture } from '../local/services/inventory/platform/censusFixture.testkit';
 import { createProcessOwnershipRuntime } from '../processes/ownership/processOwnershipRuntime';
 import { resolveProcessOwnerRequester } from '../processes/ownership/resolveProcessOwnerRequester';
-import type { HappierProcessRoot, ProcessOwnerRef } from '../processes/ownership/types';
+import type { ProcessOwnerRef } from '../processes/ownership/types';
 import { listHappierProcessRoots } from '../processes/roots/listHappierProcessRoots';
 import { createProcessActionExecutor } from '../processes/actions/processActionExecutor';
 import { processRef } from '../processes/view/processRef';
@@ -25,7 +25,7 @@ describe('Guard process refs consumed by Processes', () => {
   it('projects the admitted native birth and stops that birth while refusing a reused PID', async () => withTempDir('guard-process-refs-', async directory => {
     const scope = '123456789abc';
     const target = { serverId: 'home', machineId: 'machine', installationId: 'installation' };
-    const requesterForOwner = (owner: ProcessOwnerRef, roots: readonly HappierProcessRoot[]) =>
+    const requesterForOwner = (owner: ProcessOwnerRef, roots: Parameters<typeof resolveProcessOwnerRequester>[1]) =>
       resolveProcessOwnerRequester(owner, roots, { target, custodianAccountId: 'owner' });
     const absent = new Set<number>();
     let birth = 12345;

@@ -1034,6 +1034,57 @@ describe('machine storage cleanup and item lists', () => {
         first(); second();
     });
 
+    it.each(['in flight', 'settled'] as const)('shares a Low Disk page with its first matching demand when %s', async timing => {
+        const h = harness();
+        await h.store.read(key);
+        const input = { ...key, list: 'suggestions' as const, quickestForVolume: 'data' };
+        const list = createDeferred<ReturnType<typeof success>>();
+        let actions = 0;
+        let writes = 0;
+        boundary.reply.mockImplementation((action: string) => {
+            if (action === 'machines.storage.suggestions.list') {
+                actions++;
+                return list.promise;
+            }
+            if (action === 'machines.storage.pile.get' || action === 'machines.storage.pile.set') {
+                if (action === 'machines.storage.pile.set') writes++;
+                return Promise.resolve(success({ revision: 1, items: [], summary: summary().pile }));
+            }
+            return Promise.resolve(success(summary()));
+        });
+        const preparation = h.store.prepareLowDisk({ ...key, volumeId: 'data' });
+        await vi.waitFor(() => expect(actions).toBe(1));
+        let release = timing === 'in flight' ? h.store.demandItems(input) : undefined;
+        try {
+            list.resolve(success({ revision: 1, items: [item] }));
+            expect(await preparation).toBe(1);
+            release ??= h.store.demandItems(input);
+            await vi.waitFor(() => expect(h.store.getItems(input)).toMatchObject({ status: 'ready', page: { items: [item] } }));
+            expect({ actions, writes }).toEqual({ actions: 1, writes: 1 });
+        } finally { release?.(); }
+    });
+
+    it('retires a settled Low Disk page across a known items revision change before mount', async () => {
+        const h = harness();
+        await h.store.read(key);
+        const input = { ...key, list: 'suggestions' as const, quickestForVolume: 'data' };
+        let reads = 0;
+        boundary.reply.mockImplementation((action: string) => {
+            if (action === 'machines.storage.suggestions.list') {
+                reads++;
+                return Promise.resolve(success({ revision: reads, items: reads === 1 ? [{ ...item, collectable: false }] : [item] }));
+            }
+            return Promise.resolve(success({ ...summary(2), itemsRevision: 2 }));
+        });
+        expect(await h.store.prepareLowDisk({ ...key, volumeId: 'data' })).toBe(0);
+        await h.store.sizeAgain(key);
+        const release = h.store.demandItems(input);
+        try {
+            await vi.waitFor(() => expect(h.store.getItems(input)).toMatchObject({ status: 'ready', page: { revision: 2, items: [item] } }));
+            expect(reads).toBe(2);
+        } finally { release(); }
+    });
+
     it('prepares the low-disk pile from the quickest Safe items for the named disk, through the ordinary collect Action', async () => {
         const h = harness();
         await h.store.read(key);

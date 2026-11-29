@@ -91,7 +91,7 @@ it('projects admitted language-server Home identity across routing aliases throu
         if (read.status !== 'ok') throw new Error('Native process ownership unavailable');
         const root = read.roots.find(candidate => candidate.pid === pid);
         expect(root).toMatchObject({ owner: { kind: 'service', serviceId: expect.stringMatching(/^lsp:/) }, live: true });
-        const requesterForOwner: Parameters<typeof createProcessActionExecutor>[0]['requesterForOwner'] = (owner, roots) =>
+        const requesterForOwner = (owner: Parameters<typeof resolveProcessOwnerRequester>[0], roots: Parameters<typeof resolveProcessOwnerRequester>[1]) =>
             resolveProcessOwnerRequester(owner, roots, { target, custodianAccountId: accountId });
         const projectionOptions = {
                 platform: process.platform as 'linux' | 'darwin' | 'win32', selfPid: process.pid, allProcessesVisible: true,

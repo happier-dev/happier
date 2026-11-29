@@ -660,6 +660,76 @@ describe('Vercel retained REST resource', () => {
     expect(calls.every(call => !call.init?.method || call.init.method === 'GET')).toBe(true);
   });
 
+  it('qualifies a page of 100 snapshots sharing a source with one source GET', async () => {
+    const snapshots = Array.from({ length: 100 }, (_, i) => ({ ...snapshot, id: 'snap_' + i }));
+    const { client, calls } = fixture(url => url.pathname === '/v2/sandboxes/snapshots'
+      ? json({ snapshots, pagination: { next: null } }) : json({ session }));
+    expect(await client.preparation.snapshots(resource)).toEqual({ kind: 'present', ids: snapshots.map(row => row.id) });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('overlaps distinct source GETs on a page and reuses the evidence on the next page', async () => {
+    const secondSource = { ...session, id: 'sbx_two' };
+    const second = { ...snapshot, id: 'snap_two', sourceSessionId: secondSource.id };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const { client, calls } = fixture(async url => {
+      if (url.pathname === '/v2/sandboxes/snapshots') {
+        return url.searchParams.has('cursor')
+          ? json({ snapshots: [{ ...snapshot, id: 'snap_later' }], pagination: { next: null } })
+          : json({ snapshots: [snapshot, second], pagination: { next: 'page-two' } });
+      }
+      if (url.pathname.endsWith('/' + session.id)) { await held; return json({ session }); }
+      return json({ session: secondSource });
+    });
+    const qualification = client.preparation.snapshots(resource);
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(calls.filter(call => call.url.pathname.includes('/sessions/'))).toHaveLength(2);
+    } finally {
+      release();
+      expect(await qualification).toEqual({ kind: 'present', ids: [snapshot.id, second.id, 'snap_later'] });
+    }
+    expect(calls).toHaveLength(4);
+  });
+
+  it.each([false, true])('reuses exact named absence during retained cleanup (deleted=%s)', async present => {
+    let deleted = false;
+    const operation: VercelOperation = { kind: 'delete', resource, phase: 'delete', snapshotIds: [snapshot.id] };
+    const { client, calls } = fixture((url, init) => {
+      if (init?.method === 'DELETE') { deleted = true; return json({}); }
+      if (url.pathname.includes('/snapshots/')) return json({ snapshot });
+      return present && !deleted ? json({ sandbox: named('stopped'), session }) : json({}, 404);
+    });
+    expect(await client.destroy({ nativeOperation: operation })).toEqual({ kind: 'accepted', nativeOperationRef: reference(operation) });
+    expect(calls.filter(call => call.init?.method === 'GET')).toHaveLength(present ? 3 : 2);
+    expect(calls.filter(call => call.init?.method === 'DELETE').map(call => call.url.searchParams.get('deleteOrphanSnapshots')))
+      .toEqual(present ? ['true'] : []);
+    calls.length = 0;
+    expect(await client.cleanup(operation)).toEqual({ kind: 'retryable' });
+    expect(calls.filter(call => call.init?.method === 'GET')).toHaveLength(2);
+  });
+
+  it('reuses exact named absence and overlaps exact snapshot reads in retained order', async () => {
+    const operation: VercelOperation = { kind: 'delete', resource, phase: 'delete', snapshotIds: ['snap_first', 'snap_second'] };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const { client, calls } = fixture(async url => {
+      if (url.pathname.endsWith('/snap_first')) { await held; return json({}, 503); }
+      if (url.pathname.endsWith('/snap_second')) return json({}, 429);
+      return json({}, 404);
+    });
+    const destroyed = client.destroy({ nativeOperation: operation });
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(calls.filter(call => call.url.pathname.includes('/snapshots/'))).toHaveLength(2);
+    } finally {
+      release();
+      expect(await destroyed).toMatchObject({ kind: 'unknown', code: 'vercel_http_503' });
+    }
+    expect(calls).toHaveLength(3);
+  });
+
   it('keeps deletion incomplete while exact owned snapshot survives', async () => {
     const operation: VercelOperation = { kind: 'delete', resource, phase: 'delete', snapshotIds: [snapshot.id] };
     const { client, calls } = fixture(url => url.pathname.includes('/snapshots/') ? json({ snapshot }) : json({}, 404));

@@ -24,6 +24,7 @@ describe('opening a machine page from an attention entry', () => {
         const serverId = await homes.addHome({ name: 'Page intent', serverUrl: 'https://machine-intent.test',
             serverIdentityId: 'srv_machine_intent', accountId: 'owner', currentAccount: true });
         const target = { serverId, machineId: 'm' };
+        const scoped = { ...target, expectedAccountId: 'owner' };
         const safe = StorageItemV1Schema.parse({ itemId: 'cache', kind: 'suggestion', title: 'Cache', path: '/data/cache',
             evidence: [], verdict: 'safe', reason: { code: 'rebuilds' }, collectable: true,
             size: { allocatedBytes: 64, freesBytes: 64, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false } });
@@ -46,10 +47,10 @@ describe('opening a machine page from an attention entry', () => {
             throw new Error(`Unexpected machine intent RPC: ${method}`);
         });
         beginMachinePageTabIntent(target, { id: 'storage', prepare: 'lowDisk', volumeId: 'data' });
-        await vi.waitFor(() => expect(machineStorageStore.getPile(target)).toMatchObject({
+        await vi.waitFor(() => expect(machineStorageStore.getPile(scoped)).toMatchObject({
             pending: false, page: { revision: 2, items: [{ itemId: safe.itemId, path: safe.path }], summary: { count: 1, freesBytes: 64 } },
         }));
-        expect(machineStorageStore.getPile({ ...target, machineId: 'another-machine' }).page).toBeNull();
+        expect(machineStorageStore.getPile({ ...scoped, machineId: 'another-machine' }).page).toBeNull();
         boundary.rpc.mockClear();
         beginMachinePageTabIntent(target, { id: 'storage' });
         beginMachinePageTabIntent(target, { id: 'processes', sort: 'memory' });

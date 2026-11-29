@@ -414,14 +414,21 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     if (resumed.value.sandbox.status !== 'running') return { kind: 'unknown', code: 'vercel_resume_unconfirmed' };
     return { kind: 'confirmed' };
   }
-  async function qualifySnapshot(resource: VercelResource, snapshot: ProtocolSchemaOutput<typeof snapshotSchema>): Promise<Readonly<{ kind: 'present'; value: ProtocolSchemaOutput<typeof snapshotSchema> }> | Failure> {
-    const source = await http(sessionPath(snapshot.sourceSessionId));
+  async function readSnapshotSource(id: string) {
+    const source = await http(sessionPath(id));
     if (source.kind !== 'ok') return source.kind === 'absent'
       ? { kind: 'unknown', code: 'vercel_cleanup_unqualified', ...(source.nativeCause ? { nativeCause: source.nativeCause } : {}) } : source;
     const decoded = sessionResponse.safeParse(source.value);
+    return decoded.success && decoded.data.session.id === id
+      ? { kind: 'present' as const, value: decoded.data.session } : { kind: 'unknown' as const, code: 'vercel_cleanup_unqualified' };
+  }
+  async function qualifySnapshot(resource: VercelResource, snapshot: ProtocolSchemaOutput<typeof snapshotSchema>,
+      readSource = readSnapshotSource): Promise<Readonly<{ kind: 'present'; value: ProtocolSchemaOutput<typeof snapshotSchema> }> | Failure> {
+    const source = await readSource(snapshot.sourceSessionId);
+    if (source.kind !== 'present') return source;
     // Vercel requests the initial session before committing its named sandbox.
-    if (!decoded.success || decoded.data.session.id !== snapshot.sourceSessionId || decoded.data.session.projectId !== resource.projectId
-      || decoded.data.session.sourceSandboxName !== resource.name || snapshot.createdAt < resource.createdAt) {
+    if (source.value.projectId !== resource.projectId || source.value.sourceSandboxName !== resource.name
+      || snapshot.createdAt < resource.createdAt) {
       return { kind: 'unknown', code: 'vercel_cleanup_unqualified' };
     }
     return { kind: 'present', value: snapshot };
@@ -441,6 +448,14 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
   }
   async function snapshots(resource: VercelResource): Promise<Readonly<{ kind: 'present'; ids: readonly string[] }> | Failure> {
     const ids: string[] = [];
+    const sources = new Map<string, ReturnType<typeof readSnapshotSource>>();
+    const readSource = (id: string) => {
+      const existing = sources.get(id);
+      if (existing) return existing;
+      const read = readSnapshotSource(id);
+      sources.set(id, read);
+      return read;
+    };
     let cursor: string | null = null;
     const seen = new Set<string>();
     do {
@@ -449,11 +464,14 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
         ? { kind: 'unknown', code: 'vercel_cleanup_unqualified', ...(page.nativeCause ? { nativeCause: page.nativeCause } : {}) } : page;
       const parsed = pageSchema.safeParse(page.value);
       if (!parsed.success) return { kind: 'unknown', code: 'vercel_cleanup_unqualified' };
-      for (const snapshot of parsed.data.snapshots) {
-        if (snapshot.status === 'deleted') continue;
-        const qualified = await qualifySnapshot(resource, snapshot);
-        if (qualified.kind !== 'present') return qualified;
-        ids.push(snapshot.id);
+      // A provider page supplies the dispatch batch. Keep qualification order
+      // so a typed failure still belongs to the first failing attachment.
+      const qualified = await Promise.allSettled(parsed.data.snapshots.filter(snapshot => snapshot.status !== 'deleted')
+        .map(snapshot => qualifySnapshot(resource, snapshot, readSource)));
+      for (const result of qualified) {
+        if (result.status === 'rejected') throw result.reason;
+        if (result.value.kind !== 'present') return result.value;
+        ids.push(result.value.value.id);
       }
       cursor = parsed.data.pagination.next;
       if (cursor && seen.has(cursor)) return { kind: 'unknown', code: 'vercel_cleanup_unqualified' };
@@ -467,9 +485,14 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     const native = await read(operation.resource);
     if (native.kind === 'present') return { kind: 'retryable' };
     if (native.kind !== 'absent') return native;
+    return cleanupAbsentResource(operation.snapshotIds);
+  }
+  async function cleanupAbsentResource(snapshotIds: readonly string[]): Promise<{ kind: 'confirmed' } | { kind: 'retryable' } | Failure> {
     let survives = false;
-    for (const id of operation.snapshotIds) {
-      const snapshot = await readSnapshot(id);
+    const snapshots = await Promise.allSettled(snapshotIds.map(readSnapshot));
+    for (const result of snapshots) {
+      if (result.status === 'rejected') throw result.reason;
+      const snapshot = result.value;
       if (snapshot.kind === 'present' && snapshot.value.status !== 'deleted') survives = true;
       else if (snapshot.kind !== 'absent' && snapshot.kind !== 'present') return snapshot;
     }
@@ -529,7 +552,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     // Vercel owns orphan/reference qualification. Unconditional snapshot DELETE
     // would destroy a deliberately shared restore source. Native orphan cleanup
     // is asynchronous; exact survivors remain retained and visibly incomplete.
-    const cleaned = await cleanupEvidence(operation);
+    const cleaned = await cleanupAbsentResource(operation.snapshotIds);
     return cleaned.kind === 'confirmed' ? { kind: 'confirmed' } : cleaned.kind === 'retryable'
       ? accepted(operation) : nativeFailureResult(cleaned);
   }

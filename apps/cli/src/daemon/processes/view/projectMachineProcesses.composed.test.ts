@@ -4,6 +4,9 @@ import type { ProcessCensusSnapshot } from '@/processes/census/processCensus';
 import { listHappierProcessRoots } from '../roots/listHappierProcessRoots';
 import { resolveProcessOwnership } from '../ownership/resolveProcessOwnership';
 import { projectMachineProcesses } from './projectMachineProcesses';
+import { resolveProcessOwnerRequester } from '../ownership/resolveProcessOwnerRequester';
+import type { HappierProcessRoot, ResolvedProcessOwnership } from '../ownership/types';
+import type { NormalizedLocalServiceInventorySnapshot } from '@/daemon/local/services/inventory/scanner';
 import { processRef } from './processRef';
 import { buildMachineProcessesView } from '../../../../../ui/sources/components/machines/processes/processesPresentation';
 
@@ -33,4 +36,51 @@ it('carries the native Session root through the compact wire answer into the wid
     const view = buildMachineProcessesView({ answer, scope: 'happier', ownersOnly: true,
         sort: { key: 'memory', direction: 'descending' } });
     expect(view.items.find(row => row.key === 'o:session:owner-session')).toMatchObject({ rootRef, rootLevel: 'proven' });
+});
+
+it('visits unmatched roots and inventory entries once and resolves requester evidence once per owner', () => {
+    const target = { serverId: 'home', machineId: 'machine', installationId: 'install' };
+    const context = { target, custodianAccountId: 'owner' };
+    const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = {
+        status: 'ok', capturedAtMs: 100_000, logicalCpus: 4,
+        rows: Array.from({ length: 100 }, (_, i) => ({
+            pid: i + 10, ppid: 1, name: 'worker', start: { startTimeMs: i + 10 },
+            principal: { kind: 'uid', value: '1' }, memory: null, cpuTimeUs: 0,
+        })),
+    };
+    const roots: HappierProcessRoot[] = [];
+    const rows: ResolvedProcessOwnership[] = snapshot.rows.map((row, i) => {
+        const group = Math.floor(i / 2);
+        const owner = group === 1 || group === 2 ? { kind: 'terminal', terminalId: String(group), sessionId: '3' } as const
+            : { kind: 'session', sessionId: String(group) } as const;
+        roots.push({ owner, pid: row.pid, start: row.start, live: true, ownerCreatedAtMs: row.pid,
+            ...(owner.kind === 'session' ? { requesterWorkAttributionV1: { ...target, accountId: i === 99 ? 'conflicting' : 'owner' } } : {}) });
+        return { ...row, owner, ownerEnded: false, level: 'proven', evidence: [], chain: [] };
+    });
+    let rootVisits = 0;
+    roots.push(...Array.from({ length: 50 }, (_, i): HappierProcessRoot => ({
+        get owner() { rootVisits++; return { kind: 'session', sessionId: 'historical-' + i }; },
+        pid: i + 1000, start: { startTimeMs: 0 }, live: false, ownerCreatedAtMs: 0,
+    })));
+    let inventoryVisits = 0;
+    const entries: NormalizedLocalServiceInventorySnapshot['entries'] = Array.from({ length: 3 }, (_, i) => ({
+        id: 'listener-' + i, machineId: 'machine', address: { kind: 'loopback', host: '127.0.0.1', family: 'ipv4' },
+        port: 5173 + i, protocol: 'tcp', detectedAt: 1, lastSeenAt: 1,
+        get state() { inventoryVisits++; return 'listening'; }, source: 'detected', labels: [], confidence: 'high',
+        processOwnershipConfidence: 'high', workspaceAssociationConfidence: 'high', diagnostics: [],
+        provenance: { process: { pid: 10, processStartTimeMs: i === 0 ? 10 : i === 1 ? 9 : undefined, lineagePids: [10], command: 'worker', redacted: true } },
+    }));
+    let requesterReads = 0;
+    const answer = projectMachineProcesses({ status: 'ok', snapshot, roots, rows },
+        { machineId: 'machine', scope: 'happier', view: 'tree' }, { accountId: 'owner', custodianAccountId: 'owner' },
+        { platform: 'linux', selfPid: 10, allProcessesVisible: false, confirmed: [], bootTimeMs: 0,
+            ports: { v: 1, machineId: 'machine', generatedAt: 1, refreshState: 'idle', entries, diagnostics: [] },
+            requesterForOwner: (owner, allRoots) => {
+                requesterReads++;
+                return resolveProcessOwnerRequester(owner, allRoots, context);
+            } });
+    expect(answer.owners).toHaveLength(49);
+    expect(answer.owners[0]).toMatchObject({ root: { ref: processRef(10, rows[0].start) },
+        members: [{ ports: [{ port: 5173 }, { port: 5175 }] }, { pid: 11 }] });
+    expect({ requesterReads, rootVisits, inventoryVisits }).toEqual({ requesterReads: 50, rootVisits: 50, inventoryVisits: 3 });
 });
