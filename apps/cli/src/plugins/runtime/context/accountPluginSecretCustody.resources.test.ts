@@ -33,6 +33,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { readSavedSecretCatalogForOperation } from '@/settings/secrets/savedSecretCatalogRead';
+import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
 import type { StoredCredentials } from '@/persistence';
 import { createAccountPluginSecretCustodyRouter } from './accountPluginSecretCustody';
 import { createStableDeclaredPluginSecretsHost } from './secrets';
@@ -68,6 +69,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
         const recipientSeed = new Uint8Array(32).fill(17);
         const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSeed).publicKey;
         const repairedEnvelopes: ReturnType<typeof SavedSecretResourceEnvelopeRepairInputV1Schema.parse>[] = [];
+        const resourcesWithTeamGrant = new Set<string>();
         const stored = () => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
             payload: raw, randomBytes: length => new Uint8Array(length).fill(8) }) } : { t: 'plain' as const, v: raw };
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_fixture_home' } } })));
@@ -83,12 +85,14 @@ describe('plugin resource custody through real Account and resource wiring', () 
                 recipientEnvelopeReadiness: material ? { status: 'available' } : { status: 'unavailable', reason: 'plain_account' } } };
             if (path === '/v2/account/settings') return { status: 200, data: { content: stored(), version } };
             if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [...resources.values()] } };
-            if (path === '/v1/account/saved-secrets/resources/envelope-census') return { status: 200, data: {
-                resourceId: new URL(String(url)).searchParams.get('resourceId'), revision: 1, nextCursor: null,
-                recipients: [{ account: { kind: 'account', accountId: 'team-data-member', firstName: null, lastName: null, username: null, avatarUrl: null },
+            if (path === '/v1/account/saved-secrets/resources/envelope-census') {
+                const resourceId = new URL(String(url)).searchParams.get('resourceId')!;
+                return { status: 200, data: { resourceId, revision: 1, nextCursor: null,
+                recipients: resourcesWithTeamGrant.has(resourceId) ? [{ account: { kind: 'account', accountId: 'team-data-member', firstName: null, lastName: null, username: null, avatarUrl: null },
                     readiness: { status: 'available', contentPublicKey: Buffer.from(recipientPublicKey).toString('base64'),
-                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) }, envelopeStatus: 'missing' }],
-            } };
+                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) }, envelopeStatus: 'missing' }] : [],
+                } };
+            }
             if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,
                 complete: true, referenceGuardRevision: 3, transferControl: { status: 'absent' }, diagnostics: [] } };
             if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 3 } };
@@ -122,6 +126,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
                         kind: input.kind, revision: 1, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] }).resources[0]!;
                 resources.set(input.resourceId, row);
+                if (input.teamGrants?.includes('team-data')) resourcesWithTeamGrant.add(input.resourceId);
                 creates++;
                 return { status: 200, data: { resourceId: input.resourceId, revision: 1 } };
             }
@@ -222,6 +227,17 @@ describe('plugin resource custody through real Account and resource wiring', () 
                     audience: { teamGrants: ['team-data'] } })).rejects.toMatchObject({ code: 'secret_save_client_required' });
                 expect(creates).toBe(1);
                 persistence.read.mockResolvedValue(credentials);
+
+                const readsBeforePrivateSave = vi.mocked(axios.get).mock.calls.length;
+                const privateSecret = await createSharedSavedSecretForOperation({
+                    name: 'Private database login', value: 'owner-only-login', audience: {}, expectedScopeKey: scopeKey,
+                    signal: signal.signal, assertCurrent: () => {}, readCredentials: async () => credentials,
+                });
+                expect(privateSecret.resourceRevision).toBe(1);
+                const readsDuringPrivateSave = vi.mocked(axios.get).mock.calls.slice(readsBeforePrivateSave)
+                    .map(([url]) => new URL(String(url)).pathname);
+                expect(readsDuringPrivateSave.filter(path => path.startsWith('/v1/account/saved-secrets/resources/'))).toEqual([]);
+                resources.delete(privateSecret.ref.slice('happier:shared-secret:v1:'.length));
             }
             // The returned ref is an ordinary resource; no plugin binding or
             // Environment mutation was created, and normal resource custody owns it.

@@ -67,7 +67,8 @@ export async function createSharedSavedSecretForOperation(input: Readonly<{
                 ? { details: { candidateRef: formatSharedSavedSecretRefV1(prepared.resourceId) } } : {}),
         });
         const settled = SharedSavedSecretMutationOutputV1Schema.parse(result);
-        if (storage.mode === 'e2ee') {
+        const hasRecipients = input.audience.accountGrants?.length || input.audience.teamGrants?.length || input.audience.groupGrants?.length;
+        if (storage.mode === 'e2ee' && hasRecipients) {
             // Creation is already settled. Repair cannot authorize replaying it.
             await repairSavedSecretResourceEnvelopesForOperation({ credentials, expectedScopeKey: input.expectedScopeKey,
                 resourceId: settled.resourceId, expectedRevision: settled.revision, signal: input.signal, assertCurrent,
