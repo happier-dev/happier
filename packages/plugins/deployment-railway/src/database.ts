@@ -4,7 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { builtinDatabaseCapabilities } from '@happier-dev/databases/capabilities';
 import { parseDatabaseConnectionUrl } from '@happier-dev/databases/connection';
-import { engines, railway, readFailure, selectedService, type Engine, type Scope } from './provider.js';
+import { engines, railway, readFailure, selectedService, type Engine } from './provider.js';
 
 function descriptor(engine: Engine, target: DatabaseManagedDeploymentTargetV1,
   placement: DatabaseDescriptorV1['placement']): DatabaseDescriptorV1 {
@@ -13,8 +13,8 @@ function descriptor(engine: Engine, target: DatabaseManagedDeploymentTargetV1,
 }
 
 /** The selected service's private address; it names the engine and database. */
-async function privateAddress(engine: Engine, preparation: Scope, context: PluginAccountActionContext) {
-  const value = await railway(context).project.readServiceVariable(selectedService(preparation), engines[engine].privateVariable).catch(readFailure);
+async function privateAddress(engine: Engine, service: ReturnType<typeof selectedService>, context: PluginAccountActionContext) {
+  const value = await railway(context).project.readServiceVariable(service, engines[engine].privateVariable).catch(readFailure);
   if (!value) return null;
   try {
     const parsed = parseDatabaseConnectionUrl(value);
@@ -28,10 +28,15 @@ export function railwayDatabaseRuntime(engine: Engine): DeploymentTargetDatabase
   return {
     async readRoleEndpoint({ preparation }, context) {
       const service = selectedService(preparation);
-      const address = await privateAddress(engine, preparation, context);
+      const [privateResult, proxiesResult] = await Promise.allSettled([
+        privateAddress(engine, service, context),
+        railway(context).project.listTcpProxies(service).catch(readFailure),
+      ]);
+      if (privateResult.status === 'rejected') throw privateResult.reason;
+      const address = privateResult.value;
       if (!address) throw new PluginError({ code: 'database_connection_unavailable' });
-      const proxies = await railway(context).project.listTcpProxies(service).catch(readFailure);
-      const proxy = proxies.find(candidate => candidate.applicationPort === engines[engine].port);
+      if (proxiesResult.status === 'rejected') throw proxiesResult.reason;
+      const proxy = proxiesResult.value.find(candidate => candidate.applicationPort === engines[engine].port);
       if (!proxy) throw new PluginError({ code: 'database_public_networking_required',
         message: 'Turn on Public Networking for this database service in Railway, then try again.' });
       const url = new URL(address.value);
@@ -44,7 +49,7 @@ export function railwayDatabaseRuntime(engine: Engine): DeploymentTargetDatabase
       return { connectionString: url.toString(), trust: 'encrypted_unverified' };
     },
     async listTargets({ preparation, target, placement }, context) {
-      const database = (await privateAddress(engine, preparation, context))?.database;
+      const database = (await privateAddress(engine, selectedService(preparation), context))?.database;
       if (!database) return { targets: [], completeness: { complete: false, reason: 'transport_unproven' } };
       return { targets: [descriptor(engine, { ...target, database }, placement)], completeness: { complete: true } };
     },

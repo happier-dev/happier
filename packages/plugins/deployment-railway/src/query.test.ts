@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { definePlugin, DeploymentTargetPreparationBaseV1ProtocolSchema, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -75,12 +75,14 @@ describe('Railway read-role endpoint', () => {
     providerEnvironment: { kind: 'native', selection },
   });
 
-  async function readEndpoint(engine: 'postgresql' | 'mysql', proxies: unknown[], selection: Readonly<Record<string, string>> = coordinates) {
+  async function readEndpoint(engine: 'postgresql' | 'mysql', proxies: unknown[], selection: Readonly<Record<string, string>> = coordinates,
+    beforeRespond?: (field: string) => Promise<void>) {
     const calls: Array<{ field: string; variables: unknown }> = [];
     const http = createPluginHttpFixture({ async request(request) {
       const body = JSON.parse(new TextDecoder().decode(request.body));
       const field = String(body.query).includes('tcpProxies') ? 'tcpProxies' : 'variablesForServiceDeployment';
       calls.push({ field, variables: body.variables });
+      await beforeRespond?.(field);
       const data = field === 'tcpProxies' ? { tcpProxies: proxies } : { variablesForServiceDeployment: {
         [engine === 'postgresql' ? 'DATABASE_URL' : 'MYSQL_URL']: `${engine}://privileged:private-password@database.railway.internal:${engine === 'postgresql' ? 5432 : 3306}/railway?sslmode=disable`,
       } };
@@ -130,6 +132,25 @@ describe('Railway read-role endpoint', () => {
     const { result } = await readEndpoint('postgresql', [{ domain: 'web.proxy.rlwy.net', proxyPort: 40000, applicationPort: 8080 }]);
     expect(result).toMatchObject({ ok: false, code: 'database_public_networking_required',
       message: expect.stringContaining('Public Networking') });
+  });
+
+  it('starts both endpoint reads before the private address returns', async () => {
+    const started: string[] = [];
+    let releaseAddress = () => {};
+    const address = new Promise<void>(resolve => { releaseAddress = resolve; });
+    const result = readEndpoint('postgresql', [
+      { domain: 'shuttle.proxy.rlwy.net', proxyPort: 41234, applicationPort: 5432 },
+    ], coordinates, async field => {
+      started.push(field);
+      if (field === 'variablesForServiceDeployment') await address;
+    });
+    try {
+      await vi.waitFor(() => expect(started).toHaveLength(2));
+    } finally {
+      releaseAddress();
+      await result;
+    }
+    await expect(result).resolves.toMatchObject({ result: { ok: true } });
   });
 
   it('refuses a service selected from another Railway environment without calling Railway', async () => {
