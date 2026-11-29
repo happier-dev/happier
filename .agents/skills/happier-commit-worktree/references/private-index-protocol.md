@@ -125,7 +125,7 @@ After committing a partial file, synchronize its full committed HEAD blob into t
 
 The canonical fast-path script synchronizes the commit's exact changed file paths after CAS succeeds. It reads the latest HEAD, proves the commit is still an ancestor, and prepares one deletion-aware, NUL-delimited `update-index --index-info` batch. Additions, symlinks and gitlinks use tree modes and object IDs; removed files use explicit zero-mode records. Literal pathspecs preserve whitespace and wildcard characters. Unrelated shared-index entries are untouched; excluded or later worktree edits remain dirty.
 
-Git acquires its ordinary index lock for the single batch. On contention the script waits for filesystem change notifications and retries with fresh HEAD records. It never deletes another writer's lock or imposes a competing timeout. An abandoned lock requires its owner's diagnosis; interrupting a wait does not undo the commit.
+The publication worker applies the batch to a temporary index. It then claims Git's ordinary index lock, rechecks the shared index and HEAD, and atomically replaces the shared index. On contention it waits for filesystem change notifications and retries with fresh HEAD records. If the calling process exits, the worker cancels an in-flight Git command and releases its own files. An existing lock from another writer stays under that writer's control. Interrupting publication leaves the ref update in place.
 
 If the process is interrupted after CAS, its stderr identifies the created commit. Resume synchronization without making another commit:
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -27,17 +27,18 @@ function repository(t) {
   return { root, repo, base, commit, git };
 }
 
-async function startPausedPublisher(t, { root, repo, base, commit }) {
+async function startPausedPublisher(t, { root, repo, base, commit }, phase = 'prepare') {
   const bin = join(root, 'bin');
   mkdirSync(bin);
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-  const marker = join(root, 'preparer.pid');
+  const marker = join(root, 'git.pid');
   const fixtureGit = join(bin, 'git');
   writeFileSync(fixtureGit, `#!/bin/sh
-case " $* " in
-  *" update-index "*)
-    if [ ! -e "$INDEX_FIXTURE_PID" ]; then
-      printf '%s\\n' "$$" > "$INDEX_FIXTURE_PID"
+case "$INDEX_FIXTURE_PHASE:$*" in
+  prepare:update-index" "*|publish:"rev-parse --verify HEAD")
+    if [ ! -e "$INDEX_FIXTURE_PID" ] &&
+       { [ "$INDEX_FIXTURE_PHASE" = prepare ] || [ -e .git/index.lock ]; }; then
+      printf '%s %s\\n' "$$" "$PPID" > "$INDEX_FIXTURE_PID"
       read -r _ < "$INDEX_FIXTURE_PIPE"
     fi
     ;;
@@ -51,32 +52,79 @@ exec "$REAL_GIT" "$@"
     `import { syncPublishedIndex } from ${JSON.stringify(moduleUrl.href)};
     await syncPublishedIndex(${JSON.stringify({ repo, base, commit })});`], {
     cwd: repo, env: { ...process.env, PATH: bin + delimiter + process.env.PATH, REAL_GIT: realGit,
-      INDEX_FIXTURE_PID: marker, INDEX_FIXTURE_PIPE: pipe },
+      INDEX_FIXTURE_PID: marker, INDEX_FIXTURE_PIPE: pipe, INDEX_FIXTURE_PHASE: phase },
     stdio: ['ignore', 'inherit', 'inherit'],
   });
+  let gitPid;
   t.after(() => {
-    child.kill('SIGKILL');
-    if (existsSync(marker)) {
-      try { process.kill(Number(readFileSync(marker, 'utf8')), 'SIGKILL'); } catch {}
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    if (gitPid && isRunning(gitPid)) {
+      try { process.kill(gitPid, 'SIGKILL'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
   });
   const exited = once(child, 'exit');
   while (!existsSync(marker) || !readFileSync(marker, 'utf8').trim()) {
     await new Promise(resolve => setTimeout(resolve, 20));
+    t.signal.throwIfAborted();
     assert.equal(child.exitCode, null, 'publisher exited before index preparation');
   }
-  return { child, exited, resume: () => writeFile(pipe, 'continue\n') };
+  const [pausedGit, ownerPid] = readFileSync(marker, 'utf8').trim().split(' ').map(Number);
+  assert.ok(pausedGit > 0 && ownerPid > 0);
+  gitPid = pausedGit;
+  return { child, exited, gitPid, ownerPid, resume: () => writeFile(pipe, 'continue\n') };
 }
 
-test('a killed index preparer leaves the shared index available to Git', {
+function isRunning(pid) {
+  // A terminated child can await reaping by init after its original parent dies.
+  if (process.platform === 'linux') {
+    try { return !readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1).startsWith('Z'); }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  }
+  const stat = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  assert.ifError(stat.error);
+  assert.ok(stat.status === 0 || stat.status === 1, stat.stderr);
+  return stat.status === 0 && !stat.stdout.trim().startsWith('Z');
+}
+
+for (const phase of ['prepare', 'publish']) test(`killing the publisher during ${phase} stops Git and leaves no index lock`, {
   skip: process.platform === 'win32', timeout: 15_000,
 }, async t => {
   const fixture = repository(t);
-  const { child, exited } = await startPausedPublisher(t, fixture);
+  const { child, exited, gitPid, ownerPid } = await startPausedPublisher(t, fixture, phase);
+  const gitDir = join(fixture.repo, '.git');
+  assert.equal(existsSync(join(gitDir, 'index.lock')), phase === 'publish');
+  assert.equal(isRunning(gitPid), true);
   child.kill('SIGKILL');
-  await exited;
-  assert.equal(existsSync(join(fixture.repo, '.git', 'index.lock')), false);
+  assert.deepEqual(await exited, [null, 'SIGKILL']);
+  let state;
+  const deadline = Date.now() + 3_000;
+  do {
+    state = {
+      gitRunning: isRunning(gitPid),
+      ownerRunning: isRunning(ownerPid),
+      leftovers: readdirSync(gitDir).filter(name => name === 'index.lock' || name.startsWith('index.commit-writer-')),
+    };
+    if (!state.gitRunning && !state.ownerRunning && !state.leftovers.length) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } while (Date.now() < deadline);
+  assert.deepEqual(state, { gitRunning: false, ownerRunning: false, leftovers: [] });
+  assert.equal(fixture.git('ls-files', '--', 'new'), '');
   fixture.git('add', 'new');
+});
+
+test('publication preserves non-UTF-8 index path bytes', { skip: process.platform !== 'linux' }, async t => {
+  const { repo, commit: base, git } = repository(t);
+  git('read-tree', base);
+  const name = Buffer.from([0x66, 0xff]);
+  writeFileSync(Buffer.concat([Buffer.from(`${repo}/`), name]), 'binary name\n');
+  git('add', '--all');
+  git('commit', '-qm', 'binary name');
+  const commit = git('rev-parse', 'HEAD');
+  git('read-tree', base);
+
+  assert.equal(await syncPublishedIndex({ repo, base, commit }), 1);
+  assert.deepEqual(execFileSync('git', ['ls-files', '-z'], { cwd: repo }), Buffer.concat([name, Buffer.from('\0new\0')]));
 });
 
 test('staging that arrives during private preparation survives publication', {
