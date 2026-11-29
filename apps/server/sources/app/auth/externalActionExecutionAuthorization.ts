@@ -225,6 +225,7 @@ import { isExternalActionApprovalReplyPurpose } from './externalActionApprovalRe
 import { isExternalActionApprovalArtifactPurpose } from './externalActionApprovalArtifactPurpose';
 import { deriveActionChildRequestIdV1, deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_AGENT_READINESS_CHILDREN_V1,
+    MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1,
     isMachineSetupCombinedActionIdV1, isMachineSetupNativeCodecActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isArtifactSignedInLinkCreateHttpPurpose, readExternalActionArtifactSignedInLinkPurpose } from './externalActionArtifactSignedInLinkPurpose';
 import { isExternalActionDeploymentPendingCancelPurpose } from './externalActionDeploymentPendingCancelPurpose';
@@ -784,6 +785,9 @@ export async function verifyWorkflowExternalActionRequesterAuthorization(input: 
     const combinedActionId = reviewedChild?.actionId ?? binding?.actionId;
     const declaredAgent = binding?.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
         && isReviewedSetupAgentInstall(input.actionId, input.origin);
+    const fleetUpdateLeaf = binding?.actionId === MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1
+        && input.actionId === MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1
+        && reviewedChild?.actionId === input.actionId;
     // The Run is the root's own Run, or a reviewed child's Run. A root's own Run
     // may carry the live Run's exact leaf proof for the receiver; it never names the Run.
     const isAdmittedRun = (actionId: typeof combinedActionId, child?: typeof reviewedChild) => !!binding && !!actionId
@@ -799,7 +803,8 @@ export async function verifyWorkflowExternalActionRequesterAuthorization(input: 
         || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
         || binding.admittedMachineRole !== 'manage'
         || !isAdmittedRun(combinedActionId, reviewedChild)
-            && !((declaredAgent || reviewedChild?.actionId === binding.actionId) && isAdmittedRun(binding.actionId))) return null;
+            && !((declaredAgent || fleetUpdateLeaf || reviewedChild?.actionId === binding.actionId)
+                && isAdmittedRun(binding.actionId))) return null;
     // A spawn-reviewed Setup parent admitted only its own Machine; its reviewed child digest pins the plan.
     const spawnSetupScope: Extract<NonNullable<ExternalActionExecutionAuthorizationBindingV1['deploymentPreparationAdmission']>,
         { operation: 'setup' }> | undefined = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1

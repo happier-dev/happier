@@ -1,13 +1,15 @@
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol';
+import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, ExternalActionHttpErrorSchema, createExternalActionDaemonDispatchResponse, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineSetupApplyInputV1Schema, MachineSetupUpdatesRolloutInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
@@ -49,12 +51,15 @@ it.each([
     { intent: 'setup-e2ee', remote: false, denyRemote: false }, { intent: 'setup-plain', remote: false, denyRemote: false },
     { intent: 'setup-e2ee', remote: true, denyRemote: false }, { intent: 'setup-plain', remote: true, denyRemote: false },
     { intent: 'setup-plain', remote: true, denyRemote: true },
+    { intent: 'fleet-e2ee', remote: false, denyRemote: false },
 ] as const)('keeps installed Workflow Setup requester custody through real Home ($intent, remote=$remote, denyRemote=$denyRemote)', async ({ intent, remote, denyRemote }) => {
     const [, receiver] = server.machines;
     const publisher = remote ? server.machines[0] : receiver;
-    const actionId = 'machines.setup.apply';
+    const fleet = intent === 'fleet-e2ee';
+    const parentActionId = fleet ? MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 : MACHINE_SETUP_APPLY_ACTION_ID_V1;
+    const actionId = fleet ? MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1 : MACHINE_SETUP_APPLY_ACTION_ID_V1;
     const parentRequestId = randomUUID();
-    const runId = deriveMachineSetupCombinedRunIdV1({ homeId: server.homeId,
+    const runId = deriveMachineSetupCombinedRunIdV1({ actionId: parentActionId, homeId: server.homeId,
         accountId: server.accountId, requestId: parentRequestId });
     const selection = { ref: { pluginId: 'happier.machine.recipes', recipeId: 'docker-engine', revision: '1' }, inputs: {} };
     const steps = createDockerEngineSetupSteps({ distribution: 'ubuntu', daemonUsername: 'happier', enginePresent: false });
@@ -65,7 +70,11 @@ it.each([
             nativeFacts: steps.map(step => ({ stepId: step.id, status: 'drifted', facts: {} })),
         }) }], sources: [{ kind: 'direct', setup: { items: intent === 'setup-plain' ? [] : [{ kind: 'softwareRecipe', selection }] } }],
     }] });
-    const combinedInput = remote ? MachineSetupApplyInputV1Schema.parse({ ...setupInput, machineId: publisher.id,
+    const update = { homeId: server.homeId, machineId: receiver.id, scope: 'security' as const,
+        plan: createMachineSetupEffectPlan({ basis: { kind: 'updates', machineId: receiver.id, scope: 'security' },
+            steps: [], nativeFacts: [] }) };
+    const combinedInput = fleet ? MachineSetupUpdatesRolloutInputV1Schema.parse({ homeId: server.homeId,
+        machineId: publisher.id, batches: [[update]], failurePolicy: 'fail_stop' }) : remote ? MachineSetupApplyInputV1Schema.parse({ ...setupInput, machineId: publisher.id,
         targets: [{ ...setupInput.targets[0], machineId: publisher.id }, ...setupInput.targets] }) : setupInput;
     const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
         definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
@@ -78,7 +87,7 @@ it.each([
     const secret = new Uint8Array(32).fill(7);
     const material = { type: 'dataKey' as const, machineKey: secret };
     const contentBinding = createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(secret).publicKey);
-    const mode = intent === 'setup-e2ee' ? 'e2ee' : 'plain';
+    const mode = intent === 'setup-e2ee' || fleet ? 'e2ee' : 'plain';
     const machineContentBefore = mode === 'e2ee' ? await db.machine.findMany({
         where: { id: { in: server.machines.map(machine => machine.id) } },
         select: { id: true, metadata: true, daemonState: true, dataEncryptionKey: true },
@@ -101,7 +110,7 @@ it.each([
         {
             const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                 binding: { serverIdentityId: server.homeId, accountId: server.accountId,
-                    authentication: { kind: 'account', tokenEpoch: server.tokenEpoch }, actionId, requestId: parentRequestId,
+                    authentication: { kind: 'account', tokenEpoch: server.tokenEpoch }, actionId: parentActionId, requestId: parentRequestId,
                     target: { kind: 'machine', machineId: publisher.id } }, input: combinedInput, material,
                 randomBytes: length => new Uint8Array(randomBytes(length)) }) : ExternalActionRequestEnvelopeSchema.parse({
                     v: 1, requestId: parentRequestId, target: { kind: 'machine', machineId: publisher.id }, input: combinedInput });
@@ -111,7 +120,7 @@ it.each([
                     orderBy: { id: 'asc' }, select: { id: true, metadata: true } });
                 await db.machine.update({ where: { id: receiver.id }, data: { accountId: foreign.id } });
                 try {
-                    const refused = await fetch(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`, {
+                    const refused = await fetch(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(parentActionId)}`, {
                         method: 'POST', headers: { authorization: `Bearer ${server.token}`, 'content-type': 'application/json' },
                         body: JSON.stringify({ v: 1, machineId: publisher.id, envelope }),
                     });
@@ -124,7 +133,7 @@ it.each([
                 }
                 return;
             }
-            const response = await fetch(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`, {
+            const response = await fetch(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(parentActionId)}`, {
                 method: 'POST', headers: { authorization: `Bearer ${server.token}`, 'content-type': 'application/json' },
                 body: JSON.stringify({ v: 1, machineId: publisher.id, envelope }),
             });
@@ -149,7 +158,7 @@ it.each([
             }] } : {}),
         });
         await server.claim(publisher.id);
-        if (!remote) {
+        if (!remote && !fleet) {
             const unlisted = server.machines[0];
             const requestId = `${runId}/${randomUUID()}/0`;
             // Keeping the envelope target admitted must not broaden the child scope.
@@ -177,7 +186,7 @@ it.each([
         }
         const requestId = `${runId}/${randomUUID()}/0`;
         const target = { kind: 'machine' as const, machineId: receiver.id };
-        const input = setupInput;
+        const input = fleet ? update : setupInput;
         const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: {
             serverIdentityId: server.homeId, accountId: server.accountId, authentication: { kind: 'account', tokenEpoch: server.tokenEpoch },
             actionId, requestId, target }, input, material, randomBytes: length => new Uint8Array(randomBytes(length)) })
@@ -215,7 +224,7 @@ it.each([
                 : prepareExternalActionResponseEnvelopeV1({ v: 1, actionId, requestId, execution: { ok: true, result: { operationId } } })));
             const dispatched = await fetch(`${server.baseUrl}/v1/actions/${actionId}`, {
                 method: 'POST', headers: { authorization: `Bearer ${server.token}`, 'content-type': 'application/json' },
-                body: JSON.stringify(request),
+                body: JSON.stringify({ v: 1, machineId: receiver.id, envelope, executionAuthorization: authorization }),
             });
             expect(dispatched.status).toBe(200);
             const dispatchedResult: unknown = await dispatched.json();
@@ -253,14 +262,26 @@ it.each([
                         actionCaller: { kind: 'workflowRun', runId, authorization: { ...accepted.authorization,
                             externalActionExecutionAuthorization: parent } } },
                 } } satisfies Parameters<typeof dispatchOriginalAccountAction>[0];
-            const delivered = await dispatchOriginalAccountAction(dispatchInput);
+            const dispatch = (credentials: typeof dispatchInput.credentials) => {
+                if (!fleet) return dispatchOriginalAccountAction({ ...dispatchInput, credentials });
+                const child = { action: MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1, role: 'update-0-0', input: update };
+                return invokeHostReviewedChildV1({
+                    parent: { actionId: parentActionId, input: combinedInput },
+                    child,
+                    context: { ...dispatchInput.installedWorkflow.context, runtimeAccountId: server.accountId,
+                        externalActionTarget: parent.binding.target, externalActionExecutionAuthorization: parent },
+                    admittedReview: { action: child.action, role: child.role, surface: 'cli' },
+                    execute: (_input, context) => dispatchOriginalAccountAction({ ...dispatchInput, credentials,
+                        installedWorkflow: { ...dispatchInput.installedWorkflow, context } }),
+                });
+            };
+            const delivered = await dispatch(dispatchInput.credentials);
             expect(delivered, delivered?.ok ? undefined : JSON.stringify({ errorCode: delivered?.errorCode,
                 requests: server.readRequestCosts().slice(-8) })).toMatchObject({ ok: true, result: { operationId } });
             expect(invocationCodec).toBe(true);
             const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
             const foreignToken = await auth.createToken(foreign.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
-            expect(await dispatchOriginalAccountAction({ ...dispatchInput,
-                credentials: { ...dispatchInput.credentials, token: foreignToken } })).toMatchObject({
+            expect(await dispatch({ ...dispatchInput.credentials, token: foreignToken })).toMatchObject({
                     ok: false, errorCode: 'admission_unavailable',
                 });
             expect(deliveries).toBe(1);
