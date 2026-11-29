@@ -1390,16 +1390,20 @@ export const DeploymentEnvironmentDetail = React.memo(
                       platformTitle={platformRef ? platform?.title ?? null : null}
                       onOpenReceipt={openServingReceipt} />
                   </ItemGroup>
-                  {/* The headline facts stay plain cells on the page under the card (dEnvOv KEEP item 3), not a second card. */}
-                  <ItemGroup header="none" surface="none" style={styles.factsGroup}>
-                    <FactStrip
-                      testID="project-deployments.environment.facts"
-                      layout="columns" narrow={props.phone}
-                      facts={activeReceipt
-                        ? overviewFacts(detail, services.length, activeReceipt.facts.retainedPreviousCount ?? null, latest?.state)
-                        : overviewPendingFacts(detail, latest?.state)}
-                    />
-                  </ItemGroup>
+                  {/* The headline facts stay plain cells on the page under the card (dEnvOv KEEP item 3), not a second card.
+                      They describe what serves, so an Environment that has never served (a failed first deploy) has none:
+                      no strip of placeholder dashes waiting for a receipt that will not come. */}
+                  {activeReceipt || activeId ? (
+                    <ItemGroup header="none" surface="none" style={styles.factsGroup}>
+                      <FactStrip
+                        testID="project-deployments.environment.facts"
+                        layout="columns" narrow={props.phone}
+                        facts={activeReceipt
+                          ? overviewFacts(detail, services.length, activeReceipt.facts.retainedPreviousCount ?? null, latest?.state)
+                          : overviewPendingFacts(detail, latest?.state)}
+                      />
+                    </ItemGroup>
+                  ) : null}
                 </>
               ) : (
                 <ItemGroupDefaultSurfaceProvider value="flat">

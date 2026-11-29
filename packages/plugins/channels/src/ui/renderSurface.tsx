@@ -9786,6 +9786,7 @@ function useSettingsExpandedConnection(subPath: string | undefined): readonly [
 function AccountLocalBindingsSurface(props: Readonly<{
   signal: AbortSignal;
   subPath: string | undefined;
+  machineUnavailableReason?: string;
 }>): React.ReactElement {
   const ingressAttention = useIngressAttentionRows(props.signal);
   const t = usePluginTranslation();
@@ -9808,10 +9809,22 @@ function AccountLocalBindingsSurface(props: Readonly<{
     refreshBindings();
   }, [refreshBindings, refreshConnections]);
 
+  // The same page as the daemon's Settings → Connections (its header, the host column's edges), so the page keeps
+  // its identity and place when the Machine comes and goes.
   return (
-    <Screen testID="channels-surface">
-      <ScrollArea safeArea contentContainerStyle={{ flexGrow: 1 }}>
-        <Stack gap="large" style={{ padding: theme.spacing.large }}>
+    <Screen testID="channels-surface" safeArea>
+      <ScrollArea contentContainerStyle={{ paddingBottom: theme.spacing.large * 2 }}>
+        <Stack gap="large">
+          <PageHeader
+            testID="channels-settings-header"
+            title={t('plugins.channels.page.title', 'Channels')}
+            description={t(
+              'plugins.channels.settings.description',
+              'Each connection is one bot, used by every conversation linked through it. Linked conversations are managed in Channels.',
+            )}
+            leading={<BrandMark size="medium" externallyLabelled />}
+            actionsLayout="hang"
+          />
           {savedPendingMachineReconciliation ? (
             <Status
               testID="channels-binding-saved-pending-machine-reconciliation"
@@ -9844,6 +9857,14 @@ function AccountLocalBindingsSurface(props: Readonly<{
             onConnectionCreated={() => {}}
             onRefresh={refreshConnectionPolicy}
             t={t}
+          />
+          {/* Adding a bot runs on the Machine ("Connect a bot" lands here): say why it can't happen now, in the
+              provider picker's place, as the Channels page says it for linking. */}
+          <ErrorState
+            testID="channels-provider-setup-unavailable"
+            kind="unavailable"
+            title={t('plugins.channels.surface.providerActionsUnavailableTitle', 'Provider actions need your selected machine')}
+            description={props.machineUnavailableReason}
           />
         </Stack>
       </ScrollArea>
@@ -14993,7 +15014,7 @@ function ChannelsAccountSettingsSurface(props: Readonly<{
 }>): React.ReactElement {
   const { resource } = useLivePluginResource(CHANNELS_BINDINGS_RESOURCE);
   if (isHostMethodCurrentlyUnavailable(resource.error)) {
-    return <AccountLocalBindingsSurface signal={props.signal} subPath={props.subPath} />;
+    return <AccountLocalBindingsSurface signal={props.signal} subPath={props.subPath} machineUnavailableReason={resource.error?.message} />;
   }
   return <DaemonChannelsSurface signal={props.signal} targetPluginId={props.targetPluginId} subPath={props.subPath} />;
 }

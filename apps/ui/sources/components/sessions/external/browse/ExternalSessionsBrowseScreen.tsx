@@ -71,6 +71,7 @@ import {
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { PhoneDestinationBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { useConversationSearch } from '@/sync/domains/search/useConversationSearch';
@@ -1024,6 +1025,11 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                 accessibilityLabel={t('externalSessions.browseHeaderTitle')}
             >
                 <PhoneDestinationBackLine control={phoneBack} />
+                {/* A phone destination has no tab strip to name it: the page names itself under its Back, as a
+                    pushed phone page does (lab abrowse P1). Wide hosts keep the tab's title or the dialog's name. */}
+                {phoneBack ? (
+                    <PageHeader testID="external-sessions-browse:title" title={t('externalSessions.browseHeaderTitle')} />
+                ) : null}
                 <ExternalSessionBrowseCandidatesList
                     candidates={candidates}
                     loading={loading}

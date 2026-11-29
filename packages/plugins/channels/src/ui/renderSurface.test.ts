@@ -9177,6 +9177,28 @@ describe('Channels offline Account-local binding policy', () => {
     } finally { await fixture.dispose(); }
   });
 
+  // Settings → Connections is where "Connect a bot" lands. Without its Machine the page keeps its identity and says
+  // why no bot can be added here, instead of an empty list with no way forward (DESIGN-LAB-COMPARE-1129).
+  it('names the page and explains why a bot cannot be added while the Machine is unavailable', async () => {
+    const unavailableMessage = 'NLDW6-3-11-20 · f759 is unavailable for this operation.';
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'channels-offline-connect', mountNonce: 'channels-offline-connect' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(emptyDataClient),
+      handlers: { readResource: async () => {
+        throw new PluginError({ code: 'unavailable', message: unavailableMessage, retryable: false,
+          diagnostics: [{ code: 'host_api_method_unavailable:readResource', severity: 'error' }] });
+      } },
+    });
+    try {
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-provider-setup-unavailable"]')).not.toBeNull());
+      expect(document.querySelector('[data-testid="channels-settings-header"]')).not.toBeNull();
+      await expect(fixture.getByText(unavailableMessage)).resolves.toBeDefined();
+    } finally { await fixture.dispose(); }
+  });
+
   it.each([
     { enabled: false, narrowing: false },
     { enabled: true, narrowing: false },

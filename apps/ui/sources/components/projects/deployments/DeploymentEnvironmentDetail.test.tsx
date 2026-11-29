@@ -2914,6 +2914,8 @@ describe('Project deployments page', () => {
         expect(screen.findByTestId('project-deployments.environment.attention.latestFailed')).toBeNull();
         expect(screen.findByTestId('project-deployments.environment.run.receipt')).not.toBeNull();
         expect(await openButton(screen)).toBeUndefined();
+        // Nothing has ever served, so no serving facts will arrive: no strip of placeholder dashes under the failure.
+        expect(screen.findByTestId('project-deployments.environment.facts')).toBeNull();
       } finally { controller.retire(); }
     });
   });

@@ -61,9 +61,14 @@ describe('Browse surface workspace host', () => {
             <ExternalSessionsBrowseSurface lockScope={null} onRequestClose={() => {}} />
         </DestinationInstanceHost>);
         deviceState.type = 'phone';
-        expect((await render()).findHostByTestId('external-sessions-browse:back')).not.toBeNull();
+        const phoneScreen = await render();
+        expect(phoneScreen.findHostByTestId('external-sessions-browse:back')).not.toBeNull();
+        // With no tab strip above it, the phone page names itself under its Back (lab abrowse P1).
+        expect(phoneScreen.findByTestId('external-sessions-browse:title')).not.toBeNull();
         deviceState.type = 'tablet';
-        expect((await render()).findHostByTestId('external-sessions-browse:back')).toBeNull();
+        const wideScreen = await render();
+        expect(wideScreen.findHostByTestId('external-sessions-browse:back')).toBeNull();
+        expect(wideScreen.findByTestId('external-sessions-browse:title')).toBeNull();
     });
 
     // A navigator screen (the native modal route, the new-session picker) has a header whose close or Back is the way out.
