@@ -43,7 +43,10 @@ function toPlayableAudioFormat(output: DaemonVoiceInferenceAudioOutput): Support
     return normalizeDaemonTtsOutput(output).codec;
 }
 
-function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+export function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+    if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
+        return bytes.buffer;
+    }
     return Uint8Array.from(bytes).buffer;
 }
 

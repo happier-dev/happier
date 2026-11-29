@@ -119,7 +119,8 @@ export type WebPcmCapture = Readonly<{
 
 const DEFAULT_PROCESSOR_BUFFER_SIZE = 4096;
 const DEFAULT_MAX_QUEUED_CHUNKS = 8;
-let nextWorkletId = 1;
+const WORKLET_PROCESSOR_NAME = 'happier-web-pcm-capture';
+const workletRegistrations = new WeakMap<AudioContextLike, Promise<void>>();
 
 function normalizePositiveInteger(value: number | null | undefined, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -143,6 +144,7 @@ function zeroOutputBuffer(event: AudioProcessEventLike): void {
 function mixToMono(inputBuffer: AudioProcessEventLike['inputBuffer']): Float32Array {
   const channelCount = Math.max(1, Math.trunc(inputBuffer.numberOfChannels || 1));
   const reference = inputBuffer.getChannelData(0);
+  if (channelCount === 1) return reference;
   const mixed = new Float32Array(reference.length);
   for (let channel = 0; channel < channelCount; channel += 1) {
     const channelData = inputBuffer.getChannelData(channel);
@@ -164,39 +166,50 @@ function createStreamingLinearResampler(targetRate: number): Readonly<{
   push(samples: Float32Array, sourceRate: number): Float32Array;
   reset(): void;
 }> {
-  let pending: number[] = [];
+  let pending = new Float32Array(0);
+  let pendingLength = 0;
+  let output = new Float32Array(0);
   let position = 0;
   let currentSourceRate: number | null = null;
   const reset = (): void => {
-    pending = [];
+    pendingLength = 0;
     position = 0;
     currentSourceRate = null;
   };
   return Object.freeze({
     push(samples, sourceRate) {
       if (samples.length === 0 || !Number.isFinite(sourceRate) || sourceRate <= 0) {
-        return new Float32Array();
+        return output.subarray(0, 0);
       }
       if (currentSourceRate !== null && currentSourceRate !== sourceRate) reset();
       currentSourceRate = sourceRate;
-      if (sourceRate === targetRate && pending.length === 0) return samples;
-      for (const sample of samples) pending.push(sample);
-      const output: number[] = [];
+      if (sourceRate === targetRate && pendingLength === 0) return samples;
+      const required = pendingLength + samples.length;
+      if (pending.length < required) {
+        const grown = new Float32Array(required);
+        grown.set(pending.subarray(0, pendingLength));
+        pending = grown;
+      }
+      pending.set(samples, pendingLength);
+      pendingLength = required;
       const ratio = sourceRate / targetRate;
-      while (position + 1 < pending.length) {
+      const capacity = Math.max(0, Math.ceil((pendingLength - 1 - position) / ratio));
+      if (output.length < capacity) output = new Float32Array(capacity);
+      let written = 0;
+      while (position + 1 < pendingLength) {
         const leftIndex = Math.floor(position);
         const fraction = position - leftIndex;
-        const left = pending[leftIndex] ?? 0;
-        const right = pending[leftIndex + 1] ?? left;
-        output.push(left + (right - left) * fraction);
+        const left = pending[leftIndex]!;
+        const right = pending[leftIndex + 1]!;
+        output[written++] = left + (right - left) * fraction;
         position += ratio;
       }
-      const removable = Math.min(Math.floor(position), Math.max(0, pending.length - 1));
-      if (removable > 0) {
-        pending.splice(0, removable);
-        position -= removable;
-      }
-      return Float32Array.from(output);
+      const removable = Math.min(Math.floor(position), Math.max(0, pendingLength - 1));
+      pending.copyWithin(0, removable, pendingLength);
+      pendingLength -= removable;
+      position -= removable;
+      // The capture owner consumes this reusable view before the next push.
+      return output.subarray(0, written);
     },
     reset,
   });
@@ -207,7 +220,7 @@ function floatToInt16(value: number): number {
   return clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
 }
 
-function encodePcm16Le(samples: readonly number[]): Uint8Array {
+function encodePcm16Le(samples: Int16Array): Uint8Array {
   const bytes = new Uint8Array(samples.length * 2);
   const view = new DataView(bytes.buffer);
   for (let index = 0; index < samples.length; index += 1) {
@@ -259,60 +272,30 @@ function readWorkletChunk(data: unknown, expectedBytes: number): WebPcmCaptureCh
   return { bytes, level: normalizeLevel(payload.level) };
 }
 
-function buildAudioWorkletSource(input: Readonly<{
-  processorName: string;
-  targetSampleRate: number;
-  targetSamplesPerChunk: number;
-}>): string {
+function buildAudioWorkletSource(): string {
   return `
+const createResampler = ${createStreamingLinearResampler.toString()};
 class HappierWebPcmCaptureProcessor extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
-    this.pending = [];
-    this.sourcePending = [];
-    this.sourcePosition = 0;
+    const { targetSampleRate, targetSamplesPerChunk } = options.processorOptions;
+    this.chunkSize = targetSamplesPerChunk;
+    this.resampler = createResampler(targetSampleRate);
+    this.pending = new Uint8Array(this.chunkSize * 2);
+    this.pendingView = new DataView(this.pending.buffer);
+    this.written = 0;
+    this.mono = new Float32Array(0);
   }
 
   mixToMono(channels) {
-    const first = channels[0];
-    const length = first ? first.length : 0;
-    const mono = new Float32Array(length);
-    const count = Math.max(1, channels.length);
-    for (let channel = 0; channel < count; channel += 1) {
-      const values = channels[channel] || first;
-      for (let index = 0; index < length; index += 1) {
-        mono[index] += (values && typeof values[index] === 'number' ? values[index] : 0) / count;
-      }
+    if (channels.length === 1) return channels[0];
+    const length = channels[0].length;
+    if (this.mono.length !== length) this.mono = new Float32Array(length);
+    this.mono.fill(0);
+    for (const channel of channels) {
+      for (let index = 0; index < length; index++) this.mono[index] += (channel[index] || 0) / channels.length;
     }
-    return mono;
-  }
-
-  resample(samples) {
-    const targetRate = ${input.targetSampleRate};
-    if (!Number.isFinite(sampleRate) || sampleRate <= 0 || samples.length === 0) return new Float32Array();
-    if (sampleRate === targetRate && this.sourcePending.length === 0) return samples;
-    for (const sample of samples) this.sourcePending.push(sample);
-    const output = [];
-    const ratio = sampleRate / targetRate;
-    while (this.sourcePosition + 1 < this.sourcePending.length) {
-      const leftIndex = Math.floor(this.sourcePosition);
-      const fraction = this.sourcePosition - leftIndex;
-      const left = typeof this.sourcePending[leftIndex] === 'number' ? this.sourcePending[leftIndex] : 0;
-      const right = typeof this.sourcePending[leftIndex + 1] === 'number' ? this.sourcePending[leftIndex + 1] : left;
-      output.push(left + (right - left) * fraction);
-      this.sourcePosition += ratio;
-    }
-    const removable = Math.min(Math.floor(this.sourcePosition), Math.max(0, this.sourcePending.length - 1));
-    if (removable > 0) {
-      this.sourcePending.splice(0, removable);
-      this.sourcePosition -= removable;
-    }
-    return Float32Array.from(output);
-  }
-
-  toInt16(value) {
-    const clamped = Math.max(-1, Math.min(1, value));
-    return clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+    return this.mono;
   }
 
   process(inputs, outputs) {
@@ -323,22 +306,25 @@ class HappierWebPcmCaptureProcessor extends AudioWorkletProcessor {
     const mono = this.mixToMono(channels);
     let sum = 0;
     for (const sample of mono) sum += sample * sample;
-    const level = Math.max(0, Math.min(1, Math.sqrt(sum / Math.max(1, mono.length))));
-    const resampled = this.resample(mono);
-    for (const sample of resampled) this.pending.push(this.toInt16(sample));
-    const chunkSize = ${input.targetSamplesPerChunk};
-    while (this.pending.length >= chunkSize) {
-      const samples = this.pending.splice(0, chunkSize);
-      const bytes = new Uint8Array(samples.length * 2);
-      const view = new DataView(bytes.buffer);
-      for (let index = 0; index < samples.length; index += 1) view.setInt16(index * 2, samples[index], true);
-      this.port.postMessage({ type: 'pcm16le', bytes: bytes.buffer, level }, [bytes.buffer]);
+    const level = Math.max(0, Math.min(1, Math.sqrt(sum / mono.length)));
+    const resampled = this.resampler.push(mono, sampleRate);
+    for (const sample of resampled) {
+      const value = Math.max(-1, Math.min(1, sample));
+      this.pendingView.setInt16(this.written++ * 2,
+        value < 0 ? Math.round(value * 32768) : Math.round(value * 32767), true);
+      if (this.written === this.chunkSize) {
+        const bytes = this.pending;
+        this.port.postMessage({ type: 'pcm16le', bytes: bytes.buffer, level }, [bytes.buffer]);
+        // Transferred storage belongs to the receiver; only the next output chunk allocates.
+        this.pending = new Uint8Array(this.chunkSize * 2);
+        this.pendingView = new DataView(this.pending.buffer);
+        this.written = 0;
+      }
     }
     return true;
   }
 }
-
-registerProcessor('${input.processorName}', HappierWebPcmCaptureProcessor);
+registerProcessor('${WORKLET_PROCESSOR_NAME}', HappierWebPcmCaptureProcessor);
 `;
 }
 
@@ -367,8 +353,8 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
   let sourceNode: MediaStreamAudioSourceNodeLike | null = null;
   let processorNode: ScriptProcessorNodeLike | null = null;
   let workletNode: AudioWorkletNodeLike | null = null;
-  let workletModuleUrl: string | null = null;
-  let pendingSamples: number[] = [];
+  const pendingSamples = new Int16Array(targetSamplesPerChunk);
+  let pendingSampleCount = 0;
   const resampler = createStreamingLinearResampler(targetSampleRate);
   let queuedChunks = 0;
   let latestLevel = 0;
@@ -379,7 +365,7 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
 
   const cleanup = (releaseAbort = true): void => {
     active = false;
-    pendingSamples = [];
+    pendingSampleCount = 0;
     resampler.reset();
     latestLevel = 0;
     if (releaseAbort) {
@@ -395,10 +381,6 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
       try { workletNode.port.close?.(); } catch {}
       try { workletNode.disconnect(); } catch {}
       workletNode = null;
-    }
-    if (workletModuleUrl) {
-      try { getUrlLike()?.revokeObjectURL?.(workletModuleUrl); } catch {}
-      workletModuleUrl = null;
     }
     if (processorNode) {
       processorNode.onaudioprocess = null;
@@ -488,21 +470,20 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
       });
   };
 
-  const flushFallbackSamples = (level: number): void => {
-    while (pendingSamples.length >= targetSamplesPerChunk && active) {
-      const samples = pendingSamples.splice(0, targetSamplesPerChunk);
-      enqueueChunk({ bytes: encodePcm16Le(samples), level });
-    }
-  };
-
   const handleAudioProcess = (event: AudioProcessEventLike): void => {
     zeroOutputBuffer(event);
     if (!active || options.mic.isMuted?.() === true) return;
     const mono = mixToMono(event.inputBuffer);
     const level = calculateLevel(mono);
     const resampled = resampler.push(mono, event.inputBuffer.sampleRate);
-    for (const sample of resampled) pendingSamples.push(floatToInt16(sample));
-    flushFallbackSamples(level);
+    for (const sample of resampled) {
+      pendingSamples[pendingSampleCount++] = floatToInt16(sample);
+      if (pendingSampleCount === targetSamplesPerChunk) {
+        pendingSampleCount = 0;
+        enqueueChunk({ bytes: encodePcm16Le(pendingSamples), level });
+        if (!active) break;
+      }
+    }
   };
 
   const attachVisibilityResume = (context: AudioContextLike): void => {
@@ -543,14 +524,20 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
       || typeof Blob !== 'function'
       || typeof urlLike?.createObjectURL !== 'function') return false;
 
-    const processorName = `happier-web-pcm-capture-${nextWorkletId++}`;
-    workletModuleUrl = urlLike.createObjectURL(new Blob([
-      buildAudioWorkletSource({ processorName, targetSampleRate, targetSamplesPerChunk }),
-    ], { type: 'application/javascript' }));
     try {
-      await audioWorklet.addModule(workletModuleUrl);
+      let registration = workletRegistrations.get(context);
+      if (!registration) {
+        const moduleUrl = urlLike.createObjectURL(new Blob([buildAudioWorkletSource()], { type: 'application/javascript' }));
+        registration = audioWorklet.addModule(moduleUrl).finally(() => {
+          try { urlLike.revokeObjectURL?.(moduleUrl); } catch {}
+        });
+        workletRegistrations.set(context, registration);
+        void registration.catch(() => { workletRegistrations.delete(context); });
+      }
+      await registration;
       if (version !== lifecycleVersion || options.signal?.aborted) return true;
-      workletNode = new WorkletNode(context, processorName, {
+      workletNode = new WorkletNode(context, WORKLET_PROCESSOR_NAME, {
+        processorOptions: { targetSampleRate, targetSamplesPerChunk },
         numberOfInputs: 1,
         numberOfOutputs: 1,
         outputChannelCount: [1],
@@ -574,10 +561,6 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
         try { workletNode.disconnect(); } catch {}
         workletNode = null;
       }
-      if (workletModuleUrl) {
-        try { urlLike.revokeObjectURL?.(workletModuleUrl); } catch {}
-        workletModuleUrl = null;
-      }
       return false;
     }
   };
@@ -596,7 +579,7 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
   const performStart = async (version: number): Promise<void> => {
     failure = null;
     queuedChunks = 0;
-    pendingSamples = [];
+    pendingSampleCount = 0;
     drainTail = Promise.resolve();
     if (options.signal?.aborted || version !== lifecycleVersion) return;
 

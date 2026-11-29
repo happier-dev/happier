@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -78,6 +79,24 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     tempDirs.push(dir);
     return dir;
   }
+
+  it('delivers synthesized bytes without any TTS temp-file IO', async () => {
+    const write = vi.spyOn(fs, 'writeFile');
+    const read = vi.spyOn(fs, 'readFile');
+    const remove = vi.spyOn(fs, 'rm');
+    const manager = createVoiceInferenceTtsSegmentManager({ voiceInferenceWorker: worker });
+    managers.push(manager);
+    const started = await manager.start({ requestId: 'zero-disk', text: 'Hello.',
+      packId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: null, speed: null,
+      output: { codec: 'wav', mimeType: 'audio/wav' } });
+    if (!started.ok) throw new Error('start failed');
+    const next = await manager.next({ streamId: started.streamId, generation: started.generation });
+    expect(next).toMatchObject({ ok: true, event: { audio: { contentBase64: Buffer.from('audio').toString('base64') } } });
+    const tempDir = resolveVoiceInferencePaths().tempDir;
+    expect(write.mock.calls.filter(([path]) => String(path).startsWith(tempDir))).toHaveLength(0);
+    expect(read.mock.calls.filter(([path]) => String(path).startsWith(tempDir))).toHaveLength(0);
+    expect(remove.mock.calls.filter(([path]) => String(path).startsWith(tempDir))).toHaveLength(0);
+  });
 
   it('emits the first ready segment before later text is synthesized and keeps prefetch bounded', async () => {
     vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');

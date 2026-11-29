@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type {
@@ -26,7 +25,7 @@ import { segmentTextForDaemonTts, type VoiceInferenceTtsTextSegment } from './vo
 type WorkerSynthesizeTtsResult = Readonly<{
   requestId: string;
   output: DaemonVoiceInferenceAudioOutput;
-  filePath: string;
+  bytes: Uint8Array;
   sizeBytes: number;
   name: string;
 }>;
@@ -268,9 +267,8 @@ export function createVoiceInferenceTtsSegmentManager(
         speed: session.speed,
         output: session.output,
         signal: controller.signal,
-      }).then(async (result) => {
-        const bytes = await readFile(result.filePath).catch(() => Buffer.alloc(0));
-        await rm(result.filePath, { force: true }).catch(() => undefined);
+      }).then((result) => {
+        const bytes = result.bytes;
         const activeSession = getSession(session.streamId, session.generation);
         if (!activeSession || activeSession.state !== 'open' || controller.signal.aborted) {
           return;
@@ -302,7 +300,7 @@ export function createVoiceInferenceTtsSegmentManager(
           textHash: segment.textSegment.textHash,
           output: result.output,
           audio: {
-            contentBase64: Buffer.from(bytes).toString('base64'),
+            contentBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
             sizeBytes: bytes.byteLength,
           },
           isLastSegment: segment.textSegment.isLastSegment,

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { access, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import {
     getModelPackCatalogEntry,
@@ -280,7 +280,7 @@ describe('voiceInferenceWorker', () => {
             speed: 1,
             output: { codec: 'wav', mimeType: 'audio/wav' },
         });
-        await expect(readFile(synthesized.filePath)).resolves.toEqual(Buffer.from('tts-audio'));
+        expect(synthesized.bytes).toEqual(Buffer.from('tts-audio'));
 
         const { resolveVoiceInferencePaths } = await import('./voiceInferencePaths');
         const { tempDir } = resolveVoiceInferencePaths();
@@ -1244,7 +1244,7 @@ describe('voiceInferenceWorker', () => {
             speed: null,
             output: { codec: 'wav', mimeType: 'audio/wav' },
         });
-        await expect(readFile(firstSynthesis.filePath, 'utf8')).resolves.toBe('tts-model-v1');
+        expect(Buffer.from(firstSynthesis.bytes).toString('utf8')).toBe('tts-model-v1');
 
         modelBytes = Buffer.from('tts-model-v2');
         await worker.installModel({ packId });
@@ -1257,7 +1257,7 @@ describe('voiceInferenceWorker', () => {
             speed: null,
             output: { codec: 'wav', mimeType: 'audio/wav' },
         });
-        await expect(readFile(secondSynthesis.filePath, 'utf8')).resolves.toBe('tts-model-v2');
+        expect(Buffer.from(secondSynthesis.bytes).toString('utf8')).toBe('tts-model-v2');
 
         expect(warmStates).toEqual(['tts-model-v1', 'tts-model-v2']);
         expect(releaseCalls).toEqual([packId]);
@@ -2034,7 +2034,7 @@ describe('voiceInferenceWorker', () => {
         });
 
         expect(synthesized.name).toBe('voice-inference-tts-wav.wav');
-        expect(synthesized.filePath).toContain('.wav');
+        expect(synthesized.bytes.byteLength).toBeGreaterThan(0);
         await worker.stop();
     });
 
@@ -2281,12 +2281,11 @@ describe('voiceInferenceWorker', () => {
         });
 
         expect(synthesized.name).toBe('evil.wav');
-        expect(synthesized.filePath).not.toContain('..');
-        expect(synthesized.filePath).toContain('evil.wav');
+        expect(synthesized.bytes.byteLength).toBeGreaterThan(0);
         await worker.stop();
     });
 
-    it('sanitizes requestId when staging synthesized temp files so traversal cannot escape the temp directory', async () => {
+    it('returns audio in memory for request IDs containing path separators', async () => {
         const packId = 'kokoro-82m-v1.0-onnx-q8-wasm';
         const modelBytes = Buffer.from('tts-model');
         const server = createServer();
@@ -2356,7 +2355,6 @@ describe('voiceInferenceWorker', () => {
 
         const { resolveVoiceInferencePaths } = await import('./voiceInferencePaths');
         const { tempDir } = resolveVoiceInferencePaths();
-        const resolvedTempDirPrefix = resolve(tempDir) + sep;
 
         const synthesized = await worker.synthesizeTts({
             requestId: '../../evil',
@@ -2367,7 +2365,8 @@ describe('voiceInferenceWorker', () => {
             output: { codec: 'wav', mimeType: 'audio/wav' },
         });
 
-        expect(resolve(synthesized.filePath).startsWith(resolvedTempDirPrefix)).toBe(true);
+        expect(synthesized.bytes.byteLength).toBeGreaterThan(0);
+        expect(await readdir(tempDir)).toEqual([]);
         await worker.stop();
     });
 

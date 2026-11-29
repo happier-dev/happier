@@ -1144,7 +1144,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
         speed: null,
         output: { codec: 'wav', mimeType: 'audio/wav' },
       });
-      await expect(readFile(synthesized.filePath, 'utf8')).resolves.toBe('replacement');
+      expect(Buffer.from(synthesized.bytes).toString('utf8')).toBe('replacement');
       expect(releasedRuntimeIds).toEqual(['old']);
 
       await lifecycle.stop();

@@ -1,6 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, realpath, rm, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { lstat, realpath, rm } from 'node:fs/promises';
+import { isAbsolute, relative } from 'node:path';
 
 import { DAEMON_VOICE_INFERENCE_REQUEST_ID_MAX_LENGTH } from '@happier-dev/protocol/daemon/voiceInference';
 import type {
@@ -41,7 +40,7 @@ export type VoiceInferenceWorkerExecutionHandle = Readonly<{
   }>) => Promise<Readonly<{
     requestId: string;
     output: DaemonVoiceInferenceAudioOutput;
-    filePath: string;
+    bytes: Uint8Array;
     sizeBytes: number;
     name: string;
   }>>;
@@ -106,17 +105,6 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
     const normalized = lastPart.trim();
     if (!normalized || normalized === '.' || normalized === '..') return fallback;
     return normalized;
-  }
-
-  function sanitizeOpaqueIdForFileName(candidate: string, fallback: string): string {
-    // Ensure RPC-controlled ids cannot escape via `/`, `\\`, or absolute path patterns.
-    const trimmed = candidate.trim();
-    if (!trimmed) return fallback;
-    const lastPart = trimmed.split(/[\\/]/).pop() ?? '';
-    const normalized = lastPart.trim();
-    if (!normalized || normalized === '.' || normalized === '..') return fallback;
-    const safe = normalized.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64);
-    return safe.length > 0 ? safe : fallback;
   }
 
   function isValidRequestId(requestId: string): boolean {
@@ -255,7 +243,6 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
       const abortController = new AbortController();
       const unlinkAbortSignal = linkAbortSignal(signal, abortController);
       const unregisterRequest = registerRequestAbortController(ttsCancellationState, requestId, abortController);
-      let stagedOutputFilePath: string | null = null;
       try {
         if (abortController.signal.aborted) {
           throw createVoiceInferenceError('cancelled');
@@ -298,29 +285,19 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
               typeof synthesized.name === 'string' ? synthesized.name : '',
               fallbackFileName,
             );
-            const safeRequestId = sanitizeOpaqueIdForFileName(requestId, 'request');
-            const filePath = join(paths.tempDir, `${safeRequestId}-${randomUUID()}-${fileName}`);
             const synthesizedBytes = synthesized.bytes;
-            stagedOutputFilePath = filePath;
-            await writeFile(filePath, synthesizedBytes);
-            if (abortController.signal.aborted) {
-              throw createVoiceInferenceError('cancelled');
-            }
+            if (abortController.signal.aborted) throw createVoiceInferenceError('cancelled');
             const result = {
               requestId,
               output: synthesized.output,
-              filePath,
+              bytes: synthesizedBytes,
               sizeBytes: synthesizedBytes.byteLength,
               name: fileName,
             };
-            stagedOutputFilePath = null;
             return result;
           });
         }, { signal: abortController.signal });
       } catch (error) {
-        if (stagedOutputFilePath) {
-          await rm(stagedOutputFilePath, { force: true }).catch(() => undefined);
-        }
         if (abortController.signal.aborted) {
           throw createVoiceInferenceError('cancelled');
         }

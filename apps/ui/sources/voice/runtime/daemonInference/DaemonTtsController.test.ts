@@ -24,7 +24,12 @@ import {
 import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema } from '@happier-dev/protocol/socketRpc';
 const { DaemonVoiceInferenceClient } = await import("./DaemonVoiceInferenceClient");
 
-const { DaemonTtsController } = await import("./DaemonTtsController");
+const { DaemonTtsController, toExactArrayBuffer } = await import("./DaemonTtsController");
+it('reuses exact WAV storage and isolates offset views', () => {
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    expect(toExactArrayBuffer(bytes)).toBe(bytes.buffer);
+    expect(new Uint8Array(toExactArrayBuffer(bytes.subarray(1, 3)))).toEqual(new Uint8Array([2, 3]));
+});
 
 
 const daemonRpc = vi.fn();

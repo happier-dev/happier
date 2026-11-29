@@ -284,8 +284,7 @@ describe.runIf(enabled)('canonical public Kokoro consumed lifecycle', () => {
       output: { codec: 'wav', mimeType: 'audio/wav' },
     });
     const firstSynthesisMs = performance.now() - firstSynthesisStartedAt;
-    const firstAudioInspection = inspectPcm16Wav(await readFile(firstAudio.filePath));
-    await rm(firstAudio.filePath, { force: true });
+    const firstAudioInspection = inspectPcm16Wav(Buffer.from(firstAudio.bytes));
     console.info('kokoro-real-stage', {
       stage: 'first_tts',
       firstSynthesisMs: Math.round(firstSynthesisMs),
@@ -314,8 +313,7 @@ describe.runIf(enabled)('canonical public Kokoro consumed lifecycle', () => {
     const cancellationSettlementMs = performance.now() - cancelStartedAt;
     expect(cancellationSettlementMs).toBeLessThan(1_000);
     const occupyingAudio = await occupyingSynthesis;
-    inspectPcm16Wav(await readFile(occupyingAudio.filePath));
-    await rm(occupyingAudio.filePath, { force: true });
+    inspectPcm16Wav(Buffer.from(occupyingAudio.bytes));
     console.info('kokoro-real-stage', {
       stage: 'queued_cancelled',
       cancellationSettlementMs: Math.round(cancellationSettlementMs),
@@ -381,8 +379,7 @@ describe.runIf(enabled)('canonical public Kokoro consumed lifecycle', () => {
     expect(replacementWorkerPid).not.toBe(activeWorkerPid);
     const postCancelAudio = await postCancelSynthesis;
     const postCancelSynthesisMs = performance.now() - postCancelSynthesisStartedAt;
-    const postCancelAudioInspection = inspectPcm16Wav(await readFile(postCancelAudio.filePath));
-    await rm(postCancelAudio.filePath, { force: true });
+    const postCancelAudioInspection = inspectPcm16Wav(Buffer.from(postCancelAudio.bytes));
     console.info('kokoro-real-stage', {
       stage: 'active_cancelled',
       workerPid: activeWorkerPid,
@@ -448,8 +445,7 @@ describe.runIf(enabled)('canonical public Kokoro consumed lifecycle', () => {
       output: { codec: 'wav', mimeType: 'audio/wav' },
     });
     const restartSynthesisMs = performance.now() - restartSynthesisStartedAt;
-    const restartAudioInspection = inspectPcm16Wav(await readFile(restartAudio.filePath));
-    await rm(restartAudio.filePath, { force: true });
+    const restartAudioInspection = inspectPcm16Wav(Buffer.from(restartAudio.bytes));
     console.info('kokoro-real-stage', {
       stage: 'restart_tts',
       defaultRequestTimeoutMs,
@@ -555,8 +551,7 @@ describe.runIf(enabled)('canonical public Kokoro consumed lifecycle', () => {
     });
     const nextPid = await ownedWorkerProcesses.waitForNewPid([firstPid]);
     await measure('after_cold_call', nextPid, callStartedAt);
-    inspectPcm16Wav(await readFile(audio.filePath));
-    await rm(audio.filePath, { force: true });
+    inspectPcm16Wav(Buffer.from(audio.bytes));
     await expectEvicted();
     await ownedWorkerProcesses.waitForTermination(nextPid);
     await worker.warmModelPack(KOKORO_PACK_ID);

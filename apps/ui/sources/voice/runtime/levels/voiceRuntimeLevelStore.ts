@@ -76,6 +76,7 @@ export function createVoiceRuntimeLevelStore(
     input: null,
     output: null,
   };
+  const lastWriteAt = { input: 0, output: 0 };
   const staleTimer: Record<VoiceRuntimeLevelChannel, ReturnType<typeof setTimeout> | null> = {
     input: null,
     output: null,
@@ -136,14 +137,18 @@ export function createVoiceRuntimeLevelStore(
       return Object.freeze({
         write: (sample: number) => {
           if (activeToken[channel] !== token) return;
-          cancelStaleTimer(channel);
+          lastWriteAt[channel] = Date.now();
           const next = smoothLevel(read(channel).level, normalizeVoiceRuntimeLevel(sample));
           publish(channel, { level: next, sourceActive: true });
-          if (next > 0) {
-            staleTimer[channel] = setTimer(() => {
+          if (next > 0 && staleTimer[channel] === null) {
+            const expire = (): void => {
               staleTimer[channel] = null;
-              if (activeToken[channel] === token) publish(channel, { level: 0, sourceActive: true });
-            }, staleAfterMs);
+              if (activeToken[channel] !== token) return;
+              const remaining = staleAfterMs - (Date.now() - lastWriteAt[channel]);
+              if (remaining > 0) staleTimer[channel] = setTimer(expire, remaining);
+              else publish(channel, { level: 0, sourceActive: true });
+            };
+            staleTimer[channel] = setTimer(expire, staleAfterMs);
           }
         },
         reset: () => resetIfOwned(channel, token),

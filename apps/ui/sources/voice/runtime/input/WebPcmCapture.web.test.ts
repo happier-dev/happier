@@ -78,6 +78,75 @@ function installWorklet() {
 }
 
 describe('WebPcmCapture', () => {
+  it.each([16_000, 44_100, 48_000])('preserves streaming resampling across irregular blocks at %i Hz', async rate => {
+    const { context, processor } = createContext({ sampleRate: rate });
+    const chunks: Uint8Array[] = [];
+    const capture = createWebPcmCapture({ mic: createMic(context).mic,
+      format: { sampleRate: 16_000, channels: 1, encoding: 'pcm16le' }, chunkMs: 20,
+      fallback: 'allow_script_processor', onChunk: chunk => { chunks.push(chunk.bytes); } });
+    const signal = Float32Array.from({ length: 4096 }, (_, i) => Math.sin(i / 17) * 0.8);
+    await capture.start();
+    for (let offset = 0; offset < signal.length; offset += 137) {
+      processor.onaudioprocess?.(processEvent(signal.subarray(offset, offset + 137), rate));
+      await capture.waitForDrain();
+    }
+    const actual = chunks.flatMap(bytes => {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return Array.from({ length: bytes.length / 2 }, (_, i) => view.getInt16(i * 2, true));
+    });
+    const expected: number[] = [];
+    for (let position = 0; position + 1 < signal.length; position += rate / 16_000) {
+      const left = Math.floor(position);
+      const value = signal[left]! + (signal[left + 1]! - signal[left]!) * (position - left);
+      expected.push(value < 0 ? Math.round(value * 32768) : Math.round(value * 32767));
+    }
+    expect(actual.length).toBeGreaterThan(0);
+    // Floating-point position accumulation across blocks can differ by one PCM unit.
+    actual.forEach((sample, i) => expect(Math.abs(sample - expected[i]!)).toBeLessThanOrEqual(1));
+    expect(actual.length).toBe(Math.floor(expected.length / 320) * 320);
+    await capture.stop();
+  });
+
+  it('executes the registered worklet source and transfers the same resampled PCM as fallback', async () => {
+    let moduleBlob: Blob | undefined;
+    let processorClass: (new (options: AudioWorkletNodeOptions) => { process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean }) | undefined;
+    const transferred: Uint8Array[] = [];
+    installWorklet();
+    vi.mocked(URL.createObjectURL).mockImplementation(blob => { moduleBlob = blob as Blob; return 'blob:worklet'; });
+    const addModule = vi.fn(async () => {
+      const source = await moduleBlob!.text();
+      const Base = class { port = { postMessage: (data: { bytes: ArrayBuffer }) => { transferred.push(new Uint8Array(data.bytes)); } }; };
+      new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', source)(Base,
+        (_name: string, ctor: typeof processorClass) => { processorClass = ctor; }, 48_000);
+    });
+    const { context } = createContext({ worklet: true, addModule });
+    const capture = createWebPcmCapture({ mic: createMic(context).mic,
+      format: { sampleRate: 16_000, channels: 1, encoding: 'pcm16le' },
+      chunkMs: 20, fallback: 'disabled', onChunk: () => {} });
+    await capture.start();
+    expect(capture.isActive()).toBe(true);
+    expect(processorClass).toBeDefined();
+    const processor = new processorClass!({ processorOptions: { targetSampleRate: 16_000, targetSamplesPerChunk: 320 } });
+    for (let block = 0; block < 8; block++) processor.process([[new Float32Array(128).fill(0.5)]], [[new Float32Array(128)]]);
+    expect(transferred).toHaveLength(1);
+    const view = new DataView(transferred[0]!.buffer);
+    expect(Array.from({ length: 320 }, (_, i) => view.getInt16(i * 2, true))).toEqual(Array(320).fill(16384));
+    await capture.stop();
+  });
+
+  it('registers one processor across five capture turns on the same audio context', async () => {
+    const { context } = createContext({ worklet: true });
+    installWorklet();
+    const capture = createWebPcmCapture({ mic: createMic(context).mic,
+      format: { sampleRate: 16_000, channels: 1, encoding: 'pcm16le' },
+      chunkMs: 20, fallback: 'disabled', onChunk: () => {} });
+    for (let turn = 0; turn < 5; turn++) {
+      await capture.start();
+      expect(capture.isActive()).toBe(true);
+      await capture.stop();
+    }
+    expect(context.audioWorklet?.addModule).toHaveBeenCalledTimes(1);
+  });
   afterEach(async () => {
     for (const browser of browsers.splice(0).reverse()) {
       await browser.micSession.teardown();

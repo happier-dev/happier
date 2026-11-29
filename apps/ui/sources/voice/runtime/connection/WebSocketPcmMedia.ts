@@ -5,7 +5,7 @@ import {
 } from '@/voice/runtime/input/WebPcmCapture.web';
 import {
   decodePcm16LeBase64,
-  encodePcm16LeBase64,
+  encodePcm16LeBytesBase64,
 } from './Pcm16LeBase64';
 import type {
   VoicePlaybackInterruptionMode,
@@ -379,11 +379,7 @@ export function createWebSocketPcmMedia(input: Readonly<{
         onChunk({ bytes, level }) {
           if (stopped || capture !== startingCapture) return;
           latestInputLevel = Math.max(0, Math.min(1, level));
-          input.onInputChunk(encodePcm16LeBase64(new Int16Array(
-            bytes.buffer,
-            bytes.byteOffset,
-            bytes.byteLength / 2,
-          )));
+          input.onInputChunk(encodePcm16LeBytesBase64(bytes));
         },
       });
       capture = startingCapture;
