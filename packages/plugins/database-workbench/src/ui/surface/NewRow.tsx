@@ -103,29 +103,29 @@ export function NewRow(props: Readonly<{
   const controlId = React.useId();
   const nextRow = React.useRef(0);
   const label = translate('plugins.database.row.new', 'New row');
-  const { values, invalid } = readNewRow(props.columns, fields);
+  const row = open ? readNewRow(props.columns, fields) : null;
   const stage = () => {
-    if (invalid.size > 0) return;
+    if (!row || row.invalid.size > 0) return;
     const proposal = {
       targetKey: props.targetKey,
       relation: props.relation,
       rowKey: `insert:${controlId}:${nextRow.current++}`,
       label,
-      change: { kind: 'insert' as const, values },
+      change: { kind: 'insert' as const, values: row.values },
     };
     instance.drafts.stage(instance.draftKey(proposal), proposal);
     setOpen(false);
   };
   // Stage row is the sheet's footer: the phone sheet pins it under the fields however many columns there are, and the
   // anchored surface ends with it (design review D11). The sheet keeps its own title band and close (N3).
-  const footer = <Button size="small" title={translate('plugins.database.row.stage', 'Stage row')} disabled={invalid.size > 0}
-    onPress={stage} />;
+  const footer = row && <Button size="small" title={translate('plugins.database.row.stage', 'Stage row')}
+    disabled={row.invalid.size > 0} onPress={stage} />;
   return (
     <SheetMenu open={open} onOpenChange={next => { if (next) setFields(EMPTY_FIELDS); setOpen(next); }}
       trigger={label} triggerAccessibilityLabel={label}
       triggerAppearance="control" triggerSize="small" placement="auto" sheet={{ title: label, footer }}
-      content={({ sheet }) => <NewRowFields columns={props.columns}
-        heading={sheet ? null : label} fields={fields} invalid={invalid}
+      content={({ sheet }) => row && <NewRowFields columns={props.columns}
+        heading={sheet ? null : label} fields={fields} invalid={row.invalid}
         onField={(name, field) => setFields(current => new Map(current).set(name, field))} onStage={stage} />} />
   );
 }

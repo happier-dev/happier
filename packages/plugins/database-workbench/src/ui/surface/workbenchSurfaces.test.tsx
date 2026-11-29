@@ -59,6 +59,7 @@ import { DatabaseConsole } from './DatabaseConsole.js';
 import { databaseTargetKey, useWorkbenchMount } from './mount.js';
 import { WorkbenchRailList } from './WorkbenchRail.js';
 import { RowFilters } from './RowFilters.js';
+import { NewRow } from './NewRow.js';
 import { renderSurface as renderRail } from './DatabaseRailTab.js';
 import { WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { encodeWorkbenchRootSubPath } from './subPath.js';
@@ -510,6 +511,42 @@ describe('Database workbench surfaces', () => {
       expect(closedPreparations).toBe(0);
       await fixture.press(trigger);
       expect(prepareOperator.mock.calls.length).toBeGreaterThan(closedPreparations);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('prepares the insert form only when the grid opens New row', async () => {
+    const prepareForm = vi.fn();
+    function InsertForm(context: RenderContext) {
+      const targetKey = databaseTargetKey(descriptor);
+      const relation = { schema: 'public', name: 'invoices' };
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'data', relation, sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      const environment = projectHappierUiEnvironment(context.surface);
+      return instance && <WorkbenchProvider instance={instance}>
+        <HappierUiEnvironmentProvider environment={{ ...environment, localization: {
+          ...environment.localization,
+          translate: ((key, fallback, values) => {
+            if (key === 'plugins.database.row.stage') prepareForm();
+            return environment.localization.translate(key, fallback, values);
+          }) satisfies typeof environment.localization.translate,
+        } }}>
+          <NewRow targetKey={targetKey} relation={relation} columns={[]} />
+        </HappierUiEnvironmentProvider>
+      </WorkbenchProvider>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'insert-cost', mountNonce: 'insert-cost' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: defineUiSurface(InsertForm),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    });
+    try {
+      const trigger = await fixture.getByRole('button', { name: 'New row' });
+      const closedPreparations = prepareForm.mock.calls.length;
+      expect(closedPreparations).toBe(0);
+      await fixture.press(trigger);
+      expect(await fixture.getByRole('button', { name: 'Stage row' })).toBeTruthy();
+      expect(prepareForm.mock.calls.length).toBeGreaterThan(closedPreparations);
     } finally { await fixture.dispose(); }
   });
 
