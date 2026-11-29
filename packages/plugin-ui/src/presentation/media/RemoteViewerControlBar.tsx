@@ -3,7 +3,6 @@ import { Animated, Easing, View, type LayoutChangeEvent } from 'react-native';
 
 import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
-import type { HappierCapsuleHost } from '../status/capsuleHost.js';
 import { HAPPIER_GESTURE_TIMING, type HappierLiveStreamInputMode } from './inputGesture.js';
 import { REMOTE_VIEWER_KEYS, type RemoteViewerActions, type RemoteViewerModifier } from './useRemoteViewerActions.js';
 
@@ -14,15 +13,22 @@ export type RemoteViewerControlBarHost = Readonly<{
      * changes: the host's surface travels to it from its foot (it grows upward) and keeps the one-row corners.
      */
     Surface: React.ComponentType<Readonly<{ testID: string; children: React.ReactNode }>>;
-    Button: HappierCapsuleHost['Button'];
+    /** Every control of the bar is one of its keys: a glyph, or a few words (`keyLabel`), in one cell language. */
     IconButton: React.ComponentType<Readonly<{
         accessibilityLabel: string;
+        /** What the press will do beyond its name. */
+        accessibilityHint?: string;
         accessibilityRole?: 'checkbox';
         checked?: boolean | 'mixed';
         /** On: its drawer is open, its key is held, its mode is chosen. The host marks it in its accent. */
         selected?: boolean;
         /** Whether the drawer this button opens is open. */
         expanded?: boolean;
+        /**
+         * The bar's one standing call to act (Hand back): the host draws it in the accent ink at rest, in the same
+         * cell and material as every key, never as a raised button of its own.
+         */
+        accent?: boolean;
         disabled?: boolean;
         preserveFocusOnPress?: boolean;
         /**
@@ -30,6 +36,7 @@ export type RemoteViewerControlBarHost = Readonly<{
          * so a host may also offer it as a local command. Keys and clipboard stay with their input Actions.
          */
         localCommand?: boolean;
+        /** A press may return its work's promise (the clipboard): the host shows it pending until it settles. */
         onPress(): void;
         testID: string;
     }> & (Readonly<{
@@ -37,7 +44,7 @@ export type RemoteViewerControlBarHost = Readonly<{
         iconName: 'keyboard' | 'arrow-circle-up-left' | 'command' | 'arrows-out-cardinal' | 'scissors' | 'sliders-horizontal'
             | 'arrow-line-right' | 'arrow-elbow-down-left' | 'arrow-fat-up' | 'control' | 'option'
             | 'arrow-up' | 'arrow-down' | 'arrow-left' | 'arrow-right' | 'arrow-line-left' | 'file-arrow-up' | 'file-arrow-down'
-            | 'hand' | 'cursor' | 'arrows-in';
+            | 'hand' | 'cursor' | 'arrows-in' | 'clipboard-arrow-out' | 'clipboard-arrow-in';
         keyLabel?: never;
     }> | Readonly<{ keyLabel: string; iconName?: never }>)>;
 }>;
@@ -142,7 +149,7 @@ export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
     const [panel, setPanel] = React.useState<Panel | ''>('');
     const lastModifierTap = React.useRef<Readonly<{ modifier: RemoteViewerModifier; at: number }> | null>(null);
     const { actions, controls, testID, labels, spacing } = props;
-    const { Surface, Button, IconButton } = props.host;
+    const { Surface, IconButton } = props.host;
     const modifiers = MODIFIER_ORDER.filter(modifier => !actions.supportedModifiers || actions.supportedModifiers.includes(modifier));
     const selectPanel = (next: Panel) => setPanel(current => current === next ? '' : next);
     const tapModifier = (modifier: RemoteViewerModifier) => {
@@ -177,9 +184,9 @@ export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
             <IconButton iconName="arrows-in" accessibilityLabel={labels.resetZoom} localCommand
                 onPress={controls.resetZoom} testID={`${testID}-reset-zoom`} />
         </View>
-        {props.handBack ? <View style={[FILL_STYLE, { alignItems: 'flex-end', paddingHorizontal: spacing.gap }]}>
-            <Button emphasis="primary" title={props.handBack.label} accessibilityHint={props.handBack.title}
-                onPress={props.handBack.onPress} testID={`${testID}-surface-hand-back`} />
+        {props.handBack ? <View style={[FILL_STYLE, { alignItems: 'flex-end' }]}>
+            <IconButton keyLabel={props.handBack.label} accessibilityLabel={props.handBack.label} accessibilityHint={props.handBack.title}
+                accent onPress={props.handBack.onPress} testID={`${testID}-surface-hand-back`} />
         </View> : <View style={FILL_STYLE} />}
     </> : panel === 'modifiers' ? <>
         {EDIT_KEYS.map(entry => keyButton(entry))}
@@ -191,12 +198,17 @@ export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
                 onPress={() => tapModifier(modifier)} testID={`${testID}-modifier-${modifier}`} />
         </View>)}
     </> : panel === 'arrows' ? NAVIGATION_KEYS.map(entry => keyButton(entry))
-        : panel === 'clipboard' ? <View style={[ROW_STYLE, FILL_STYLE, { gap: spacing.gap }]}>
-            <Button emphasis="plain" title={labels.sendClipboard}
-                disabled={!props.enabled || !actions.clipboard.available} onPress={async () => { await actions.sendClipboard(); }} testID={`${testID}-paste`} />
-            <Button emphasis="plain" title={labels.receiveClipboard}
-                disabled={!props.enabled || !actions.clipboard.available} onPress={async () => { await actions.receiveClipboard(); }} testID={`${testID}-copy`} />
-        </View> : null;
+        : panel === 'clipboard' ? <>
+            <View style={CELL_STYLE}>
+                <IconButton iconName="clipboard-arrow-out" accessibilityLabel={labels.sendClipboard}
+                    disabled={!props.enabled || !actions.clipboard.available} onPress={() => actions.sendClipboard()} testID={`${testID}-paste`} />
+            </View>
+            <View style={CELL_STYLE}>
+                <IconButton iconName="clipboard-arrow-in" accessibilityLabel={labels.receiveClipboard}
+                    disabled={!props.enabled || !actions.clipboard.available} onPress={() => actions.receiveClipboard()} testID={`${testID}-copy`} />
+            </View>
+            <View style={FILL_STYLE} />
+        </> : null;
     // While no drawer stands, its row's room is held under the bar's own box, so the bar's footprint over the stage
     // never changes and the picture fitted above it never moves when a drawer opens.
     const reserved = drawer ? 0 : spacing.key.height + spacing.gap;

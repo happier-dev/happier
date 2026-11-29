@@ -85,8 +85,8 @@
   "eye": "EyeIcon",
   "eye-slash": "ViewOffSlashIcon",
   "file": "FileEmpty01Icon",
-  "file-arrow-down": "FileDownloadIcon",
-  "file-arrow-up": "FileUploadIcon",
+  "file-arrow-down": "FileDownIcon",
+  "file-arrow-up": "FileUpIcon",
   "file-code": "FileCodeIcon",
   "file-dashed": "FileEmpty01Icon",
   "file-minus": "FileMinusIcon",
@@ -192,7 +192,7 @@
   "robot": "BotIcon",
   "rocket": "Rocket01Icon",
   "rocket-launch": "Rocket01Icon",
-  "scissors": "Scissor01Icon",
+  "scissors": "ScissorIcon",
   "share": "Share01Icon",
   "share-network": "PeerToPeer01Icon",
   "shield": "Shield01Icon",
@@ -274,7 +274,9 @@
   "option": "OptionIcon",
   "control": "ArrowUp01Icon",
   "arrow-fat-up": "ArrowUpBigIcon",
-  "arrow-line-right": "ArrowRightToLineIcon",
+  "arrow-line-right": "ArrowLeftToLineIcon",
   "arrow-line-left": "ArrowLeftToLineIcon",
-  "arrow-circle-up-left": "CircleArrowUpLeftIcon"
+  "arrow-circle-up-left": "CircleArrowUpLeftIcon",
+  "clipboard-arrow-out": "ClipboardPasteIcon",
+  "clipboard-arrow-in": "ClipboardCopyIcon"
 }

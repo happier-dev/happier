@@ -135,6 +135,50 @@ describe('remote viewer control bar', () => {
     });
 });
 
+type HostNode = Readonly<{ props: Record<string, unknown>; parent: HostNode | null; findAll: (predicate: (node: HostNode) => boolean) => HostNode[] }>;
+function flatStyle(style: unknown): Record<string, unknown> {
+    return Array.isArray(style) ? Object.assign({}, ...style.map(flatStyle)) : style && typeof style === 'object' ? style as Record<string, unknown> : {};
+}
+
+describe('remote viewer control bar glass craft', () => {
+    it('marks an open drawer and a held modifier with the tab bars\' selection pill, the lock dot inside the key', async () => {
+        pointer.coarse = true;
+        const screen = await renderScreen(<Bar />);
+        try {
+            expect(screen.findHostByTestId('controls-tabs:modifiers-selection')).toBeFalsy();
+            await screen.pressByTestIdAsync('controls-tabs:modifiers');
+            // The open drawer's tab wears the tab bars' own pill (TabBarSelectionPill), not a round disc of its own.
+            const tab = screen.findHostByTestId('controls-tabs:modifiers') as unknown as HostNode;
+            const pill = screen.findHostByTestId('controls-tabs:modifiers-selection') as unknown as HostNode;
+            expect(pill).toBeTruthy();
+            expect(tab.findAll(node => node === pill)).toHaveLength(1);
+            expect(flatStyle(pill.props.style)).toMatchObject({ position: 'absolute', top: 0, bottom: 0, opacity: 0.05 });
+            // A double tap holds the modifier: its dot stands inside its own key, under the glyph, never past its foot.
+            await screen.pressByTestIdAsync('controls-modifier-shift');
+            await screen.pressByTestIdAsync('controls-modifier-shift');
+            const key = screen.findHostByTestId('controls-modifier-shift') as unknown as HostNode;
+            const dot = screen.findHostByTestId('controls-modifier-shift-lock') as unknown as HostNode;
+            expect(dot).toBeTruthy();
+            expect(key.findAll(node => node === dot)).toHaveLength(1);
+            expect(Number(flatStyle(dot.props.style).bottom)).toBeGreaterThanOrEqual(0);
+            expect(screen.findHostByTestId('controls-modifier-shift-selection')).toBeTruthy();
+        } finally { await screen.unmount(); }
+    });
+
+    it('floats the capsule clear of the system region like every floating tab bar', async () => {
+        pointer.coarse = true;
+        const { SafeAreaInsetsContext } = await import('react-native-safe-area-context');
+        const screen = await renderScreen(<SafeAreaInsetsContext.Provider value={{ top: 0, left: 0, right: 0, bottom: 34 }}><Bar /></SafeAreaInsetsContext.Provider>);
+        try {
+            let node = screen.findHostByTestId('controls-surface') as unknown as HostNode | null;
+            let padding: unknown;
+            while (node && padding === undefined) { padding = flatStyle(node.props.style).paddingBottom; node = node.parent; }
+            // The canonical floating bar clearance (resolveFloatingTabBarBottomPadding): the inset plus its float gap.
+            expect(padding).toBe(34 + 8);
+        } finally { await screen.unmount(); }
+    });
+});
+
 describe('remote viewer keyboard toggle', () => {
     it('hides on a second pointer click even when the browser would blur the sentinel before click', async () => {
         let keyboard!: ReturnType<typeof useBrowserSoftKeyboard>;

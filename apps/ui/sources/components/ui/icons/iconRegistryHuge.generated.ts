@@ -17,7 +17,6 @@ import ArrowLeftRightIcon from '@hugeicons/core-free-icons/ArrowLeftRightIcon';
 import ArrowLeftToLineIcon from '@hugeicons/core-free-icons/ArrowLeftToLineIcon';
 import ArrowRight01Icon from '@hugeicons/core-free-icons/ArrowRight01Icon';
 import ArrowRight02Icon from '@hugeicons/core-free-icons/ArrowRight02Icon';
-import ArrowRightToLineIcon from '@hugeicons/core-free-icons/ArrowRightToLineIcon';
 import ArrowShrink01Icon from '@hugeicons/core-free-icons/ArrowShrink01Icon';
 import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardIcon';
 import ArrowTurnForwardIcon from '@hugeicons/core-free-icons/ArrowTurnForwardIcon';
@@ -59,7 +58,9 @@ import CircleArrowRight01Icon from '@hugeicons/core-free-icons/CircleArrowRight0
 import CircleArrowUp01Icon from '@hugeicons/core-free-icons/CircleArrowUp01Icon';
 import CircleArrowUpLeftIcon from '@hugeicons/core-free-icons/CircleArrowUpLeftIcon';
 import CircleIcon from '@hugeicons/core-free-icons/CircleIcon';
+import ClipboardCopyIcon from '@hugeicons/core-free-icons/ClipboardCopyIcon';
 import ClipboardIcon from '@hugeicons/core-free-icons/ClipboardIcon';
+import ClipboardPasteIcon from '@hugeicons/core-free-icons/ClipboardPasteIcon';
 import Clock01Icon from '@hugeicons/core-free-icons/Clock01Icon';
 import CloudCheckIcon from '@hugeicons/core-free-icons/CloudCheckIcon';
 import CloudDownloadIcon from '@hugeicons/core-free-icons/CloudDownloadIcon';
@@ -94,11 +95,11 @@ import EyeIcon from '@hugeicons/core-free-icons/EyeIcon';
 import File01Icon from '@hugeicons/core-free-icons/File01Icon';
 import FileCodeIcon from '@hugeicons/core-free-icons/FileCodeIcon';
 import FileDiffIcon from '@hugeicons/core-free-icons/FileDiffIcon';
-import FileDownloadIcon from '@hugeicons/core-free-icons/FileDownloadIcon';
+import FileDownIcon from '@hugeicons/core-free-icons/FileDownIcon';
 import FileEmpty01Icon from '@hugeicons/core-free-icons/FileEmpty01Icon';
 import FileMinusIcon from '@hugeicons/core-free-icons/FileMinusIcon';
 import FilePlusIcon from '@hugeicons/core-free-icons/FilePlusIcon';
-import FileUploadIcon from '@hugeicons/core-free-icons/FileUploadIcon';
+import FileUpIcon from '@hugeicons/core-free-icons/FileUpIcon';
 import Files01Icon from '@hugeicons/core-free-icons/Files01Icon';
 import FilterMailIcon from '@hugeicons/core-free-icons/FilterMailIcon';
 import FingerPrintIcon from '@hugeicons/core-free-icons/FingerPrintIcon';
@@ -217,7 +218,7 @@ import RepeatIcon from '@hugeicons/core-free-icons/RepeatIcon';
 import Resize01Icon from '@hugeicons/core-free-icons/Resize01Icon';
 import Rocket01Icon from '@hugeicons/core-free-icons/Rocket01Icon';
 import Route01Icon from '@hugeicons/core-free-icons/Route01Icon';
-import Scissor01Icon from '@hugeicons/core-free-icons/Scissor01Icon';
+import ScissorIcon from '@hugeicons/core-free-icons/ScissorIcon';
 import Search01Icon from '@hugeicons/core-free-icons/Search01Icon';
 import SecurityCheckIcon from '@hugeicons/core-free-icons/SecurityCheckIcon';
 import Sent02Icon from '@hugeicons/core-free-icons/Sent02Icon';
@@ -295,7 +296,7 @@ export const HUGE_ICON_REGISTRY = {
     'arrow-fat-up': ArrowUpBigIcon,
     'arrow-left': ArrowLeft02Icon,
     'arrow-line-left': ArrowLeftToLineIcon,
-    'arrow-line-right': ArrowRightToLineIcon,
+    'arrow-line-right': ArrowLeftToLineIcon,
     'arrow-right': ArrowRight02Icon,
     'arrow-square-out': ExternalLinkIcon,
     'arrow-up': ArrowUp02Icon,
@@ -342,6 +343,8 @@ export const HUGE_ICON_REGISTRY = {
     'circle': CircleIcon,
     'circle-half': ContrastIcon,
     'clipboard': ClipboardIcon,
+    'clipboard-arrow-in': ClipboardCopyIcon,
+    'clipboard-arrow-out': ClipboardPasteIcon,
     'clock': Clock01Icon,
     'clock-counter-clockwise': HistoryIcon,
     'cloud': CloudIcon,
@@ -375,8 +378,8 @@ export const HUGE_ICON_REGISTRY = {
     'eye': EyeIcon,
     'eye-slash': ViewOffSlashIcon,
     'file': FileEmpty01Icon,
-    'file-arrow-down': FileDownloadIcon,
-    'file-arrow-up': FileUploadIcon,
+    'file-arrow-down': FileDownIcon,
+    'file-arrow-up': FileUpIcon,
     'file-code': FileCodeIcon,
     'file-dashed': FileEmpty01Icon,
     'file-diff': FileDiffIcon,
@@ -492,7 +495,7 @@ export const HUGE_ICON_REGISTRY = {
     'rocket': Rocket01Icon,
     'rocket-launch': Rocket01Icon,
     'scales': JusticeScale01Icon,
-    'scissors': Scissor01Icon,
+    'scissors': ScissorIcon,
     'seal-check': CheckmarkBadge01Icon,
     'selection': CursorRectangleSelection01Icon,
     'share': Share01Icon,

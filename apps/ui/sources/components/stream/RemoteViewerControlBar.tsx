@@ -3,19 +3,24 @@ import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import {
+    HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+    HappierPressable,
     RemoteViewerControlBar as SharedRemoteViewerControlBar,
+    resolveHappierIconButtonChrome,
     type RemoteViewerControlBarHost,
     type RemoteViewerControlBarProps,
 } from '@happier-dev/plugin-ui/presentation';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
 import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { Icon } from '@/components/ui/icons/Icon';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { FloatingTabBarSurface } from '@/components/ui/navigation/FloatingTabBarSurface';
+import { TabBarSelectionPill } from '@/components/ui/navigation/TabBarSelectionPill';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
-import { CORE_CAPSULE_HOST } from '@/components/ui/status/capsuleHost';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSetting } from '@/sync/store/settingsReadHooks';
@@ -66,21 +71,28 @@ type HostIconButtonProps = React.ComponentProps<RemoteViewerControlBarHost['Icon
 /** One key of the bar is one tab of the floating tab bars, at the person's tab bar size. */
 function useViewerKeyMetrics() {
     const metrics = resolveTabBarMetrics(useSetting('tabBarSize'), false);
-    return { width: metrics.tabMinWidth, height: metrics.iconSize + metrics.tabPaddingVertical * 2, iconSize: metrics.iconSize };
+    return {
+        width: metrics.tabMinWidth,
+        height: metrics.iconSize + metrics.tabPaddingVertical * 2,
+        iconSize: metrics.iconSize,
+        paddingVertical: metrics.tabPaddingVertical,
+        paddingHorizontal: metrics.tabPaddingHorizontal,
+        pillRadius: metrics.activePillRadius,
+    };
 }
 
 const styles = StyleSheet.create((theme) => ({
-    glyph: {
+    key: {
         alignItems: 'center',
         justifyContent: 'center',
     },
     keyLabel: {
         ...Typography.variant('title', 'regular'),
     },
-    // A held-down modifier (double tap) wears a dot under its glyph; a one-shot one only its accent.
+    // A held-down modifier (double tap) wears a dot under its glyph, inside its own key and selection; a one-shot one
+    // only its accent.
     lockMark: {
         position: 'absolute',
-        bottom: -theme.space.s6,
         width: theme.space.s4,
         height: theme.space.s4,
         borderRadius: theme.space.s2,
@@ -88,15 +100,16 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /** The bar's glyph: the chrome ink at rest, the accent while it is on (its drawer open, its key held, its mode chosen). */
-function ViewerGlyph(props: Readonly<{ glyph: Pick<HostIconButtonProps, 'iconName' | 'keyLabel'>; size: number; accent: string | null; locked: boolean }>) {
+function ViewerGlyph(props: Readonly<{ glyph: Pick<HostIconButtonProps, 'iconName' | 'keyLabel'>; size: number; accent: string | null }>) {
     const { iconName, keyLabel } = props.glyph;
-    return <View style={styles.glyph}>
-        {iconName ? props.accent ? <Icon name={iconName} size={props.size} color={props.accent} /> : <ChromeGlyph name={iconName} size={props.size} />
-            : <ChromeGlyph size={props.size}>{ink => <Text style={[styles.keyLabel, { color: props.accent ?? ink.color }, props.accent ? null : ink.style]}>{keyLabel}</Text>}</ChromeGlyph>}
-        {props.locked && props.accent ? <View style={[styles.lockMark, { backgroundColor: props.accent }]} /> : null}
-    </View>;
+    return iconName ? props.accent ? <Icon name={iconName} size={props.size} color={props.accent} /> : <ChromeGlyph name={iconName} size={props.size} />
+        : <ChromeGlyph size={props.size}>{ink => <Text style={[styles.keyLabel, { color: props.accent ?? ink.color }, props.accent ? null : ink.style]}>{keyLabel}</Text>}</ChromeGlyph>;
 }
 
+/**
+ * One key is one tab of the floating tab bars: the tab's cell, padding and focus ring, and the tab bars' own
+ * selection pill while it is on. The icon controls' frame owns its disabled look.
+ */
 function ViewerIconButton(props: HostIconButtonProps) {
     const { theme } = useUnistyles();
     const key = useViewerKeyMetrics();
@@ -107,36 +120,49 @@ function ViewerIconButton(props: HostIconButtonProps) {
         title: props.accessibilityLabel,
         invoke: props.onPress,
     }] : [], { contextKey: props.testID });
-    return <IconButton variant="plain" size={key.height} iconSize={key.iconSize} surfaceRadius={key.height / 2}
-        accessibilityLabel={props.accessibilityLabel} accessibilityRole={props.accessibilityRole} checked={props.checked}
-        selected={props.selected} expanded={props.expanded} disabled={props.disabled} preserveFocusOnPress={props.preserveFocusOnPress}
-        onPress={props.onPress} testID={props.testID}
-        icon={<ViewerGlyph glyph={props} size={key.iconSize} accent={props.selected ? theme.colors.text.link : null}
-            locked={props.checked === 'mixed'} />} />;
+    const accent = props.selected || props.accent ? theme.colors.text.link : null;
+    const frame = resolveHappierIconButtonChrome({
+        size: key.height, variant: 'plain', selected: false, hovered: false, pressed: false, focused: false,
+        disabled: props.disabled === true, colors: {
+            background: theme.colors.surface.inset, border: theme.colors.border.default, hover: theme.colors.surface.selected,
+            pressed: theme.colors.surface.pressed, selected: theme.colors.surface.selected, focus: theme.colors.border.focus,
+        },
+    }).frame;
+    return <HappierPressable testID={props.testID} accessibilityLabel={props.accessibilityLabel} accessibilityHint={props.accessibilityHint}
+        accessibilityRole={props.accessibilityRole} checked={props.checked} selected={props.selected} expanded={props.expanded}
+        disabled={props.disabled} preserveFocusOnPress={props.preserveFocusOnPress} onPress={props.onPress}
+        style={(state) => [styles.key, frame, {
+            minWidth: key.width,
+            paddingVertical: key.paddingVertical,
+            paddingHorizontal: key.paddingHorizontal,
+            borderRadius: key.pillRadius,
+        }, HAPPIER_FOCUS_RING_DELEGATED_STYLE, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
+        {props.selected ? <TabBarSelectionPill radius={key.pillRadius} testID={`${props.testID}-selection`} /> : null}
+        <ViewerGlyph glyph={props} size={key.iconSize} accent={accent} />
+        {props.checked === 'mixed' && accent ? <View testID={`${props.testID}-lock`} style={[styles.lockMark, {
+            bottom: Math.max(0, (key.paddingVertical - theme.space.s4) / 2), backgroundColor: accent,
+        }]} /> : null}
+    </HappierPressable>;
 }
 
-/** The bar's capsule is the floating tab bar's own glass, growing upward from its row when a drawer opens. */
+/**
+ * The bar's capsule is the floating tab bar's own glass, growing upward from its row when a drawer opens, with the
+ * floating bars' clearance under it: the safe area when it stands at the screen's foot, nothing more where the phone's
+ * floating chrome already holds that foot.
+ */
 function ViewerSurface(props: React.ComponentProps<RemoteViewerControlBarHost['Surface']>) {
     const key = useViewerKeyMetrics();
-    return <FloatingTabBarSurface bottomInset={0} reshape={{ rowHeight: key.height }} testID={props.testID}>{props.children}</FloatingTabBarSurface>;
+    const insets = useChromeSafeAreaInsets();
+    const chromeClearance = useFloatingChromeClearance();
+    return <FloatingTabBarSurface bottomInset={chromeClearance > 0 ? 0 : insets.bottom} reshape={{ rowHeight: key.height }}
+        testID={props.testID}>{props.children}</FloatingTabBarSurface>;
 }
 
-// Cold Browser imports can reach this binding before capsuleHost finishes loading.
-// Keep the host stable and resolve its canonical leaves when the bar renders.
 const HOST: RemoteViewerControlBarHost = {
     Surface: ViewerSurface,
-    get Button() { return CORE_CAPSULE_HOST.Button; },
     IconButton: ViewerIconButton,
 };
 
-/**
- * Bind the app's exact material, controls, type, spacing and translations. The bar is a finger's stand-in
- * for a mouse and keyboard, so it stands over the picture only where the primary pointer is a finger; a
- * mouse and keyboard drive the picture directly (labs Q, H, LV have no bar). It stands there only while
- * this viewer controls the picture: a viewer who watches sees the page alone (lab Kp), and taking control
- * brings the bar. It always floats over the live picture, so it takes that picture's coat: a white page
- * never washes a dark bar out.
- */
 type Size = Readonly<{ width: number; height: number }>;
 
 /** The gap between the bar's rows, and between the picture and the bar: one value for the bar and the room it takes. */
@@ -174,6 +200,15 @@ export function useRemoteViewerControlsRoom(viewport: Size | null, barShown: boo
     return { pictureArea, onControlsLayout };
 }
 
+/**
+ * Bind the app's exact material, controls, type, spacing and translations. The bar is a finger's stand-in
+ * for a mouse and keyboard, so it stands at the stage only where the primary pointer is a finger; a
+ * mouse and keyboard drive the picture directly (labs Q, H, LV have no bar). It stands there only while
+ * this viewer controls the picture: a viewer who watches sees the page alone (lab Kp), and taking control
+ * brings the bar. It stands on its own row at the stage's foot, never over the picture's pixels
+ * (`useRemoteViewerControlsRoom`); the stage still belongs to a live picture, so its glass takes the
+ * live-picture coat like every surface floating there.
+ */
 export function RemoteViewerControlBar(props: Pick<RemoteViewerControlBarProps, 'actions' | 'controls' | 'enabled' | 'testID' | 'onLayout'>) {
     const touch = useHappierTouchPrimaryPointer(Platform.OS);
     if (!touch || !props.enabled) return null;

@@ -26,6 +26,7 @@ import { ArrowLeftIcon } from 'phosphor-react-native/src/icons/ArrowLeft';
 import { ArrowLineLeftIcon } from 'phosphor-react-native/src/icons/ArrowLineLeft';
 import { ArrowLineRightIcon } from 'phosphor-react-native/src/icons/ArrowLineRight';
 import { ArrowRightIcon } from 'phosphor-react-native/src/icons/ArrowRight';
+import { ArrowSquareInIcon } from 'phosphor-react-native/src/icons/ArrowSquareIn';
 import { ArrowSquareOutIcon } from 'phosphor-react-native/src/icons/ArrowSquareOut';
 import { ArrowUpIcon } from 'phosphor-react-native/src/icons/ArrowUp';
 import { ArrowUpRightIcon } from 'phosphor-react-native/src/icons/ArrowUpRight';
@@ -356,6 +357,8 @@ export const ICON_REGISTRY = {
     get 'circle'() { return CircleIcon; },
     get 'circle-half'() { return CircleHalfIcon; },
     get 'clipboard'() { return ClipboardIcon; },
+    get 'clipboard-arrow-in'() { return ArrowSquareInIcon; },
+    get 'clipboard-arrow-out'() { return ArrowSquareOutIcon; },
     get 'clock'() { return ClockIcon; },
     get 'clock-counter-clockwise'() { return ClockCounterClockwiseIcon; },
     get 'cloud'() { return CloudIcon; },

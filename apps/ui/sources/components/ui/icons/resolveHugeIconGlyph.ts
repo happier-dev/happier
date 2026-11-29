@@ -10,7 +10,7 @@ const listeners = new Set<() => void>();
 export function preloadHugeIconRegistry(): Promise<HugeIconRegistry> {
     if (registry) return Promise.resolve(registry);
     return pending ??= import('./iconRegistryHuge.generated').then(({ HUGE_ICON_REGISTRY }) => {
-        registry = withDrawableElements(HUGE_ICON_REGISTRY);
+        registry = withAdjustedGlyphs(withDrawableElements(HUGE_ICON_REGISTRY));
         for (const listener of listeners) listener();
         return registry;
     }).catch((error: unknown) => {
@@ -38,6 +38,31 @@ function withDrawableElements(source: HugeIconRegistry): HugeIconRegistry {
         }) : glyph;
     }
     return drawable as HugeIconRegistry;
+}
+
+/**
+ * Concepts whose mapped HugeIcons drawing needs one fixed adjustment to stay in the family's hairline, applied once
+ * when the registry loads (the remote viewer's keys, DESIGN-REVIEW-GLASS-BAR-1129):
+ * - `arrow-line-right` (End, Tab): the free set's →| is a filled outline that reads bold beside |←, so it is the
+ *   mapped |← turned left to right, stroke for stroke.
+ * - `keyboard`: the set's only keyboard carries a cable that reads as a face at 20 px, so it is the key grid alone,
+ *   moved up to the box's centre.
+ */
+const HUGE_GLYPH_ADJUSTMENTS: Partial<Record<HugeIconName, Readonly<{ transform: string; omitPathsStartingWith?: string }>>> = {
+    'arrow-line-right': { transform: 'matrix(-1 0 0 1 24 0)' },
+    keyboard: { transform: 'translate(0 -2.5)', omitPathsStartingWith: 'M12 7V5' },
+};
+
+function withAdjustedGlyphs(source: HugeIconRegistry): HugeIconRegistry {
+    const adjusted: Record<string, unknown> = { ...source };
+    for (const [name, adjustment] of Object.entries(HUGE_GLYPH_ADJUSTMENTS)) {
+        const glyph = source[name as HugeIconName] as unknown as ReadonlyArray<HugeGlyphElement> | undefined;
+        if (!glyph || !adjustment) continue;
+        adjusted[name] = glyph
+            .filter(([, attributes]) => !(adjustment.omitPathsStartingWith && attributes.d?.startsWith(adjustment.omitPathsStartingWith)))
+            .map(([tag, attributes]) => [tag, { ...attributes, transform: adjustment.transform }] as const);
+    }
+    return adjusted as HugeIconRegistry;
 }
 
 const readRegistry = () => registry;

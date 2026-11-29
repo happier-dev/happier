@@ -13,6 +13,7 @@ import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAre
 import { Text } from '@/components/ui/text/Text';
 import { FloatingTabBarSurface, resolveFloatingTabBarHeight } from '@/components/ui/navigation/FloatingTabBarSurface';
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
+import { TabBarSelectionPill } from '@/components/ui/navigation/TabBarSelectionPill';
 import { resolveTabBarMetrics, type TabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
 import { useSetting } from '@/sync/domains/state/storage';
 import { Typography } from '@/constants/Typography';
@@ -52,19 +53,6 @@ const styles = StyleSheet.create((theme) => ({
         position: 'relative',
         alignItems: 'center',
         justifyContent: 'center',
-    },
-    // Selection highlight: the active tab's full height (the capsule's own padding is the gap to its rim) and
-    // a step narrower than the tab, so it hugs the icon round-ish (42 x 36 at regular, as in 0.2) rather than
-    // filling the slot as a wide rounded rectangle. Its radius is a capsule from the metrics, concentric with
-    // the bar's. A subtle overlay of the foreground colour so it reads softly over the glass material.
-    activePill: {
-        position: 'absolute',
-        top: 0,
-        bottom: 0,
-        left: theme.space.s4,
-        right: theme.space.s4,
-        backgroundColor: theme.colors.text.primary,
-        opacity: 0.05,
     },
     label: {
         marginTop: theme.space.s4,
@@ -243,7 +231,7 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                     ? (event) => props.onBandAccessibilityAction?.(event.nativeEvent.actionName)
                     : undefined}
             >
-                {active ? <View pointerEvents="none" style={[styles.activePill, { borderRadius: metrics.activePillRadius }]} /> : null}
+                {active ? <TabBarSelectionPill radius={metrics.activePillRadius} /> : null}
                 <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
                     style={[styles.iconContainer, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>
                     <View style={active ? null : restInk.style}>
@@ -450,7 +438,7 @@ export const CockpitTabBarActionView = React.forwardRef<View, CockpitTabBarActio
             expanded={props.expanded}
             {...(props.selected ? { current: 'page' as const } : {})}
         >
-            {props.selected ? <View pointerEvents="none" style={[styles.activePill, { borderRadius: metrics.activePillRadius }]} /> : null}
+            {props.selected ? <TabBarSelectionPill radius={metrics.activePillRadius} /> : null}
             <View style={styles.iconContainer}>
                 <ChromeGlyph name={props.icon} size={metrics.iconSize} active={props.selected === true} />
             </View>

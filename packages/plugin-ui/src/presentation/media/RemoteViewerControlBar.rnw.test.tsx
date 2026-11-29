@@ -16,15 +16,6 @@ import { useRemoteViewerActions } from './useRemoteViewerActions.js';
 // exactly what the shared bar hands them, so the bar's own panels, order and input intent run for real.
 const host: RemoteViewerControlBarHost = {
   Surface: (props) => <View testID={props.testID}>{props.children}</View>,
-  Button: (props) => (
-    <Pressable
-      testID={props.testID}
-      disabled={props.disabled}
-      onPress={props.onPress}
-    >
-      <Text>{props.title}</Text>
-    </Pressable>
-  ),
   IconButton: (props) => (
     <Pressable
       testID={props.testID}
@@ -32,6 +23,7 @@ const host: RemoteViewerControlBarHost = {
       disabled={props.disabled}
       aria-expanded={props.expanded}
       aria-selected={props.selected}
+      dataSet={{ accent: props.accent ? 'true' : 'false', hint: props.accessibilityHint }}
       onPress={props.onPress}
     >
       <Text>
@@ -210,10 +202,35 @@ describe('remote viewer control bar', () => {
         query(container, 'bar-mode:direct')!.getAttribute('aria-selected'),
       ).not.toBe('true');
       expect(query(container, 'bar-reset-zoom')).not.toBeNull();
+      // Hand back is one of the bar's own keys: its words in the bar's accent ink, no second material.
+      const handBack = query(container, 'bar-surface-hand-back')!;
+      expect(handBack.textContent).toBe('Hand back');
+      expect(handBack.getAttribute('data-accent')).toBe('true');
+      expect(handBack.getAttribute('data-hint')).toBe('You have control');
+      expect(query(container, 'bar-drawer')!.contains(handBack)).toBe(true);
       await act(async () => {
-        query(container, 'bar-surface-hand-back')!.click();
+        handBack.click();
       });
       expect(handedBack).toBe(1);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('sends and receives the clipboard from two quiet keys of the drawer grid', async () => {
+    const mounted = mountThroughReactNativeWeb(<Bar gestures={[]} />);
+    try {
+      const { container } = mounted;
+      await act(async () => {
+        query(container, 'bar-tabs:clipboard')!.click();
+      });
+      const send = query(container, 'bar-paste')!;
+      const receive = query(container, 'bar-copy')!;
+      expect([send.textContent, send.getAttribute('aria-label')]).toEqual(['clipboard-arrow-out', 'Send clipboard']);
+      expect([receive.textContent, receive.getAttribute('aria-label')]).toEqual(['clipboard-arrow-in', 'Receive clipboard']);
+      expect(send.getAttribute('data-accent')).toBe('false');
+      // Left-aligned like Tab and Return: send first, then receive, then the drawer's free room.
+      expect(send.compareDocumentPosition(receive) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     } finally {
       mounted.unmount();
     }
