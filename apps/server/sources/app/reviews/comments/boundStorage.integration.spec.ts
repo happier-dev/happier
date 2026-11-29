@@ -10,6 +10,7 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { readReviewHistoryInTx } from '@/app/reviews/reviewListService';
 import { ReviewHistoryRequestV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { resolveReviewAccessInTx } from '@/app/reviews/reviewAccess';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 beforeAll(async () => {
@@ -103,8 +104,22 @@ it('persists Review decisions and appearances and publishes only real changes to
     const laterInput = { ...input, appearance: { roundOrdinal: 2, runId: 'run-two', reviewerId: 'claude', machineId: 'machine-two', sessionId: 'session-two' },
         clientMutationId: 'second-appearance' };
     const laterPrincipal = { ...principal, accountId: recipientId, actor: { kind: 'user' as const, userId: recipientId } };
-    const retained = await operations.create({ ...laterPrincipal, input: laterInput });
+    const appearanceReads: string[] = [];
+    const stopObserving = observePrismaRequests(db, { before: request => {
+        if (request.action === 'queryRaw') {
+            const query = JSON.stringify(request.args);
+            if (query.includes('appearance_count')) appearanceReads.push(query);
+        }
+    } });
+    let retained: Awaited<ReturnType<typeof operations.create>>;
+    try { retained = await operations.create({ ...laterPrincipal, input: laterInput }); }
+    finally { stopObserving(); }
+    expect(appearanceReads).toHaveLength(1);
+    expect(appearanceReads[0]).not.toMatch(/body_envelope_json|snapshot_envelope_json|edits_json|transitions_json/);
     expect(retained.comment).toMatchObject({ id: created.comment.id, state: 'dismissed', reviewTriageStatus: 'reject', serverRevision: dismissed.comment.serverRevision });
+    expect(await store.listEvents({ accountId: recipientId, commentId: created.comment.id })).toEqual([]);
+    expect(await store.listEvents({ accountId: recipientId, reviewAccess: access, commentId: created.comment.id }))
+        .toMatchObject([{ commentId: created.comment.id, reviewId }, { commentId: created.comment.id, reviewId }]);
     const beforeReplay = await db.accountChange.findMany({ where: { kind: 'artifact', entityId: reviewId }, orderBy: { accountId: 'asc' } });
     expect(beforeReplay.map(row => row.accountId).sort()).toEqual([ownerId, recipientId].sort());
     for (const row of beforeReplay) expect(readReviewCommentChangesHintV1(row.hint)?.changes).toEqual([

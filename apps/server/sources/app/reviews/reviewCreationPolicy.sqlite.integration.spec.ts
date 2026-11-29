@@ -5,13 +5,16 @@ import tweetnacl from 'tweetnacl';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { setTeamPolicyInTx } from '@/app/teams/policy';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { removeArtifactAccessGrantInTx, setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { mayAdmitReviewExternalGrantInTx } from './reviewCreationPolicy';
+import { classifySubjectsExternalToTeamInTx, enforceTeamExternalSharingPolicyInTx, enforceTeamsExternalSharingPolicyInTx } from '@/app/session/access/sessionAccessExternalSharingPolicy';
 
 function reviewContent(artifactId: string) {
     const header = ReviewArtifactHeaderV1Schema.parse({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: artifactId, title: 'Policy review' });
@@ -22,13 +25,56 @@ function reviewContent(artifactId: string) {
         dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) };
 }
 
-describe('Review Team creation policy (real SQLite)', () => {
-    let harness: LightSqliteHarness;
+describe('Review Team creation policy (real storage)', () => {
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'review-team-policy-', initEncrypt: true,
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'review-team-policy-', initEncrypt: true,
             env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: 'server_sealed' } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it('classifies an external audience across source Teams in one set query and preserves a restrictive refusal', async () => {
+        const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const teams = await Promise.all([0, 1, 2].map(index =>
+            db.team.create({ data: { name: `Parallel source ${index}`, externalSharingPolicy: 'allowed' } })));
+        await db.teamMembership.createMany({ data: teams.map(team => ({ teamId: team.id, accountId: actor.id, role: 'owner' })) });
+        const source = await inTx(tx => createProjectSourceInTx(tx, actor.id, { serverId: 'home', requestKey: crypto.randomUUID(),
+            name: 'Several Team policies', owner: { kind: 'team', teamId: teams[0]!.id },
+            audience: teams.slice(1).map(team => ({ principal: { kind: 'team' as const, teamId: team.id }, level: 'view' as const })) }));
+        if (!source.ok) throw new Error(source.error);
+        await db.team.update({ where: { id: teams[1]!.id }, data: { externalSharingPolicy: 'disabled' } });
+        const review = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: actor.id, header: new Uint8Array(), body: new Uint8Array(),
+            dataEncryptionKey: new Uint8Array(), reviewMetadata: { create: { projectSourceId: source.source.id,
+                subjectKind: 'comparison', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1) } } } });
+        let subjectMembershipReads = 0;
+        const stopObserving = observePrismaRequests(db, {
+            before: request => {
+                if (request.model !== 'TeamMembership' || !JSON.stringify(request.args).includes(outsider.id)) return;
+                subjectMembershipReads++;
+            },
+        });
+        try {
+            expect(await inTx(tx => mayAdmitReviewExternalGrantInTx(tx, { actorAccountId: actor.id, artifactId: review.id,
+                principal: { kind: 'account', accountId: outsider.id } }))).toBe(false);
+        } finally { stopObserving(); }
+        expect(subjectMembershipReads).toBe(1);
+        expect(await inTx(tx => classifySubjectsExternalToTeamInTx(tx, { primaryTeamId: teams[0]!.id,
+            subjects: [{ kind: 'account', accountId: actor.id }, { kind: 'account', accountId: outsider.id },
+                { kind: 'team', teamId: teams[0]!.id }, { kind: 'team', teamId: teams[1]!.id }] })))
+            .toEqual([false, true, false, true]);
+        await db.team.update({ where: { id: teams[1]!.id }, data: { externalSharingPolicy: 'allowed' } });
+        expect(await inTx(tx => mayAdmitReviewExternalGrantInTx(tx, { actorAccountId: actor.id, artifactId: review.id,
+            principal: { kind: 'account', accountId: outsider.id } }))).toBe(true);
+        await db.team.update({ where: { id: teams[1]!.id }, data: { externalSharingPolicy: 'team_admins_only',
+            authenticationPolicy: { mode: 'invalid' } } });
+        const authentication = { env: process.env, authority: 'account_automation' as const, authenticationEvidence: undefined };
+        const decisions = await inTx(tx => enforceTeamsExternalSharingPolicyInTx(tx, { actorAccountId: actor.id,
+            primaryTeamIds: teams.map(team => team.id), authentication }));
+        expect(decisions.get(teams[1]!.id)).toBe('session_access_authentication_unavailable');
+        for (const team of teams) expect(await inTx(tx => enforceTeamExternalSharingPolicyInTx(tx, {
+            actorAccountId: actor.id, primaryTeamId: team.id, authentication }))).toBe(decisions.get(team.id));
+    });
 
     // Live #177 accepted opaque Review writes but omitted the Project Source Team grant.
     // Exercise the real Artifact writer, policy admission and persistent sharing owner.

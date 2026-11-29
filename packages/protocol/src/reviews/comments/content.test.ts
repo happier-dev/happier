@@ -36,6 +36,28 @@ const OTHER_MATERIAL: AccountScopedCryptoMaterial = {
 };
 
 describe('canonical confidential structural indexes', () => {
+  it('refuses mismatched anchor kind, edit history, transition history and tombstone before disclosure', () => {
+    const split = splitReviewCommentV1(comment({ edits: [{ editId: 'edit', editedAt: 1, editedBy: comment().author,
+      previousBody: 'Before', nextBody: 'After' }], tombstone: { deletedAt: 1, deletedBy: comment().author, redacted: true } }));
+    const envelope = sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'plain' });
+    const variants = [
+      { ...split.structural, anchorIndex: { kind: 'file' as const } },
+      { ...split.structural, editHistory: [] },
+      { ...split.structural, editHistory: split.structural.editHistory.map(item => ({ ...item, editId: 'unbound-edit' })) },
+      { ...split.structural, editHistory: split.structural.editHistory.map(item => ({ ...item, editedAt: item.editedAt + 1 })) },
+      { ...split.structural, editHistory: split.structural.editHistory.map(item => ({ ...item, editedBy: { kind: 'user' as const, userId: 'another' } })) },
+      { ...split.structural, transitionHistory: [] },
+      { ...split.structural, transitionHistory: split.structural.transitionHistory.map(item => ({ ...item, transitionedAt: item.transitionedAt + 1 })) },
+      { ...split.structural, transitionHistory: split.structural.transitionHistory.map(item => ({ ...item, transitionedBy: { kind: 'user' as const, userId: 'another' } })) },
+      { ...split.structural, transitionHistory: split.structural.transitionHistory.map(item => ({ ...item, toState: 'dismissed' as const })) },
+      { ...split.structural, tombstone: undefined },
+      { ...split.structural, tombstone: { deletedAt: 1, deletedBy: { kind: 'user' as const, userId: 'another' }, redacted: true } },
+    ];
+    for (const structural of variants) {
+      expect(openReviewCommentSensitiveEnvelopeV1({ structural, envelope, mode: 'plain' }))
+        .toMatchObject({ status: 'locked', reason: 'content_binding_mismatch' });
+    }
+  });
   it.each(['plain', 'e2ee'] as const)('retains the complete typed finding in sealed %s content without a recursive comment reference', mode => {
     const finding = { id: 'finding-1', title: 'Unsafe input', summary: 'Input reaches the query',
       severity: 'high' as const, category: 'security' as const, filePath: 'src/private.ts', startLine: 3,

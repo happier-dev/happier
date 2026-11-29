@@ -5,10 +5,10 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { deriveReviewCommentMutationCommitmentV1, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1, stringifyReviewCommentPrincipalCanonicalJsonV1, type ReviewCommentActionIdV1, } from './actions.js';
+import { ReviewCommentActionInputSchemasV1, stringifyReviewCommentPrincipalCanonicalJsonV1, type ReviewCommentActionIdV1, type ReviewCommentCreateResponseV1, } from './actions.js';
 import { buildReviewCommentMutationEventEnvelopeV1, openReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, reviewCommentMutationInputWithoutEventEnvelopeV1, sealReviewCommentSensitiveEnvelopeV1, StoredReviewCommentV1Schema, type ReviewCommentMutationActionIdV1, type ReviewCommentResourceCryptoV1, } from './content.js';
 import { applyReviewCommentPreparedSensitiveMutationV1, projectReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentPrepareMutationResponseV1Schema, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentCommitMutationResponseV1Schema, ReviewCommentStoredSourceV1Schema, type ReviewCommentStoredSourceV1, } from './mutation.js';
-import { canonicalReviewCommentListFilters, matchesReviewCommentListFilters } from './queries.js';
+import { canonicalReviewCommentListFilters, createReviewCommentListPredicate } from './queries.js';
 import type { ReviewCommentActorRefV1, ReviewCommentCreateRequestV1, ReviewCommentV1 } from './v1.js';
 import type { ReviewCommentPrincipalHeaderV1 } from './actions.js';
 import { reviewCommentFindingScopeV1 } from './findingIdentity.js';
@@ -43,13 +43,9 @@ function assertInputContext(context: ReviewCommentTransportContextV1, reviewId: 
         fail('review_comment_content_binding_mismatch');
 }
 const sourceSchema = z.union([ReviewCommentStoredSourceV1Schema, StoredReviewCommentV1Schema]);
-function source(value: unknown): ReviewCommentStoredSourceV1 {
-    const parsed = parseClassic(sourceSchema, value);
-    return 'source' in parsed ? parsed : { structural: parsed.structural,
-        source: { v: 1, layout: 'canonical_v1', envelope: parsed.sensitiveEnvelope } };
-}
-async function open(value: unknown, context: ReviewCommentTransportContextV1): Promise<ReviewCommentV1> {
-    const record = source(value);
+async function open(value: z.infer<typeof sourceSchema>, context: ReviewCommentTransportContextV1): Promise<ReviewCommentV1> {
+    const record: ReviewCommentStoredSourceV1 = 'source' in value ? value : { structural: value.structural,
+        source: { v: 1, layout: 'canonical_v1', envelope: value.sensitiveEnvelope } };
     if (context.resource ? record.structural.reviewId !== context.resource.reviewId
         : record.structural.reviewId !== undefined || record.structural.accountId !== context.accountId)
         fail('review_comment_content_binding_mismatch');
@@ -123,13 +119,9 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
     /** Resolve an ID-only read from its authorized stored binding, before opening private content. */
     resolveContext: (reviewId: string | undefined) => Promise<ReviewCommentTransportContextV1>;
 }>)): Promise<unknown> {
-    const input = ReviewCommentActionInputSchemasV1[params.actionId].parse(params.input);
-    const reviewId = 'reviewId' in input ? input.reviewId : undefined;
-    if (!('resolveContext' in params)) {
-        assertInputContext(params.context, reviewId);
-    }
     if (params.actionId === 'reviews.comments.get') {
-        const parsed = ReviewCommentActionInputSchemasV1['reviews.comments.get'].parse(input);
+        const parsed = ReviewCommentActionInputSchemasV1['reviews.comments.get'].parse(params.input);
+        if (!('resolveContext' in params)) assertInputContext(params.context, parsed.reviewId);
         const result = parseClassic(z.strictObject({ comment: sourceSchema }), await params.request({ method: 'get',
             path: `/v1/reviews/comments/${encodeURIComponent(parsed.commentId)}`, query: { stored: true, includeHistory: parsed.includeHistory,
                 ...(parsed.reviewId ? { reviewId: parsed.reviewId } : {}) } }));
@@ -143,10 +135,10 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
         const comment = await open(result.comment, context);
         if (comment.id !== parsed.commentId)
             fail('review_comment_content_binding_mismatch');
-        return ReviewCommentActionOutputSchemasV1[params.actionId].parse({ comment });
+        return { comment };
     }
     if (params.actionId === 'reviews.comments.list') {
-        const parsed = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
+        const parsed = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(params.input);
         const contexts = new Map<string | undefined, Promise<ReviewCommentTransportContextV1>>();
         const resolveContext = (reviewId: string | undefined) => {
             if (!('resolveContext' in params)) return Promise.resolve(params.context);
@@ -158,9 +150,10 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
             return resolved;
         };
         const context = await resolveContext(parsed.reviewId);
-        if ('resolveContext' in params) assertInputContext(context, parsed.reviewId);
+        assertInputContext(context, parsed.reviewId);
         const { allPages, filePath: _file, folderPath: _folder, severity: _severity, findingSeverity: _findingSeverity, taxonomyIds: _taxonomy, cursor: _cursor, ...publicFilters } = parsed;
         const filterKey = digest(context, 'list-filters', canonicalReviewCommentListFilters(parsed));
+        const matches = createReviewCommentListPredicate(parsed);
         let serverCursor = decodeCursor(parsed.cursor, filterKey);
         const items: ReviewCommentV1[] = [];
         do {
@@ -174,7 +167,7 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
                 const recordContext = await resolveContext(parsed.reviewId ?? record.structural.reviewId);
                 if ('resolveContext' in params) assertInputContext(recordContext, parsed.reviewId ?? record.structural.reviewId);
                 const comment = await open(record, recordContext);
-                if (matchesReviewCommentListFilters(comment, parsed))
+                if (matches(comment))
                     items.push(comment);
             }
             if (page.cursor && page.cursor === serverCursor)
@@ -182,17 +175,19 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
             serverCursor = page.cursor ?? undefined;
         // Private filters may leave a page empty. Only an explicit all-pages Action asks for more.
         } while (serverCursor && allPages);
-        return ReviewCommentActionOutputSchemasV1[params.actionId].parse({ items,
-            cursor: serverCursor ? encodeCursor(filterKey, serverCursor) : null });
+        return { items, cursor: serverCursor ? encodeCursor(filterKey, serverCursor) : null };
     }
+    const input = ReviewCommentActionInputSchemasV1[params.actionId].parse(params.input);
+    assertInputContext(params.context, input.reviewId);
     if (params.context.mode !== 'e2ee' && !params.context.resource)
         fail('review_comment_encryption_mode_mismatch');
     const mutationParams: MutationParams = { ...params, actionId: params.actionId };
     const state = prepareMutation(mutationParams);
-    const sealed = await sealPreparedMutation(mutationParams, state, await params.request({ method: 'post',
+    const prepared = ReviewCommentPrepareMutationResponseV1Schema.parse(await params.request({ method: 'post',
         path: '/v1/reviews/comments/mutations/prepare', body: state.request, contentCommitment: state.contentCommitment }));
-    return openCommittedMutation(mutationParams, state, sealed, await params.request({ method: 'post',
-        path: '/v1/reviews/comments/mutations/commit', body: sealed.commit, contentCommitment: state.contentCommitment }));
+    const sealed = await sealPreparedMutation(mutationParams, state, prepared);
+    return openCommittedMutation(mutationParams, state, sealed, ReviewCommentCommitMutationResponseV1Schema.parse(await params.request({ method: 'post',
+        path: '/v1/reviews/comments/mutations/commit', body: sealed.commit, contentCommitment: state.contentCommitment })));
 }
 
 type MutationParams = Readonly<{
@@ -213,9 +208,8 @@ function prepareMutation(params: MutationParams) {
             }) } : {}) });
     return { actionId, logicalInput, mutation, contentCommitment, request };
 }
-async function sealPreparedMutation(params: MutationParams, state: ReturnType<typeof prepareMutation>, response: unknown) {
+async function sealPreparedMutation(params: MutationParams, state: ReturnType<typeof prepareMutation>, prepared: z.infer<typeof ReviewCommentPrepareMutationResponseV1Schema>) {
     const { actionId, logicalInput, mutation, request } = state;
-    const prepared = ReviewCommentPrepareMutationResponseV1Schema.parse(response);
     if (stringifyReviewCommentPrincipalCanonicalJsonV1(prepared.request) !== stringifyReviewCommentPrincipalCanonicalJsonV1(request)) {
         fail('review_comment_content_binding_mismatch');
     }
@@ -272,11 +266,14 @@ async function sealPreparedMutation(params: MutationParams, state: ReturnType<ty
     const commit = ReviewCommentCommitMutationRequestV1Schema.parse({ v: 1, receipt: prepared.receipt, records });
     return { prepared, commit, parent };
 }
+function openCommittedMutation(params: MutationParams & { actionId: 'reviews.comments.create' }, state: ReturnType<typeof prepareMutation>,
+    sealed: Awaited<ReturnType<typeof sealPreparedMutation>>, result: z.infer<typeof ReviewCommentCommitMutationResponseV1Schema>): Promise<ReviewCommentCreateResponseV1>;
+function openCommittedMutation(params: MutationParams, state: ReturnType<typeof prepareMutation>,
+    sealed: Awaited<ReturnType<typeof sealPreparedMutation>>, result: z.infer<typeof ReviewCommentCommitMutationResponseV1Schema>): Promise<unknown>;
 async function openCommittedMutation(params: MutationParams, state: ReturnType<typeof prepareMutation>,
-    sealed: Awaited<ReturnType<typeof sealPreparedMutation>>, response: unknown) {
+    sealed: Awaited<ReturnType<typeof sealPreparedMutation>>, result: z.infer<typeof ReviewCommentCommitMutationResponseV1Schema>) {
     const { actionId, mutation } = state;
     const { prepared, parent } = sealed;
-    const result = ReviewCommentCommitMutationResponseV1Schema.parse(response);
     const createReplay = actionId === 'reviews.comments.create' && result.replayed;
     const returnedIds = new Set(result.comments.map((record) => record.structural.id));
     if (returnedIds.size !== result.comments.length)
@@ -311,7 +308,7 @@ async function openCommittedMutation(params: MutationParams, state: ReturnType<t
         ? { updated: comments, failed: result.failed, bulkActionId: result.bulkActionId }
         : actionId === 'reviews.comments.reply' ? { comment: comments[0], parent }
             : { comment: comments[0], ...(actionId === 'reviews.comments.create' ? { replayed: result.replayed } : {}) };
-    return ReviewCommentActionOutputSchemasV1[actionId].parse(output);
+    return output;
 }
 
 /** Batch envelopes carry the existing individually authorized mutation requests. */
@@ -346,7 +343,7 @@ export async function executeReviewCommentCreateBatchTransportV1(params: Readonl
     request: (request: Readonly<{ path: string; items: readonly (ReviewCommentTransportRequestV1 & { itemIndex: number })[] }>) => Promise<unknown>;
 }>): Promise<readonly ReviewCommentCreateBatchTransportResultV1[]> {
     const results: ReviewCommentCreateBatchTransportResultV1[] = [];
-    const pending: Array<{ index: number; params: MutationParams; state: ReturnType<typeof prepareMutation> }> = [];
+    const pending: Array<{ index: number; params: MutationParams & { actionId: 'reviews.comments.create' }; state: ReturnType<typeof prepareMutation> }> = [];
     for (const [index, item] of params.items.entries()) {
         try {
             const input = ReviewCommentActionInputSchemasV1['reviews.comments.create'].parse(item.input);
@@ -378,8 +375,7 @@ export async function executeReviewCommentCreateBatchTransportV1(params: Readonl
         const response = committed.items[offset]!;
         if (!response.ok) { results[item.index] = response; continue; }
         try {
-            const output = ReviewCommentActionOutputSchemasV1['reviews.comments.create'].parse(
-                await openCommittedMutation(item.params, item.state, item.sealed, response.value));
+            const output = await openCommittedMutation(item.params, item.state, item.sealed, response.value);
             results[item.index] = { ok: true, comment: output.comment, replayed: output.replayed ?? false };
         } catch (error) { results[item.index] = mutationFailure(error); }
     }

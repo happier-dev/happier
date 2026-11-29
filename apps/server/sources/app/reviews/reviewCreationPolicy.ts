@@ -6,7 +6,7 @@ import { resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSo
 import { projectTeamCreationPolicy } from '@/app/teams/creationPolicy';
 import { validateResourceGrantPrincipalsInTx } from '@/app/teams/resourceGrantAccess';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { enforceTeamExternalSharingPolicyInTx, isSubjectExternalToTeamInTx } from '@/app/session/access/sessionAccessExternalSharingPolicy';
+import { classifySubjectExternalToTeamsInTx, enforceTeamsExternalSharingPolicyInTx } from '@/app/session/access/sessionAccessExternalSharingPolicy';
 
 async function resolveReviewProjectTeamIdsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; projectSourceId: string; authentication?: SessionAccessAuthentication;
@@ -26,13 +26,15 @@ export async function resolveReviewCreationPolicyInTx(tx: Tx, input: Readonly<{
     if (input.projectSourceId === null) return { publicationGrants: [] };
     const teamIds = await resolveReviewProjectTeamIdsInTx(tx, { ...input, projectSourceId: input.projectSourceId });
     if (!teamIds) return null;
-    const teams = (await Promise.all(portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 }).map(ids =>
-        tx.team.findMany({ where: { id: { in: [...ids] } }, select: { id: true, reviewCreationPolicy: true } })))).flat();
-    const publicationGrants: ArtifactMutationAdmission['publicationGrants'] = teams.flatMap(team => {
-        const decision = projectTeamCreationPolicy(team.reviewCreationPolicy);
-        return decision.defaultGrant ? [{ principal: { kind: 'team' as const, teamId: team.id },
-            accessLevel: decision.defaultGrant.accessLevel, requiredByTeamPolicy: decision.requiredByPolicy }] : [];
-    });
+    const publicationGrants: Array<ArtifactMutationAdmission['publicationGrants'][number]> = [];
+    for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const teams = await tx.team.findMany({ where: { id: { in: [...ids] } }, select: { id: true, reviewCreationPolicy: true } });
+        for (const team of teams) {
+            const decision = projectTeamCreationPolicy(team.reviewCreationPolicy);
+            if (decision.defaultGrant) publicationGrants.push({ principal: { kind: 'team', teamId: team.id },
+                accessLevel: decision.defaultGrant.accessLevel, requiredByTeamPolicy: decision.requiredByPolicy });
+        }
+    }
     const error = publicationGrants.length > 0 ? await validateResourceGrantPrincipalsInTx(tx, {
         actorAccountId: input.actorAccountId, ownerAccountId: input.actorAccountId,
         principals: publicationGrants.map(grant => grant.principal), hasExistingGrant: false,
@@ -48,10 +50,9 @@ export async function mayAdmitReviewExternalGrantInTx(tx: Tx, input: Readonly<{
     if (!metadata || metadata.projectSourceId === null) return true;
     const teamIds = await resolveReviewProjectTeamIdsInTx(tx, { ...input, projectSourceId: metadata.projectSourceId });
     if (!teamIds) return false;
-    for (const primaryTeamId of teamIds) {
-        if (!await isSubjectExternalToTeamInTx(tx, { primaryTeamId, subject: input.principal })) continue;
-        if (await enforceTeamExternalSharingPolicyInTx(tx, { actorAccountId: input.actorAccountId, primaryTeamId,
-            authentication: input.authentication ?? { env: process.env, authority: 'account_automation', authenticationEvidence: undefined } })) return false;
-    }
-    return true;
+    const external = await classifySubjectExternalToTeamsInTx(tx, { primaryTeamIds: teamIds, subject: input.principal });
+    const decisions = await enforceTeamsExternalSharingPolicyInTx(tx, { actorAccountId: input.actorAccountId,
+        primaryTeamIds: teamIds.filter(teamId => external.get(teamId) === true),
+        authentication: input.authentication ?? { env: process.env, authority: 'account_automation', authenticationEvidence: undefined } });
+    return teamIds.every(teamId => !decisions.get(teamId));
 }

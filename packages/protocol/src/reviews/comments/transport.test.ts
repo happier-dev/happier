@@ -22,6 +22,130 @@ const create = { workspace, anchor: { kind: 'file' as const, filePath: 'a.ts' },
   metadata: { tags: ['PRIVATE-tag'], taxonomyIds: ['PRIVATE-taxonomy'] } };
 
 describe('canonical Review Comment client transport', () => {
+  it('opens a candidate page concurrently while retaining source order and private filtering', async () => {
+    let active = 0;
+    let peak = 0;
+    const resource = { reviewId: 'review-parallel', mode: 'plain' as const,
+      open: async (envelope: StoredReviewCommentV1['sensitiveEnvelope']) => {
+        active++; peak = Math.max(peak, active);
+        await Promise.resolve();
+        active--;
+        if (envelope.t !== 'plain') throw new Error('Expected plain fixture');
+        return envelope.v;
+      },
+      seal: async (value: unknown) => ({ t: 'plain' as const, v: value }),
+      commitment: () => 'filter-identity' };
+    const items = ['first', 'filtered', 'last'].map(id => {
+      const split = splitReviewCommentV1({ v: 1, id, accountId: context.accountId, reviewId: resource.reviewId,
+        anchor: create.anchor, snapshot: create.snapshot, body: id, bodyVersion: 1, edits: [], author: actor,
+        state: 'open', flags: {}, dispositions: {}, threadId: id, transitions: [], createdAt: 1, updatedAt: 1,
+        serverRevision: 1, metadata: { severity: id === 'filtered' ? 'warning' : 'error' } });
+      return { v: 1, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'plain' }) };
+    });
+    const result = await executeReviewCommentTransportV1({ actionId: 'reviews.comments.list',
+      input: { reviewId: resource.reviewId, severity: 'error' }, actor, context: { accountId: context.accountId,
+        mode: 'plain', material: null, resource }, randomBytes: length => new Uint8Array(length),
+      request: async () => ({ items, cursor: null }) });
+    expect(ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(result).items.map(item => item.id)).toEqual(['first', 'last']);
+    expect(peak).toBe(items.length);
+  });
+
+  it('seals all batch findings and their event envelopes concurrently with ordered per-item results', async () => {
+    let active = 0;
+    let peak = 0;
+    const resource = { reviewId: 'review-parallel', mode: 'plain' as const,
+      open: async (envelope: StoredReviewCommentV1['sensitiveEnvelope']) => envelope.t === 'plain' ? envelope.v : null,
+      seal: async (value: unknown) => {
+        active++; peak = Math.max(peak, active);
+        await Promise.resolve();
+        active--;
+        return { t: 'plain' as const, v: value };
+      }, commitment: () => 'x'.repeat(43) };
+    const prepared = new Map<string, ReviewCommentPreparedRecordV1[]>();
+    const results = await executeReviewCommentCreateBatchTransportV1({
+      items: Array.from({ length: 3 }, (_, index) => ({ actor, context: { accountId: context.accountId,
+        mode: 'plain', material: null, resource }, input: { ...create, workspace: undefined,
+          reviewId: resource.reviewId, body: `body-${index}`, clientMutationId: `parallel-${index}` } })),
+      randomBytes: length => new Uint8Array(length), request: async ({ path, items }) => ({ items: items.map(({ body }, index) => {
+        if (path.endsWith('/prepareBatch')) {
+          const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+          const derived = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation,
+            accountId: context.accountId, actor, current: [], runtime: { now: () => 1, createId: prefix => `${prefix}-${index}` } });
+          prepared.set(`receipt-${index}`, derived.records);
+          return { ok: true, value: { v: 1, receipt: `receipt-${index}`, request, records: derived.records, replayed: false, failed: [] } };
+        }
+        const commit = ReviewCommentCommitMutationRequestV1Schema.parse(body);
+        return { ok: true, value: { v: 1, comments: commit.records.map(record => ({ v: 1,
+          structural: prepared.get(commit.receipt)![0]!.structural, sensitiveEnvelope: record.sensitiveEnvelope })), replayed: false, failed: [] } };
+      }) }) });
+    expect(results.map(result => result.ok ? result.comment.body : result.errorCode)).toEqual(['body-0', 'body-1', 'body-2']);
+    expect(peak).toBe(6);
+  });
+  it('seals every bulk transition record concurrently and keeps each event with its comment', async () => {
+    let active = 0;
+    let peak = 0;
+    const resource = { reviewId: 'review-bulk', mode: 'plain' as const,
+      open: async (envelope: StoredReviewCommentV1['sensitiveEnvelope']) => envelope.t === 'plain' ? envelope.v : null,
+      seal: async (value: unknown) => {
+        active++; peak = Math.max(peak, active);
+        await Promise.resolve();
+        active--;
+        return { t: 'plain' as const, v: value };
+      }, commitment: () => 'x'.repeat(43) };
+    const previous = ['first', 'second', 'third'].map(id => splitReviewCommentV1({ v: 1, id,
+      accountId: context.accountId, reviewId: resource.reviewId, anchor: create.anchor,
+      snapshot: create.snapshot, body: id, bodyVersion: 1, edits: [], author: actor,
+      state: 'open', flags: {}, dispositions: {}, threadId: id, transitions: [],
+      createdAt: 1, updatedAt: 1, serverRevision: 1 }));
+    let records: ReviewCommentPreparedRecordV1[] = [];
+    const result = await executeReviewCommentTransportV1({ actionId: 'reviews.comments.bulkTransition', actor,
+      context: { accountId: context.accountId, mode: 'plain', material: null, resource },
+      input: { reviewId: resource.reviewId, commentIds: previous.map(item => item.structural.id),
+        expectedServerRevisions: Object.fromEntries(previous.map(item => [item.structural.id, 1])),
+        expectedState: 'open', toState: 'resolved', clientMutationId: 'parallel-bulk' },
+      randomBytes: length => new Uint8Array(length), request: async ({ path, body }) => {
+        if (path.endsWith('/prepare')) {
+          const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+          let sequence = 0;
+          const derived = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation,
+            accountId: context.accountId, actor, current: previous.map(item => item.structural),
+            runtime: { now: () => 2, createId: prefix => `${prefix}-${++sequence}` } });
+          records = derived.records.map(record => {
+            const split = previous.find(item => item.structural.id === record.structural.id)!;
+            return { ...record, previous: { structural: split.structural,
+              source: { v: 1 as const, layout: 'canonical_v1' as const,
+                envelope: sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'plain' }) } } };
+          });
+          return { v: 1, receipt: 'bulk', request, ...derived, records, replayed: false };
+        }
+        const commit = ReviewCommentCommitMutationRequestV1Schema.parse(body);
+        expect(commit.records.map(record => record.commentId)).toEqual(previous.map(item => item.structural.id));
+        return { v: 1, comments: commit.records.map((record, index) => ({ v: 1,
+          structural: records[index]!.structural, sensitiveEnvelope: record.sensitiveEnvelope })),
+          failed: [], replayed: false, bulkActionId: 'parallel-bulk' };
+      } });
+    expect(result).toMatchObject({ updated: previous.map(item => ({ id: item.structural.id, body: item.sensitive.body, state: 'resolved' })) });
+    expect(peak).toBe(previous.length * 2);
+  });
+
+  it('resolves each Review context once across all candidate pages of a list request', async () => {
+    const comment: ReviewCommentV1 = { v: 1, id: 'comment', accountId: context.accountId, workspace,
+      anchor: create.anchor, snapshot: create.snapshot, body: 'Finding', bodyVersion: 1,
+      edits: [], author: actor, state: 'open', flags: {}, dispositions: {}, threadId: 'comment',
+      transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
+    const split = splitReviewCommentV1(comment);
+    const stored = { v: 1, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({
+      ...split, mode: 'e2ee', material: context.material!, randomBytes: length => new Uint8Array(length).fill(88),
+    }) };
+    const resolved: (string | undefined)[] = [];
+    const result = await executeReviewCommentTransportV1({ actionId: 'reviews.comments.list',
+      input: { workspace, allPages: true }, actor, randomBytes: length => new Uint8Array(length),
+      resolveContext: async reviewId => { resolved.push(reviewId); return context; },
+      request: async ({ query }) => ({ items: [stored, stored], cursor: query?.cursor ? null : 'next' }),
+    });
+    expect(ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(result).items).toHaveLength(4);
+    expect(resolved).toEqual([undefined]);
+  });
   it('filters finding severity independently of metadata severity and binds continuation to both', async () => {
     const stored = (id: string, findingSeverity: 'high' | 'low', severity: 'error' | 'warning'): StoredReviewCommentV1 => {
       const comment: ReviewCommentV1 = { v: 1, id, accountId: context.accountId, workspace,
@@ -49,24 +173,6 @@ describe('canonical Review Comment client transport', () => {
     expect(first.cursor).toEqual(expect.any(String));
     await expect(read('low', first.cursor!)).rejects.toMatchObject({ code: 'review_comment_invalid_filter' });
     expect(queries).toHaveLength(1);
-  });
-  it('resolves each Review context once across all candidate pages of a list request', async () => {
-    const comment: ReviewCommentV1 = { v: 1, id: 'comment', accountId: context.accountId, workspace,
-      anchor: create.anchor, snapshot: create.snapshot, body: 'Finding', bodyVersion: 1,
-      edits: [], author: actor, state: 'open', flags: {}, dispositions: {}, threadId: 'comment',
-      transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 };
-    const split = splitReviewCommentV1(comment);
-    const stored = { v: 1, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({
-      ...split, mode: 'e2ee', material: context.material!, randomBytes: length => new Uint8Array(length).fill(88),
-    }) };
-    const resolved: (string | undefined)[] = [];
-    const result = await executeReviewCommentTransportV1({ actionId: 'reviews.comments.list',
-      input: { workspace, allPages: true }, actor, randomBytes: length => new Uint8Array(length),
-      resolveContext: async reviewId => { resolved.push(reviewId); return context; },
-      request: async ({ query }) => ({ items: [stored, stored], cursor: query?.cursor ? null : 'next' }),
-    });
-    expect(ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(result).items).toHaveLength(4);
-    expect(resolved).toEqual([undefined]);
   });
   it.each(['plain', 'e2ee'] as const)('creates fifteen %s findings in two requests and preserves per-item refusals and content binding', async mode => {
     const batchContext = mode === 'plain' ? { ...context, mode, material: null } : context;

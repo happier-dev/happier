@@ -295,7 +295,7 @@ function exactJson(left: unknown, right: unknown): boolean {
 export function splitReviewCommentV1(commentInput: ReviewCommentV1): ReviewCommentSplitV1 {
   const comment = ReviewCommentV1Schema.parse(commentInput);
   return {
-    structural: ReviewCommentStructuralV1Schema.parse({
+    structural: {
       v: 1,
       id: comment.id,
       accountId: comment.accountId,
@@ -337,8 +337,8 @@ export function splitReviewCommentV1(commentInput: ReviewCommentV1): ReviewComme
       createdAt: comment.createdAt,
       updatedAt: comment.updatedAt,
       serverRevision: comment.serverRevision,
-    }),
-    sensitive: ReviewCommentSensitiveContentV1Schema.parse({
+    },
+    sensitive: {
       anchor: comment.anchor,
       snapshot: comment.snapshot,
       body: comment.body,
@@ -353,7 +353,7 @@ export function splitReviewCommentV1(commentInput: ReviewCommentV1): ReviewComme
       scopeAttribution: comment.scopeAttribution,
       extensions: comment.extensions,
       finding: comment.finding,
-    }),
+    },
   };
 }
 
@@ -361,9 +361,21 @@ function reconstructComment(
   structural: ReviewCommentStructuralV1,
   sensitive: ReviewCommentSensitiveContentV1,
 ): ReviewCommentV1 | null {
+  if (structural.anchorIndex.kind !== sensitive.anchor.kind) return null;
   if (structural.anchorIndex.filePath !== undefined && (!('filePath' in sensitive.anchor) || sensitive.anchor.filePath !== structural.anchorIndex.filePath)) return null;
   if (structural.anchorIndex.folderPath !== undefined && (!('folderPath' in sensitive.anchor) || sensitive.anchor.folderPath !== structural.anchorIndex.folderPath)) return null;
   if (structural.fingerprintIndex !== undefined && sensitive.fingerprint?.normalizedMessageHash !== structural.fingerprintIndex.normalizedMessageHash) return null;
+  if (structural.editHistory.length !== sensitive.edits.length
+    || sensitive.edits.some(({ editId, editedAt, editedBy }, index) => !exactJson(
+      { editId, editedAt, editedBy }, structural.editHistory[index],
+    ))) return null;
+  if (structural.transitionHistory.length !== sensitive.transitions.length
+    || sensitive.transitions.some(({ reason: _reason, evidence: _evidence, ...transition }, index) => !exactJson(
+      transition, structural.transitionHistory[index],
+    ))) return null;
+  const tombstone = sensitive.tombstone === undefined ? undefined
+    : (({ reason: _reason, ...metadata }) => metadata)(sensitive.tombstone);
+  if (!exactJson(tombstone, structural.tombstone)) return null;
   const parsed = ReviewCommentV1Schema.safeParse({
     v: 1,
     id: structural.id,
@@ -408,8 +420,6 @@ function reconstructComment(
     serverRevision: structural.serverRevision,
   });
   if (!parsed.success) return null;
-  const resplit = splitReviewCommentV1(parsed.data);
-  if (!exactJson(resplit.structural, { ...structural, anchorIndex: { kind: structural.anchorIndex.kind }, fingerprintIndex: undefined })) return null;
   return parsed.data;
 }
 
@@ -429,11 +439,11 @@ export function sealReviewCommentSensitiveEnvelopeV1(params: Readonly<{
   if (!reconstructComment(structural, sensitive)) {
     throw new Error('Review Comment structural and sensitive content do not match');
   }
-  const payload = ReviewCommentSensitivePayloadV1Schema.parse({
+  const payload: ReviewCommentSensitivePayloadV1 = {
     v: 1,
     binding: sensitiveBinding(structural),
     content: sensitive,
-  });
+  };
   if (params.mode === 'plain') {
     return StoredJsonContentEnvelopeSchema.parse({ t: 'plain', v: payload });
   }
@@ -456,6 +466,16 @@ export function openReviewCommentSensitiveEnvelopeV1(params: Readonly<{
 }>): ReviewCommentOpenResultV1 {
   const structural = createStoredReadSchema(ReviewCommentStructuralV1Schema).parse(params.structural);
   const envelope = StoredJsonContentEnvelopeSchema.parse(params.envelope);
+  return openParsedSensitiveEnvelope({ ...params, structural, envelope });
+}
+
+function openParsedSensitiveEnvelope(params: Readonly<{
+  structural: ReviewCommentStructuralV1;
+  envelope: StoredJsonContentEnvelope;
+  mode: 'plain' | 'e2ee';
+  material?: AccountScopedCryptoMaterial;
+}>): ReviewCommentOpenResultV1 {
+  const { structural, envelope } = params;
   if (
     (params.mode === 'plain' && envelope.t !== 'plain')
     || (params.mode === 'e2ee' && envelope.t !== 'encrypted')
@@ -507,7 +527,7 @@ export function openStoredReviewCommentV1(params: Readonly<{
     ...params.stored,
     sensitiveEnvelope: StoredJsonContentEnvelopeSchema.parse(params.stored.sensitiveEnvelope),
   });
-  return openReviewCommentSensitiveEnvelopeV1({
+  return openParsedSensitiveEnvelope({
     structural: stored.structural,
     envelope: stored.sensitiveEnvelope,
     mode: params.mode,
@@ -566,7 +586,7 @@ export async function openReviewCommentSensitiveMigrationSourceV1(
   }
   const source = createStoredReadSchema(ReviewCommentSensitiveMigrationSourceV1Schema).parse(params.source);
   if (source.layout === 'canonical_v1') {
-    const opened = openReviewCommentSensitiveEnvelopeV1({
+    const opened = openParsedSensitiveEnvelope({
       structural,
       envelope: source.envelope,
       mode: source.envelope.t === 'encrypted' ? 'e2ee' : 'plain',

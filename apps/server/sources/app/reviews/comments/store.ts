@@ -40,7 +40,7 @@ import {
 } from "./events";
 import {
     applyReviewCommentListQuery,
-    matchesReviewCommentListFilters,
+    createReviewCommentListPredicate,
     normalizeReviewCommentListFilters,
     pageReviewCommentListCandidates,
     readReviewCommentListCursorPosition,
@@ -736,9 +736,11 @@ function findingLookupQuery(accountId: string, key: string, comment?: ReviewComm
     return Prisma.sql`SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)} FROM review_comments WHERE account_id = ${accountId} AND finding_scope_key = ${key} LIMIT 1`;
 }
 
-function commentAccessPredicate(params: Readonly<{ accountId: string; reviewAccess?: ReviewAccessCapability }>): PrismaTypes.Sql {
-    return params.reviewAccess ? Prisma.sql`review_id = ${params.reviewAccess.reviewId}`
-        : Prisma.sql`account_id = ${params.accountId} AND review_id IS NULL`;
+function commentAccessPredicate(params: Readonly<{ accountId: string; reviewAccess?: ReviewAccessCapability }>, table?: 'review_comments'): PrismaTypes.Sql {
+    const reviewId = Prisma.raw(table ? `${table}.review_id` : 'review_id');
+    const accountId = Prisma.raw(table ? `${table}.account_id` : 'account_id');
+    return params.reviewAccess ? Prisma.sql`${reviewId} = ${params.reviewAccess.reviewId}`
+        : Prisma.sql`${accountId} = ${params.accountId} AND ${reviewId} IS NULL`;
 }
 
 function createMutationLookupQuery(accountId: string, createClientMutationId: string): PrismaTypes.Sql {
@@ -767,11 +769,11 @@ async function recordAppearanceInTx(tx: Tx, appearance: ReviewCommentAppearanceV
                 WHERE comment_id = ${appearance.commentId} AND round_ordinal = ${appearance.roundOrdinal} AND source_key = ${sourceKey})`
         : Prisma.sql`${insert} ON CONFLICT (comment_id, round_ordinal, source_key) DO NOTHING`);
     if (inserted > 0 && publish) {
-        const rows = await tx.$queryRaw<Array<ReviewCommentRow & { appearance_count: number | bigint }>>(Prisma.sql`
-            SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)},
+        const rows = await tx.$queryRaw<ReviewCommentAppearanceChangeRow[]>(Prisma.sql`
+            SELECT id, review_id, server_revision, state, review_triage_status,
                 (SELECT COUNT(*) FROM review_comment_appearances WHERE comment_id = ${appearance.commentId}) AS appearance_count
             FROM review_comments WHERE id = ${appearance.commentId} LIMIT 1`);
-        if (rows[0]) await publisher(tx, rowToSource(rows[0]).structural, toNumber(rows[0].appearance_count));
+        if (rows[0]) await publisher(tx, appearanceChangeComment(rows[0]), toNumber(rows[0].appearance_count));
     }
 }
 
@@ -786,7 +788,18 @@ export async function publishReviewChangeInTx(tx: Tx, input: Readonly<{
             ...(input.commentChanges ? { reviewComments: { v: 1, changes: input.commentChanges } } : {}) } });
 }
 
-function reviewCommentChangeHint(comment: ReviewCommentStructuralV1, appearanceCount?: number): ReviewCommentChangesHintV1['changes'][number] {
+type ReviewCommentChangeComment = Pick<ReviewCommentStructuralV1, 'id' | 'reviewId' | 'serverRevision' | 'state' | 'reviewTriageStatus'>;
+type ReviewCommentAppearanceChangeRow = Pick<ReviewCommentRow, 'id' | 'review_id' | 'server_revision' | 'state' | 'review_triage_status'> & {
+    appearance_count: number | bigint;
+};
+
+function appearanceChangeComment(row: ReviewCommentAppearanceChangeRow): ReviewCommentChangeComment {
+    return { id: row.id, reviewId: row.review_id ?? undefined, serverRevision: toNumber(row.server_revision),
+        state: ReviewCommentV1Schema.shape.state.parse(row.state),
+        reviewTriageStatus: ReviewCommentV1Schema.shape.reviewTriageStatus.parse(row.review_triage_status ?? undefined) };
+}
+
+function reviewCommentChangeHint(comment: ReviewCommentChangeComment, appearanceCount?: number): ReviewCommentChangesHintV1['changes'][number] {
     return {
         commentId: comment.id, serverRevision: comment.serverRevision, state: comment.state,
         ...(comment.reviewTriageStatus ? { reviewTriageStatus: comment.reviewTriageStatus } : {}),
@@ -794,7 +807,7 @@ function reviewCommentChangeHint(comment: ReviewCommentStructuralV1, appearanceC
     };
 }
 
-async function publishReviewCommentChangeInTx(tx: Tx, comment: ReviewCommentStructuralV1, appearanceCount?: number): Promise<void> {
+async function publishReviewCommentChangeInTx(tx: Tx, comment: ReviewCommentChangeComment, appearanceCount?: number): Promise<void> {
     if (!comment.reviewId) return;
     await publishReviewChangeInTx(tx, { reviewId: comment.reviewId, commentChanges: [reviewCommentChangeHint(comment, appearanceCount)] });
 }
@@ -1456,11 +1469,11 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                 (review_id, comment_id, round_ordinal, source_key, run_id, reviewer_id, machine_id, session_id) VALUES ${Prisma.join(chunk)}`);
         }
         for (const ids of portableQueryChunks({ values: [...new Set(inserts.filter(item => item.publish).map(item => item.appearance.commentId))], bindingsPerValue: 1 })) {
-            const changed = await tx.$queryRaw<Array<ReviewCommentRow & { appearance_count: number | bigint }>>(Prisma.sql`
-                SELECT ${Prisma.raw(COMMENT_SELECT_COLUMNS)},
+            const changed = await tx.$queryRaw<ReviewCommentAppearanceChangeRow[]>(Prisma.sql`
+                SELECT id, review_id, server_revision, state, review_triage_status,
                     (SELECT COUNT(*) FROM review_comment_appearances appearance WHERE appearance.comment_id = review_comments.id) AS appearance_count
                 FROM review_comments WHERE id IN (${Prisma.join(ids)})`);
-            for (const row of changed) await publisher(tx, rowToSource(row).structural, toNumber(row.appearance_count));
+            for (const row of changed) await publisher(tx, appearanceChangeComment(row), toNumber(row.appearance_count));
         }
     }
 
@@ -1653,21 +1666,22 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         async list(params) {
             const rows = await readCommentRows(params);
             const page = pageReviewCommentListCandidates(await Promise.all((await sourcesWithAppearances(rows)).map(openPlainSource)), params.filters);
-            return { items: page.items.filter((comment) => matchesReviewCommentListFilters(comment, params.filters)), cursor: page.cursor };
+            return { items: page.items.filter(createReviewCommentListPredicate(params.filters)), cursor: page.cursor };
         },
         async listEvents(params) {
             // SQLite stores int64 values even in an INTEGER-declared column, but Prisma
             // decodes that declaration as int32. Project epoch milliseconds as a JS number.
             const createdAt = getDbProviderFromEnv(process.env, "postgres") === "sqlite"
-                ? Prisma.sql`CAST(created_at AS REAL) AS created_at`
-                : Prisma.sql`created_at`;
+                ? Prisma.sql`CAST(e.created_at AS REAL) AS created_at`
+                : Prisma.sql`e.created_at`;
             const rows = await db.$queryRaw<ReviewCommentEventRow[]>(Prisma.sql`
-                SELECT event_id, comment_id, account_id, (SELECT review_id FROM review_comments WHERE id = comment_id) AS review_id, project_id, workspace_json, event_kind, event_envelope_json,
-                    bulk_action_id, client_mutation_id, actor_json, author_device_id, client_lamport,
-                    server_revision, ${createdAt}
-                FROM review_comment_events
-                WHERE comment_id = ${params.commentId} AND comment_id IN (SELECT id FROM review_comments WHERE ${commentAccessPredicate(params)})
-                ORDER BY server_revision ASC
+                SELECT e.event_id, e.comment_id, e.account_id, review_comments.review_id, e.project_id, e.workspace_json, e.event_kind, e.event_envelope_json,
+                    e.bulk_action_id, e.client_mutation_id, e.actor_json, e.author_device_id, e.client_lamport,
+                    e.server_revision, ${createdAt}
+                FROM review_comment_events e
+                INNER JOIN review_comments ON review_comments.id = e.comment_id
+                WHERE e.comment_id = ${params.commentId} AND ${commentAccessPredicate(params, 'review_comments')}
+                ORDER BY e.server_revision ASC
             `);
             return rows.map(rowToEvent);
         },

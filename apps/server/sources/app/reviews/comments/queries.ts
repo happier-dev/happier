@@ -2,8 +2,8 @@ import type { ReviewCommentListRequestV1 } from '@happier-dev/protocol/reviews/c
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 
 import { ReviewCommentOperationError } from "./errors";
-import { normalizeReviewCommentListFilters, matchesReviewCommentListFilters, compareReviewCommentListOrder, canonicalReviewCommentListFilters, type ReviewCommentCanonicalFilters, type ReviewCommentQueryRecordV1 } from '@happier-dev/protocol/reviews/comments/queries';
-export { normalizeReviewCommentListFilters, matchesReviewCommentListFilters, compareReviewCommentListOrder, canonicalReviewCommentListFilters } from '@happier-dev/protocol/reviews/comments/queries';
+import { normalizeReviewCommentListFilters, createReviewCommentListPredicate, compareReviewCommentListOrder, canonicalReviewCommentListFilters, type ReviewCommentCanonicalFilters, type ReviewCommentQueryRecordV1 } from '@happier-dev/protocol/reviews/comments/queries';
+export { normalizeReviewCommentListFilters, matchesReviewCommentListFilters, createReviewCommentListPredicate, compareReviewCommentListOrder, canonicalReviewCommentListFilters } from '@happier-dev/protocol/reviews/comments/queries';
 
 type ReviewCommentListPosition = Readonly<{
     updatedAt: number;
@@ -118,7 +118,7 @@ export function applyReviewCommentListQuery<T extends ReviewCommentQueryRecordV1
     const normalized = normalizeReviewCommentListFilters(filters);
     const position = readReviewCommentListCursorPosition(normalized);
     const candidates = comments
-        .filter((comment) => matchesReviewCommentListFilters(comment, normalized))
+        .filter(createReviewCommentListPredicate(normalized))
         .sort(compareReviewCommentListOrder)
         .filter((comment) => !position || comparePositionToComment(comment, position) > 0);
     return pageReviewCommentListCandidates(candidates, normalized);

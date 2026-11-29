@@ -3,14 +3,16 @@ import type { Tx } from "@/storage/inTx";
 import { AccountStatus, TeamExternalSharingPolicy, TeamMembershipStatus } from "@/storage/prisma";
 import { TEAM_PRINCIPAL_ROLES_V1, isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { resolveTeamActorContextInTx } from "@/app/teams/actorContext";
+import { resolveTeamActorContextInTx, resolveTeamActorContextsInTx, type TeamActorContext } from "@/app/teams/actorContext";
 import { isEffectiveTeamMembership } from "@/app/teams/memberships/effectiveMembership";
 import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublication";
+import type { TeamAuthenticationQualificationV1 } from '@/app/auth/entry/qualifyTeamAuthentication';
 
 import type { ShareSubject } from "@/app/teams/shareEligibility";
 import { resolveSessionGrantedAccountIdsInTx } from "./sessionRecipients";
 import {
     qualifySessionTeamAuthenticationInTx,
+    qualifySessionTeamAuthenticationsInTx,
     type SessionAccessAuthentication,
 } from "./sessionAccessAuthentication";
 
@@ -77,26 +79,44 @@ export async function classifySubjectsExternalToTeamInTx(
     tx: Tx,
     input: Readonly<{ primaryTeamId: string; subjects: readonly ShareSubject[] }>,
 ): Promise<readonly boolean[]> {
-    const accountIds = input.subjects.flatMap((subject) => subject.kind === 'account' ? [subject.accountId] : []);
-    const memberships = (await Promise.all(portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 }).map(ids => tx.teamMembership.findMany({
-        where: {
-            teamId: input.primaryTeamId,
-            accountId: { in: [...ids] },
-        },
-        select: {
-            accountId: true,
-            status: true,
-            role: true,
-            account: { select: { status: true } },
-            team: { select: { archivedAt: true } },
-        },
-    })))).flat();
-    const internalAccountIds = new Set(memberships.filter((membership) => isTeamPrincipalRoleV1(membership.role)
-        && isEffectiveTeamMembership({ accountStatus: membership.account.status,
-            membershipStatus: membership.status, teamArchivedAt: membership.team.archivedAt }))
-        .map((membership) => membership.accountId));
+    const memberships = await readInternalTeamMembershipsInTx(tx, { teamIds: [input.primaryTeamId],
+        accountIds: input.subjects.flatMap(subject => subject.kind === 'account' ? [subject.accountId] : []) });
     return input.subjects.map((subject) => subject.kind === 'account'
-        ? !internalAccountIds.has(subject.accountId) : subject.teamId !== input.primaryTeamId);
+        ? !memberships.has(JSON.stringify([input.primaryTeamId, subject.accountId])) : subject.teamId !== input.primaryTeamId);
+}
+
+/** One new audience is classified against all source Teams in the deciding transaction. */
+export async function classifySubjectExternalToTeamsInTx(tx: Tx, input: Readonly<{
+    primaryTeamIds: readonly string[]; subject: ShareSubject;
+}>): Promise<ReadonlyMap<string, boolean>> {
+    const memberships = await readInternalTeamMembershipsInTx(tx, { teamIds: input.primaryTeamIds,
+        accountIds: input.subject.kind === 'account' ? [input.subject.accountId] : [] });
+    return new Map(input.primaryTeamIds.map(teamId => [teamId, input.subject.kind === 'account'
+        ? !memberships.has(JSON.stringify([teamId, input.subject.accountId])) : input.subject.teamId !== teamId]));
+}
+
+async function readInternalTeamMembershipsInTx(tx: Tx, input: Readonly<{
+    teamIds: readonly string[]; accountIds: readonly string[];
+}>): Promise<ReadonlySet<string>> {
+    const internal = new Set<string>();
+    const accountIds = [...new Set(input.accountIds)];
+    if (accountIds.length === 0) return internal;
+    for (const teamIds of portableQueryChunks({ values: [...new Set(input.teamIds)], bindingsPerValue: 1, fixedBindings: 3 })) {
+        for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: teamIds.length + 2 })) {
+            const memberships = await tx.teamMembership.findMany({
+                where: { teamId: { in: [...teamIds] }, accountId: { in: [...ids] } },
+                select: { teamId: true, accountId: true, status: true, role: true,
+                    account: { select: { status: true } }, team: { select: { archivedAt: true } } },
+            });
+            for (const membership of memberships) {
+                if (isTeamPrincipalRoleV1(membership.role) && isEffectiveTeamMembership({ accountStatus: membership.account.status,
+                    membershipStatus: membership.status, teamArchivedAt: membership.team.archivedAt })) {
+                    internal.add(JSON.stringify([membership.teamId, membership.accountId]));
+                }
+            }
+        }
+    }
+    return internal;
 }
 
 /**
@@ -118,6 +138,43 @@ export async function enforceTeamExternalSharingPolicyInTx(
         teamId: input.primaryTeamId,
         actorAccountId: input.actorAccountId,
     });
+    const decision = teamExternalSharingDecision(context, input.qualifiedTeamId === input.primaryTeamId);
+    if (decision !== 'qualify') return decision;
+    const qualification = await qualifySessionTeamAuthenticationInTx(tx, {
+        accountId: input.actorAccountId, team: context!.team, authentication: input.authentication,
+    });
+    return externalSharingQualificationError(qualification);
+}
+
+/** Same policy decision as the scalar owner, using one set of Team/credential facts. */
+export async function enforceTeamsExternalSharingPolicyInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; primaryTeamIds: readonly string[]; authentication: SessionAccessAuthentication;
+}>): Promise<ReadonlyMap<string, SessionExternalSharingPolicyError | null>> {
+    const contexts = await resolveTeamActorContextsInTx(tx, { actorAccountId: input.actorAccountId, teamIds: input.primaryTeamIds });
+    const results = new Map<string, SessionExternalSharingPolicyError | null>();
+    const restricted: TeamActorContext['team'][] = [];
+    for (const teamId of input.primaryTeamIds) {
+        const context = contexts.get(teamId) ?? null;
+        const decision = teamExternalSharingDecision(context, false);
+        if (decision === 'qualify') restricted.push(context!.team);
+        else results.set(teamId, decision);
+    }
+    if (restricted.length > 0) {
+        const qualifications = await qualifySessionTeamAuthenticationsInTx(tx, { accountId: input.actorAccountId,
+            teams: restricted, authentication: input.authentication });
+        for (const team of restricted) {
+            results.set(team.id, externalSharingQualificationError(qualifications.get(team.id)));
+        }
+    }
+    return results;
+}
+
+function externalSharingQualificationError(qualification: TeamAuthenticationQualificationV1 | undefined): SessionExternalSharingPolicyError | null {
+    return qualification?.status === 'satisfied' ? null : qualification?.status === 'authentication_required'
+        ? 'session_access_authentication_required' : 'session_access_authentication_unavailable';
+}
+
+function teamExternalSharingDecision(context: TeamActorContext | null, qualified: boolean): SessionExternalSharingPolicyError | null | 'qualify' {
     if (!context || context.team.archivedAt !== null) {
         return "session_access_external_sharing_disabled";
     }
@@ -130,16 +187,7 @@ export async function enforceTeamExternalSharingPolicyInTx(
             if (!context.capabilities.managePolicy) {
                 return "session_access_external_sharing_requires_team_admin";
             }
-            if (input.qualifiedTeamId === context.team.id) return null;
-            const qualification = await qualifySessionTeamAuthenticationInTx(tx, {
-                accountId: input.actorAccountId,
-                team: context.team,
-                authentication: input.authentication,
-            });
-            if (qualification.status === "satisfied") return null;
-            return qualification.status === "authentication_required"
-                ? "session_access_authentication_required"
-                : "session_access_authentication_unavailable";
+            return qualified ? null : 'qualify';
         }
     }
 }

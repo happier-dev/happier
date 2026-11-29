@@ -93,50 +93,60 @@ export function matchesReviewCommentListFilters(
     comment: ReviewCommentQueryRecordV1,
     filters: ReviewCommentListRequestV1,
 ): boolean {
+    return createReviewCommentListPredicate(filters)(comment);
+}
+
+export function createReviewCommentListPredicate(
+    filters: ReviewCommentListRequestV1,
+): (comment: ReviewCommentQueryRecordV1) => boolean {
     const normalized = normalizeReviewCommentListFilters(filters);
-    if (normalized.commentIds !== undefined && !normalized.commentIds.includes(comment.id)) return false;
-    if (normalized.reviewId && comment.reviewId !== normalized.reviewId) return false;
-    const appearanceScope = comment.reviewId && (normalized.roundOrdinal || normalized.runId || normalized.sessionId || normalized.engineId);
-    if (normalized.roundOrdinal && !comment.reviewId) return false;
-    if (normalized.workspaceId && comment.workspaceId !== normalized.workspaceId) return false;
-    if (!appearanceScope && normalized.projectId && comment.projectId !== normalized.projectId) return false;
-    if (!appearanceScope && normalized.workspace && (comment.workspace?.machineId !== normalized.workspace.machineId
-        || comment.workspace?.path !== normalized.workspace.path)) return false;
-    if (appearanceScope) {
-        const directlyAttached = comment.roundOrdinal !== undefined
-            && (!normalized.roundOrdinal || comment.roundOrdinal === normalized.roundOrdinal)
-            && (!normalized.runId || comment.runId === normalized.runId)
-            && (!normalized.sessionId || comment.sessionId === normalized.sessionId)
-            && (!normalized.engineId || comment.engineId === normalized.engineId)
-            && (!normalized.workspace || (comment.workspace?.machineId === normalized.workspace.machineId
-                && comment.workspace.path === normalized.workspace.path));
-        if (!directlyAttached && !comment.appearances?.some(appearance => (!normalized.runId || appearance.runId === normalized.runId)
-            && (!normalized.roundOrdinal || appearance.roundOrdinal === normalized.roundOrdinal)
-            && (!normalized.sessionId || appearance.sessionId === normalized.sessionId)
-            && (!normalized.engineId || appearance.reviewerId === normalized.engineId)
-            && (!normalized.workspace || appearance.machineId === normalized.workspace.machineId))) return false;
-    } else {
-        if (normalized.sessionId && comment.sessionId !== normalized.sessionId) return false;
-        if (normalized.runId && comment.runId !== normalized.runId) return false;
-        if (normalized.engineId && comment.engineId !== normalized.engineId) return false;
-    }
-    if (normalized.states.length > 0 && !normalized.states.includes(comment.state)) return false;
-    if (!normalized.includeHistory && isHistoryComment(comment)) return false;
-    if (normalized.authorKind && comment.author.kind !== normalized.authorKind) return false;
-    if (normalized.authorId && reviewCommentActorIdentityV1(comment.author) !== normalized.authorId) return false;
-    if (normalized.filePath) {
-        const anchor = comment.anchor;
-        if (!("filePath" in anchor) || anchor.filePath !== normalized.filePath) return false;
-    }
-    if (normalized.folderPath && !matchesFolderFilter(comment, normalized.folderPath)) return false;
-    if (normalized.severity && comment.metadata?.severity !== normalized.severity) return false;
-    if (normalized.findingSeverity && comment.findingSeverity !== normalized.findingSeverity) return false;
-    if (
-        normalized.taxonomyIds
-        && normalized.taxonomyIds.length > 0
-        && !normalized.taxonomyIds.some((taxonomyId) => comment.metadata?.taxonomyIds?.includes(taxonomyId) === true)
-    ) {
-        return false;
-    }
-    return true;
+    const commentIds = normalized.commentIds === undefined ? undefined : new Set(normalized.commentIds);
+    const states = new Set(normalized.states);
+    const taxonomyIds = new Set(normalized.taxonomyIds);
+    return (comment) => {
+        if (commentIds !== undefined && !commentIds.has(comment.id)) return false;
+        if (normalized.reviewId && comment.reviewId !== normalized.reviewId) return false;
+        const appearanceScope = comment.reviewId && (normalized.roundOrdinal || normalized.runId || normalized.sessionId || normalized.engineId);
+        if (normalized.roundOrdinal && !comment.reviewId) return false;
+        if (normalized.workspaceId && comment.workspaceId !== normalized.workspaceId) return false;
+        if (!appearanceScope && normalized.projectId && comment.projectId !== normalized.projectId) return false;
+        if (!appearanceScope && normalized.workspace && (comment.workspace?.machineId !== normalized.workspace.machineId
+            || comment.workspace?.path !== normalized.workspace.path)) return false;
+        if (appearanceScope) {
+            const directlyAttached = comment.roundOrdinal !== undefined
+                && (!normalized.roundOrdinal || comment.roundOrdinal === normalized.roundOrdinal)
+                && (!normalized.runId || comment.runId === normalized.runId)
+                && (!normalized.sessionId || comment.sessionId === normalized.sessionId)
+                && (!normalized.engineId || comment.engineId === normalized.engineId)
+                && (!normalized.workspace || (comment.workspace?.machineId === normalized.workspace.machineId
+                    && comment.workspace.path === normalized.workspace.path));
+            if (!directlyAttached && !comment.appearances?.some(appearance => (!normalized.runId || appearance.runId === normalized.runId)
+                && (!normalized.roundOrdinal || appearance.roundOrdinal === normalized.roundOrdinal)
+                && (!normalized.sessionId || appearance.sessionId === normalized.sessionId)
+                && (!normalized.engineId || appearance.reviewerId === normalized.engineId)
+                && (!normalized.workspace || appearance.machineId === normalized.workspace.machineId))) return false;
+        } else {
+            if (normalized.sessionId && comment.sessionId !== normalized.sessionId) return false;
+            if (normalized.runId && comment.runId !== normalized.runId) return false;
+            if (normalized.engineId && comment.engineId !== normalized.engineId) return false;
+        }
+        if (states.size > 0 && !states.has(comment.state)) return false;
+        if (!normalized.includeHistory && isHistoryComment(comment)) return false;
+        if (normalized.authorKind && comment.author.kind !== normalized.authorKind) return false;
+        if (normalized.authorId && reviewCommentActorIdentityV1(comment.author) !== normalized.authorId) return false;
+        if (normalized.filePath) {
+            const anchor = comment.anchor;
+            if (!("filePath" in anchor) || anchor.filePath !== normalized.filePath) return false;
+        }
+        if (normalized.folderPath && !matchesFolderFilter(comment, normalized.folderPath)) return false;
+        if (normalized.severity && comment.metadata?.severity !== normalized.severity) return false;
+        if (normalized.findingSeverity && comment.findingSeverity !== normalized.findingSeverity) return false;
+        if (
+            taxonomyIds.size > 0
+            && !comment.metadata?.taxonomyIds?.some((taxonomyId) => taxonomyIds.has(taxonomyId))
+        ) {
+            return false;
+        }
+        return true;
+    };
 }

@@ -74,6 +74,14 @@ afterEach(() => {
 });
 
 describe("Review Comment SQL write currentness", () => {
+    it('reads scoped event history through one comment join without per-row subqueries', async () => {
+        expect(await createSqlReviewCommentStore().listEvents({ accountId: 'account-1', commentId: 'comment-1' })).toEqual([]);
+        const query = tx.$queryRaw.mock.calls.at(-1)?.[0];
+        if (!query || 'raw' in query) throw new Error('Missing event SQL request');
+        expect(query.sql).toMatch(/JOIN review_comments/);
+        expect(query.sql.match(/SELECT/g)).toHaveLength(1);
+        expect(query.values).toEqual(expect.arrayContaining(['account-1', 'comment-1']));
+    });
     it('requests only a structural SQL candidate window with one lookahead row', async () => {
         await createSqlReviewCommentStore().listSources({ accountId: 'account-1', filters: {
             projectId: 'project-1', findingSeverity: 'high', states: [], taxonomyIds: [], includeHistory: true, limit: 2,
