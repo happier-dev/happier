@@ -368,6 +368,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
             rightElementOutsidePressable={requestRef !== null}
             onPress={event => { if (!selection.selectOnPress(event)) props.onOpenDiscussion(discussion.id, discussion.title); }}
             onLongPress={selection.onLongPress}
+            pressableRef={props.multiSelection ? selection.pressableRef : undefined}
             onFocus={selection.onFocus}
             onKeyDown={props.multiSelection ? selection.onKeyDown : undefined}
             {...(column ? {

@@ -13,6 +13,7 @@ import { useOptionalPluginUiPresentationHost } from '../../presentationHost/cont
 import type { HappierHitReach } from '../../environment/interactiveTarget.js';
 import { useHappierHitArea } from './hitArea.js';
 import { isHappierFocusVisible } from './focusVisible.js';
+import { useHappierFocusableRef } from './focusRef.js';
 import type {
   HappierFocusable,
   HappierGestureResponderEvent,
@@ -364,10 +365,11 @@ export function HappierPressable({
     };
   }, []);
 
-  const setControlRef = useCallback((node: HappierFocusable | null) => {
+  const registerControl = useCallback((node: HappierFocusable | null) => {
     controlNodeRef.current = node;
     controlRef?.(isDisabled ? null : node);
   }, [controlRef, isDisabled]);
+  const setControlRef = useHappierFocusableRef(registerControl, isDisabled);
 
   const handlePress = useCallback((event?: HappierGestureResponderEvent) => {
     const key = readKeyboardEventKey(event);

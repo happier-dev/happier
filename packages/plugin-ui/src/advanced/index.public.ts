@@ -10,6 +10,8 @@
 export { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '../presentation/layout/pageMetrics.js';
 /** A host selection bar drawn outside `List.SelectionActionBar` declares itself, so the list draws no second one. */
 export { useListSelectionBarPresence } from '../components/ListMultiSelection.js';
+/** Native host controls retain focus when a semantic role change replaces their DOM element. */
+export { useHappierFocusableRef } from '../presentation/interaction/focusRef.js';
 /** Host overlays carry the originating surface values to their native render root. */
 export { usePluginUiSurfaceBridge } from '../components/surfaceBridge.js';
 export { resolveHappierRowTitleMetaPlacement } from '../presentation/layout/pageMetrics.js';

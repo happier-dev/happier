@@ -1219,6 +1219,7 @@ export {
   type HappierPointerModifiers,
   type HappierPointerPlatform,
 } from './collection/multiSelection.js';
+export { useHappierCollectionRowFocus, type HappierCollectionRowFocus } from './collection/rowFocus.js';
 export { HappierSurface, type HappierSurfaceProps } from './layout/Surface.js';
 export {
   HappierScreen,

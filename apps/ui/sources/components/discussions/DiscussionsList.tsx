@@ -15,6 +15,7 @@ import { useIsFocused, usePathname, useRouter } from '@/components/appShell/work
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { registerDiscussionListScopeActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { DiscussionRow, DiscussionRowSkeleton } from '@/components/discussions/DiscussionRow';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
 import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
@@ -471,6 +472,15 @@ function DiscussionsListReady(props: Readonly<{
         scopeKey: JSON.stringify([props.scope.serverId, props.scope.accountId, anchorSessionId ?? null, view.selectedSpaceId]),
         visibleOrderedKeys: selectableKeys, eligibleKeys,
     });
+    const listRef = React.useRef<FlatList<DiscussionListItem>>(null);
+    const revealSelectionRow = React.useCallback((key: string) => {
+        const index = items.findIndex(item => (item.kind === 'human_discussion' || item.kind === 'archived_discussion')
+            && item.discussion.id === key);
+        if (index >= 0) listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+    }, [items]);
+    const revealUnmeasuredRow = React.useCallback((info: { averageItemLength: number; index: number }) => {
+        listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
+    }, []);
     const selectionBar = <DiscussionListSelection store={selectionStore} rows={selectionRows} repository={repository}
         serverId={props.scope.serverId} active={focused && focusEligible && presented} />;
     const activeCount = active.nextCursor === null && active.items.length > 0 ? active.items.length : undefined;
@@ -696,7 +706,9 @@ function DiscussionsListReady(props: Readonly<{
                                 />
                             </View>
                         ) : null}
-                        <FlatList
+                        <CollectionRowSelectionScope store={selectionStore} onReveal={revealSelectionRow}><FlatList
+                            ref={listRef}
+                            onScrollToIndexFailed={revealUnmeasuredRow}
                             style={styles.list}
                             contentContainerStyle={styles.listContent}
                             accessibilityRole="list"
@@ -706,7 +718,7 @@ function DiscussionsListReady(props: Readonly<{
                             renderItem={renderItem}
                             onEndReachedThreshold={0.35}
                             onEndReached={() => { if (source.nextCursor && source.status !== 'loading') void loadMoreList(filters.state); }}
-                        />
+                        /></CollectionRowSelectionScope>
                     </View>
                 )}
             />
@@ -728,7 +740,9 @@ function DiscussionsListReady(props: Readonly<{
                     />
                 </View>
             ) : null}
-            <FlatList
+            <CollectionRowSelectionScope store={selectionStore} onReveal={revealSelectionRow}><FlatList
+                ref={listRef}
+                onScrollToIndexFailed={revealUnmeasuredRow}
                 style={styles.list}
                 contentContainerStyle={props.footer ? styles.listContentFlow : styles.listContent}
                 accessibilityRole="list"
@@ -739,7 +753,7 @@ function DiscussionsListReady(props: Readonly<{
                 onEndReachedThreshold={0.35}
                 onEndReached={() => { if (active.nextCursor && active.status !== 'loading') void loadMoreList('active'); }}
                 ListFooterComponent={props.footer}
-            />
+            /></CollectionRowSelectionScope>
         </View>
     );
 }

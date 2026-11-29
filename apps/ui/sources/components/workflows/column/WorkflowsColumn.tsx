@@ -53,7 +53,8 @@ import { WorkflowsPhonePage, type WorkflowsColumnView } from './WorkflowsPhonePa
 import { WorkflowsColumnCreationRefContext, WorkflowsColumnHeadsPageContext, WorkflowsColumnOwnsCreationContext } from './workflowsColumnCreation';
 import { WorkflowsLibraryHeaderActions } from '../library/WorkflowsLibraryHeaderActions';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
-import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { CollectionRowSelectionWindow } from '@/components/ui/lists/collection/CollectionRowSelectionWindow';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { WorkflowBuiltinMark } from '../presentation/WorkflowBuiltinMark';
@@ -457,7 +458,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
             action={{ label: t('workflows.retry'), onPress: library.retry, testID: 'workflows-column:library:failed:retry' }}
             accessibilitySemantics="alert" /></View>
     ) : null;
-    return <DefinitionSelectionContext.Provider value={selection}>
+    return <CollectionRowSelectionScope store={selection}><DefinitionSelectionContext.Provider value={selection}>
         {homeUnavailable ? <View style={styles.freshness}><HomeReachabilityGate variant="line">{null}</HomeReachabilityGate></View> : null}
         {sectioned.map((section, sectionIndex) => <React.Fragment key={section.key}>
             <CollectionListGroupLabel testID={`workflows-column:group:section:${section.key}`} title={section.title}
@@ -556,7 +557,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
         </>}
         <WorkflowCollectionSelection kind="workflowDefinition" store={selection} rows={ownedDefinitions}
             lifetime={props.libraryView.lifetime} spaceId={props.libraryView.selectedSpaceId} />
-    </DefinitionSelectionContext.Provider>;
+    </DefinitionSelectionContext.Provider></CollectionRowSelectionScope>;
 });
 
 /**
@@ -565,8 +566,8 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
  */
 function ColumnRowWindow(props: Readonly<{ id: string; index: number; pinned: boolean; children: React.ReactNode }>) {
     const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight;
-    return <NearViewportWindow id={props.id} testID={`workflows-column:row-window:${props.id}`} pinned={props.pinned}
-        estimatedTop={props.index * rowHeight} estimatedHeight={rowHeight}>{props.children}</NearViewportWindow>;
+    return <CollectionRowSelectionWindow id={props.id} testID={`workflows-column:row-window:${props.id}`} pinned={props.pinned}
+        estimatedTop={props.index * rowHeight} estimatedHeight={rowHeight}>{props.children}</CollectionRowSelectionWindow>;
 }
 
 type PluginLibraryRow = Extract<WorkflowLibraryItem, { group: 'fromPlugins' }>;

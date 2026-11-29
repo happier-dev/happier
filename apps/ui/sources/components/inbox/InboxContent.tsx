@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { happierPageTextMetrics, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
 import { Platform, Pressable, View } from 'react-native';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { InboxRowSelectionScope, InboxSelectionBar, InboxSelectionBarReserve, useInboxSelection } from './InboxSelection';
 import { InboxDismissRowMenu } from './InboxRowMenu';
 import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
@@ -772,12 +773,12 @@ export const InboxContent = React.memo(function InboxContent(props: InboxContent
         scrollFocusedRowIntoView(contentRef.current as unknown as ParentNode | null);
     }, [parts.focusedRouteKey]);
     return (
-        <View ref={contentRef} testID="inbox.content" style={styles.container}>
+        <CollectionRowSelectionScope store={parts.selection}><View ref={contentRef} testID="inbox.content" style={styles.container}>
             {parts.selectionBar('inline')}
             {parts.before}
             {parts.segments.map(parts.renderSegment)}
             {parts.after}
-        </View>
+        </View></CollectionRowSelectionScope>
     );
 });
 
@@ -798,15 +799,10 @@ export const InboxContentList = React.memo(function InboxContentList(props: Inbo
     const parts = useInboxContentParts(props, INBOX_SEGMENT_ROWS);
     const listRef = React.useRef<VirtualizedListRef | null>(null);
     const { segments, focusedRouteKey } = parts;
-    const selectionFocus = React.useSyncExternalStore(parts.selection.subscribe,
-        () => parts.selection.getSnapshot().focusedKey, () => null);
-    React.useEffect(() => {
-        if (!selectionFocus || Platform.OS !== 'web' || typeof document === 'undefined') return;
-        const node = document.getElementById(`inbox.selection.${selectionFocus}`);
-        if (node) { node.focus(); return; }
-        const index = segments.findIndex(segment => segment.items.some(item => item.key === selectionFocus));
+    const revealSelectionRow = React.useCallback((key: string) => {
+        const index = segments.findIndex(segment => segment.items.some(item => item.key === key));
         if (index >= 0) void listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
-    }, [selectionFocus, segments]);
+    }, [segments]);
     const scrollSourceRef = React.useRef({
         getScrollableNode: () => listRef.current?.getScrollableNode?.(),
     });
@@ -843,14 +839,14 @@ export const InboxContentList = React.memo(function InboxContentList(props: Inbo
         recycleItems: true,
     };
     if (props.presentation === 'popover') {
-        return <PopoverScrollSourceProvider scrollSourceRef={scrollSourceRef}>
+        return <CollectionRowSelectionScope store={parts.selection} onReveal={revealSelectionRow}><PopoverScrollSourceProvider scrollSourceRef={scrollSourceRef}>
             <VirtualizedList<InboxRowSegment> {...listProps} {...props.scrollProps} ref={listRef} onLoad={onPopoverLoad} />
-        </PopoverScrollSourceProvider>;
+        </PopoverScrollSourceProvider></CollectionRowSelectionScope>;
     }
-    return <View style={styles.page}>
+    return <CollectionRowSelectionScope store={parts.selection} onReveal={revealSelectionRow}><View style={styles.page}>
         <VirtualizedItemList<InboxRowSegment> {...listProps} ref={listRef} pageColumn={props.pageColumn} />
         {parts.selectionBar('pinned')}
-    </View>;
+    </View></CollectionRowSelectionScope>;
 });
 
 const segmentKey = (segment: InboxRowSegment) => segment.key;

@@ -5,6 +5,21 @@ import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { HappierPressable } from './Pressable.js';
 
 describe('shared pressable focus ownership', () => {
+    it('keeps physical focus when a row changes between a button and a checkbox', async () => {
+        const control = (selecting: boolean) => <HappierPressable testID="row" accessibilityRole={selecting ? 'checkbox' : 'button'}
+            checked={selecting ? true : undefined} onPress={() => {}} />;
+        const mounted = mountThroughReactNativeWeb(control(false));
+        try {
+            act(() => mounted.container.querySelector<HTMLElement>('[data-testid="row"]')!.focus());
+            await mounted.render(control(true));
+            expect(document.activeElement).toBe(mounted.container.querySelector('[role="checkbox"]'));
+            await mounted.render(control(false));
+            expect(document.activeElement).toBe(mounted.container.querySelector('[role="button"]'));
+            act(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+            await mounted.render(control(true));
+            expect(document.activeElement).toBe(document.body);
+        } finally { mounted.unmount(); }
+    });
     it('keeps the opener focusable while an asynchronous press is admitted, refusing duplicate activation', async () => {
         let finish!: () => void;
         let activations = 0;

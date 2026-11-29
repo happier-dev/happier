@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform, Pressable, type View } from 'react-native';
+import { useHappierFocusableRef } from '@happier-dev/plugin-ui/advanced';
 
 /**
  * Where an option sits in the set a list numbers across its whole popup (`aria-posinset`,
@@ -29,9 +30,14 @@ export const ListOptionPressable = React.forwardRef<View, OptionPressableProps>(
     const setSize = React.useContext(ListOptionSetSizeContext);
     const position = React.useContext(ListOptionPositionContext);
     const web = Platform.OS === 'web';
+    const register = React.useCallback((target: View | null) => {
+        if (typeof ref === 'function') ref(target);
+        else if (ref) ref.current = target;
+    }, [ref]);
+    const controlRef = useHappierFocusableRef(register, props.disabled === true);
     const setPositionProps: Record<string, unknown> | null = web ? {
         ...(readsListOptionSetSize && setSize !== undefined ? { 'aria-setsize': setSize } : null),
         ...(readsListOptionPosition && position !== undefined ? { 'aria-posinset': position } : null),
     } : null;
-    return <Pressable ref={ref} {...props} {...setPositionProps} />;
+    return <Pressable ref={controlRef} {...props} {...setPositionProps} />;
 });

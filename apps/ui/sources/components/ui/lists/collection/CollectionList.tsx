@@ -847,7 +847,7 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
             </View> } : null)}
             onPress={event => { if (!selection.selectOnPress(event)) props.onPress(event); }}
             onLongPress={props.multiSelection ? selection.onLongPress : props.onLongPress}
-            {...(props.multiSelection ? { onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
+            {...(props.multiSelection ? { pressableRef: selection.pressableRef, onFocus: selection.onFocus, onKeyDown: selection.onKeyDown,
                 accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
                 accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}
         />

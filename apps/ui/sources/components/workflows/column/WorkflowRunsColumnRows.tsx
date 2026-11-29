@@ -18,6 +18,8 @@ import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { CollectionRowSelectionWindow } from '@/components/ui/lists/collection/CollectionRowSelectionWindow';
 import { usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatusTone';
@@ -92,7 +94,7 @@ export const WorkflowRunsColumnRows = React.memo(
     }
     let index = 0;
     return (
-      <>
+      <CollectionRowSelectionScope store={selection}>
         {sections.map((section, sectionIndex) => (
           <React.Fragment key={section.key}>
             <CollectionListGroupLabel
@@ -112,7 +114,7 @@ export const WorkflowRunsColumnRows = React.memo(
                     section.rows[rowIndex + 1]?.key === props.selectedRunId
                   }
                 >
-                  <NearViewportWindow
+                  <CollectionRowSelectionWindow
                     id={row.key}
                     testID={`${props.testIDPrefix}:row-window:${row.key}`}
                     pinned={selected}
@@ -132,14 +134,14 @@ export const WorkflowRunsColumnRows = React.memo(
                       testID={`${props.testIDPrefix}:row:${row.key}`}
                       onOpen={() => router.push(row.route as never)}
                     />
-                  </NearViewportWindow>
+                  </CollectionRowSelectionWindow>
                 </CollectionRowOrder>
               );
             })}
           </React.Fragment>
         ))}
         {selectionBar}
-      </>
+      </CollectionRowSelectionScope>
     );
   },
 );

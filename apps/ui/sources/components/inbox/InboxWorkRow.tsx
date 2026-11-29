@@ -2,7 +2,6 @@ import * as React from 'react';
 import { HappierWorkRowShell, HappierWorkSummary, isHappierWorkSummaryMultiline, joinHappierFacts, useHappierPageSection, type HappierWorkRowShellProps, type HappierWorkSummaryProps } from '@happier-dev/plugin-ui/presentation';
 import { WORK_HOST, useWorkTheme } from '@/components/work/map/WorkMapView';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
-import type { HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 import { useInboxRowSelection } from './InboxSelection';
 
 /**
@@ -48,15 +47,9 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
     // slot only while a set is being built (a modifier click, a long press or Space starts one).
     const selection = useInboxRowSelection();
     const selecting = selection.isSelectionMode;
-    const control = React.useRef<HappierFocusable | null>(null);
-    const setControl = React.useCallback((instance: HappierFocusable | null) => { control.current = instance; }, []);
-    React.useLayoutEffect(() => {
-        // A range's moving end takes focus, so the next Shift+Arrow extends from it.
-        if (selecting && selection.isFocused) control.current?.focus();
-    }, [selecting, selection.isFocused]);
     const onPress = (event?: unknown) => { if (!selection.selectOnPress(event)) props.onPress(); };
     return <HappierWorkRowShell testID={props.testID} accessibilityLabel={label} selected={props.selected}
-        checked={selecting ? selection.isSelected : undefined} controlRef={setControl}
+        checked={selecting ? selection.isSelected : undefined} controlRef={selection.pressableRef}
         onLongPress={selection.onLongPress} onKeyDown={selection.onPressableKeyDown}
         onFocusChange={focused => { if (focused) selection.onFocus(); }}
         onPress={onPress} trailingAccessory={props.trailingAccessory} trailingMeta={density === 'page' && !props.narrow ? props.time : undefined}

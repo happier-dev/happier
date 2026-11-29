@@ -28,6 +28,8 @@ import {
   useOptionalHappierUiPalette,
   resolveHappierUiPalette,
 } from '../environment/context.js';
+import { useHappierCollectionRowFocus as useRowFocusRequest } from '../presentation/collection/rowFocus.js';
+export { useHappierCollectionRowFocus as useRowFocusRequest } from '../presentation/collection/rowFocus.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { HappierBodyEdgeContext, useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
 import {
@@ -903,34 +905,6 @@ function resolveVirtualizedHeader<Item>(
 }
 
 /**
- * The one owner of a virtualized collection's in-flight physical focus request.
- *
- * A native virtualizer mounts a revealed cell one or more frames after the
- * scroll it was asked for, so the request has to outlive the commit that made
- * it. Exactly one request exists at a time, and it is retired by exactly one of
- * three events — which is why no generation counter and no timer are needed:
- *
- * - `consume`, when the requested row registers its own target: the reveal
- *   landed, and this is the ONLY event that moves physical focus;
- * - `claim`, when a newer navigation supersedes an older unlanded request;
- * - `abandon`, when the request can no longer be honoured — the row left the
- *   filtered collection, or a pointer interaction has already placed native
- *   focus itself and a later arrival would yank it away from the reader.
- *
- * Clearing at the next commit instead would pass a synchronously-mounting test
- * double and silently drop the focus move on device; never clearing on the
- * pointer path leaves a request that steals focus after the interaction. Both
- * are the same missing lifecycle, not two bugs.
- */
-type RowFocusRequest = Readonly<{
-  claim: (key: string) => void;
-  abandon: () => void;
-  requestedKey: () => string | null;
-  /** Moves physical focus only when `key` is the row still being waited for. */
-  consume: (key: string, target: HappierFocusable) => void;
-}>;
-
-/**
  * Gives the native virtualizer a bounded viewport through List's own box.
  * `minHeight: 0` lets this flex child shrink below its content height instead
  * of expanding its ancestors into an unbounded page-sized scroller.
@@ -953,26 +927,6 @@ const virtualizedListBoxStyle: HappierPortableStyle = {
   overflow: 'hidden',
 };
 
-export function useRowFocusRequest(): RowFocusRequest {
-  const requested = useRef<string | null>(null);
-  return useMemo<RowFocusRequest>(
-    () => ({
-      claim: (key) => {
-        requested.current = key;
-      },
-      abandon: () => {
-        requested.current = null;
-      },
-      requestedKey: () => requested.current,
-      consume: (key, target) => {
-        if (requested.current !== key) return;
-        requested.current = null;
-        target.focus?.();
-      },
-    }),
-    [],
-  );
-}
 
 function VirtualizedList<Item>(
   props: ListBaseProps & VirtualizedListProps<Item>,
@@ -1451,20 +1405,7 @@ function VirtualizedList<Item>(
     // Only a new request scrolls; the sections changing under the same request do not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collectionScrollRequest]);
-  const rowTargets = useRef(new Map<string, HappierFocusable>());
-  const registerTarget = useCallback(
-    (key: string, target: HappierFocusable | null) => {
-      if (target === null) {
-        rowTargets.current.delete(key);
-        return;
-      }
-      rowTargets.current.set(key, target);
-      // The request survives until ITS OWN row registers a real target, which is
-      // the one event that proves the reveal landed.
-      rowFocusRequest.consume(key, target);
-    },
-    [rowFocusRequest],
-  );
+  const registerTarget = rowFocusRequest.register;
   // A row that has left the collection can never register, so its request must
   // not stay alive: a later scroll back into range would steal focus long after
   // the reader moved on. Only a live request pays for the lookup.
@@ -1505,11 +1446,7 @@ function VirtualizedList<Item>(
    * mechanism, so no generation counter or timer is needed.
    */
   const requestRowFocus = (key: string, index: number) => {
-    rowFocusRequest.claim(key);
-    revealRow(index);
-    const mounted = rowTargets.current.get(key);
-    if (mounted === undefined) return;
-    rowFocusRequest.consume(key, mounted);
+    rowFocusRequest.request(key, () => revealRow(index));
   };
   const requestRowFocusRef = useRef(requestRowFocus);
   requestRowFocusRef.current = requestRowFocus;
@@ -1961,7 +1898,7 @@ function VirtualizedList<Item>(
     if (
       Platform.OS !== 'web' ||
       focusedKey === null ||
-      !Object.is(document.activeElement, rowTargets.current.get(focusedKey))
+      !Object.is(document.activeElement, rowFocusRequest.targetForKey(focusedKey))
     )
       return;
     const index = rowIndexByKey.get(focusedKey);

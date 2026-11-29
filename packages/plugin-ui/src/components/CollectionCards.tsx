@@ -858,12 +858,8 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
   if (keys.length > 0) lastKnownCount.current = keys.length;
 
   const tabStopKey = props.tabStopKey;
-  const targets = useRef(new Map<string, HappierFocusable>());
   const physicalRequest = useRowFocusRequest();
-  const register = useCallback((key: string, target: HappierFocusable | null) => {
-    if (target === null) targets.current.delete(key);
-    else { targets.current.set(key, target); physicalRequest.consume(key, target); }
-  }, [physicalRequest]);
+  const register = physicalRequest.register;
   const authorFocus = props.onFocusedKeyChange;
   const single = props.selection?.single;
   const singleRef = useRef(single);
@@ -897,9 +893,7 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
   useEffect(() => {
     if (focusRequest === null) return;
     if (!keys.includes(focusRequest.key)) return;
-    physicalRequest.claim(focusRequest.key);
-    const target = targets.current.get(focusRequest.key);
-    if (target !== undefined) physicalRequest.consume(focusRequest.key, target);
+    physicalRequest.request(focusRequest.key);
     model.actions.consumeFocusRequest(focusRequest);
     // The physical adapter retains an unmounted target request until that target registers.
     // eslint-disable-next-line react-hooks/exhaustive-deps
