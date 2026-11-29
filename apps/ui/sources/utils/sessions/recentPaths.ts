@@ -19,7 +19,7 @@ type RecentPathSessionSource = (Pick<
     >) & Readonly<{ serverId?: string }>;
 
 /** The folder one Session ran in (its Machine and path), or null for a Happier-private folder or an unresolved one. */
-function readSessionFolder(session: RecentPathSessionSource, preferProvidedSessionMetadata: boolean | undefined):
+export function readSessionFolder(session: RecentPathSessionSource, preferProvidedSessionMetadata?: boolean):
     Readonly<{ machineId: string; path: string; timestamp: number }> | null {
     const metadata = readSessionOwnerMetadataView({
         metadataLayoutVersion: 'metadataLayoutVersion' in session ? session.metadataLayoutVersion : undefined,
@@ -61,7 +61,9 @@ export function listSessionFolders(sessions: ReadonlyArray<RecentPathSessionSour
 export function getRecentPathsForMachine(params: {
     machineId: string;
     recentMachinePaths: ReadonlyArray<Readonly<{ machineId: string; path: string }>>;
-    sessions: ReadonlyArray<RecentPathSessionSource | string> | null | undefined;
+    sessions?: ReadonlyArray<RecentPathSessionSource | string> | null | undefined;
+    /** Pre-projected recent paths for this exact Machine, newest first, from the Session recency owner. */
+    sessionPaths?: ReadonlyArray<string> | null | undefined;
     /** The caller already projected exact-owner metadata; do not replace it through a bare-id store lookup. */
     preferProvidedSessionMetadata?: boolean;
 }): string[] {
@@ -79,6 +81,15 @@ export function getRecentPathsForMachine(params: {
             paths.push(entry.path);
             pathSet.add(entry.path);
         }
+    }
+
+    if (params.sessionPaths) {
+        for (const path of params.sessionPaths) {
+            if (!path || pathSet.has(path)) continue;
+            pathSet.add(path);
+            paths.push(path);
+        }
+        return paths;
     }
 
     // Then add paths from sessions if we need more

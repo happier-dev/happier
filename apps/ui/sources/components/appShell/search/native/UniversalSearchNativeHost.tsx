@@ -83,6 +83,7 @@ export type UniversalSearchNativeHostProps = Readonly<{
     inputBehavior?: SelectionListInputBehavior;
     testID?: string;
     dynamicSectionCache: SelectionListDynamicSectionCache;
+    highlightLabelQueryMatches?: boolean;
 }>;
 
 /**
@@ -230,6 +231,7 @@ export function UniversalSearchNativeHost(props: UniversalSearchNativeHostProps)
                         onAlternateSelect={props.onAlternateSelect}
                         onRequestClose={requestClose}
                         dynamicSectionCache={props.dynamicSectionCache}
+                        highlightLabelQueryMatches={props.highlightLabelQueryMatches}
                         filters={props.filters}
                         inputAccessoryRow={props.inputAccessoryRow}
                         bodyHeader={props.bodyHeader}

@@ -69,12 +69,15 @@ import { resolveSelectionListOptionDomId } from './resolveSelectionListOptionDom
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
 import { SelectionListInputAttentionContext } from './SelectionListInputAttentionContext';
 import { SelectionListPointerFocusContext } from './SelectionListPointerFocusContext';
-import { SelectionListExplicitRowFocusContext } from './SelectionListOptionStateContext';
+import {
+  SelectionListExplicitRowFocusContext,
+  SelectionListLabelHighlightQueryContext,
+  SelectionListOptionStateContext,
+} from './SelectionListOptionStateContext';
 import { SelectionListScrollIntoViewContext } from './SelectionListScrollIntoViewContext';
 import { selectionListTestId } from './_shared';
 import { sectionReservesLeadingSlot, type SectionRenderPlan } from './SelectionListRenderPlan';
 import type { SelectionListOption, SelectionListStep } from './_types';
-import { SelectionListOptionStateContext } from './SelectionListOptionStateContext';
 
 const leadingSlotStyles = StyleSheet.create(() => ({
   slot: { width: ICON_SIZE.sm, height: ICON_SIZE.sm },
@@ -603,6 +606,10 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           accessibilityLabel: optionAria.accessibilityLabel,
           accessibilityState: optionAria.accessibilityState,
         };
+  const stepLabelHighlightQuery = React.useContext(SelectionListLabelHighlightQueryContext);
+  const titleHighlightQuery = props.option.labelHighlightQuery !== undefined
+    ? (props.option.labelHighlightQuery || undefined)
+    : stepLabelHighlightQuery;
   if (props.measureMode === true) {
     // Identity-free mirror. Skip the role="option" ARIA spread and option
     // testID / wrapper testID. The Item — and the selected row's expanded
@@ -625,7 +632,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
           titleAccessory={titleAccessory}
           titleQualifier={props.option.titleQualifier}
           contentAlign={props.option.contentAlign}
-          titleHighlightQuery={props.option.labelHighlightQuery}
+          titleHighlightQuery={titleHighlightQuery}
           subtitle={displayedSubtitle}
           subtitleLeading={subtitleLeading}
           titleEllipsizeMode={props.option.labelEllipsizeMode}
@@ -724,7 +731,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
         titleAccessory={titleAccessory}
         titleQualifier={props.option.titleQualifier}
         contentAlign={props.option.contentAlign}
-        titleHighlightQuery={props.option.labelHighlightQuery}
+        titleHighlightQuery={titleHighlightQuery}
         subtitle={displayedSubtitle}
         subtitleLeading={subtitleLeading}
         titleEllipsizeMode={props.option.labelEllipsizeMode}

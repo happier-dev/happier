@@ -9,6 +9,7 @@ import { RouteModalPortalScope } from '@/components/navigation/RouteModalPortalS
 import { useUniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import { resolveUniversalSearchRouteInitialScope } from '@/components/appShell/search/universalSearchScope';
 import { TERMINAL_JUMP_ROUTE_PARAM } from '@/components/sessions/terminal/jump/terminalJumpTarget';
+import { subscribeSettingsPagePresentation } from '@/components/settings/catalog/loadSettingsPagePresentation';
 
 type UniversalSearchRouteParams = { q?: string | string[]; source?: string | string[]; sessionId?: string | string[]; accountId?: string | string[]; serverId?: string | string[]; machineId?: string | string[]; rootPath?: string | string[]; workspace?: string | string[]; replace?: string | string[]; [TERMINAL_JUMP_ROUTE_PARAM]?: string | string[] };
 
@@ -39,6 +40,7 @@ function UniversalSearchNativeRoute(): React.ReactElement {
     const readCommandIds = React.useCallback(() => JSON.stringify(currentUiContext?.readCurrentUiContext()?.commands.map(command => command.id) ?? []), [currentUiContext]);
     const commandIds = React.useSyncExternalStore(subscribeCommands, readCommandIds, readCommandIds);
     const [favoritesVersion, refreshFavorites] = React.useReducer((version: number) => version + 1, 0);
+    const [settingsPresentationVersion, refreshSettingsPresentation] = React.useReducer((version: number) => version + 1, 0);
     const subscribeModelFavorites = runtime.subscribeModelFavorites;
     const favoritesServerId = initialScope?.serverId;
     React.useEffect(() => {
@@ -46,9 +48,10 @@ function UniversalSearchNativeRoute(): React.ReactElement {
         if (unsubscribe) refreshFavorites();
         return unsubscribe;
     }, [activeSessionId, favoritesServerId, subscribeModelFavorites]);
+    React.useEffect(() => subscribeSettingsPagePresentation(refreshSettingsPresentation), []);
     const commands = React.useMemo(
         () => runtime.buildCommands(activeSessionId, initialScope ?? undefined, symbols),
-        [activeSessionId, commandIds, favoritesVersion, initialScope, runtime, symbols],
+        [activeSessionId, commandIds, favoritesVersion, initialScope, runtime, settingsPresentationVersion, symbols],
     );
     const close = React.useCallback(() => {
         if (router.canGoBack()) router.back();

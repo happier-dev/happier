@@ -177,10 +177,12 @@ import {
   areServerProfileIdentifiersEquivalent,
   captureServerProfileScopeResolver,
   getServerProfileById,
+  getServerProfileLegacyServerIds,
   getServerProfilesGeneration,
   resolveServerProfileScopeIdForIdentifier,
   subscribeServerProfiles,
 } from '../domains/server/serverProfiles';
+import { subscribeStoragePaths } from '../domains/state/storageSubscriptions';
 import { resolveServerScopedMachineInventory, resolveServerScopedMachineInventoryKeys } from '../domains/machines/resolveServerScopedMachines';
 import {
   readSessionListRowForServerId,
@@ -1138,8 +1140,12 @@ export function useSessionListReachabilityRenderablesForItems(
 ): ReadonlyMap<string, SessionListReachabilityRenderable> {
   const profileGeneration = useServerProfilesGeneration();
   const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
+  const previousItemKeys = React.useRef<SessionListReachabilityItemKey[]>(emptyArray as SessionListReachabilityItemKey[]);
   const itemKeys = React.useMemo(() => {
-    if (!items || items.length === 0) return emptyArray as SessionListReachabilityItemKey[];
+    if (!items || items.length === 0) {
+      previousItemKeys.current = emptyArray as SessionListReachabilityItemKey[];
+      return previousItemKeys.current;
+    }
     const next: SessionListReachabilityItemKey[] = [];
     for (const item of items) {
       if (!item || item.type !== 'session') continue;
@@ -1151,7 +1157,20 @@ export function useSessionListReachabilityRenderablesForItems(
         sessionId: normalizeSessionId(item.sessionId)!,
       });
     }
-    return next.length === 0 ? (emptyArray as SessionListReachabilityItemKey[]) : next;
+    if (next.length === 0) {
+      previousItemKeys.current = emptyArray as SessionListReachabilityItemKey[];
+      return previousItemKeys.current;
+    }
+    const prev = previousItemKeys.current;
+    if (prev.length === next.length && prev.every((entry, index) => (
+      entry.key === next[index]!.key
+      && entry.serverId === next[index]!.serverId
+      && entry.sessionId === next[index]!.sessionId
+    ))) {
+      return prev;
+    }
+    previousItemKeys.current = next;
+    return next;
   }, [items]);
 
   const previousMap = React.useRef(emptySessionListReachabilityRenderablesByKey);
@@ -1180,15 +1199,44 @@ export function useSessionListReachabilityRenderablesForItems(
 const emptySessionListRowRenderablesByKey =
   new Map<string, SessionListRenderableSession>() as ReadonlyMap<string, SessionListRenderableSession>;
 
+function buildSessionListRowLeafSubscriptionPaths(
+  itemKeys: readonly SessionListReachabilityItemKey[],
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+): readonly (readonly PropertyKey[])[] {
+  if (itemKeys.length === 0) return emptyArray as readonly (readonly PropertyKey[])[];
+  const homeKeysByServerId = new Map<string, readonly string[]>();
+  const paths: (readonly PropertyKey[])[] = [];
+  for (const itemKey of itemKeys) {
+    let homeKeys = homeKeysByServerId.get(itemKey.serverId);
+    if (!homeKeys) {
+      homeKeys = [...new Set([
+        itemKey.serverId,
+        resolveScopeId(itemKey.serverId),
+        ...getServerProfileLegacyServerIds(itemKey.serverId),
+      ])];
+      homeKeysByServerId.set(itemKey.serverId, homeKeys);
+    }
+    for (const homeKey of homeKeys) {
+      paths.push(['state', 'sessionListRowsByServerId', homeKey, itemKey.sessionId]);
+      paths.push(['state', 'sessionArchiveOperations', homeKey, itemKey.sessionId]);
+    }
+  }
+  return paths;
+}
+
 export function useSessionListRowRenderablesForItems(
   items: ReadonlyArray<SessionListIndexItem> | null | undefined,
   /** A list surface's data demand: while off, the rows keep the renderables they last showed. */
   gate: ActiveSignal = ALWAYS_ACTIVE,
 ): ReadonlyMap<string, SessionListRenderableSession> {
-  useServerProfilesGeneration();
-  const resolveScopeId = captureServerProfileScopeResolver();
+  const profileGeneration = useServerProfilesGeneration();
+  const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
+  const previousItemKeys = React.useRef<SessionListReachabilityItemKey[]>(emptyArray as SessionListReachabilityItemKey[]);
   const itemKeys = React.useMemo(() => {
-    if (!items || items.length === 0) return emptyArray as SessionListReachabilityItemKey[];
+    if (!items || items.length === 0) {
+      previousItemKeys.current = emptyArray as SessionListReachabilityItemKey[];
+      return previousItemKeys.current;
+    }
     const next: SessionListReachabilityItemKey[] = [];
     for (const item of items) {
       if (!item || item.type !== 'session') continue;
@@ -1200,7 +1248,20 @@ export function useSessionListRowRenderablesForItems(
         sessionId: normalizeSessionId(item.sessionId)!,
       });
     }
-    return next.length === 0 ? (emptyArray as SessionListReachabilityItemKey[]) : next;
+    if (next.length === 0) {
+      previousItemKeys.current = emptyArray as SessionListReachabilityItemKey[];
+      return previousItemKeys.current;
+    }
+    const prev = previousItemKeys.current;
+    if (prev.length === next.length && prev.every((entry, index) => (
+      entry.key === next[index]!.key
+      && entry.serverId === next[index]!.serverId
+      && entry.sessionId === next[index]!.sessionId
+    ))) {
+      return prev;
+    }
+    previousItemKeys.current = next;
+    return next;
   }, [items]);
 
   const previousProjectors = React.useRef(new Map<string, ReturnType<typeof createSessionListRowRenderableProjector>>());
@@ -1215,29 +1276,56 @@ export function useSessionListRowRenderablesForItems(
     return next;
   }, [itemKeys]);
 
+  const subscriptionPaths = React.useMemo(
+    () => buildSessionListRowLeafSubscriptionPaths(itemKeys, resolveScopeId),
+    [itemKeys, resolveScopeId],
+  );
   const store = getStorage();
-  const subscribeRows = React.useCallback((listener: () => void) => store.subscribe(listener, {
-    sessionListRowsByServerId: true,
-    sessionArchiveOperations: true,
-  }), [store]);
-  const select = useShallow((state: StorageState) => {
-    if (itemKeys.length === 0) return emptySessionListRowRenderablesByKey;
-    const next = new Map<string, SessionListRenderableSession>();
-    for (const itemKey of itemKeys) {
-      const row = readSessionListRowForServerId(
-        state.sessionListRowsByServerId,
-        itemKey.serverId,
-        itemKey.sessionId,
-        resolveScopeId,
-      );
-      const projected = projectSessionArchiveRow(projectors.get(itemKey.key)!(row),
-        readSessionArchivePending(state, { serverId: itemKey.serverId, sessionId: itemKey.sessionId }, resolveScopeId));
-      if (!projected) continue;
-      next.set(itemKey.key, projected);
-    }
+  const subscribeRows = React.useCallback((listener: () => void) => (
+    subscriptionPaths.length === 0
+      ? () => {}
+      : subscribeStoragePaths(subscriptionPaths, event => {
+        if (event.kind === 'state') listener();
+      })
+  ), [subscriptionPaths]);
+  const previousMap = React.useRef(emptySessionListRowRenderablesByKey);
+  const select = React.useMemo(() => {
+    let previousRows: StorageState['sessionListRowsByServerId'] | undefined;
+    let previousArchiveOperations: StorageState['sessionArchiveOperations'] | undefined;
+    return (state: StorageState) => {
+      const previous = previousMap.current;
+      if (itemKeys.length === 0) {
+        previousRows = state.sessionListRowsByServerId;
+        previousArchiveOperations = state.sessionArchiveOperations;
+        previousMap.current = emptySessionListRowRenderablesByKey;
+        return emptySessionListRowRenderablesByKey;
+      }
+      if (previousRows === state.sessionListRowsByServerId
+        && previousArchiveOperations === state.sessionArchiveOperations) {
+        return previous;
+      }
+      previousRows = state.sessionListRowsByServerId;
+      previousArchiveOperations = state.sessionArchiveOperations;
+      const next = new Map<string, SessionListRenderableSession>();
+      for (const itemKey of itemKeys) {
+        const row = readSessionListRowForServerId(
+          state.sessionListRowsByServerId,
+          itemKey.serverId,
+          itemKey.sessionId,
+          resolveScopeId,
+        );
+        const projected = projectSessionArchiveRow(projectors.get(itemKey.key)!(row),
+          readSessionArchivePending(state, { serverId: itemKey.serverId, sessionId: itemKey.sessionId }, resolveScopeId));
+        if (!projected) continue;
+        next.set(itemKey.key, projected);
+      }
 
-    return next.size === 0 ? emptySessionListRowRenderablesByKey : next;
-  });
+      if (next.size !== previous.size || [...next].some(([key, row]) => previous.get(key) !== row)) {
+        previousMap.current = next.size === 0 ? emptySessionListRowRenderablesByKey : next;
+      }
+      return previousMap.current;
+    };
+  }, [itemKeys, projectors, resolveScopeId]);
   return useActiveGatedExternalStore(gate, subscribeRows, () => select(store.getState()));
 }
 
@@ -4038,3 +4126,5 @@ export function useRequestedFriends() {
     })
   );
 }
+
+export { useScopedSessionHandoffRecency, type ScopedSessionHandoffRecency } from './sessionHandoffRecency';

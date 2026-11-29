@@ -24,7 +24,7 @@ import { SelectionListBody } from './SelectionListBody';
 import { SelectionListFooter } from './SelectionListFooter';
 import { SelectionListInputAttentionContext } from './SelectionListInputAttentionContext';
 import { SelectionListPointerFocusContext } from './SelectionListPointerFocusContext';
-import { SelectionListExplicitRowFocusContext } from './SelectionListOptionStateContext';
+import { SelectionListExplicitRowFocusContext, SelectionListLabelHighlightQueryContext } from './SelectionListOptionStateContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
 import { createSelectionListKeyPressHandler } from './SelectionListKeyboardInput';
 import { SelectionListMeasureHost } from './SelectionListMeasureHost';
@@ -1616,6 +1616,11 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         <SelectionListInputAttentionContext.Provider value={requestInputAttention}>
         <SelectionListPointerFocusContext.Provider value={focusOptionFromPointer}>
         <SelectionListExplicitRowFocusContext.Provider value={focus.hasExplicitRowFocus || searchCursorStepId === currentStep.id}>
+        <SelectionListLabelHighlightQueryContext.Provider value={
+            props.highlightLabelQueryMatches === true && currentStep.disableInputFilter !== true
+                ? (filterQuery.trim() || undefined)
+                : undefined
+        }>
         <SelectionListOptionTabBehaviorContext.Provider value={showSearchHeader ? 'input-owned' : 'roving'}>
         <View
             testID={resolvedTestId}
@@ -1656,6 +1661,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             {seatInputAtBottom ? searchHeaderZone : null}
         </View>
         </SelectionListOptionTabBehaviorContext.Provider>
+        </SelectionListLabelHighlightQueryContext.Provider>
         </SelectionListExplicitRowFocusContext.Provider>
         </SelectionListPointerFocusContext.Provider>
         </SelectionListInputAttentionContext.Provider>

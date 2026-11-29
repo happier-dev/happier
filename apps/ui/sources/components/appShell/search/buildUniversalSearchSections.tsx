@@ -546,7 +546,9 @@ function toOption(
             ? `${result.title}:${result.target.anchor.startLine}`
             : result.conversation ? stripMarkdown(result.title) : result.title,
         ...(result.subtitle ? { subtitle: result.subtitle } : {}),
-        ...(titleQuery && !result.conversation && !result.fileContent ? { labelHighlightQuery: titleQuery } : {}),
+        ...(result.fileContent
+            ? { labelHighlightQuery: '' }
+            : titleQuery && !result.conversation ? { labelHighlightQuery: titleQuery } : {}),
         ...(result.fileContent ? {
             subtitleContent: () => <FileContentSubtitle match={fileLine ?? { ...result.fileContent!, columns: [result.fileContent!] }} />,
             detailContent: () => <FileContentDetail match={fileLine ?? { ...result.fileContent!, columns: [result.fileContent!] }}
@@ -855,23 +857,37 @@ function buildVirtualizedFilesOptions(input: BuildUniversalSearchSectionsInput):
     };
 }
 
-export function buildUniversalSearchSections(input: BuildUniversalSearchSectionsInput): readonly SelectionListSectionDescriptor[];
-export function buildUniversalSearchSections(input: BuildUniversalSearchSectionsInput, projection: 'virtualized'): UniversalSearchSectionProjection;
-export function buildUniversalSearchSections(
-    { previousSections, ...input }: BuildUniversalSearchSectionsInput,
+export type BuildUniversalSearchBaseSectionsInput = Omit<
+    BuildUniversalSearchSectionsInput,
+    'query' | 'externalConversationSearch'
+> & Readonly<{
+    /** Whether the user has typed a non-empty query; structural sections depend on this boolean, not on each keystroke. */
+    hasQuery: boolean;
+    /** Optional eager highlight query for direct callers outside SelectionList's mounted-row highlight owner. */
+    titleQuery?: string;
+}>;
+
+export function buildUniversalSearchBaseSections(input: BuildUniversalSearchBaseSectionsInput): readonly SelectionListSectionDescriptor[];
+export function buildUniversalSearchBaseSections(input: BuildUniversalSearchBaseSectionsInput, projection: 'virtualized'): UniversalSearchSectionProjection;
+export function buildUniversalSearchBaseSections(
+    { previousSections, hasQuery, titleQuery, ...input }: BuildUniversalSearchBaseSectionsInput,
     projection?: 'virtualized',
 ): ReadonlyArray<SelectionListSectionDescriptor> | UniversalSearchSectionProjection {
     if (projection === 'virtualized') {
-        const virtualizedOptionSource = input.source === 'files' && !input.query.trim() ? buildVirtualizedFilesOptions(input) : undefined;
-        return virtualizedOptionSource ? { sections: [], virtualizedOptionSource } : { sections: buildUniversalSearchSections({ ...input, previousSections }) };
+        const virtualizedOptionSource = input.source === 'files' && !hasQuery
+            ? buildVirtualizedFilesOptions({ ...input, query: '' })
+            : undefined;
+        return virtualizedOptionSource
+            ? { sections: [], virtualizedOptionSource }
+            : { sections: buildUniversalSearchBaseSections({ ...input, hasQuery, titleQuery, previousSections }) };
     }
-    const query = input.query.trim();
+    const queryPresence = hasQuery ? 'x' : '';
     const rowLimit = input.rowLimit ?? UNIVERSAL_SEARCH_PAGE_SIZE;
     const onCommit = input.onCommitResult;
     const previousOptions = new Map(previousSections?.flatMap(section => section.kind === 'static'
         ? section.options.filter(hasUniversalSearchOptionProjection).map(option => [option.id, option] as const) : []));
-    const localOption = (result: UniversalSearchResult, iconName: IconName, titleQuery?: string) =>
-        toOption(result, iconName, onCommit, undefined, titleQuery,
+    const localOption = (result: UniversalSearchResult, iconName: IconName, optionTitleQuery?: string) =>
+        toOption(result, iconName, onCommit, undefined, optionTitleQuery,
             previousOptions.get(buildUniversalSearchOptionId(result.sourceId, result.scopeKey, result.id)));
     const sections: SelectionListSectionDescriptor[] = [];
     const scopedToContent = input.source === 'fileContent';
@@ -880,7 +896,7 @@ export function buildUniversalSearchSections(
         iconName: 'file', minQueryLength: 0, onCommit }).map(section => ({ kind: 'dynamic' as const, ...section }));
     if (input.source === 'files') {
         const recentIds = new Set(input.recentFiles?.map(result => buildUniversalSearchOptionId(result.sourceId, result.scopeKey, result.id)));
-        if (!query) {
+        if (!hasQuery) {
             const groups = [
                 { id: 'files:recent', title: t('universalSearch.quickOpen.recent'), results: input.recentFiles },
                 // A Session lists what it changed; a project (no Session) lists the folder's uncommitted changes.
@@ -939,22 +955,22 @@ export function buildUniversalSearchSections(
     // Construction, currentness, availability, i18n and activation of commands
     // all stay with `buildCommandPaletteCommands`.
     const nonRecentCommands = input.commands.filter((command) => command.kind !== 'recentSession');
-    const visibleCommands = query.length > 0
+    const visibleCommands = hasQuery
         ? nonRecentCommands
         : nonRecentCommands
             .filter((command) => command.emptyQuerySuggested === true || command.contextCategory !== undefined);
-    const commandSections = buildCommandPaletteSelectionListSections(visibleCommands, previousSections, query || undefined, input.commandActions);
+    const commandSections = buildCommandPaletteSelectionListSections(visibleCommands, previousSections, titleQuery, input.commandActions, !hasQuery);
 
     // Empty query: pinned Sessions lead (lab palette "Pinned"), and Recent shows only the unpinned ones.
-    const pinnedSessionIds = query.length === 0 ? input.pinnedSessionIds ?? [] : [];
+    const pinnedSessionIds = !hasQuery ? input.pinnedSessionIds ?? [] : [];
     const sessionsById = pinnedSessionIds.length > 0 ? new Map(input.sessions.map(session => [
         buildUniversalSearchSessionTitleKey(session.accountId, session.serverId, session.sessionId), session,
     ])) : null;
     const pinnedSessions = sessionsById ? pinnedSessionIds.flatMap(sessionId => sessionsById.get(sessionId) ?? []) : [];
     const pinnedSessionSet = new Set(pinnedSessions);
     const sessions = narrowLocalEntities(pinnedSessions.length > 0
-        ? input.sessions.filter(session => !pinnedSessionSet.has(session)) : input.sessions, query, EMPTY_QUERY_RECENT_LIMIT);
-    const sessionInventoryHint = query.length > 0
+        ? input.sessions.filter(session => !pinnedSessionSet.has(session)) : input.sessions, queryPresence, EMPTY_QUERY_RECENT_LIMIT);
+    const sessionInventoryHint = hasQuery
         ? input.sessionInventoryStatus === 'loading'
             ? t('universalSearch.sessionInventoryLoading')
             : input.sessionInventoryStatus === 'error'
@@ -979,7 +995,7 @@ export function buildUniversalSearchSections(
             serverId: session.serverId,
             accountId: session.accountId,
         },
-    }, 'chats-circle', query || undefined);
+    }, 'chats-circle', titleQuery);
     const pinnedSessionSection: SelectionListSectionDescriptor | null = pinnedSessions.length > 0
         ? { kind: 'static', id: `${UNIVERSAL_SEARCH_SOURCE_IDS.sessions}:pinned`, title: t('universalSearch.sections.pinned'), options: pinnedSessions.map(sessionOption) }
         : null;
@@ -988,7 +1004,7 @@ export function buildUniversalSearchSections(
         ? {
             kind: 'static',
             id: UNIVERSAL_SEARCH_SOURCE_IDS.sessions,
-            title: query.length === 0
+            title: !hasQuery
                 ? t('commandPalette.commands.recentSessionsCategory')
                 : t('universalSearch.sections.sessions'),
             options: sessionOptions,
@@ -1005,7 +1021,7 @@ export function buildUniversalSearchSections(
     // shows the description/keyword when it explains the hit; preserve that provider order.
     // SelectionList owns dispatch for a changed query. Building descriptors as other sources
     // publish must not run the catalog's Fuse search again.
-    const settingsSection: SelectionListSectionDescriptor | null = query.length > 0
+    const settingsSection: SelectionListSectionDescriptor | null = hasQuery
         ? {
             kind: 'dynamic',
             id: UNIVERSAL_SEARCH_SOURCE_IDS.settings,
@@ -1041,7 +1057,7 @@ export function buildUniversalSearchSections(
     // One stable group order; a group appears only when it has rows (or a truthful hint).
     // Empty query: the current context's commands, recent Sessions, then other suggestions.
     // With a query: matching commands, then Settings, then Sessions.
-    if (query.length === 0) {
+    if (!hasQuery) {
         const contextSectionIds = new Set(visibleCommands.flatMap(command => command.contextCategory === undefined
             ? [] : [`commands:${command.contextCategory}`]));
         sections.push(...commandSections.filter(section => contextSectionIds.has(section.id)));
@@ -1054,7 +1070,7 @@ export function buildUniversalSearchSections(
         if (sessionSection) sections.push(sessionSection);
     }
 
-    const projects = narrowLocalEntities(input.projects, query, EMPTY_QUERY_RECENT_LIMIT);
+    const projects = narrowLocalEntities(input.projects, queryPresence, EMPTY_QUERY_RECENT_LIMIT);
     if (projects.length > 0) {
         sections.push({
             kind: 'static',
@@ -1076,7 +1092,7 @@ export function buildUniversalSearchSections(
                     rootPath: project.rootPath,
                     ...(project.workspace ? { workspace: project.workspace } : {}),
                 },
-            }, 'folder-open', query || undefined)),
+            }, 'folder-open', titleQuery)),
         });
     }
 
@@ -1089,25 +1105,6 @@ export function buildUniversalSearchSections(
         onCommit,
     })) {
         sections.push({ kind: 'dynamic', ...section });
-    }
-
-    if (query.length > 0 && input.externalConversationSearch && input.externalConversationSearch.standardSearchEnabled !== false) {
-        const search = input.externalConversationSearch;
-        sections.push({
-            kind: 'static',
-            id: 'externalConversations',
-            // Lab H1: the group names where the scan runs; the row is the one action.
-            title: search.machineLabel
-                ? t('externalSessions.browseContentOnMachine', { machine: search.machineLabel })
-                : t('conversationSearch.scopeAllMachinesSubtitle'),
-            options: [{
-                id: EXTERNAL_CONVERSATION_SEARCH_OPTION_ID,
-                testID: 'universal-search:external-conversations:search',
-                label: t('externalSessions.browseContentPaletteSearch', { query: input.query }),
-                icon: icon('chat-circle-dots'),
-                onSelect: () => search.onSearch(input.query),
-            }],
-        });
     }
 
     for (const section of buildDynamicSection({
@@ -1148,16 +1145,101 @@ export function buildUniversalSearchSections(
         });
     }
 
+    return sections;
+}
+
+export function applyUniversalSearchQueryPresentation(
+    projection: UniversalSearchSectionProjection,
+    params: Readonly<{
+        query: string;
+        source?: UniversalSearchSourceFocus;
+        externalConversationSearch?: BuildUniversalSearchSectionsInput['externalConversationSearch'];
+    }>,
+): UniversalSearchSectionProjection {
+    if (projection.virtualizedOptionSource) return projection;
+    const trimmedQuery = params.query.trim();
+    if (!trimmedQuery || params.source === 'symbols' || params.source === 'files' || params.source === 'fileContent') {
+        return projection;
+    }
+    const baseSections = projection.sections;
+    let sections: readonly SelectionListSectionDescriptor[] = baseSections;
+    if (params.externalConversationSearch && params.externalConversationSearch.standardSearchEnabled !== false) {
+        const search = params.externalConversationSearch;
+        const externalSection: SelectionListSectionDescriptor = {
+            kind: 'static',
+            id: 'externalConversations',
+            // Lab H1: the group names where the scan runs; the row is the one action.
+            title: search.machineLabel
+                ? t('externalSessions.browseContentOnMachine', { machine: search.machineLabel })
+                : t('conversationSearch.scopeAllMachinesSubtitle'),
+            options: [{
+                id: EXTERNAL_CONVERSATION_SEARCH_OPTION_ID,
+                testID: 'universal-search:external-conversations:search',
+                label: t('externalSessions.browseContentPaletteSearch', { query: params.query }),
+                labelHighlightQuery: '',
+                icon: icon('chat-circle-dots'),
+                onSelect: () => search.onSearch(params.query),
+            }],
+        };
+        const transcriptIndex = baseSections.findIndex(section => section.id === UNIVERSAL_SEARCH_SOURCE_IDS.transcript);
+        const insertIndex = transcriptIndex >= 0
+            ? transcriptIndex + 1
+            : (() => {
+                const filesIndex = baseSections.findIndex(section => section.id === UNIVERSAL_SEARCH_SOURCE_IDS.files);
+                return filesIndex >= 0 ? filesIndex : baseSections.length;
+            })();
+        sections = [
+            ...baseSections.slice(0, insertIndex),
+            externalSection,
+            ...baseSections.slice(insertIndex),
+        ];
+    }
+
     // A named Session or Project is the reader's content. Keep its group ahead
     // of settings/commands matched by descriptions or catalog keywords, using
     // the same title matcher as SelectionList rather than another score.
-    if (query.length > 0) {
-        const titleMatches = new Set(sections.filter(section => section.kind === 'static'
-            && (section.id === UNIVERSAL_SEARCH_SOURCE_IDS.sessions || section.id === UNIVERSAL_SEARCH_SOURCE_IDS.projects)
-            && rankHappierQueryMatches(section.options, query, option => ({ label: option.label })).length > 0));
-        return [...sections.filter(section => titleMatches.has(section)), ...sections.filter(section => !titleMatches.has(section))];
+    const titleMatches = new Set(sections.filter(section => section.kind === 'static'
+        && (section.id === UNIVERSAL_SEARCH_SOURCE_IDS.sessions || section.id === UNIVERSAL_SEARCH_SOURCE_IDS.projects)
+        && rankHappierQueryMatches(section.options, trimmedQuery, option => ({ label: option.label })).length > 0));
+    if (titleMatches.size === 0) {
+        return sections === baseSections ? projection : { sections };
     }
-    return sections;
+    return {
+        sections: [
+            ...sections.filter(section => titleMatches.has(section)),
+            ...sections.filter(section => !titleMatches.has(section)),
+        ],
+    };
+}
+
+export function buildUniversalSearchSections(input: BuildUniversalSearchSectionsInput): readonly SelectionListSectionDescriptor[];
+export function buildUniversalSearchSections(input: BuildUniversalSearchSectionsInput, projection: 'virtualized'): UniversalSearchSectionProjection;
+export function buildUniversalSearchSections(
+    { query, externalConversationSearch, ...rest }: BuildUniversalSearchSectionsInput,
+    projection?: 'virtualized',
+): ReadonlyArray<SelectionListSectionDescriptor> | UniversalSearchSectionProjection {
+    const trimmed = query.trim();
+    if (projection === 'virtualized') {
+        const base = buildUniversalSearchBaseSections(
+            { ...rest, hasQuery: trimmed.length > 0, titleQuery: trimmed || undefined },
+            'virtualized',
+        );
+        return applyUniversalSearchQueryPresentation(base, {
+            query,
+            source: rest.source,
+            externalConversationSearch,
+        });
+    }
+    const baseSections = buildUniversalSearchBaseSections({
+        ...rest,
+        hasQuery: trimmed.length > 0,
+        titleQuery: trimmed || undefined,
+    });
+    return applyUniversalSearchQueryPresentation({ sections: baseSections }, {
+        query,
+        source: rest.source,
+        externalConversationSearch,
+    }).sections;
 }
 
 /** Resolve the command a rendered option id refers to, if any. */

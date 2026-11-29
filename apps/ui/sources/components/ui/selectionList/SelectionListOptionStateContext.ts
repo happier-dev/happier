@@ -18,3 +18,9 @@ export const SelectionListOptionStateContext =
  * the list merely starts on would read as a second selection beside the chosen one.
  */
 export const SelectionListExplicitRowFocusContext = React.createContext(false);
+
+/**
+ * Active query used to highlight matching characters in mounted row labels when a list enables
+ * query-derived highlights, avoiding per-keystroke option descriptor rebuilds.
+ */
+export const SelectionListLabelHighlightQueryContext = React.createContext<string | undefined>(undefined);

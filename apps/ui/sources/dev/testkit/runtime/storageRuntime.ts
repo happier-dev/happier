@@ -390,6 +390,11 @@ export function createStorageModuleStub<TOverrides extends object>(
         useFriendRequestCount: () => 0,
         useAllSessionsForAttention: () => allAttentionSessions,
         useAllSessionListRenderables: () => allSessionListRenderables,
+        useScopedSessionHandoffRecency: () => ({
+            ready: true,
+            recentMachineIds: [],
+            recentPathsForSelectedMachine: [],
+        }),
         useAllSessionListAttentionRows: () => allSessionListAttentionRows,
         useMachine: (machineId: string) => store.getState().machines[machineId] ?? null,
         useSession: () => null,

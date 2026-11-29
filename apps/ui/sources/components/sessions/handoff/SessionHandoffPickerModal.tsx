@@ -48,16 +48,16 @@ import {
     resolveSessionHandoffStartReadiness,
 } from '@/sync/domains/sessionHandoff/resolveSessionHandoffStartReadiness';
 import {
-    useAllSessionListRenderables,
     useMachineListByServerId,
     useMachineListStatusByServerId,
     useMachineRecordValues,
+    useScopedSessionHandoffRecency,
     useSession,
     useSessionListRenderable,
     useSettingMutable,
 } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
-import { getRecentMachinesFromSessions } from '@/utils/sessions/recentMachines';
+import { orderMachinesByRecentIds } from '@/utils/sessions/recentMachines';
 import { canAttemptMachineSpawn } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
@@ -150,7 +150,12 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const styles = stylesheet;
     const actionSpec = getActionSpec('session.handoff');
 
-    const sessions = useAllSessionListRenderables();
+    const [selectedMachineId, setSelectedMachineId] = React.useState<string | null>(null);
+    const {
+        ready: handoffRecencyReady,
+        recentMachineIds,
+        recentPathsForSelectedMachine,
+    } = useScopedSessionHandoffRecency(serverId, selectedMachineId);
     const sessionRecord = useSession(sessionId);
     const sessionRenderable = useSessionListRenderable(sessionId);
     const machineListByServerId = useMachineListByServerId();
@@ -247,10 +252,9 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     }, [favoriteMachineIds, machines]);
 
     const recentMachines = React.useMemo(() => {
-        return getRecentMachinesFromSessions({ machines, sessions });
-    }, [machines, sessions]);
+        return orderMachinesByRecentIds(machines, recentMachineIds);
+    }, [machines, recentMachineIds]);
 
-    const [selectedMachineId, setSelectedMachineId] = React.useState<string | null>(null);
     const [managedTarget, setManagedTarget] = React.useState<ManagedMachineSelectionDraft | null>(null);
     const [machineMenuOpenRequest, requestMachineMenuOpen] = React.useReducer((count: number) => count + 1, 0);
     // A preset's "New machine" review stands in this sheet's place until it is used or left.
@@ -285,7 +289,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const recentTargetPaths = useStableRecentPathsForMachine({
         machineId: selectedMachineId,
         recentMachinePaths,
-        sessions,
+        sessionPaths: handoffRecencyReady ? recentPathsForSelectedMachine : null,
         cacheScopeKey: normalizeId(serverId) || null,
     });
     const targetMachineHomeDir = String(selectedMachine?.metadata?.homeDir ?? '').trim() || '/home';

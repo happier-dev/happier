@@ -97,11 +97,11 @@ export function buildCommandPaletteSelectionListSections(
     previousSections?: readonly SelectionListSectionDescriptor[],
     titleQuery?: string,
     actions?: CommandPaletteOptionActions,
+    contextFirst = !titleQuery?.trim(),
 ): ReadonlyArray<SelectionListSectionDescriptor> {
     const previousOptions = new Map(previousSections?.flatMap(section => section.kind === 'static'
         ? section.options.map(option => [option.id, option] as const) : []));
     const optionsByCategory = new Map<string, SelectionListOption[]>();
-    const contextFirst = !titleQuery?.trim();
     const orderedCommands = contextFirst ? [
         ...commands.filter(command => command.contextCategory),
         ...commands.filter(command => !command.contextCategory),

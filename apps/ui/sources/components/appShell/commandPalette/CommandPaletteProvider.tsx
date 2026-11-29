@@ -8,7 +8,11 @@ import type { KeyboardCommandControls } from './buildCommandPaletteCommands';
 export { useCommandPalettePluginActionPresentation, type CommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import React, { useCallback, useMemo } from 'react';
-import { loadSettingsPagePresentation, readSettingsPagePresentation } from '@/components/settings/catalog/loadSettingsPagePresentation';
+import {
+    loadSettingsPagePresentation,
+    readSettingsPagePresentation,
+    subscribeSettingsPagePresentation,
+} from '@/components/settings/catalog/loadSettingsPagePresentation';
 import { useToggleThemeMode } from '@/components/settings/appearance/useApplyThemeSelection';
 import { Platform } from 'react-native';
 import { useCurrentRouteParamsSelector, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
@@ -509,6 +513,7 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
         if (!paletteOpen || !openModal) return;
         const unsubscribeFavorites = subscribeModelFavorites(openModal.activeSessionId, openModal.scope.serverId, refreshOpenPaletteCommands);
         const unsubscribeContext = currentUiContextReader?.subscribe(refreshOpenPaletteCommands);
+        const unsubscribeSettingsPresentation = subscribeSettingsPagePresentation(refreshOpenPaletteCommands);
         const unsubscribeSessions = storage.subscribe(() => {
             const openModal = openUniversalSearchModalRef.current;
             const previous = openPaletteSessionFacts.current;
@@ -519,7 +524,12 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             refreshOpenPaletteCommands();
         }, { sessions: true });
         refreshOpenPaletteCommands();
-        return () => { unsubscribeFavorites?.(); unsubscribeContext?.(); unsubscribeSessions(); };
+        return () => {
+            unsubscribeFavorites?.();
+            unsubscribeContext?.();
+            unsubscribeSettingsPresentation();
+            unsubscribeSessions();
+        };
     }, [currentUiContextReader, paletteOpen, refreshOpenPaletteCommands, subscribeModelFavorites]);
 
     // Opening reads the latest route and Account facts when invoked; its identity must not follow them,
@@ -574,19 +584,11 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
             };
             const demand = prepareSessionCommands(null, invocationScope.sessionId, invocationScope);
             const settingsCommands = prepareSettingsCommands();
-            if (!settingsCommands) { pushSearchRoute(demand); return; }
-            const opening = Promise.resolve(demand).then(async release => {
-                try {
-                    await settingsCommands;
-                    pushSearchRoute(release);
-                } catch (error) {
-                    release();
-                    universalSearchRouteOpenRequestedRef.current = false;
-                    throw error;
-                }
-            });
-            fireAndForget(opening, { tag: 'CommandPaletteProvider.openNative' });
-            return opening;
+            if (settingsCommands) {
+                fireAndForget(settingsCommands, { tag: 'CommandPaletteProvider.openNativeSettingsPresentation' });
+            }
+            pushSearchRoute(demand);
+            return;
         }
         if (openUniversalSearchModalRef.current || pendingPaletteOpen.current) return;
         const pending = {};
@@ -595,13 +597,26 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
         const lifetime = captureActiveServerAccountScopeLifetime();
         const focusReturnRef = { current: typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document) };
         pendingPaletteFocus.current = focusReturnRef.current;
+        const releaseSessionCommands = prepareSessionCommands(undefined, invocationScope.sessionId, invocationScope);
+        sessionCommandDemandRelease.current = releaseSessionCommands;
+        const settingsCommands = prepareSettingsCommands();
+        if (settingsCommands) {
+            fireAndForget(settingsCommands, { tag: 'CommandPaletteProvider.openWebSettingsPresentation' });
+        }
         const opening = (async () => {
-            const [{ UniversalSearchModal }] = await Promise.all([
-                import('@/components/appShell/search/UniversalSearchModal'), prepareSettingsCommands(),
-            ]);
-            const releaseSessionCommands = prepareSessionCommands(undefined, invocationScope.sessionId, invocationScope);
-            sessionCommandDemandRelease.current = releaseSessionCommands;
-            if (pendingPaletteOpen.current !== pending || (lifetime && !lifetime.isCurrent())) { releaseSessionCommands(); return; }
+            let UniversalSearchModal: typeof import('@/components/appShell/search/UniversalSearchModal').UniversalSearchModal;
+            try {
+                ({ UniversalSearchModal } = await import('@/components/appShell/search/UniversalSearchModal'));
+            } catch (error) {
+                releaseSessionCommands();
+                if (sessionCommandDemandRelease.current === releaseSessionCommands) sessionCommandDemandRelease.current = null;
+                throw error;
+            }
+            if (pendingPaletteOpen.current !== pending || (lifetime && !lifetime.isCurrent())) {
+                releaseSessionCommands();
+                if (sessionCommandDemandRelease.current === releaseSessionCommands) sessionCommandDemandRelease.current = null;
+                return;
+            }
             let modalId = '';
             const clearOpenPalette = () => {
                 if (openUniversalSearchModalRef.current?.id === modalId) {
