@@ -325,22 +325,38 @@ function SessionAccountModelPicker({ picker, connectedServices, sourceBrowse }: 
     const declarations = useDaemonMergedProjectionInputs({ machineId: sourceBrowse.machineId,
         sections: ['agentsById', 'familiesById.providers'], serverId: sourceBrowse.serverId,
         enabled: picker.declarationContext === undefined && Boolean(sourceBrowse.machineId) });
-    const context = picker.declarationContext ?? providerDeclarationContext(sourceBrowse.machineId,
-        declarations.phase === 'ready' ? declarations.inputs?.pluginProjectionV2 : null);
-    const accountSources = picker.includeProviderConnectedAccounts ? connectedServices
-        : readAccountAgentCatalogConnectedServices(picker.agentTargetKey, context, connectedServices);
+    const declarationProjection = declarations.phase === 'ready' ? declarations.inputs?.pluginProjectionV2 : null;
+    const context = React.useMemo(
+        () => picker.declarationContext ?? providerDeclarationContext(sourceBrowse.machineId, declarationProjection),
+        [picker.declarationContext, sourceBrowse.machineId, declarationProjection],
+    );
+    const accountSources = React.useMemo(
+        () => picker.includeProviderConnectedAccounts ? connectedServices
+            : readAccountAgentCatalogConnectedServices(picker.agentTargetKey, context, connectedServices),
+        [picker.includeProviderConnectedAccounts, picker.agentTargetKey, context, connectedServices],
+    );
     const projection = useProviderModelProjection({ enabled: accountSources !== null, ...sourceBrowse,
         agentTargetKey: picker.agentTargetKey, ...(accountSources ? { connectedServices: accountSources } : {}),
         ...(picker.selected && !('source' in picker.selected) ? { currentSelection: picker.selected } : {}) });
-    if (!accountSources) return <SessionModelPickerContent {...picker} declarationContext={context} />;
     const accountGroups = projection.data?.groups ?? EMPTY_PROJECTION_GROUPS;
+    const providerGroups = React.useMemo(() => {
+        const admittedGroups = picker.includeProviderConnectedAccounts ? accountGroups
+            : accountGroups.filter(group => !group.rows.some(row => 'source' in row.ref));
+        return admittedGroups.length === 0 ? picker.providerGroups : [...picker.providerGroups, ...admittedGroups];
+    }, [accountGroups, picker.includeProviderConnectedAccounts, picker.providerGroups]);
+    const accountFailures = projection.data?.refreshFailures;
+    const projectionFailures = React.useMemo(() => {
+        if (!accountFailures?.length) return picker.projectionFailures;
+        if (!picker.projectionFailures?.length) return accountFailures;
+        return [...picker.projectionFailures, ...accountFailures];
+    }, [accountFailures, picker.projectionFailures]);
+    if (!accountSources) return <SessionModelPickerContent {...picker} declarationContext={context} />;
     return <SessionModelPickerContent {...picker} declarationContext={context}
-        providerGroups={[...picker.providerGroups, ...(picker.includeProviderConnectedAccounts ? accountGroups
-            : accountGroups.filter(group => !group.rows.some(row => 'source' in row.ref)))]}
+        providerGroups={providerGroups}
         providerProjectionAuthoritative={picker.providerProjectionAuthoritative && projection.status === 'success'}
         providerProjectionResolving={picker.providerProjectionResolving || projection.status === 'pending'}
         projectionError={projection.error ?? picker.projectionError}
-        projectionFailures={[...(picker.projectionFailures ?? []), ...projection.refreshFailures]}
+        projectionFailures={projectionFailures}
         retryProjection={projection.error ? projection.refresh : picker.retryProjection}
         projectionApproval={projection.pendingApproval ?? picker.projectionApproval}
         probe={mergeOptionPickerProbes([picker.probe, { phase: projection.loading ? 'loading' : 'idle',
@@ -854,6 +870,10 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         () => favoriteBindings && new Map(favoriteBindings.map(({ ref, digit }) => [sessionModelSelectionKey(ref), digit])),
         [favoriteBindings],
     );
+    const favoriteOptionsWithShortcuts = React.useMemo(
+        () => favoriteOptions && { ...favoriteOptions, shortcutSlotByKey: favoriteSlotByKey },
+        [favoriteOptions, favoriteSlotByKey],
+    );
     const quickActionShortcuts = React.useMemo<readonly SelectionListQuickActionShortcut[] | undefined>(
         () => favoriteBindings?.map(({ key, ref, digit }) => ({
             shortcut: `cmd+${digit}`,
@@ -1071,7 +1091,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                     modelId,
                 }),
             } : { canEnterCustomValue: false as const })}
-            favoriteOptions={favoriteOptions && { ...favoriteOptions, shortcutSlotByKey: favoriteSlotByKey }}
+            favoriteOptions={favoriteOptionsWithShortcuts}
             probe={hasDiscoveryErrorLine && props.probe?.failed && !props.probe.failureCause
                 ? { ...props.probe, failed: false } : props.probe}
             // Keep the handler stable even when a source declares no controls:

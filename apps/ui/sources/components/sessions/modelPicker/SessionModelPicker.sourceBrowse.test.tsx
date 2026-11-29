@@ -104,6 +104,55 @@ beforeEach(async () => {
 });
 
 describe('SessionModelPicker source browsing', () => {
+  it('keeps Account picker options stable while unchanged catalog buckets revalidate', async () => {
+    const row = gatewayRow('gateway-model', 'Gateway model');
+    const group = createProviderModelProjectionGroupFixture({ connectionId: GATEWAY, rows: [row] });
+    const accountGateway = ProviderConnectionIdSchema.parse('pc_account_gateway');
+    const accountModel = gatewayRow('account-model', 'Account model');
+    const accountRef = { ...accountModel.ref, providerConnectionId: accountGateway };
+    describeProviderModels.mockResolvedValue(createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups: [
+      createProviderModelProjectionGroupFixture({
+        connectionId: accountGateway, connectionName: 'Account gateway', rows: [{ ...accountModel, ref: accountRef }],
+      }),
+    ] }));
+    const onSelect = vi.fn();
+    const onToggleFavorite = vi.fn();
+    const pickerProps = {
+      agentTargetKey: AGENT,
+      declarationContext: { kind: 'account' },
+      nativeModels: [{ value: 'native-model', label: 'Machine model' }],
+      providerGroups: [group],
+      providerProjectionAuthoritative: true,
+      includeProviderConnectedAccounts: true,
+      selected: null,
+      onSelect,
+      onToggleFavorite,
+      sourceBrowse: { machineId: CUSTOM_PROVIDER_MACHINE, serverId },
+    } as const;
+    const favorites = [{ ref: row.ref }];
+    const picker = (resolving: boolean, favoriteEntries: readonly { ref: typeof row.ref }[] = favorites) =>
+      <SessionModelPicker {...pickerProps} favoriteEntries={favoriteEntries} providerProjectionResolving={resolving} />;
+
+    const screen = await renderScreen(picker(false));
+    const optionId = 'model-picker-overlay-option:' + sessionModelSelectionKey(row.ref);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(
+      'model-picker-overlay-option:' + sessionModelSelectionKey(accountRef),
+    )).not.toBeNull());
+    const listSections = (): React.ComponentProps<typeof SelectionList>['rootStep']['sections'] =>
+      screen.findByType(SelectionList).props.rootStep.sections;
+    const settledSections = listSections();
+
+    await screen.update(picker(true));
+    expect(listSections()).toBe(settledSections);
+    await screen.update(picker(false));
+    expect(listSections()).toBe(settledSections);
+
+    await screen.update(picker(false, []));
+    expect(listSections().some(section => section.id === 'favorites')).toBe(false);
+    await screen.pressByTestIdAsync(optionId);
+    expect(onSelect).toHaveBeenCalledWith(row.ref);
+  });
+
   it.each([true, false])('retains the runner protocol restriction when browsing a hidden Provider (allowed: %s)', async (allowed) => {
     const row = gatewayRow('gateway-model', 'Gateway model');
     describeProviderModels.mockImplementation((payload: { sourceConnectionId?: string }) => ({
