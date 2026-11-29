@@ -671,4 +671,96 @@ describe('GitHub triage get', () => {
       .toEqual({ kind: 'status', value: 'Conflicts', tone: 'danger' });
     expect(readMergeability(clean.observation)).toBeUndefined();
   });
+
+  it('overlaps repository capability read with issue relations and parallelizes cross-repo sub-issue resolution', async () => {
+    let subIssuesResolved = false;
+    let repoReadStartedBeforeSubIssuesResolved = false;
+    let repoAResolved = false;
+    let repoBStartedBeforeRepoAResolved = false;
+    const { observation } = await runGet({
+      localRef: ISSUE_REF,
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/issues/7')) {
+          return {
+            status: 200,
+            body: {
+              ...GITHUB_ISSUE_RESPONSE,
+              repository: { id: 4210 },
+              repository_url: `https://api.github.com/repos/${ROUTING_TOKEN}`,
+              html_url: `https://github.com/${ROUTING_TOKEN}/issues/7`,
+            },
+          };
+        }
+        if (pathname.endsWith('/parent')) return { status: 404, body: {} };
+        if (pathname.endsWith('/blocked_by')) return { status: 200, body: [] };
+        if (pathname.endsWith('/sub_issues')) {
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              subIssuesResolved = true;
+              resolve({
+                status: 200,
+                body: [
+                  {
+                    ...GITHUB_ISSUE_RESPONSE,
+                    number: 101,
+                    state: 'closed',
+                    repository_url: 'https://api.github.com/repos/octo-org/repo-a',
+                    html_url: 'https://github.com/octo-org/repo-a/issues/101',
+                    url: 'https://api.github.com/repos/octo-org/repo-a/issues/101',
+                    repository: undefined,
+                  },
+                  {
+                    ...GITHUB_ISSUE_RESPONSE,
+                    number: 202,
+                    state: 'open',
+                    repository_url: 'https://api.github.com/repos/octo-org/repo-b',
+                    html_url: 'https://github.com/octo-org/repo-b/issues/202',
+                    url: 'https://api.github.com/repos/octo-org/repo-b/issues/202',
+                    repository: undefined,
+                  },
+                ],
+              });
+            }, 15);
+          });
+        }
+        if (pathname === `/repos/${ROUTING_TOKEN}`) {
+          repoReadStartedBeforeSubIssuesResolved = !subIssuesResolved;
+          return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
+        }
+        if (pathname === '/repos/octo-org/repo-a') {
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              repoAResolved = true;
+              resolve({
+                status: 200,
+                body: { ...GITHUB_REPOSITORY_RESPONSE, id: 8101, name: 'repo-a', full_name: 'octo-org/repo-a' },
+              });
+            }, 15);
+          });
+        }
+        if (pathname === '/repos/octo-org/repo-b') {
+          repoBStartedBeforeRepoAResolved = !repoAResolved;
+          return {
+            status: 200,
+            body: { ...GITHUB_REPOSITORY_RESPONSE, id: 8202, name: 'repo-b', full_name: 'octo-org/repo-b' },
+          };
+        }
+        return undefined;
+      },
+    });
+    expect(observation.kind).toBe('present');
+    if (observation.kind !== 'present') return;
+    expect(observation.snapshot.relations?.children).toMatchObject({
+      total: 2,
+      completed: 1,
+      complete: true,
+      entries: [
+        { collisionScope: 'github:8101', entryId: '101' },
+        { collisionScope: 'github:8202', entryId: '202' },
+      ],
+    });
+    expect(repoReadStartedBeforeSubIssuesResolved).toBe(true);
+    expect(repoBStartedBeforeRepoAResolved).toBe(true);
+  });
 });

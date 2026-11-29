@@ -2442,6 +2442,96 @@ describe('GitHub pull-request status operation', () => {
     expect(stub.requests.filter((request) => new URL(request.url).pathname === '/graphql')).toHaveLength(1);
   });
 
+  it('overlaps branch-rules and PR checks when includeBranchRules is true, and overlaps property choices with the PR read', async () => {
+    let pullResolved = false;
+    let graphqlResolved = false;
+    let assigneesStartedBeforePullResolved = false;
+    let labelsStartedBeforePullResolved = false;
+    let branchRulesStartedBeforeGraphqlResolved = false;
+    const stub = createStubGithubTransport({
+      respond: (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (pathname.endsWith('/pulls/1284')) {
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              pullResolved = true;
+              resolve({ status: 200, body: GITHUB_PULL_REQUEST_RESPONSE });
+            }, 15);
+          });
+        }
+        if (pathname.endsWith('/assignees')) {
+          assigneesStartedBeforePullResolved = !pullResolved;
+          return { status: 200, body: [{ login: 'ada' }] };
+        }
+        if (pathname.endsWith('/labels')) {
+          labelsStartedBeforePullResolved = !pullResolved;
+          return { status: 200, body: [{ name: 'bug' }] };
+        }
+        if (pathname === '/graphql') {
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              graphqlResolved = true;
+              resolve({
+                status: 200,
+                body: {
+                  data: {
+                    repository: {
+                      databaseId: 4210,
+                      isArchived: false,
+                      hasIssuesEnabled: true,
+                      mergeCommitAllowed: true,
+                      squashMergeAllowed: true,
+                      rebaseMergeAllowed: true,
+                      pullRequest: {
+                        id: 'PR_kwDOAA',
+                        headRefOid: GITHUB_PULL_REQUEST_RESPONSE.head.sha,
+                        mergeStateStatus: 'CLEAN',
+                        reviewDecision: 'APPROVED',
+                        viewerSubscription: 'SUBSCRIBED',
+                        reviews: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+                        reviewRequests: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+                        commits: { nodes: [{ commit: { oid: GITHUB_PULL_REQUEST_RESPONSE.head.sha, statusCheckRollup: null } }] },
+                      },
+                    },
+                  },
+                },
+              });
+            }, 15);
+          });
+        }
+        if (pathname.includes('/rules/branches/')) {
+          branchRulesStartedBeforeGraphqlResolved = !graphqlResolved;
+          return { status: 200, body: [{ type: 'pull_request', ruleset_id: 42 }] };
+        }
+        return undefined;
+      },
+    });
+    const result = GithubOverviewResultV1Schema.parse(await readGithubOverview({
+      v: 1,
+      instance: configuredInstance(),
+      localRef: PULL_REQUEST_REF,
+      routingToken: REPOSITORY_KEY,
+      includeBranchRules: true,
+      includePropertyChoices: true,
+    }, stub.context));
+    expect(result).toMatchObject({
+      kind: 'overview',
+      kindId: 'pull-request',
+      propertyChoices: {
+        assignees: { kind: 'available', choices: [{ login: 'ada' }] },
+        labels: { kind: 'available', choices: ['bug'] },
+      },
+      pullRequestStatus: {
+        merge: {
+          branchRules: { state: 'complete', rows: [{ type: 'pull_request', rulesetId: '42' }] },
+        },
+      },
+    });
+    expect(assigneesStartedBeforePullResolved).toBe(true);
+    expect(labelsStartedBeforePullResolved).toBe(true);
+    expect(branchRulesStartedBeforeGraphqlResolved).toBe(true);
+  });
+
   it('reports omitted normalized-empty names without discarding the known provider counts', async () => {
     const stub = statusTransport(jsonResponse(githubCheckRunsResponse({ runs: [
       githubCheckRun({ id: 9001, name: '\u0000', status: 'completed', conclusion: 'failure' }),

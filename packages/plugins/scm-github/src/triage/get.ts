@@ -297,15 +297,15 @@ async function readGithubNonAlertTriageGet(
   if (observation.kind !== 'present') return observation;
   const currentRoute = parseGithubRoutingToken(observation.locator.routingToken);
   if (currentRoute === null) return observation;
-  const [relations, fieldChoices] = await Promise.all([
+  // Reuse the invocation-local repository reader in parallel with relations and
+  // field choices so capability metadata does not wait for relation pagination.
+  const [relations, fieldChoices, repository] = await Promise.all([
     readGithubIssueRelations(input.localRef, currentRoute, repositories, dependencies, observation.snapshot.relations?.children),
     input.includeTaskFieldChoices === true
       ? readGithubPropertyChoices({ route: currentRoute, repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope) }, dependencies.client)
       : undefined,
+    repositories.read(currentRoute),
   ]);
-  // Reuse the invocation-local repository reader, including any facts already
-  // acquired for issue identity or relations, for the native capability controls.
-  const repository = await repositories.read(currentRoute);
   const detailData = read.overview === null ? undefined : Object.freeze({
     overview: Object.freeze({ kind: 'overview' as const, kindId: 'issue' as const,
       observedAtMs: dependencies.now(), ...read.overview }),

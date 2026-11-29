@@ -64,10 +64,12 @@ export async function readGithubIssueRelations(
     while (true) {
       const page = await read(url);
       if (page === null || !Array.isArray(page.body)) return null;
-      for (const body of page.body) {
-        const entryRef = await ref(body, includePresentation);
-        if (entryRef === null) return null;
+      const pageRefs = await Promise.all(page.body.map((body) => ref(body, includePresentation)));
+      for (let index = 0; index < page.body.length; index += 1) {
+        const entryRef = pageRefs[index];
+        if (entryRef === null || entryRef === undefined) return null;
         entries.push(entryRef);
+        const body = page.body[index];
         if (typeof body === 'object' && body !== null && 'state' in body && body.state === 'closed') completed += 1;
       }
       const next = readValidatedGithubFollowUpPage(page.response.headers, url,

@@ -223,6 +223,11 @@ export async function readGithubOverview(
     repositories: createGithubRepositoryReader({ client: admitted.client, now: Date.now }),
   });
   if (admitted.kindId === 'pull-request') {
+    const propertyChoicesRead = request.includePropertyChoices === true
+      ? readGithubPropertyChoices({ route: admitted.route,
+        repositoryId: readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope) }, admitted.client)
+      : undefined;
+    propertyChoicesRead?.catch(() => undefined);
     const read = await readGithubPullRequest(
       admitted.localRef,
       admitted.route,
@@ -237,10 +242,6 @@ export async function readGithubOverview(
       return unavailable(ENTRY_NOT_OBSERVED_FAILURE);
     }
     const overview = read.overview;
-    const propertyChoicesRead = request.includePropertyChoices === true
-      ? readGithubPropertyChoices({ route: admitted.route,
-        repositoryId: readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope) }, admitted.client)
-      : undefined;
     const projectOverview = (status: TriagePullRequestStatusV1,
       capabilities?: Extract<GithubCapabilitiesResultV1, { kind: 'capabilities' }>,
       surface?: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null): Extract<GithubOverviewResultV1, { kind: 'overview'; kindId: 'pull-request' }> => {
@@ -879,21 +880,50 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
   }
   const repositoryId = readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope);
   if (repositoryId === null) return { status: unavailable(INVALID_INPUT_FAILURE) };
+  const baseBranch = read.overview.baseBranch;
+  const readBranchRulesSafe = async (branch: string): Promise<
+    | Readonly<{ kind: 'rules'; value: Awaited<ReturnType<typeof readGithubBranchRulesForStatus>> }>
+    | Readonly<{ kind: 'unavailable'; failure: TriageSourceFailureV1 }>
+  > => {
+    try {
+      const value = await readGithubBranchRulesForStatus(admitted, repositoryId, branch);
+      if (value.value.failure?.class === 'authentication') return { kind: 'unavailable', failure: value.value.failure };
+      return { kind: 'rules', value };
+    } catch (error) {
+      const failure = toTriageFailure(classifyGithubTransportFailure(error));
+      if (admitted.signal.aborted || failure.class === 'authentication') return { kind: 'unavailable', failure };
+      return {
+        kind: 'rules',
+        value: { value: { state: 'unknown', rows: [], failure }, queueRequired: null, upToDateRequired: null, projectionTruncated: false },
+      };
+    }
+  };
+  const preflightBranchRules = options.includeBranchRules === true && typeof baseBranch === 'string' && baseBranch.length > 0;
+  const [checksOutcome, preflightRulesOutcome] = await Promise.all([
+    (async () => {
+      try {
+        const value = read.facts.headRevision === null ? null : await readGithubPullRequestChecks({
+          route: admitted.route, headSha: read.facts.headRevision, repositoryId,
+          includeStatus: true, includeOutput: options.includeCheckOutput === true,
+          observation: { pullRequestNumber: read.facts.number, selection: 'all' },
+        }, dependencies);
+        return { ok: true as const, value };
+      } catch (error) {
+        return { ok: false as const, failure: toTriageFailure(classifyGithubTransportFailure(error)) };
+      }
+    })(),
+    preflightBranchRules ? readBranchRulesSafe(baseBranch) : Promise.resolve(null),
+  ]);
   let surface: Awaited<ReturnType<typeof readGithubPullRequestChecks>> | null;
   let requirementsFailure: TriageSourceFailureV1 | null = null;
-  try {
-    surface = read.facts.headRevision === null ? null : await readGithubPullRequestChecks({
-      route: admitted.route, headSha: read.facts.headRevision, repositoryId,
-      includeStatus: true, includeOutput: options.includeCheckOutput === true,
-      observation: { pullRequestNumber: read.facts.number, selection: 'all' },
-    }, dependencies);
-  } catch (error) {
-    const failure = toTriageFailure(classifyGithubTransportFailure(error));
-    if (admitted.signal.aborted || failure.class === 'authentication') return { status: unavailable(failure) };
+  if (!checksOutcome.ok) {
+    if (admitted.signal.aborted || checksOutcome.failure.class === 'authentication') return { status: unavailable(checksOutcome.failure) };
     // Requirements may be unreadable after exact PR admission. Preserve the
     // already-observed REST block/draft/conflict instead of erasing it.
     surface = null;
-    requirementsFailure = failure;
+    requirementsFailure = checksOutcome.failure;
+  } else {
+    surface = checksOutcome.value;
   }
   if (admitted.signal.aborted) {
     return { status: unavailable(toTriageFailure(classifyGithubTransportFailure(admitted.signal.reason))) };
@@ -972,16 +1002,15 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
   const reviewBlocker = decision === 'review-required' || decision === 'changes-requested';
   const knownBlocker = requiredCheckBlocker || reviewBlocker;
   let rules: Awaited<ReturnType<typeof readGithubBranchRulesForStatus>> | null = null;
-  if (read.overview.baseBranch && surface?.observation?.state !== 'superseded'
-    && (options.includeBranchRules === true || (!knownBlocker && !structuralDraft && !conflicts
-      && (stateAllowed || nativeState === 'BLOCKED' || nativeState === 'BEHIND' || restBlocked)))) {
-    try {
-      rules = await readGithubBranchRulesForStatus(admitted, repositoryId, read.overview.baseBranch);
-      if (rules.value.failure?.class === 'authentication') return { status: unavailable(rules.value.failure) };
-    } catch (error) {
-      const failure = toTriageFailure(classifyGithubTransportFailure(error));
-      if (admitted.signal.aborted || failure.class === 'authentication') return { status: unavailable(failure) };
-      rules = { value: { state: 'unknown', rows: [], failure }, queueRequired: null, upToDateRequired: null, projectionTruncated: false };
+  if (baseBranch && surface?.observation?.state !== 'superseded') {
+    if (preflightRulesOutcome !== null) {
+      if (preflightRulesOutcome.kind === 'unavailable') return { status: unavailable(preflightRulesOutcome.failure) };
+      rules = preflightRulesOutcome.value;
+    } else if (options.includeBranchRules === true || (!knownBlocker && !structuralDraft && !conflicts
+      && (stateAllowed || nativeState === 'BLOCKED' || nativeState === 'BEHIND' || restBlocked))) {
+      const outcome = await readBranchRulesSafe(baseBranch);
+      if (outcome.kind === 'unavailable') return { status: unavailable(outcome.failure) };
+      rules = outcome.value;
     }
   }
   const queueId = native?.queue ? projectGithubDetailIdentifierV1(native.queue.id) : null;
