@@ -222,6 +222,8 @@ export type ReducerState = {
     messageIds: Map<string, string>; // originalId -> internalId
     messages: Map<string, ReducerMessage>;
     sidechains: Map<string, ReducerMessage[]>;
+    /** Changes with sidechain projection, including nested tools and metadata-only updates. */
+    sidechainsVersion?: number;
     tracerState: TracerState; // Tracer state for sidechain processing
     streamMergeCursor: { messageId: string; streamKey: string } | null;
     /**
@@ -373,6 +375,12 @@ function reconcileTranscriptMetadata(
     }
 }
 
+function publishSidechainChanges(state: ReducerState, changed: boolean): true | undefined {
+    if (!changed) return;
+    state.sidechainsVersion = (state.sidechainsVersion ?? 0) + 1;
+    return true;
+}
+
 function collectMetadataUpdatedMessages(state: ReducerState, changed: Set<string>): ReducerResult {
     if (changed.size === 0) return { messages: [] };
     let sidechainChanged = false;
@@ -391,7 +399,7 @@ function collectMetadataUpdatedMessages(state: ReducerState, changed: Set<string
         const message = row ? convertReducerMessageToMessage(row, state) : null;
         if (message) messages.push(message);
     }
-    return { messages, reducerStateChanged: sidechainChanged || undefined };
+    return { messages, reducerStateChanged: publishSidechainChanges(state, sidechainChanged) };
 }
 
 export type ReducerSessionContext = Readonly<{
@@ -721,7 +729,7 @@ export function reducer(
         latestReadyEventSeq: latestReadyEventSeq ?? undefined,
         latestNonRenderableMessageSeq,
         latestReadyEventAt: latestReadyEventAt ?? undefined,
-        reducerStateChanged: sidechainStateChanged || undefined,
+        reducerStateChanged: publishSidechainChanges(state, sidechainStateChanged),
     };
 }
 

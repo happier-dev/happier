@@ -84,7 +84,7 @@ export function resolveNextForkedTranscriptLoadOlderRequest(params: Readonly<{
 }
 
 export function computeForkedTranscriptHasMoreOlder(params: Readonly<{
-  fork: ForkedTranscriptSnapshot;
+  fork: Readonly<{ segments: readonly Readonly<{ sessionId: string }>[] }>;
   getHasMoreOlder: (sessionId: string) => boolean | undefined;
 }>): boolean {
   const segments = params.fork.segments;

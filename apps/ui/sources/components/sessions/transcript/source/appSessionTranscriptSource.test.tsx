@@ -301,6 +301,47 @@ describe('app transcript source', () => {
             await hook.unmount();
         } finally { owner.setSessionTargetWindowState(session.id, initialWindow); storage.setState(previous); }
     });
+    it('skips older-history work for another Session’s updates and reports its own coverage', async () => {
+        const { sync } = await import('@/sync/syncEngine');
+        const previous = storage.getState();
+        const session = createSessionFixture({ id: 'source-slice-current', active: true });
+        const other = createSessionFixture({ id: 'source-slice-other' });
+        const sessionsWithOther = (sibling: typeof other) => ({ ...previous.sessions, [session.id]: session, [other.id]: sibling });
+        const availabilityReads = vi.spyOn(sync, 'getSessionOlderMessagesAvailability');
+        storage.setState({ sessions: sessionsWithOther(other) });
+        const hook = await renderHook(() => {
+            const source = useSessionTranscriptSource();
+            return { metadata: source.useMetadata(), pending: source.usePendingRequests(),
+                events: useSessionIntentionalRestartSourceEvents(), history: source.history.useState() };
+        }, { wrapper: props => <AppSessionTranscriptSourceProvider sessionId={session.id}>{props.children}</AppSessionTranscriptSourceProvider> });
+        try {
+            availabilityReads.mockClear();
+            for (let index = 1; index <= 3; index += 1) {
+                await act(async () => {
+                    storage.setState({ sessions: sessionsWithOther({ ...other, activeAt: other.activeAt + index }) });
+                    storage.getState().applyMessages(other.id, [{
+                        id: `other-row-${index}`, localId: null, createdAt: index,
+                        role: 'user', isSidechain: false, content: { type: 'text', text: 'Unrelated prompt' },
+                    }]);
+                });
+            }
+            expect(availabilityReads).not.toHaveBeenCalled();
+            expect(hook.getCurrent().metadata).toBe(session.metadata);
+            expect(hook.getCurrent().history.hasOlder).toBe(true);
+            await act(async () => { storage.getState().applyMessages(session.id, [{
+                id: 'current-message', localId: null, createdAt: 5, role: 'user', isSidechain: false,
+                content: { type: 'text', text: 'Current prompt' },
+            }]); });
+            expect(hook.getCurrent().history.hasOlder).toBe(true);
+            await act(async () => { storage.getState().markSessionMessagesHistoryStartLoaded(session.id); });
+            expect(hook.getCurrent().history.hasOlder).toBe(false);
+        } finally {
+            await hook.unmount();
+            availabilityReads.mockRestore();
+            storage.setState(previous);
+        }
+    });
+
     it('notifies restart recovery only when switch evidence changes, preserving streamed-message locality', async () => {
         const previous = storage.getState();
         const session = createSessionFixture({ id: 'source-restart-events', active: true });

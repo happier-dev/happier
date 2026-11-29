@@ -737,7 +737,7 @@ import { buildSessionListQueryRequestBody, fetchSessionListPageCompat, looksLike
 import { HOME_PERSONAL_SESSION_LIST_QUERY, readOrdinaryPart, SessionListPageOneRead } from './engine/sessions/sessionListPageOneRead';
 import { readSessionListQueryReadEpoch } from './domains/session/listing/sessionListQueryInvalidation';
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, supportsSessionListOrdinaryPageV1 } from '@happier-dev/protocol/sessions/listing/query';
-import { getForkedTranscriptSnapshotCached } from './domains/sessionFork/forkedTranscriptSnapshot';
+import { getForkedTranscriptSnapshotCached, readForkedTranscriptLineage } from './domains/sessionFork/forkedTranscriptSnapshot';
 import {
     computeForkedTranscriptHasMoreOlder,
     resolveNextForkedTranscriptLoadOlderRequest,
@@ -15050,10 +15050,10 @@ class Sync {
     /** Retained older availability belongs to the cursor, not a mounted list's lifetime. */
     getSessionOlderMessagesAvailability(sessionId: string): boolean | null {
         if (this.getSessionTargetWindowState(sessionId).isWindowMode) return null;
-        const fork = getForkedTranscriptSnapshotCached(storage.getState(), sessionId, { textUpdates: false });
-        if (fork) {
+        const segments = readForkedTranscriptLineage(storage.getState(), sessionId);
+        if (segments) {
             return computeForkedTranscriptHasMoreOlder({
-                fork,
+                fork: { segments },
                 getHasMoreOlder: (id) => this.sessionMessagesHasMoreOlderByKey.get(
                     this.buildSessionMessagesPaginationKey({ sessionId: id, scope: 'main' }),
                 ),
