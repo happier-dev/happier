@@ -271,25 +271,19 @@ struct HappierFocusLiveActivityWidget: Widget {
     } dynamicIsland: { context in
       let model = LiveActivityModel(state: context.state, isStale: context.isStale)
       return DynamicIsland {
-        // The banner's header grid inside the island: mark beside title over state, time on the
-        // sensor line, then the ask and the decision. Everything fits the 160 pt expanded cap.
+        // Mark and time ride the sensor line; title, state, the ask and the decision run the full
+        // width below, within the 160 pt expanded cap.
         DynamicIslandExpandedRegion(.leading) {
           LiveActivityMark(identity: model.snapshot.identity, slot: 28, showsDot: model.showsDot, ring: LiveActivityInk.island, dimmed: model.isStale)
             .accessibilityLabel(model.accessibilitySummary)
-            .frame(maxHeight: .infinity, alignment: .bottom)
+            .padding(.leading, 6)
         }
         DynamicIslandExpandedRegion(.trailing) {
           LiveActivityTrailingView(trailing: model.expandedTrailing, font: LiveActivityType.timer, maxWidth: 56)
-            .frame(maxHeight: .infinity, alignment: .top)
             .padding(.trailing, 6)
         }
-        DynamicIslandExpandedRegion(.center) {
-          LiveActivityHeading(model: model)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 6)
-        }
         DynamicIslandExpandedRegion(.bottom) {
-          LiveActivityExpandedBody(model: model, buttonHeight: 32)
+          LiveActivityExpandedBody(model: model, buttonHeight: 30)
             .padding(.horizontal, 6)
         }
       } compactLeading: {
@@ -408,7 +402,9 @@ struct LiveActivityTrailingView: View {
         .multilineTextAlignment(.trailing)
         .lineLimit(1)
         .minimumScaleFactor(0.7)
-        .frame(maxWidth: maxWidth, alignment: .trailing)
+        // A timer's text is greedy and the system sizes regions from ideal widths, so the slot is
+        // a fixed, trailing-aligned width (never fixedSize: expo/expo#51863).
+        .frame(width: maxWidth, alignment: .trailing)
     case let .count(value):
       Text("\(value)")
         .font(font)
@@ -434,9 +430,10 @@ struct LiveActivityHeading: View {
   let model: LiveActivityModel
   var titleFont: Font = LiveActivityType.title
   var lineFont: Font = LiveActivityType.stateLine
+  var lineSpacing: CGFloat = 2
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
+    VStack(alignment: .leading, spacing: lineSpacing) {
       Text(model.title)
         .font(titleFont)
         .foregroundStyle(LiveActivityInk.primary)
@@ -459,12 +456,13 @@ struct LiveActivityHeading: View {
 struct LiveActivityReadingText: View {
   let text: String
   let isAsk: Bool
+  var lineLimit: Int = 2
 
   var body: some View {
     Text(Self.attributed(text))
       .font(LiveActivityType.reading)
       .foregroundStyle(isAsk ? LiveActivityInk.primary : LiveActivityInk.secondary)
-      .lineLimit(2)
+      .lineLimit(lineLimit)
       .lineSpacing(2)
       .fixedSize(horizontal: false, vertical: true)
   }
@@ -715,13 +713,16 @@ struct LiveActivityExpandedBody: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
+      LiveActivityHeading(model: model, lineSpacing: 1)
       if let reading = model.readingText {
-        LiveActivityReadingText(text: reading, isAsk: model.readingIsAsk)
-          .padding(.top, 4)
+        // Under a decision row the island keeps the ask to one line to stay within its cap;
+        // the Lock Screen banner gives it two.
+        LiveActivityReadingText(text: reading, isAsk: model.readingIsAsk, lineLimit: LiveActivityActions.hasContent(model) ? 1 : 2)
+          .padding(.top, 2)
       }
       if LiveActivityActions.hasContent(model) {
         LiveActivityActions(model: model, buttonHeight: buttonHeight)
-          .padding(.top, 8)
+          .padding(.top, 6)
       }
       // Within the 160 pt cap the decision wins; the compact count still says how many wait.
       if !LiveActivityActions.hasContent(model) {
