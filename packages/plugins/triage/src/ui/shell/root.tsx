@@ -1368,12 +1368,16 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * with it. Two facts are therefore held here for exactly as long as the scope
    * lives: the keys, so the selection owner knows those rows are HIDDEN rather
    * than gone, and the payload each one was selected with, so the press can
-   * still start a Session for an entry the current window no longer lists.
+   * still start a Session or change a pin for an entry the current window no longer lists.
+   * Display rows are retained even when an unread pin supplies no Session payload.
    *
    * It is not a second selection: the set itself stays the shared owner's, and
    * this holds nothing the owner has not been told about.
    */
-  const retainedBulkEntries = React.useRef(new Map<string, TriageBulkSelectedEntryV1>());
+  const retainedBulkEntries = React.useRef(new Map<string, Readonly<{
+    session: TriageBulkSelectedEntryV1 | undefined;
+    row: TriageListDisplayRowV1 | undefined;
+  }>>());
   const [retainedBulkKeys, setRetainedBulkKeys] = React.useState<readonly string[]>(EMPTY_BULK_KEYS);
   React.useEffect(() => {
     // A new scope is a different list, and the owner has already cleared the
@@ -1392,8 +1396,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         keys: [key],
       });
       const entry = projected.entries[0];
-      if (entry === undefined) continue;
-      retainedBulkEntries.current.set(key, entry);
+      const row = rowsByKeyRef.current.get(key)?.row;
+      if (entry === undefined && row === undefined) continue;
+      retainedBulkEntries.current.set(key, { session: entry, row });
       grew = true;
     }
     // Only a GROWN set re-renders: a deselection leaves the payload held and
@@ -1425,12 +1430,24 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const entries: TriageBulkSelectedEntryV1[] = [];
     const unavailableKeys: string[] = [];
     for (const key of keys) {
-      const entry = freshByKey.get(key) ?? retainedBulkEntries.current.get(key);
+      const entry = freshByKey.get(key) ?? retainedBulkEntries.current.get(key)?.session;
       if (entry === undefined) unavailableKeys.push(key);
       else entries.push(entry);
     }
     return { entries, unavailableKeys };
   }, [window.readOwner]);
+
+  const pinBulkSelection = React.useCallback((pinned: boolean, keys: readonly string[]): void => {
+    const rows = keys.flatMap(key => {
+      const row = rowsByKeyRef.current.get(key)?.row ?? retainedBulkEntries.current.get(key)?.row;
+      return row === undefined ? [] : [row];
+    });
+    void marks.setSelectedPinned(rows, pinned).then(applied => {
+      // The reader may clear or change the set while the admitted writes settle.
+      const completed = new Set(applied);
+      bulkSelection.setSelectedKeys([...bulkSelection.getSnapshot().selectedKeys].filter(key => !completed.has(key)));
+    });
+  }, [bulkSelection, marks.setSelectedPinned]);
 
   /**
    * The distinct subjects the live selection declares, from the exact admitted
@@ -3071,6 +3088,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               onRetry={bulkSessions.retry}
               onCancel={bulkSessions.cancel}
               onDismiss={dismissBulkSelection}
+              pins={{ busy: marks.busyKey !== null, unavailableReason: marks.unavailableReason, onRun: pinBulkSelection }}
             />
           )}
           // Nothing about the reader could be read. The page stays the page: the same one header (its name, search,

@@ -41,6 +41,8 @@ import { canRetryTriageBulkSessionsForSelectionV1, isTriageBulkSessionsPhaseRunn
  * which is also what makes this bar appear at all: it renders only while a
  * selection is live, through the public `List.SelectionActionBar`, so the count
  * on screen and the keys a press acts on are one fact rather than two.
+ * Pin/Unpin consume that same set through the mounted marks owner, including
+ * when none of the configured Session actions apply.
  *
  * **The offered actions ARE filtered by workflow subject**, through the same
  * `planTriageOfferedActionsV1` owner the single-entry controls use. `appliesTo`
@@ -85,6 +87,11 @@ export type TriageBulkActionBarPropsV1 = Readonly<{
   onCancel: () => void;
   /** Clears the shared selection and retires any settled bulk result. */
   onDismiss: () => void;
+  pins: Readonly<{
+    busy: boolean;
+    unavailableReason: string | null;
+    onRun: (pinned: boolean, keys: readonly string[]) => void;
+  }>;
 }>;
 
 const DESTINATIONS: readonly Readonly<{
@@ -113,10 +120,6 @@ function destinationOf(actionId: string): TriageBulkSessionDestinationV1 | null 
   const found = DESTINATIONS.find((candidate) => candidate.destination === actionId);
   return found?.destination ?? null;
 }
-
-/** No control exists to press, so no press can arrive. */
-const NO_DESTINATIONS: readonly [] = Object.freeze([]);
-const IGNORE_PRESS = (): void => undefined;
 
 /**
  * The configured actions a live selection is offered, in catalog order: the union across the selected subjects,
@@ -216,39 +219,23 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
   if (!snapshot.isSelectionMode) return null;
   const busy = isTriageBulkSessionsPhaseRunningV1(props.phase);
 
-  if (action === undefined) {
-    // The count and the Clear control belong to the shared bar and stay: a
-    // reader who has selected rows must always be able to see how many and let
-    // them go, and disappearing on them is how the previous unfiltered offer
-    // would have had to hide a dead end.
-    return (
-      <Stack gap="small">
-        <List.SelectionActionBar
-          accessibilityLabel={text('plugins.triage.surface.bulk.label', 'Bulk actions')}
-          testID="triage-bulk-action-bar"
-          actions={NO_DESTINATIONS}
-          onAction={IGNORE_PRESS}
-        />
-        <Status
-          tone="warning"
-          labelKey="plugins.triage.surface.bulk.noApplicableActions"
-          label="None of your configured actions can run on the entries you selected."
-        />
-      </Stack>
-    );
-  }
-
   return (
     <Stack gap="small">
       <List.SelectionActionBar
         accessibilityLabel={text('plugins.triage.surface.bulk.label', 'Bulk actions')}
         testID="triage-bulk-action-bar"
-        actions={destinations.filter((candidate) => candidate.reason === null).map((candidate) => ({
+        actions={[
+          { id: 'pin', label: text('plugins.triage.surface.bulk.pin', 'Pin selected'),
+            disabled: busy || props.pins.busy || props.pins.unavailableReason !== null },
+          { id: 'unpin', label: text('plugins.triage.surface.bulk.unpin', 'Unpin selected'),
+            disabled: busy || props.pins.busy || props.pins.unavailableReason !== null },
+          ...destinations.filter((candidate) => candidate.reason === null).map((candidate) => ({
           id: candidate.destination,
           label: text(candidate.labelKey, candidate.fallback),
-          disabled: busy,
+          disabled: busy || props.pins.busy,
           testID: `triage-bulk-${candidate.destination}`,
-        }))}
+        }))]}
+        status={props.pins.busy ? text('plugins.triage.surface.bulk.updatingPins', 'Updating pins…') : props.pins.unavailableReason}
         // Dismiss may not make live work disappear. While work is active the
         // shared control truthfully says Stop, withdraws the work and leaves
         // the selection (and therefore progress/result reporting) mounted.
@@ -258,11 +245,18 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
           : undefined}
         onDismiss={busy ? props.onCancel : props.onDismiss}
         onAction={(actionId, keys) => {
+          if (actionId === 'pin' || actionId === 'unpin') {
+            props.pins.onRun(actionId === 'pin', keys);
+            return;
+          }
           const destination = destinationOf(actionId);
-          if (destination === null) return;
+          if (destination === null || action === undefined) return;
           props.onRun({ action, destination, keys });
         }}
       />
+      {action === undefined ? <Status tone="warning"
+        labelKey="plugins.triage.surface.bulk.noApplicableActions"
+        label="None of your configured actions can run on the entries you selected." /> : null}
       <Row gap="small" align="center">
         {props.phase.kind === 'idle' && unavailableDestinationReason !== null
           ? <TriageBulkUnavailableStatus reason={unavailableDestinationReason} />

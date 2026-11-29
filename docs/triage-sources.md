@@ -2962,6 +2962,14 @@ issue-comment publication control over those same notes.
 
 The private [`setPinned.ts`](../packages/plugins/triage/src/corpus/marks/setPinned.ts) remains the single `user-marks` writer. The private [`fixPullRequests.ts`](../packages/plugins/triage/src/corpus/marks/fixPullRequests.ts) resolves explicit links and Session-derived candidates, deduplicates origins, applies dismissals and chooses a primary that is never closed without merging. Mounted direct Account-data reads supply the admitted device projection; daemon reads obtain kind facts from the admitted source descriptors and lifecycle facts through the existing exact-get/reobserve owner and active configured-instance reader. Unavailable facts remain `unknown`; no provider observation is persisted. Triage mounts the primary PR's Files/Checks through that PR's source, including when the fixed issue came from another source.
 
+In 0.3 development source, the PRs & Issues and Tasks lists offer **Pin selected**
+and **Unpin selected** in their existing shared selection bar. Each selected entry
+uses the same marks operation as its row menu, including retained pins with no
+materialized source row and entries hidden by search. Pins refresh once after the
+writes settle. Successful entries leave the selection; refused entries stay
+selected, with the entry name and typed cause presented through the existing
+failure presenter. No server batch operation or separate pin selection is added.
+
 The frame shows fix-link reads in progress and offers Retry when a read fails.
 Unavailable execution settles that secondary read as unavailable. It does not
 block the entry's source detail from rendering.

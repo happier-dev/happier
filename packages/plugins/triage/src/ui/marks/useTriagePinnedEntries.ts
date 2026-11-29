@@ -65,6 +65,8 @@ export type TriageMountedPinsV1 = Readonly<{
   /** One restrained confirmation of the last settled write. */
   notice: TriagePinNoticeV1 | null;
   setPinned: (row: TriageListDisplayRowV1) => void;
+  /** Uses the same per-entry writer; returns only the keys whose intent landed. */
+  setSelectedPinned: (rows: readonly TriageListDisplayRowV1[], pinned: boolean) => Promise<readonly string[]>;
   /** Read the pins again at the depth already loaded, after an unreachable Account. */
   retry: () => void;
 }>;
@@ -83,8 +85,8 @@ type TriagePinsDemandV1 = Readonly<{ pages: number; appending: boolean; nonce: n
 const FIRST_PAGE_V1: TriagePinsDemandV1 = Object.freeze({ pages: 1, appending: false, nonce: 0 });
 
 /** Pin names what it pinned; Unpin names only the entry. */
-function intentFor(row: TriageListDisplayRowV1): TriagePinIntentV1 {
-  return row.pinned
+function intentFor(row: TriageListDisplayRowV1, pinned = !row.pinned): TriagePinIntentV1 {
+  return !pinned
     ? { pinned: false, entryRef: row.entryRef }
     : {
         pinned: true,
@@ -270,32 +272,39 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
     setDemand((current) => ({ ...current, appending: false, nonce: current.nonce + 1 }));
   }, [reading, readiness.pending, readiness.ready]);
 
-  const setPinned = useCallback((row: TriageListDisplayRowV1): void => {
-    if (busyKey !== null || unavailableReason !== null) return;
+  const writeRows = useCallback(async (rows: readonly TriageListDisplayRowV1[], pinned?: boolean): Promise<readonly string[]> => {
+    if (busyKey !== null || unavailableReason !== null || rows.length === 0) return [];
     const controller = new AbortController();
-    setBusyKey(row.key);
     setNotice(null);
-    void (async () => {
-      try {
-        const result = await transport.write(intentFor(row), { signal: controller.signal });
-        if (result === null) return;
-        setNotice(noticeFor(result.status, text));
-        // Re-read at the depth the reader has already loaded, not the newest
-        // page alone: unpinning from a deeper page must not fold the section
-        // back to its first one.
-        await read(controller.signal, { ...demand, appending: false });
-      } catch (error) {
-        await presentTriageMountedUiActionFailure(hostApi, error, text);
-        if (isPluginError(error) && error.code === 'denied') {
-          setNotice({ tone: 'warning', message: text('happier.plugin-ui.action.error.denied', 'This isn’t allowed here.') });
-          return;
+    const applied: string[] = [];
+    let changed = false;
+    try {
+      for (const row of rows) {
+        setBusyKey(row.key);
+        try {
+          const result = await transport.write(intentFor(row, pinned), { signal: controller.signal });
+          if (result === null) continue;
+          changed = true;
+          const notice = noticeFor(result.status, text);
+          if (pinned === undefined) setNotice(notice);
+          else if (notice !== null) await hostApi.notify(`${row.title}\n${notice.message}`, { severity: 'warning' });
+          if (result.status !== 'conflict') applied.push(row.key);
+        } catch (error) {
+          await presentTriageMountedUiActionFailure(hostApi, error, text, pinned === undefined ? undefined : row.title);
+          if (pinned !== undefined) continue;
+          if (isPluginError(error) && error.code === 'denied') {
+            setNotice({ tone: 'warning', message: text('happier.plugin-ui.action.error.denied', 'This isn’t allowed here.') });
+          } else setUnavailableReason(text('plugins.triage.surface.pin.unavailable', UNAVAILABLE_REASON));
         }
-        setUnavailableReason(text('plugins.triage.surface.pin.unavailable', UNAVAILABLE_REASON));
-      } finally {
-        setBusyKey(null);
       }
-    })();
+      // One read at the reader's existing depth after the selected per-row writes.
+      if (changed) await read(controller.signal, { ...demand, appending: false });
+      return applied;
+    } finally {
+      setBusyKey(null);
+    }
   }, [busyKey, demand, hostApi, read, text, transport, unavailableReason]);
+  const setPinned = useCallback((row: TriageListDisplayRowV1): void => { void writeRows([row]); }, [writeRows]);
 
   /**
    * The same override order the window store publishes: a running read outranks
@@ -327,6 +336,7 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
     readFailure: readiness.pending ? null : readFailure,
     notice,
     setPinned,
+    setSelectedPinned: writeRows,
     retry,
-  }), [busyKey, loadMore, loadMorePins, more, notice, pins, readFailure, retry, setPinned, unavailableReason, readiness.pending]);
+  }), [busyKey, loadMore, loadMorePins, more, notice, pins, readFailure, retry, setPinned, writeRows, unavailableReason, readiness.pending]);
 }
