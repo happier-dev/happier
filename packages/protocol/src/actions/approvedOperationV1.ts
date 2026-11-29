@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { WorkflowAuthoredResultReferenceSchema } from '../workflows/workflowReferenceV1.js';
 import { WorkflowActionFieldBindingV1Schema, WorkflowActionLeafV1Schema } from '../workflows/workflowLeafV1.js';
 import { listWorkflowActionFieldReferencesV1 } from '../workflows/workflowActionTextV1.js';
@@ -58,8 +59,13 @@ export function matchesApprovedOperationStepV1(
   actionId: string,
   input: unknown,
 ): boolean {
+  if (!step.binding) {
+    if (step.actionId === actionId) return sameStrictJsonValue(step.input, input);
+    const action = step.actionId === 'action.invoke' ? parseQualifiedPluginActionId(actionId) : null;
+    return action !== null && sameStrictJsonValue(step.input.action, action)
+      && sameStrictJsonValue(step.input.input ?? null, input);
+  }
   if (step.actionId !== actionId) return false;
-  if (!step.binding) return sameStrictJsonValue(step.input, input);
   // Only the private Run owner can replace these references with persisted facts.
   if (step.binding.kind !== 'deployment_sha') return false;
   if (actionId !== 'deployments.deploy' || !isDeploymentShaApprovalInput(step.input)) return false;

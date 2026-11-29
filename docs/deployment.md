@@ -2997,15 +2997,17 @@ still require the composed live journey on the reloaded development stack.
 
 The GitHub plugin's development preview publication uses the single
 `github/pull-request/preview-status` Forge Action for the enrolled receipt-change
-Workflow, explicit publication Workflows and visible retry. The receipt-change
-source also wakes on canonical Domain header changes, so an unchanged successful
-receipt can publish Ready once its Domain becomes active. The Action derives the
-publication from the current child, exact receipt and authoritative Domain URL;
-historical receipts and caller URLs do not supply readiness. Retained successful
-teardown receipts permit Removed publication after child deletion. Pending,
-failed and removed publications carry no URL. The host admits the Environment
-approval scope through the preview relation to the template; publication does
-not grant deployment approval. Retrying publication does not redeploy, and a
+Workflow, explicit publication Workflows and visible retry. The preview receipt
+source gives each publication state one occurrence per receipt. Domain changes
+can move an unchanged successful receipt to Ready once its Domain becomes active.
+The native Account host opens the current child's private deployment content and
+returns only the publication facts through the `previewStatus` receipt projection.
+GitHub binds those facts to the latest receipt and current PR head. Retained
+successful teardown receipts permit Removed publication after child deletion.
+Pending, failed and removed publications carry no URL. The contributed Action
+receiver applies the template's Environment approval scope and accepts saved
+review for the exact bound trigger invocation. An explicit Require still asks
+for approval. Retrying publication does not redeploy, and a
 publication failure leaves the ready application's URL available in PR Overview.
 
 In development source, a managed preview data-create Action retains a minimal

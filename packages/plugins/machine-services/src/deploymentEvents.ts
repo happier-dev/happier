@@ -11,6 +11,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLO
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1, type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { projectDeploymentPreviewPublicationStatusV1 } from '@happier-dev/plugin-sdk/protocol';
 import { admitNativeActionCompletionObservation } from './eventCompletion.js';
 
 const pluginId = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId;
@@ -167,6 +168,7 @@ export function canRetryDeploymentReceiptObservationOnWake(failure: Readonly<{
 function projectReceiptObservation(input: Readonly<{
     receipt: Receipt; environment: Environment; event: EventId; serverId: string; sourceInstanceId: string;
     observationReceivedAt: number; domainFingerprint?: string; completion?: ReceiptCompletion;
+    previewStatus?: NonNullable<ReturnType<typeof projectDeploymentPreviewPublicationStatusV1>>;
 }>): PluginEventObservationV1 {
     const { receipt, event } = input;
     const { projectSourceId } = input.environment;
@@ -179,8 +181,9 @@ function projectReceiptObservation(input: Readonly<{
         : outcomes[event].schema.parse({ ...identity, operation: receipt.operation, state: input.completion?.state ?? receipt.state });
     return { eventRef: { pluginId, localId: event }, sourceInstanceId: input.sourceInstanceId, sourceContractVersion: 1,
         occurrenceId: computeCanonicalDomainSeparatedDigest('happier.deployment.receipt-event.v1',
-            [input.serverId, receipt.environmentId, receipt.id, event, String(observedAt),
-                ...(event === changedEvent ? [String(receipt.revision), input.domainFingerprint ?? ''] : [])]),
+            [input.serverId, receipt.environmentId, receipt.id, event, ...(input.previewStatus
+                ? ['preview-status', input.previewStatus]
+                : [String(observedAt), ...(event === changedEvent ? [String(receipt.revision), input.domainFingerprint ?? ''] : [])])]),
         occurredAt: observedAt, observationReceivedAt: input.observationReceivedAt, observedDelta: 1,
         ...(receipt.originRunId ? { originRunId: receipt.originRunId } : {}),
         subjectContexts: [
@@ -356,7 +359,7 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
                         state.failures.delete(pendingId);
                     }
                     else {
-                        if (event === changedEvent) {
+                        if (event === changedEvent && !source.previewChildren) {
                             if (entry.domains === undefined) {
                                 const domains: string[] = [];
                                 let cursor: string | undefined;
@@ -428,6 +431,23 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
                         || event === DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.localId && receipt.operation === 'teardown'
                         || event !== changedEvent && (observedAt === undefined || observedAt < source.observingSince
                             || (completion?.state ?? receipt.state) !== outcome.state || outcome.operation !== null && receipt.operation !== outcome.operation)) continue;
+                    let previewStatus: ReturnType<typeof projectDeploymentPreviewPublicationStatusV1> = null;
+                    if (event === changedEvent && source.previewChildren) {
+                        let targetUrl: string | null = null;
+                        if (receipt.operation !== 'teardown' && receipt.state === 'succeeded') {
+                            const read = await context.services.actions.execute('deployments.receipts.get', {
+                                serverId: source.serverId, environmentId: receipt.environmentId,
+                                deploymentId: receipt.id, projection: 'previewStatus',
+                            }, { signal: context.signal });
+                            if (!('ok' in read) || !read.ok) throw withActionFailureDiagnostic(new PluginError({
+                                code: 'ok' in read ? read.error : 'deployment_unavailable',
+                            }), { phase: 'deployment.events.read', causeKind: 'native_failure', error: read });
+                            if (!read.previewStatus) continue;
+                            targetUrl = read.previewStatus.targetUrl;
+                        }
+                        previewStatus = projectDeploymentPreviewPublicationStatusV1(receipt, targetUrl);
+                        if (previewStatus === null) continue;
+                    }
                     let observedReceipt = receipt;
                     if (event === DEPLOYMENT_FAILED_EVENT && !Object.hasOwn(receipt, 'failureSummary')) {
                         const result = await context.services.actions.execute('deployments.receipts.get', {
@@ -446,7 +466,8 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
                     receipt.environment = environment;
                     observations.push(projectReceiptObservation({ receipt: observedReceipt, environment, event, serverId: source.serverId,
                         sourceInstanceId: definition.sourceInstanceId, observationReceivedAt: now(),
-                        domainFingerprint: domainFacts.get(receipt.id), ...(completion ? { completion } : {}) }));
+                        domainFingerprint: domainFacts.get(receipt.id), ...(previewStatus ? { previewStatus } : {}),
+                        ...(completion ? { completion } : {}) }));
                 }
                 state.observations = observations;
               } catch (error) {

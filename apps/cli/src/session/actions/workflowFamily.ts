@@ -360,6 +360,7 @@ export function createCliWorkflowFamily(
       if (!workflowApprovedOperationReader) {
         const { createWorkflowApprovedOperationReader } = await import('@/daemon/workflows/workflowApprovedOperation');
         workflowApprovedOperationReader ??= createWorkflowApprovedOperationReader({
+          nativeAccountId: readAccountIdFromToken(workflowCredentials.token) ?? undefined,
           storage: workflowRunStorage,
           readSavedTriggerConsent: input => workflowTriggers?.readSavedConsent(input, input.context) ?? Promise.resolve(null),
           resolveEncryption: createCredentialedWorkflowRunEncryptionResolver({ credentials: workflowCredentials,

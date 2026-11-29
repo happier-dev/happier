@@ -6,6 +6,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../scm/hostingRepositoryIdentity.js';
+import { deploymentInProgressStates } from './deploymentStateV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 
 /** Protected provenance only; the admitted template relation owns live Action preferences. */
@@ -55,6 +56,16 @@ export function projectDeploymentPreviewStateV1(deployment: Pick<DeploymentRecei
   if (deployment.operation === 'teardown' && deployment.state === 'succeeded') return 'removed';
   if (deployment.state === 'failed' || deployment.state === 'cancelled') return 'failed';
   return deployment.state === 'succeeded' && targetUrl !== null ? 'ready' : 'deploying';
+}
+
+/** The current deployment facts which can produce a repository commit status. */
+export function projectDeploymentPreviewPublicationStatusV1(
+  deployment: Pick<DeploymentReceiptHeaderV1, 'operation' | 'state'>, targetUrl: string | null,
+): 'pending' | 'ready' | 'failed' | 'removed' | null {
+  const state = projectDeploymentPreviewStateV1(deployment, targetUrl);
+  if (state !== 'deploying') return state;
+  return deployment.operation !== 'teardown'
+    && (deploymentInProgressStates().includes(deployment.state) || deployment.state === 'succeeded') ? 'pending' : null;
 }
 
 export function applyDeploymentPreviewHeadV1(preview: Readonly<{

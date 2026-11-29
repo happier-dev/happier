@@ -2,12 +2,8 @@ import type { GithubTriageInvocationContext } from '../invocation.js';
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated, type DeploymentsActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { deploymentInProgressStates } from '@happier-dev/plugin-sdk/events';
 import {
-  ProtocolDeploymentPreviewProvenanceV1Schema, ProtocolDeploymentSourceIntentV1Schema,
-  readDeploymentArtifactJsonBodyV1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
-  isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, pluginJsonValuesEqual, projectDeploymentPreviewStateV1,
-  readDeploymentDomainServingUrlV1, type DeploymentPreviewProvenanceV1,
+  isOwnServerPreviewTargetV1, pluginJsonValuesEqual, projectDeploymentPreviewPublicationStatusV1, projectDeploymentPreviewStateV1,
 } from '@happier-dev/plugin-sdk/protocol';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 
@@ -29,21 +25,14 @@ type Request = GithubPullRequestPreviewStatusInputV1;
 type ReceiptRequest = Exclude<ReturnType<typeof GithubPullRequestPreviewStatusActionInputV1Schema.parse>, Request>;
 type Refusal = Extract<GithubPullRequestPreviewStatusResultV1, { kind: 'refused' | 'failed' }>;
 type Environment = Extract<DeploymentsActionResultById['deployments.environments.get'], { ok: true }>;
-type ContentReference = Pick<Environment['environment'], 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'>;
+type Receipt = Extract<DeploymentsActionResultById['deployments.receipts.get'], { ok: true }>;
 type PreviewDeployment = (Refusal | Readonly<{ kind: 'deployment'; environment: Environment['environment'];
-  deployment: Extract<DeploymentsActionResultById['deployments.receipts.list'], { ok: true }>['items'][number];
-  provenance: DeploymentPreviewProvenanceV1; servingSha: string; targetUrl: string | null;
+  deployment: Receipt['deployment']; provenance: NonNullable<Receipt['previewStatus']>;
+  servingSha: string; targetUrl: string | null;
   state: ReturnType<typeof projectDeploymentPreviewStateV1> }>) & Pick<Environment, 'controller'>;
 
-/** Publication consumes the receipt/readiness owner's fact, on every ingress. */
 export function readGithubPreviewPublicationStatus(preview: Extract<PreviewDeployment, { kind: 'deployment' }>): Request['status'] | null {
-  if (preview.state === 'ready' || preview.state === 'failed' || preview.state === 'removed') return preview.state;
-  return preview.deployment.operation !== 'teardown'
-    && (deploymentInProgressStates().includes(preview.deployment.state) || preview.deployment.state === 'succeeded') ? 'pending' : null;
-}
-
-function record(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return projectDeploymentPreviewPublicationStatusV1(preview.deployment, preview.targetUrl);
 }
 
 export function classifyGithubPreviewReadFailure(fallbackCode: string, requestId?: string, cause?: unknown): TriageSourceFailureV1 {
@@ -67,23 +56,17 @@ async function readEnvironment(environmentId: string, request: Pick<Request, 'se
   return value;
 }
 
-async function readArtifact(reference: ContentReference, kind: string, context: GithubTriageInvocationContext) {
-  const value = await context.services.actions.execute('artifact.get', { artifactId: reference.contentArtifactId }, { signal: context.signal });
-  return readDeploymentArtifactJsonBodyV1(reference,
-    isPluginActionApprovalRequestCreated(value) ? null : value.artifact, kind);
-}
-
 function isEnvironment(value: Environment | Refusal): value is Environment { return 'ok' in value; }
 
-/** One private receipt/provenance/Domain readiness owner for the read and publication Actions. */
+/** Bind the Account host's exact publication evidence to the selected GitHub repository and PR. */
 export async function readGithubPreviewDeployment(request: Pick<Request, 'serverId' | 'environmentId'>,
-  admitted: Extract<GithubAdmittedInvocationV1, { ok: true }>, context: GithubTriageInvocationContext,
-  retained?: { child: Environment; body: Awaited<ReturnType<typeof readArtifact>> }): Promise<PreviewDeployment> {
+  admitted: Pick<Extract<GithubAdmittedInvocationV1, { ok: true }>, 'route'> & { entryNumber?: string },
+  context: GithubTriageInvocationContext): Promise<PreviewDeployment> {
   let child: Environment | Refusal;
   let receiptRaw;
   try {
     [child, receiptRaw] = await Promise.all([
-      retained?.child ?? readEnvironment(request.environmentId, request, context),
+      readEnvironment(request.environmentId, request, context),
       context.services.actions.execute('deployments.receipts.list', { serverId: request.serverId,
         environmentId: request.environmentId, limit: 1 }, { signal: context.signal }),
     ]);
@@ -94,7 +77,6 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
   if (!receiptRaw.ok) return { ...fail(receiptRaw.error, context.requestId), ...controller };
   const deployment = receiptRaw.items[0];
   if (!deployment) return { ...fail('deployment_unavailable', context.requestId), ...controller };
-  const receipt = { deployment };
   const environment = child.environment;
   // Cleanup tombstones the ordinary Environment before its Workflow publishes
   // removal. Its retained successful receipt is still the effect authority.
@@ -102,8 +84,8 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
   if (environment.id !== request.environmentId || environment.serverId !== request.serverId
     || environment.purpose !== 'preview' || !removed && environment.deletedAtMs !== undefined
     || !environment.previewTemplateEnvironmentId
-    || receipt.deployment.environmentId !== environment.id
-    || receipt.deployment.targetLinkId !== environment.runtimeTargetLinkId) return changed();
+    || deployment.environmentId !== environment.id
+    || deployment.targetLinkId !== environment.runtimeTargetLinkId) return changed();
   const link = child.targetLinks.find(value => value.id === environment.runtimeTargetLinkId && value.environmentId === environment.id);
   if (!link || link.role !== 'runtime' || !removed && (link.deletedAtMs !== undefined || link.detachedAtMs !== undefined)) return changed();
   if (!isOwnServerPreviewTargetV1(link))
@@ -112,72 +94,49 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
   if (contentArtifactId === null) return { ...fail('deployment_content_unavailable', context.requestId), ...controller };
   let template: Environment | Refusal;
   let sourceResult;
-  let childBody;
-  let receiptBody;
+  let receipt;
   try {
-    [template, sourceResult, childBody, receiptBody] = await Promise.all([
+    [template, sourceResult, receipt] = await Promise.all([
       readEnvironment(environment.previewTemplateEnvironmentId, request, context),
       context.services.actions.execute('projects.sources.read', { serverId: request.serverId, sourceId: environment.projectSourceId }, { signal: context.signal }),
-      retained?.body ?? readArtifact(environment, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, context),
-      readArtifact({ ...deployment, contentArtifactId }, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, context),
+      context.services.actions.execute('deployments.receipts.get', { serverId: request.serverId,
+        environmentId: environment.id, deploymentId: deployment.id, projection: 'previewStatus' }, { signal: context.signal }),
     ]);
   } catch (error) { context.signal.throwIfAborted(); return fail('deployment_content_unavailable', context.requestId, error); }
   if (!isEnvironment(template)) return template;
   if (isPluginActionApprovalRequestCreated(sourceResult)) return fail('source_unavailable', context.requestId);
   if (!sourceResult.ok) return fail(sourceResult.error, context.requestId);
-  if (!childBody.ok) return fail(childBody.error, context.requestId);
-  if (!receiptBody.ok) return fail(receiptBody.error, context.requestId);
-  if (!record(childBody.body) || !record(receiptBody.body)) return fail('deployment_content_unavailable', context.requestId);
-  const provenance = ProtocolDeploymentPreviewProvenanceV1Schema.safeParse(childBody.body.previewProvenance);
-  const sourceIntent = ProtocolDeploymentSourceIntentV1Schema.safeParse(receiptBody.body.sourceIntent);
+  if (isPluginActionApprovalRequestCreated(receipt)) return fail('deployment_unavailable', context.requestId);
+  if (!receipt.ok) return fail(receipt.error, context.requestId);
+  if (receipt.deployment.id !== deployment.id || receipt.deployment.revision !== deployment.revision
+    || receipt.deployment.environmentId !== deployment.environmentId || receipt.deployment.targetLinkId !== deployment.targetLinkId) return changed();
+  const provenance = receipt.previewStatus;
+  if (!provenance) return changed();
   const source = sourceResult.source;
   const repository = source.repository && normalizeScmHostingRepositoryIdentity({ kind: source.repository.provider.kind,
     deployment: source.repository.provider.baseUrl, repository: source.repository.repository.nameWithOwner });
   const routeRepository = normalizeScmHostingRepositoryIdentity({ kind: 'github', deployment: GITHUB_TRIAGE_DEPLOYMENT_BASE_URL_V1,
     repository: `${admitted.route.owner}/${admitted.route.name}` });
-  if (!provenance.success || !sourceIntent.success || sourceIntent.data.kind !== 'repository'
-    || source.id !== environment.projectSourceId || source.owner === undefined || !pluginJsonValuesEqual(source.owner, environment.owner)
+  if (source.id !== environment.projectSourceId || source.owner === undefined || !pluginJsonValuesEqual(source.owner, environment.owner)
     || template.environment.id !== environment.previewTemplateEnvironmentId || template.environment.serverId !== request.serverId
     || template.environment.purpose !== 'standard' || template.environment.deletedAtMs !== undefined
     || template.environment.projectSourceId !== environment.projectSourceId
     || !pluginJsonValuesEqual(template.environment.owner, environment.owner)
-    || provenance.data.templateEnvironmentId !== template.environment.id
-    || provenance.data.runtimeTargetLinkId !== environment.previewTargetLinkId
-    || provenance.data.pullRequestId !== environment.previewPullRequestId
-    || provenance.data.pullRequestNumber !== Number(admitted.localRef.entryId)
-    || !repository || !routeRepository || !sameScmHostingRepositoryIdentity(provenance.data.repository, repository)
-    || !sameScmHostingRepositoryIdentity(repository, routeRepository)
-    || sourceIntent.data.projectSourceId !== environment.projectSourceId
-    || sourceIntent.data.pullRequestHead?.number !== provenance.data.pullRequestNumber) return changed();
-  const templateLink = template.targetLinks.find(value => value.id === provenance.data.runtimeTargetLinkId);
+    || provenance.templateEnvironmentId !== template.environment.id
+    || provenance.runtimeTargetLinkId !== environment.previewTargetLinkId
+    || provenance.pullRequestId !== environment.previewPullRequestId
+    || admitted.entryNumber !== undefined && provenance.pullRequestNumber !== Number(admitted.entryNumber)
+    || !repository || !routeRepository || !sameScmHostingRepositoryIdentity(provenance.repository, repository)
+    || !sameScmHostingRepositoryIdentity(repository, routeRepository)) return changed();
+  const templateLink = template.targetLinks.find(value => value.id === provenance.runtimeTargetLinkId);
   if (!templateLink || templateLink.environmentId !== template.environment.id || templateLink.role !== 'runtime'
     || templateLink.deletedAtMs !== undefined || templateLink.detachedAtMs !== undefined) return changed();
   if (!isOwnServerPreviewTargetV1(templateLink))
     return { kind: 'refused', reason: 'provider_native_preview' };
 
-  let targetUrl: string | null = null;
-  if (deployment.operation !== 'teardown' && deployment.state === 'succeeded' && link.activeDeploymentId === deployment.id) {
-    let cursor: string | undefined;
-    try {
-      do {
-        const domains = await context.services.actions.execute('deployments.domains.list', {
-          serverId: request.serverId, environmentId: request.environmentId, ...(cursor ? { cursor } : {}),
-        }, { signal: context.signal });
-        if (isPluginActionApprovalRequestCreated(domains)) return fail('deployment_unavailable', context.requestId);
-        if (!domains.ok) return fail(domains.error, context.requestId);
-        for (const domain of domains.domains) {
-          if (!isReadyDeploymentPreviewDomainV1(domain, link)) continue;
-          const content = await readArtifact(domain, 'deployment-domain.v1', context);
-          if (content.ok) targetUrl = readDeploymentDomainServingUrlV1(content.body);
-          if (targetUrl !== null) break;
-        }
-        cursor = domains.nextCursor ?? undefined;
-      } while (targetUrl === null && cursor !== undefined);
-    } catch (error) { context.signal.throwIfAborted(); return fail('deployment_content_unavailable', context.requestId, error); }
-  }
-  const state = projectDeploymentPreviewStateV1(deployment, targetUrl);
-  return { kind: 'deployment' as const, environment, deployment, provenance: provenance.data,
-    servingSha: sourceIntent.data.sha, state, targetUrl, ...controller };
+  const { targetUrl, deployedSha: servingSha } = provenance;
+  return { kind: 'deployment' as const, environment, deployment, provenance, servingSha,
+    state: projectDeploymentPreviewStateV1(deployment, targetUrl), targetUrl, ...controller };
 }
 
 /** Caller text can assert an address, but only the shared private owner supplies it. */
@@ -197,24 +156,19 @@ export async function publishGithubPullRequestPreviewStatusAction(input: unknown
 
 async function publishReceiptPreviewStatus(request: ReceiptRequest,
   context: GithubTriageInvocationContext): Promise<GithubPullRequestPreviewStatusResultV1> {
-  const child = await readEnvironment(request.environmentId, request, context);
-  if (!isEnvironment(child)) return child;
   let repository;
   try { repository = parseGithubRepositorySourceConfig(request.sourceConfig.repository); }
   catch { return fail('github_mutation_input_invalid', context.requestId); }
-  const body = await readArtifact(child.environment, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, context);
-  if (!body.ok) return fail(body.error, context.requestId);
-  const provenance = ProtocolDeploymentPreviewProvenanceV1Schema.safeParse(record(body.body) ? body.body.previewProvenance : undefined);
-  if (!provenance.success) return changed();
-  const localRef = buildGithubEntryLocalRef({ kindId: 'pull-request', repositoryId: repository.repositoryId,
-    nativeItemId: String(provenance.data.pullRequestNumber) });
   const route = parseGithubRoutingToken(repository.nameWithOwner);
-  if (!localRef || !route) return changed();
-  const admitted = { ok: true as const, localRef, route, entryNumber: localRef.entryId, kindId: 'pull-request' as const,
-    client: await createGithubApiClient(context, request.sourceConfig.credentialRef), signal: context.signal };
-  const preview = await readGithubPreviewDeployment(request, admitted, context, { child, body });
+  if (!route) return changed();
+  const preview = await readGithubPreviewDeployment(request, { route }, context);
   if (preview.kind !== 'deployment') return preview.kind === 'failed'
     ? { kind: preview.kind, failure: preview.failure } : { kind: preview.kind, reason: preview.reason };
+  const localRef = buildGithubEntryLocalRef({ kindId: 'pull-request', repositoryId: repository.repositoryId,
+    nativeItemId: String(preview.provenance.pullRequestNumber) });
+  if (!localRef) return changed();
+  const admitted = { ok: true as const, localRef, route, entryNumber: localRef.entryId, kindId: 'pull-request' as const,
+    client: await createGithubApiClient(context, request.sourceConfig.credentialRef), signal: context.signal };
   if (preview.provenance.templateEnvironmentId !== request.templateEnvironmentId || preview.deployment.id !== request.deploymentId) return changed();
   const status = readGithubPreviewPublicationStatus(preview);
   if (status === null) return changed();

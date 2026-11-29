@@ -25,7 +25,7 @@ import { readDeploymentDomainServingUrlV1 as canonicalReadDomainServingUrl,
 import type { ProtocolComposableSchema } from './protocolFacade.js';
 
 export { deploymentPreviewHeadNeedsRedeployV1, applyDeploymentPreviewHeadV1, buildDeploymentPreviewEnvironmentQueryV1,
-    isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewStateV1, selectCurrentPreviewEnvironmentsV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
+    isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewPublicationStatusV1, projectDeploymentPreviewStateV1, selectCurrentPreviewEnvironmentsV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 export type { DeploymentPreviewProvenanceV1, DeploymentSourceIntentV1 };
 export type { DeploymentArtifactContentReferenceV1, DeploymentArtifactReadFailureV1, OpenedDeploymentArtifactV1 }
     from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';

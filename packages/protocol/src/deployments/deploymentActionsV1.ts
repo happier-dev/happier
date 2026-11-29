@@ -596,7 +596,7 @@ export type DeploymentEnvironmentControllerResultV1 = z.infer<typeof DeploymentE
 export const DeploymentReceiptGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...home, environmentId: z.optional(DeploymentIdentifierV1Schema), deploymentId: DeploymentIdentifierV1Schema,
   /** Open exact private evidence on the Account host; never forwarded to metadata storage. */
-  projection: z.optional(z.enum(['investigation', 'previewHead'])),
+  projection: z.optional(z.enum(['investigation', 'previewHead', 'previewStatus'])),
 }));
 /** Observe an already-issued provider deployment; the host reads its retained identity and custody. */
 export const DeploymentReceiptObserveInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -644,6 +644,16 @@ export const DeploymentReceiptGetResultV1Schema = lazyZodSchema(() => z.union([
       pullRequestId: DeploymentIdentifierV1Schema,
       pullRequestNumber: z.number().check(z.int(), z.positive()),
       deployedSha: DeploymentRepositorySourceIntentV1Schema.shape.sha,
+    })),
+    /** Exact Account-opened publication evidence. Private deployment bodies never leave the host. */
+    previewStatus: z.optional(z.strictObject({
+      templateEnvironmentId: DeploymentIdentifierV1Schema,
+      runtimeTargetLinkId: DeploymentIdentifierV1Schema,
+      repository: ScmHostingRepositoryIdentityV1Schema,
+      pullRequestId: DeploymentIdentifierV1Schema,
+      pullRequestNumber: z.number().check(z.int(), z.positive()),
+      deployedSha: DeploymentRepositorySourceIntentV1Schema.shape.sha,
+      targetUrl: z.nullable(z.string()),
     })),
     cancellationConsequence: z.optional(DeploymentCancellationConsequenceV1Schema),
     /** Admitted read-time presentation fact. Absent on older readers, never inferred by clients. */

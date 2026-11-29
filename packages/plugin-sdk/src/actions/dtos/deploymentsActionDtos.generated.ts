@@ -827,7 +827,7 @@ export type DeploymentsActionInputById = {
         deploymentId: string;
         serverId: string;
         environmentId?: string | undefined;
-        projection?: 'investigation' | 'previewHead' | undefined;
+        projection?: 'investigation' | 'previewHead' | 'previewStatus' | undefined;
     };
     readonly "deployments.receipts.observe": {
         deploymentId: string;
@@ -1738,6 +1738,15 @@ export type DeploymentsActionResultById = {
             pullRequestId: string;
             pullRequestNumber: number;
             deployedSha: string;
+        };
+        previewStatus?: undefined | {
+            templateEnvironmentId: string;
+            runtimeTargetLinkId: string;
+            repository: ActionDtoShape_1bdf5932940101e7;
+            pullRequestId: string;
+            pullRequestNumber: number;
+            deployedSha: string;
+            targetUrl: null | string;
         };
         cancellationConsequence?: undefined | {
             kind: 'may-leave-service-down-until-rollback' | 'service-down-until-rollback';

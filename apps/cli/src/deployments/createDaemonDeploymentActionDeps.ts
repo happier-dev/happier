@@ -146,6 +146,7 @@ import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlan
 import type { HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+import { readDeploymentPreviewStatusForHost } from './readPreviewStatusForHost';
 import { createPlatformVariablesForHost } from './targets/platformVariablesForHost';
 import { readDeploymentObservationForHost } from './readObservationForHost';
 import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost,
@@ -2054,6 +2055,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             previewHead: { templateEnvironmentId: preview.templateEnvironmentId, repository: preview.repository,
                                 pullRequestId: preview.pullRequestId, pullRequestNumber: preview.pullRequestNumber,
                                 deployedSha: sourceIntent.sha } });
+                    }
+                    if (projection === 'previewStatus') {
+                        return await readDeploymentPreviewStatusForHost(address, detail, context, {
+                            readEnvironment: environmentId => readDeploymentEnvironmentForHost({ environmentId, context },
+                                { readMetadata: readEnvironmentMetadata, open, assertCurrent }),
+                            open, assertCurrent,
+                            listDomains: (environmentId, cursor) => storage('deployments.domains.list', {
+                                serverId: address.serverId, environmentId, ...(cursor ? { cursor } : {}),
+                            }, context),
+                        });
                     }
                     return await readDeploymentReceiptActionFactsV1(detail, { ...address, projection },
                         deployment => openReceipt(deployment, context));

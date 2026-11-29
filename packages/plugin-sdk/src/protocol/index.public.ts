@@ -207,7 +207,7 @@ export { projectNativeJsonValueForTransport, isStrictPluginJsonValue } from './s
 export { ProtocolArtifactGetOutputV1Schema } from './artifact.js';
 export {
     ProtocolDeploymentPreviewProvenanceV1Schema, deploymentPreviewHeadNeedsRedeployV1, applyDeploymentPreviewHeadV1, buildDeploymentPreviewEnvironmentQueryV1,
-    isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewStateV1, selectCurrentPreviewEnvironmentsV1,
+    isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewPublicationStatusV1, projectDeploymentPreviewStateV1, selectCurrentPreviewEnvironmentsV1,
     ProtocolDeploymentSourceIntentV1Schema,
     ProtocolDeploymentControllerAvailabilityV1Schema,
     DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE,

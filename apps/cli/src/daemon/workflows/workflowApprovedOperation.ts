@@ -49,6 +49,7 @@ function workflowActionOperand(actionId: string | undefined, input: unknown) {
  */
 export function createWorkflowApprovedOperationReader(params: Readonly<{
   storage: Pick<ReturnType<typeof createWorkflowRunStorageClient>, 'execute'>;
+  nativeAccountId?: string;
   resolveEncryption: (context: ActionExecutorContext) => Promise<WorkflowRunReadEncryptionV1 | null>;
   /** Fresh selected private record; the Account trigger owner retains its mode and lifecycle checks. */
   readSavedTriggerConsent?: (input: Readonly<{ automationId: string; triggerId: string; ownerAccountId: string;
@@ -87,7 +88,17 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         if (!selected) return null;
         operation = selected;
       }
-      if (context.runtimeAccountId !== operation.approvedBy.accountId) return null;
+      // The native Automation coordinator runs under its credentialed Account.
+      // A signed or attributed requester must keep its own authenticated identity.
+      const caller = context.actionCaller;
+      const nativeOwner = savedTrigger && !context.externalActionExecutionAuthorization && !context.machineAdmission
+        && (context.requesterWorkAttributionV1 === undefined
+          || context.requesterWorkAttributionV1.accountId === params.nativeAccountId)
+        && caller?.kind === 'workflowRun' && caller.authorization?.principal.kind === 'host'
+        && sameStrictJsonValue(caller.authorization, accepted.authorization)
+        && params.nativeAccountId === admission.run.ownerAccountId
+        ? params.nativeAccountId : undefined;
+      if ((context.runtimeAccountId ?? nativeOwner) !== operation.approvedBy.accountId) return null;
       operation = { ...operation, steps: operation.steps.map(step => {
         if (step.actionId !== 'action.invoke' || step.binding) return step;
         const operand = workflowActionOperand(step.actionId, step.input);

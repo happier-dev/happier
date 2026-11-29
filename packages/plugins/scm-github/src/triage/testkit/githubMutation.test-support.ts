@@ -2,7 +2,7 @@ import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-acco
 import type { TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
-import { ProtocolDeploymentEnvironmentHeaderV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { ProtocolDeploymentEnvironmentHeaderV1Schema, readDeploymentDomainServingUrlV1 } from '@happier-dev/plugin-sdk/protocol';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
 import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_PULL_REQUEST_RESPONSE } from '../__fixtures__/githubResponses.js';
 import { encodeGithubTriageConfiguration } from '../configuration.js';
@@ -141,18 +141,29 @@ export function previewStatusTransport(options: Readonly<{
           ...(options.controllerState ? { controller: { machineId: 'preview-controller', state: options.controllerState } } : {}),
           targetLinks: [runtimeLink(child ? 'preview-runtime' : 'template-runtime', id)] };
       }
-      if (actionId === 'deployments.receipts.get') return { ok: true, deployment: { v: 1, id: 'preview-teardown',
-        environmentId: options.foreignReceipt ? 'foreign-child' : childId, targetLinkId: 'preview-runtime', revision: 1,
-        operation: options.operation ?? 'teardown', state: options.receiptState ?? 'succeeded', requestKey: 'preview-request', requestedByAccountId: 'preview-owner',
-        actionOperationId: 'preview-operation', requestedAtMs: 1, startedAtMs: 1, settledAtMs: 1, ...reference('preview-teardown') } };
-      if (actionId === 'deployments.receipts.list') return { ok: true,
-        items: options.noReceipt ? [] : [{ v: 1, id: request.environmentId === 'preview-second' ? 'preview-second-deployment' : options.supersededReceipt ? 'newer-deployment' : 'preview-teardown',
-          environmentId: request.environmentId === 'preview-second' ? 'preview-second' : options.foreignReceipt ? 'foreign-child' : childId,
-          targetLinkId: request.environmentId === 'preview-second' ? 'preview-second-runtime' : 'preview-runtime', revision: 1,
+      if (actionId === 'deployments.receipts.get' || actionId === 'deployments.receipts.list') {
+        const second = request.environmentId === 'preview-second';
+        const deploymentId = second ? 'preview-second-deployment' : options.supersededReceipt ? 'newer-deployment' : 'preview-teardown';
+        const deployment = { v: 1, id: deploymentId, environmentId: second ? 'preview-second' : options.foreignReceipt ? 'foreign-child' : childId,
+          targetLinkId: second ? 'preview-second-runtime' : 'preview-runtime', revision: 1,
           operation: options.operation ?? 'teardown', state: options.receiptState ?? 'succeeded', requestKey: 'preview-request',
-          requestedByAccountId: options.headerOnlyReceipt ? null : 'preview-owner', actionOperationId: 'preview-operation', requestedAtMs: 1,
-          startedAtMs: 1, settledAtMs: 1, ...reference(request.environmentId === 'preview-second' ? 'preview-second-deployment' : 'preview-teardown'),
-          ...(options.headerOnlyReceipt ? { contentArtifactId: null } : {}) }], nextCursor: null };
+          requestedByAccountId: options.headerOnlyReceipt ? null : 'preview-owner', actionOperationId: 'preview-operation',
+          requestedAtMs: 1, startedAtMs: 1, settledAtMs: 1, ...reference(deploymentId),
+          ...(options.headerOnlyReceipt ? { contentArtifactId: null } : {}) };
+        if (actionId === 'deployments.receipts.list') return { ok: true,
+          items: options.noReceipt ? [] : [deployment], nextCursor: null };
+        if (options.artifactRevision && options.artifactRevision !== 1) return { ok: false, error: 'deployment_conflict' };
+        if (request.projection !== 'previewStatus') return { ok: true, deployment };
+        const { templateEnvironmentId, runtimeTargetLinkId, pullRequestNumber } = provenance;
+        const targetUrl = second ? 'https://second.example.test/' : options.operation === 'deploy'
+          && !options.inactiveReceipt && !options.receiptState && options.domainState === 'active'
+          ? readDeploymentDomainServingUrlV1({ hostname: options.domainHostname ?? 'pr-1284.example.test',
+              target: { service: 'app', containerPort: 3000, ...(options.domainPath ? { path: options.domainPath } : {}) } })
+          : null;
+        return { ok: true, deployment, previewStatus: { templateEnvironmentId: second ? 'preview-second-template' : templateEnvironmentId,
+          runtimeTargetLinkId: second ? 'preview-second-template-runtime' : runtimeTargetLinkId,
+          repository, pullRequestId, pullRequestNumber, deployedSha: OBSERVED_HEAD, targetUrl } };
+      }
       if (actionId === 'deployments.domains.list' && request.environmentId === 'preview-second') return { ok: true,
         environmentId: 'preview-second', revision: 1, nextCursor: null,
         domains: [{ v: 1, id: 'preview-second-domain', environmentId: 'preview-second', targetLinkId: 'preview-second-runtime',

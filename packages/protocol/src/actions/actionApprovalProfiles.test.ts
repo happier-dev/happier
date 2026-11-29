@@ -9,7 +9,7 @@ import { accountSettingsParse } from '../account/settings/accountSettings.js';
 import { applyAccountSettingMutationV1 } from '../account/settings/accountSettingMutationV1.js';
 import { ApprovalProfileV1Schema, resolveSessionApprovalProfileReferenceV1 } from './approvalProfiles.js';
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
-import { createActionExecutor, invokeHostReviewedChildV1 } from './actionExecutor.js';
+import { createActionExecutor, invokeHostReviewedChildV1, readHostReviewedChildOperationV1 } from './actionExecutor.js';
 import { DeploymentReceiptAcceptedResultV1Schema } from '../deployments/deploymentReceiptResultV1.js';
 import { prepareHostReviewedChildPolicyV1 } from './executor/deploymentRoleApproval.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -343,4 +343,51 @@ describe('Account approval profiles at Action admission', () => {
     expect(removed.settings.machineApprovalProfiles).toEqual({});
     expect(deploy('custom', removed.settings).profile?.status).toBe('missing');
   });
+});
+
+it('carries a saved Workflow approval for the exact contributed effect through the action.invoke receiver', async () => {
+  const action = { pluginId: 'happier.scm.forge.github', localId: 'github/pull-request/preview-status' };
+  const qualifiedId = formatQualifiedPluginActionId(action);
+  const reviewedInput = { environmentId: 'preview-child', deploymentId: 'preview-deployment' };
+  const runId = 'preview-workflow-run';
+  const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+    actionCaller: { kind: 'workflowRun' as const, runId }, executionRunWorkflowRunId: runId,
+    runtimeAccountId: 'reviewer', serverId: 'home', actionRequestId: 'status-step' };
+  let settings = normalizeActionsSettingsV1(undefined);
+  const executor = createActionExecutor({
+    // The CLI's accepted-invocation reader is the storage boundary. An exact
+    // saved-trigger approval carries no policy override for explicit Require.
+    readApprovedOperation: async request => {
+      if (request.runId !== runId || request.context.runtimeAccountId !== 'reviewer'
+        || JSON.stringify(request.input) !== JSON.stringify({ action, input: reviewedInput })) return null;
+      const parent = { actionId: 'workflow.trigger.add', input: { actionApproval: 'automatic' } };
+      const child = { action, role: 'publish', input: reviewedInput };
+      const approvedBy = { accountId: 'reviewer' };
+      return { v: 1, parent, approvedBy, steps: [{ actionId: qualifiedId, input: reviewedInput }],
+        invokeReviewedChild: execute => invokeHostReviewedChildV1({ parent, child, approvedBy, context: request.context,
+          execute: (_operand, issued) => execute(issued) }) };
+    },
+    invokeContributedAction: async request => {
+      const approvedOperation = readHostReviewedChildOperationV1(request.context, qualifiedId, request.input);
+      const routing = resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: qualifiedId,
+        spec: getActionSpec('action.invoke'), context: request.context, settings,
+        defaultSafety: 'danger', defaultConfirmation: true, input: request.input, approvedOperation });
+      return routing.required
+        ? { ok: false, errorCode: 'action_interactive_review_required', error: 'Publish preview status?' }
+        : { ok: true, result: { kind: 'published' } };
+    },
+  });
+  const input = { action, input: reviewedInput };
+  expect(await executor.execute('action.invoke', input, context)).toEqual({ ok: true, result: { kind: 'published' } });
+  for (const [label, operand, caller] of [
+    ['another Account', input, { ...context, runtimeAccountId: 'another-account' }],
+    ['changed receipt', { ...input, input: { ...reviewedInput, deploymentId: 'tampered' } }, context],
+    ['unreviewed Run', input, { ...context, executionRunWorkflowRunId: 'unreviewed-run' }],
+  ] as const) {
+    expect(await executor.execute('action.invoke', operand, caller), label)
+      .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+  }
+  settings = normalizeActionsSettingsV1({ v: 1, actions: { [qualifiedId]: { approvalRequiredSurfaces: ['agent'] } } });
+  expect(await executor.execute('action.invoke', input, context), 'explicit Require')
+    .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
 });

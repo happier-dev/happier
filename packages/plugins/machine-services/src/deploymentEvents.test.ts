@@ -35,12 +35,15 @@ const receipt = { v: 1, id: 'receipt-a', environmentId: config.environmentId, ta
     requestedAtMs: 1000, startedAtMs: 1001 } as const;
 
 function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = false, targetKind = 'vercel', omitFailureSummary = false,
-    investigationSource?: 'repository' | 'stored') {
+    investigationSource?: 'repository' | 'stored', previewChildren = false) {
     let current: Omit<typeof receipt, 'id' | 'state' | 'revision' | 'operation' | 'targetLinkId' | 'environmentId'> & {
         id: string;
         state: 'running' | 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown'; revision: number; settledAtMs?: number;
         operation: 'deploy' | 'rollback' | 'promote' | 'teardown'; targetLinkId: string; environmentId: string } = { ...receipt };
-    const environment = { id: config.environmentId, projectSourceId: 'source-a', runtimeTargetLinkId: config.targetLinkId as string };
+    const environment = { id: config.environmentId, projectSourceId: 'source-a', runtimeTargetLinkId: config.targetLinkId as string,
+        ...(previewChildren ? { previewTemplateEnvironmentId: 'preview-template' } : {}) };
+    let domain = { id: 'domain-a', environmentId: config.environmentId, targetLinkId: config.targetLinkId,
+        revision: 1, state: 'pending' };
     const targetLink = { id: config.targetLinkId, environmentId: config.environmentId, role: 'runtime', targetKind,
         source: targetKind === 'ownServer' ? { kind: 'host', id: 'own-server' }
             : { kind: 'plugin', contribution: { pluginId: 'happier.platform.test', localId: 'runtime' } } };
@@ -55,7 +58,8 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
     const definition: PluginCheckpointedEventSourceDefinitionV1 = { automationId: '11111111-1111-4111-8111-111111111111',
         triggerId: 'watch', triggerRevision: 1, sourceSelectorId: '22222222-2222-4222-8222-222222222222',
         eventRef: { pluginId, localId: eventId }, sourceInstanceId: 'deployment:source', sourceContractVersion: 1,
-        sourceConfig: { ...(kindWide ? { v: 1, serverId: config.serverId, observingSince: 1000 } : config),
+        sourceConfig: { ...(kindWide || previewChildren ? { v: 1, serverId: config.serverId, observingSince: 1000 } : config),
+            ...(previewChildren ? { environmentId: 'preview-template', previewChildren: true } : {}),
             ...(periodMs === undefined ? {} : { periodMs }) },
         observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: materialization },
         filter: null, maximumObservationAgeMs: null };
@@ -69,6 +73,9 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
             : { ok: true, environment, targetLink, credentialPrincipal: config.credentialPrincipal };
         if (id === 'deployments.environments.get') return { ok: true,
             environment: { ...environment, id: input.environmentId }, targetLinks: [targetLink] };
+        if (id === 'deployments.domains.list') return { ok: true, domains: [domain], nextCursor: null };
+        if (id === 'deployments.environments.list' && previewChildren) return { ok: true, items: [environment],
+            nextCursor: null, coverage: 'complete' };
         if (id === 'deployments.environments.list') return input.cursor === 'next-environment'
             ? { ok: true, items: [environment], nextCursor: null, coverage: 'complete' }
             : { ok: true, items: [{ id: 'other-environment' }], nextCursor: 'next-environment', coverage: 'complete' };
@@ -79,11 +86,14 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
                 : [current, ...Array.from({ length: 2000 }, (_, index) => ({ ...receipt, id: `historical-${index}`,
                     state: 'succeeded', requestedAtMs: 1, settledAtMs: 2 }))];
             reads.push(...items.map(row => row.id));
-            return { ok: true, items, nextCursor: null };
+            return { ok: true, items: input.limit === 1 ? items.slice(0, 1) : items, nextCursor: null };
         }
         if (id === 'deployments.receipts.get') {
             reads.push(String(input.deploymentId));
             return input.deploymentId === current.id ? { ok: true, deployment: current,
+                ...(input.projection === 'previewStatus' ? { previewStatus: {
+                    targetUrl: domain.state === 'active' ? 'https://preview.example.test/' : null,
+                } } : {}),
                 ...(investigationSource ? { investigation: { source: investigationSource === 'repository'
                     ? { kind: 'repository', projectSourceId: 'repository-source', sourceRevision: 1, sha: 'a'.repeat(40) }
                     : { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` } } } : {}),
@@ -117,6 +127,7 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
         await Promise.all([...listeners.get(eventId) ?? []].map(listener => listener({ payload })));
     }
     return { context, controller, definition, execute, admissions, reads, settle, environment,
+        setDomain(revision: number, state = domain.state) { domain = { ...domain, revision, state }; },
         setReceipt(overrides: Partial<typeof current>) { current = { ...current, ...overrides }; },
         receiptChanged(environmentId = config.environmentId, deploymentId = current.id) {
             return emit('@happier/deployment/receipt-invalidated', { serverId: config.serverId, environmentId, deploymentId });
@@ -474,4 +485,40 @@ it('decodes a declared receipt source and refuses an unregistered restore source
     expect(adapter.decode({ ...h.definition,
         eventRef: { ...h.definition.eventRef, localId: 'backup-restore-settled' },
     })).toBeNull();
+});
+
+it('admits one distinct preview occurrence per publication milestone across deploy and teardown invalidations', async () => {
+    const h = fixture(undefined, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, false, 'ownServer', false, undefined, true);
+    const adapter = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
+    expect(adapter.decode(h.definition)).toMatchObject({ previewChildren: true });
+    const running = runCheckpointedPluginEventObserverV1({ context: h.context, source: adapter, now: () => 1200 });
+    // Home consumes repeated occurrence IDs idempotently.
+    const distinctOccurrences = () => new Set(h.admissions.map(input => (input as { occurrenceId: string }).occurrenceId)).size;
+    try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(distinctOccurrences()).toBe(1);
+        for (let revision = 3; revision <= 8; revision++) {
+            h.setReceipt({ revision });
+            h.setDomain(revision);
+            await h.receiptChanged();
+        }
+        h.setReceipt({ state: 'succeeded', revision: 9, settledAtMs: 1100 });
+        await h.receiptChanged();
+        expect.soft(distinctOccurrences()).toBe(1);
+        h.setDomain(10, 'active');
+        await h.receiptChanged();
+        h.setDomain(11, 'active');
+        await h.receiptChanged();
+        expect.soft(distinctOccurrences()).toBe(2);
+
+        h.setReceipt({ id: 'teardown', operation: 'teardown', state: 'running', revision: 1, settledAtMs: undefined });
+        await h.receiptChanged();
+        h.setDomain(12, 'removed');
+        h.setReceipt({ revision: 2 });
+        await h.receiptChanged();
+        expect.soft(distinctOccurrences()).toBe(2);
+        h.setReceipt({ state: 'succeeded', revision: 3, settledAtMs: 1150 });
+        await h.receiptChanged();
+        expect(distinctOccurrences()).toBe(3);
+    } finally { h.controller.abort(); await running; }
 });

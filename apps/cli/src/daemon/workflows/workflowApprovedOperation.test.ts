@@ -1038,12 +1038,15 @@ describe('Workflow approved operation private custody', () => {
           ...h.mode, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted })),
         run: { ...WorkflowRunSummaryV1Schema.parse(result.run), origin: { kind: 'automation', automationId, cause } },
       } : result;
-    } }, resolveEncryption: async () => h.encryption,
+    } }, resolveEncryption: async () => h.encryption, nativeAccountId: accountId,
       readSavedTriggerConsent: request => triggers.readSavedConsent(request, request.context) });
     const input = { command: 'cat; exit 7', stdin: { actionId: evidence.actionId, requestId, literal }, env: { HAPPIER_PHASE: 'before' } };
     for (const phase of ['prepare', 'dispatch'] as const) {
       if (phase === 'dispatch') await h.admit(input);
       expect((await reader({ runId, actionId, input, context: h.context, phase }))?.steps).toEqual([{ actionId, input }]);
+      const nativeContext = { ...h.context, runtimeAccountId: undefined };
+      expect((await reader({ runId, actionId, input, context: nativeContext, phase }))?.steps).toEqual([{ actionId, input }]);
+      expect(await reader({ runId, actionId, input, context: { ...nativeContext, runtimeAccountId: 'another-account' }, phase })).toBeNull();
       for (const changed of [{ ...input, command: 'delete files' }, { ...input, stdin: { ...input.stdin, literal: 'changed' } },
         { ...input, env: { HAPPIER_PHASE: 'after' } }]) {
         expect(await reader({ runId, actionId, input: changed, context: h.context, phase })).toBeNull();

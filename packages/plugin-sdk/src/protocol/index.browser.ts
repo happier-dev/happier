@@ -226,7 +226,7 @@ export { defineProtocolUtf8String } from './protocolFacade.js';
 export { defineTriageCompositeIdentifierStringV1 } from './triageEntryRef.js';
 export { defineTriageSingleLineStringV1 } from './triageEntryRef.js';
 export { applyDeploymentPreviewHeadV1, buildDeploymentPreviewEnvironmentQueryV1,
-    isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewStateV1, selectCurrentPreviewEnvironmentsV1 } from './deployment.js';
+    isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewPublicationStatusV1, projectDeploymentPreviewStateV1, selectCurrentPreviewEnvironmentsV1 } from './deployment.js';
 export { deploymentRevisionShortLabelV1 } from './deployment.js';
 export { deriveTodoClaimReleaseV1 } from './taskClaims.js';
 export { embedProtocolJsonSchema } from './protocolFacade.js';

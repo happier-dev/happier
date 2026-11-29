@@ -4142,7 +4142,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? { required: false, flow: 'deferred' as const, result: 'none' as const }
       : resolveBaseApprovalRouting(ctx, readHostReviewedChildOperationV1(ctx, actionId, admittedInput));
     let invokeReviewedOperationChild: NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>>>['invokeReviewedChild'];
-    if (baseApprovalRouting.required && !baseApprovalRouting.deciderRequirement
+    // The safe Action carrier cannot decide whether its contributed receiver
+    // needs approval. Give a Workflow's exact stored consent to that receiver.
+    const workflowContributedApproval = actionId === ACTION_INVOKE_ACTION_ID_V1 && workflowRunId !== undefined;
+    if ((baseApprovalRouting.required || workflowContributedApproval) && !baseApprovalRouting.deciderRequirement
       && !childrenPreparation.requiredByPolicy && deps.readApprovedOperation) {
       let approvedOperation: Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>> = null;
       try {

@@ -1509,13 +1509,24 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const execution = await authorization.requesterAccountExecutor.execute(actionId, input, context);
         return execution.ok ? DeploymentActionOutputSchemasV1[actionId].parse(execution.result) : execution;
       }
-      if (actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && 'projection' in input && input.projection === 'investigation') {
+      if (actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && 'projection' in input
+        && (input.projection === 'investigation' || input.projection === 'previewStatus')) {
         const { projection, ...address } = DeploymentActionInputSchemasV1[actionId].parse(input);
         try {
           const read = await deploymentStorage(actionId, address, context);
           if ('errorCode' in read) return read;
           const receipt = DeploymentReceiptGetResultV1Schema.parse(read);
           if (!receipt.ok) return receipt;
+          if (projection === 'previewStatus') {
+            const { readDeploymentPreviewStatusForHost } = await import('@/deployments/readPreviewStatusForHost');
+            return await readDeploymentPreviewStatusForHost(address, receipt, context, {
+              readEnvironment: environmentId => readOpenedDeploymentEnvironment(environmentId, context, undefined, address.serverId),
+              open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent,
+              listDomains: (environmentId, cursor) => deploymentStorage('deployments.domains.list', {
+                serverId: address.serverId, environmentId, ...(cursor ? { cursor } : {}),
+              }, context),
+            });
+          }
           return await readDeploymentReceiptActionFactsV1(receipt, { ...address, projection }, deployment =>
             openDeploymentReceiptForHost(deployment, context, { open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent }));
         } catch (error) {

@@ -1,6 +1,6 @@
 import { normalizeStrictJsonValue, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
+import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { isDeploymentChildEffectActionIdV1, isDeploymentDomainAddActionIdV1, deploymentOperationForRootActionV1,
   DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
@@ -13,7 +13,7 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, isManagedOpaquePresetReviewedChildRo
 import { projectDeploymentNativeAdmissionV1, isDeploymentDomainNativeAdmissionV1,
   isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1, type DeploymentNativeAdmissionV1 } from '../../deployments/deploymentCandidatePublicationV1.js';
 import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../actionApprovalPolicy.js';
-import type { WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
+import { matchesApprovedOperationStepV1, type WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
 import { ActionIdSchema, type ActionId } from '../actionIds.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
@@ -131,11 +131,7 @@ export function readHostReviewedChildOperationV1(context: ActionExecutorContext 
 export function isHostAdmittedReviewedChildPolicyV1(operation: ReviewedOperation | null | undefined,
   actionId: string, input: unknown): boolean {
   if (operation?.[deploymentRoleChild] !== true) return false;
-  const contributed = parseQualifiedPluginActionId(actionId);
-  return operation.steps.some(step => step.actionId === actionId && sameStrictJsonValue(step.input, input)
-      || contributed && step.actionId === 'action.invoke'
-        && sameStrictJsonValue(step.input.action, contributed)
-        && sameStrictJsonValue(step.input.input ?? null, input));
+  return operation.steps.some(step => step.binding === undefined && matchesApprovedOperationStepV1(step, actionId, input));
 }
 
 /** Scope projected from the Environment already read by the database setup owner. */
@@ -413,6 +409,9 @@ export function retainHostReviewedChildAdmissionV1(context: ActionExecutorContex
   const proof = readProof(context, actionId, input);
   const binding = context.externalActionExecutionAuthorization?.binding;
   if (!proof?.operation || !proof.role || binding && binding.actionId !== proof.rootActionId) return undefined;
+  // A Workflow's saved consent is evidence for the contributed receiver. The
+  // safe carrier's admission cannot turn it into a completed receiver review.
+  if (proof.envelope && proof.operation.approvedBy && proof.operation[deploymentRoleChild] !== true) return undefined;
   // Admission can stamp an Agent selection before an operation re-enters the
   // executor. Match the issuer's original operand first, then retain the exact
   // admitted operand rather than leaving its nested children with a stale proof.

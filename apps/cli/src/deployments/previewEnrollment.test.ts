@@ -11,7 +11,7 @@ import { readTriggerApprovedOperationForRun } from '@/daemon/workflows/workflowA
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import fastify from 'fastify';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -41,9 +41,10 @@ import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { activate, activateAccount } from '../../../../packages/plugins/scm-github/src/activate';
-import { CONFIGURED_ACCOUNT, REPOSITORY_KEY, previewStatusTransport } from '../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
+import { CONFIGURED_ACCOUNT, OBSERVED_HEAD, REPOSITORY_KEY, previewStatusTransport } from '../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
 import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSITORY_ID } from '../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 import { resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
@@ -78,9 +79,10 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
     environment.environment.revision = 3;
     if (statusJourney) environment.environment.id = 'preview-template';
     environment.environment.controllerMachineId = 'controller';
-    environment.content.previewTemplate = { v: 1, enabled: true, forkPreviews: 'off',
+    const previewTemplate = { v: 1, enabled: true, forkPreviews: 'off',
         repository: { kind: 'github', deployment: 'https://github.com', repository: statusJourney ? REPOSITORY_KEY : 'owner/app' },
-        runtimeTargetLinkId: 'runtime', domain: null, bindingBlueprints: [], data: [] };
+        runtimeTargetLinkId: 'runtime', domain: null, bindingBlueprints: [], data: [] } satisfies NonNullable<typeof environment.content.previewTemplate>;
+    environment.content.previewTemplate = previewTemplate;
     const app = fastify();
     const saved: ReturnType<typeof WorkflowTriggerSetV1Schema.parse>[] = [];
     const calls: { actionId: string; input: unknown }[] = [];
@@ -203,7 +205,7 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
     });
     async function save(enabled: boolean | null, afterPrepare?: () => Promise<void>, previewWatcher?: typeof connectedOptions[number]['value']) {
         const input = { environmentId: environment.environment.id, previewWatcher,
-            patch: { previewTemplate: enabled === null ? null : { ...environment.content.previewTemplate!, enabled } } };
+            patch: { previewTemplate: enabled === null ? null : { ...previewTemplate, enabled } } };
         const plan = await enrollment.prepare(input, {});
         if (plan && 'ok' in plan) return plan;
         if (!plan) throw new Error('Expected reviewed child declarations');
@@ -324,20 +326,28 @@ it('enrolls from the saved template, reuses its exact trigger, and retains PR-cl
     } finally { await f.app.close(); }
 });
 
-it('detaches the managed hook and retains the exact terminal listener when a template is removed', async () => {
+it.each([false, null])('detaches the managed hook, retains the terminal listener, and requests registration after re-enable (%s)', async disabled => {
     const f = await fixture();
     try {
         expect(await f.save(true)).toMatchObject({ ok: true, previewEnrollment: { status: 'enrolled' } });
         const set = f.saved.find(candidate => candidate.context?.deploymentPreview?.environmentId === f.environment.environment.id);
         if (!set) throw new Error('Expected the enrolled Preview Workflow');
         f.calls.length = 0;
-        expect(await f.save(null)).toMatchObject({ ok: true, previewEnrollment: { status: 'disabled' } });
+        expect(await f.save(disabled)).toMatchObject({ ok: true, previewEnrollment: { status: 'disabled' } });
         const detach = f.calls.find(call => call.actionId === 'workflow.trigger.update'
             && WorkflowTriggerUpdateRequestV1Schema.parse(call.input).automationId === set.automationId);
         expect(detach?.input).toMatchObject({ automationId: set.automationId, patch: { enabled: true,
             trigger: { kind: 'pluginEvent', observationTransport: { kind: 'checkpointedPull' } },
         } });
         expect(WorkflowTriggerUpdateRequestV1Schema.parse(detach?.input).patch.managedGithubRepositoryId).toBeUndefined();
+        f.calls.length = 0;
+        expect(await f.save(true)).toMatchObject({ ok: true, previewEnrollment: { status: 'enrolled' } });
+        const reconnect = f.calls.find(call => call.actionId === 'workflow.trigger.update'
+            && WorkflowTriggerUpdateRequestV1Schema.parse(call.input).automationId === set.automationId);
+        expect(reconnect?.input).toMatchObject({ automationId: set.automationId, patch: { enabled: true,
+            managedGithubRepositoryId: '42',
+            trigger: { kind: 'pluginEvent', observationTransport: { kind: 'checkpointedPull' } },
+        } });
     } finally { await f.app.close(); }
 });
 
@@ -487,8 +497,62 @@ it('saves a preview disable when its display-only Project name cannot be read', 
 it('publishes ready through the enrolled receipt Workflow and the registered Forge Action', async () => {
     const f = await fixture(false, true);
     const transport = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'active' });
+    const execute = transport.context.services.actions.execute;
+    const { credentials, rows } = createPlainAccountArtifactHttpBoundary();
+    for (const [id, defaults] of [
+        ['preview-child-content', createDeploymentEnvironmentDetailV1().content],
+        ['preview-teardown-content', createDeploymentReceiptDetailV1().content],
+        ['preview-domain-content', {}],
+    ] as const) {
+        const response = readRecord(await execute('artifact.get', { artifactId: id }));
+        const artifact = readRecord(response.artifact);
+        const content = { ...defaults, ...readRecord(JSON.parse(String(artifact.body))) };
+        rows.set(id, { id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(artifact.header),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 1 });
+    }
+    const artifactGet = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async url => {
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
+            data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
+        return artifactGet(url);
+    });
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+        const path = new URL(request.url!).pathname;
+        const serverId = 'srv_preview';
+        if (path === '/v1/deployments/receipts/preview-teardown') return { status: 200,
+            data: await execute('deployments.receipts.get', { serverId, deploymentId: 'preview-teardown', environmentId: 'preview-child' }) };
+        if (path === '/v1/deployments/environments/preview-child') return { status: 200,
+            data: await execute('deployments.environments.get', { serverId, environmentId: 'preview-child' }) };
+        if (path === '/v1/deployments/environments/preview-child/domains') return { status: 200,
+            data: await execute('deployments.domains.list', { serverId, environmentId: 'preview-child' }) };
+        throw new Error(`Unexpected native Deployment read: ${path}`);
+    });
+    const identity = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'srv_preview',
+        resolveHostIdentity: async () => ({ machineId: 'preview-controller', installationId: 'installation', custodianAccountId: 'owner' }) });
+    const native = createDaemonDeploymentActionDeps({ credentials, serverId: 'srv_preview', serverHttpBaseUrl: 'https://preview.test',
+        machineId: 'preview-controller', resolveRequesterIdentity: async context => {
+            const requester = await identity.resolveActionRequester!(context);
+            try { return requester.identity; } finally { await requester.dispose(); }
+        }, runtime: { async acquire() { throw new Error('Publication evidence is read-only'); } } });
+    const artifactExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...native,
+        artifactAction: request => execute(request.actionId, request.input) });
+    const pluginContext: ActionExecutorContext = { surface: 'plugin', serverId: 'srv_preview', serverIdentityId: 'srv_preview',
+        authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: PLUGIN_MANIFEST.id },
+        verifyMachineAdmissionCurrent: async () => true, machineAdmission: {
+            actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'preview-controller',
+            installationId: 'installation', role: 'manage', encryptionMode: 'plain' } };
+    const guardedExecute = (async (...args: Parameters<typeof execute>) => {
+        if (args[0] !== 'artifact.get' &&
+            !(args[0] === 'deployments.receipts.get' && readRecord(args[1]).projection === 'previewStatus')) return execute(...args);
+        const result = await artifactExecutor.execute(args[0], args[1], pluginContext);
+        if (!result.ok) throw new PluginError({ code: result.errorCode });
+        return result.result;
+    }) as typeof execute;
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount },
-        services: transport.context.services });
+        services: { ...transport.context.services, actions: { ...transport.context.services.actions, execute: guardedExecute } } });
     try {
         expect(await f.save(true)).toMatchObject({ ok: true, previewEnrollment: { status: 'enrolled' } });
         const status = f.saved.find(set => set.triggers.some(trigger => trigger.kind === 'pluginEvent'
@@ -534,6 +598,17 @@ it('publishes ready through the enrolled receipt Workflow and the registered For
         if (!action || action.pluginId !== PLUGIN_MANIFEST.id) throw new Error('Expected the qualified Forge status Action');
         expect(await plugin.invokeAction(action.localId, operand)).toMatchObject({ kind: 'applied', publication: {
             environmentId: 'preview-child', status: 'ready', targetUrl: 'https://pr-1284.example.test/' } });
+        const posts = () => transport.requests.filter(request => request.method === 'POST'
+            && new URL(request.url).pathname.endsWith(`/statuses/${OBSERVED_HEAD}`));
+        expect(posts()).toHaveLength(1);
+        await expect(guardedExecute('artifact.get', { artifactId: 'preview-child-content' }))
+            .rejects.toMatchObject({ code: 'artifact_kind_internal' });
+        await expect(plugin.invokeAction(action.localId, { ...operand, deploymentId: 'unrelated-deployment' }))
+            .rejects.toMatchObject({ code: 'preview_context_changed' });
+        const row = rows.get('preview-teardown-content')!;
+        rows.set('preview-teardown-content', { ...row, bodyVersion: 2 });
+        await expect(plugin.invokeAction(action.localId, operand)).rejects.toMatchObject({ code: 'deployment_conflict' });
+        expect(posts()).toHaveLength(1);
     } finally { await plugin.dispose(); await f.app.close(); }
 });
 
