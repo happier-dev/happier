@@ -1583,26 +1583,18 @@ export class ApiMachineClient {
                     || socket.connected !== true
                 ) return false;
             }
-            await Promise.all([
-                this.withOperationProtocolCapabilitiesPublication(socket, async publish => {
-                    if (this.advertisedOperationProtocolCapabilitiesGeneration === transportGeneration) return;
-                    const capabilities = await timeWebLatencyPhase('machine.startup.resolveCapabilities',
-                        () => this.resolveCurrentMachineOperationProtocolCapabilitiesForPublication());
-                    if (capabilities === null) return;
-                    // A rejected publication leaves the server's projection unknown, so it is
-                    // deliberately not recorded as advertised and is allowed to reject this
-                    // whole publication: without the running mark, the next registration
-                    // acknowledgement re-enters here and publishes the capabilities again.
-                    await timeWebLatencyPhase('machine.startup.publishCapabilities', () => publish(capabilities));
-                    this.advertisedOperationProtocolCapabilitiesGeneration = transportGeneration;
-                }),
-                timeWebLatencyPhase('machine.startup.publishRunning', () => this.updateDaemonState((state) => ({
-                    ...projectMachineDaemonRunningState(state, this.ownershipMetadata.runtimeId, this.getAgentIsolationSnapshot().enabled),
-                    ...(this.ownershipMetadata.cliVersion !== undefined ? { cliVersion: this.ownershipMetadata.cliVersion } : {}),
-                    contributionRegistryProjectionRevision: state?.contributionRegistryProjectionRevision ?? 0,
-                    ...(this.lifecycleDependencies.controlPort !== undefined ? { httpPort: this.lifecycleDependencies.controlPort } : {}),
-                }))),
-            ]);
+            await this.withOperationProtocolCapabilitiesPublication(socket, async publish => {
+                if (this.advertisedOperationProtocolCapabilitiesGeneration === transportGeneration) return;
+                const capabilities = await timeWebLatencyPhase('machine.startup.resolveCapabilities',
+                    () => this.resolveCurrentMachineOperationProtocolCapabilitiesForPublication());
+                if (capabilities === null) return;
+                // A rejected publication leaves the server's projection unknown, so it is
+                // deliberately not recorded as advertised and is allowed to reject this
+                // whole publication: without the running mark, the next registration
+                // acknowledgement re-enters here and publishes the capabilities again.
+                await timeWebLatencyPhase('machine.startup.publishCapabilities', () => publish(capabilities));
+                this.advertisedOperationProtocolCapabilitiesGeneration = transportGeneration;
+            });
             if (
                 this.socket !== socket
                 || this.activeTransportGeneration !== transportGeneration
@@ -1610,6 +1602,12 @@ export class ApiMachineClient {
             ) {
                 return false;
             }
+            await timeWebLatencyPhase('machine.startup.publishRunning', () => this.updateDaemonState((state) => ({
+                ...projectMachineDaemonRunningState(state, this.ownershipMetadata.runtimeId, this.getAgentIsolationSnapshot().enabled),
+                ...(this.ownershipMetadata.cliVersion !== undefined ? { cliVersion: this.ownershipMetadata.cliVersion } : {}),
+                contributionRegistryProjectionRevision: state?.contributionRegistryProjectionRevision ?? 0,
+                ...(this.lifecycleDependencies.controlPort !== undefined ? { httpPort: this.lifecycleDependencies.controlPort } : {}),
+            })));
             const recoveredSetup = this.actionOperationRuntime.store.hasRecoveredSetupRestarts();
             const groupsRefreshed = recoveredSetup && this.rpcHandlerManager.hasHandler(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)
                 ? await readRefreshedUserServiceGroups().catch(() => false) : false;
@@ -7337,6 +7335,7 @@ export class ApiMachineClient {
             logger.debug('[API MACHINE] Demanded account catalog refresh failed for one or more catalogs', {
                 error: rejected.reason instanceof Error ? rejected.reason.message : String(rejected.reason),
             });
+            throw rejected.reason;
         }
     }
 

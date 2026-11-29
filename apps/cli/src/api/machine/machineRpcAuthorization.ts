@@ -155,16 +155,31 @@ export type TrustedMachineRpcStructKind =
 
 const trustedMachineRpcStructs = new WeakMap<object, Set<TrustedMachineRpcStructKind>>();
 
+function deepFreezeTrustedValue<T>(value: T, seen = new Set<object>()): T {
+  if (value === null || typeof value !== 'object') return value;
+  const obj = value as object;
+  if (seen.has(obj) || Object.isFrozen(obj)) return value;
+  seen.add(obj);
+  if (Array.isArray(obj)) {
+    for (const item of obj) deepFreezeTrustedValue(item, seen);
+  } else {
+    for (const key of Object.keys(obj)) {
+      deepFreezeTrustedValue(Reflect.get(obj, key), seen);
+    }
+  }
+  return Object.freeze(value);
+}
+
 /**
  * Mark an object validated at the RPC trust boundary so downstream authorization
- * and Home-verification hops consume the frozen parsed struct without re-parsing.
+ * and Home-verification hops consume the deeply frozen parsed struct without re-parsing.
  * Any raw or spread-mutated object creates a new reference and still runs Zod.
  */
 export function markTrustedMachineRpcStruct<T extends object>(
   value: T,
   kind: TrustedMachineRpcStructKind,
 ): Readonly<T> {
-  const frozen = Object.freeze(value);
+  const frozen = deepFreezeTrustedValue(value);
   let kinds = trustedMachineRpcStructs.get(frozen);
   if (!kinds) {
     kinds = new Set<TrustedMachineRpcStructKind>();

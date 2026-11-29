@@ -12,7 +12,7 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
+import { authorizeMachineRpcRequest, markTrustedMachineRpcStruct, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { registerDaemonMachineAdminAccessRpcHandlers } from '@/rpc/handlers/daemonMachineAdminAccess';
 import { prepareMachineAccessKeyEnvelopes } from '@/api/machineAccessGrantEnvelopeHost';
 import { prepareMachineRecipeProgramV1 } from '@/machines/setup/prepareMachineRecipeProgram';
@@ -105,6 +105,15 @@ describe('BL229 Machines CLI Daemon Wave 2 Perf & Count Contracts', () => {
       });
 
       expect(result.ok).toBe(false);
+    });
+
+    it('deep-freezes nested objects and arrays in markTrustedMachineRpcStruct', () => {
+      const nested = { nestedObj: { a: 1 }, nestedArr: [{ b: 2 }] };
+      const trusted = markTrustedMachineRpcStruct(nested, 'machineAdmission');
+      expect(Object.isFrozen(trusted)).toBe(true);
+      expect(Object.isFrozen(trusted.nestedObj)).toBe(true);
+      expect(Object.isFrozen(trusted.nestedArr)).toBe(true);
+      expect(Object.isFrozen(trusted.nestedArr[0])).toBe(true);
     });
 
     it('parses input once and output once in daemonMachineAdminAccess set handler (2 total, not 5)', async () => {

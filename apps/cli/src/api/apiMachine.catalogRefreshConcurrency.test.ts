@@ -64,11 +64,11 @@ describe('ApiMachineClient refreshAllDemandedAccountCatalogs concurrency & isola
       serverHttpBaseUrl: string;
     }) => Promise<void>;
 
-    await refreshAll.call(client, {
+    await expect(refreshAll.call(client, {
       token: 'token-1',
       signal: new AbortController().signal,
       serverHttpBaseUrl: 'http://127.0.0.1:9999',
-    });
+    })).rejects.toThrow('profiles_failed');
 
     expect(state.maxInFlight).toBeGreaterThan(1);
     expect(state.completed.sort()).toEqual([
