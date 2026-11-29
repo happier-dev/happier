@@ -160,5 +160,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [, , operation, directory] = process.argv;
   if (process.argv.length !== 4 || operation !== '--retire-command-temp-root') throw new Error('Expected a routed command temporary root');
   reapCompletedCommandTempRoot(directory);
-  await reclaimScratchBeforeAllocation(dirname(directory));
+  void reclaimScratchBeforeAllocation(dirname(directory));
 }
