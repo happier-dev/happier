@@ -327,7 +327,7 @@ function daemonAnswers(targets: readonly DatabaseDescriptorV1[], editableTextRef
                   ],
                   rows: [
                     {
-                      ...(editableTextReference ? { identity: { key: [{ column: 'id', value: { type: 'integer', value: '48212' } }], original: [] } } : {}),
+                      ...(editableTextReference ? { identity: { key: [{ column: 'id', value: { type: 'integer', value: '48212' } }] } } : {}),
                       cells: [
                         { type: 'integer', value: '48212' },
                         { type: 'text', value: 'INV-2026-04812' },

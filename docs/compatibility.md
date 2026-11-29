@@ -11273,6 +11273,13 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+Unreleased 0.3 Database Workbench `rows.read` results carry displayed values
+in `row.cells` and the editable key in `row.identity.key`. The dialect keeps
+unprojected sort values until it builds a page continuation. Review and Apply
+use the old values captured for the staged edits. Load matching 0.3 database
+producers and SDK readers together and reopen the Workbench to fetch fresh
+rows. The released 0.2 client has no Database Workbench row contract.
+
 In unreleased 0.3, a managed credential controller can send
 `x-happier-managed-credential-claim-census: 1` to Home on context and report
 requests. Home can return only the row's intent request ID on the initial

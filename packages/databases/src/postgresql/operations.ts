@@ -18,8 +18,8 @@ import type {
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
 import { admitPostgresqlWorkbenchStatement } from './statement.js';
-import { fitDatabaseOperationResult } from '../resultEnvelope.js';
-import { databaseRowProjectionV1, databaseRowsBindingV1 } from '../rows.js';
+import { fitDatabaseOperationResult, fitDatabaseRowsRead } from '../resultEnvelope.js';
+import { databaseRowsBindingV1 } from '../rows.js';
 import { quotePostgresqlIdentifier } from './identifiers.js';
 import { POSTGRESQL_STATISTICS_ENABLE_SQL_V1 } from './setup.js';
 import { readPostgresqlIndexAdvice } from './indexAdvice.js';
@@ -306,18 +306,9 @@ async function readRows(query: PostgresqlQuery, input: DatabaseRowsReadInputV1):
     if (continuation?.kind === 'offset') { statement.values.push(String(continuation.offset)); statement.text += ` OFFSET $${statement.values.length}`; }
     const native = await query(statement);
     const decoded = decodePostgresqlResult(native);
-    const more = decoded.rows.length > input.page.rows;
-    const retained = decoded.rows.slice(0, input.page.rows);
-    const last = retained.at(-1);
-    const projection = databaseRowProjectionV1(output, selected, metadata.primaryKey, order.map(item => item.column));
-    const binding = databaseRowsBindingV1(input);
-    const next = metadata.primaryKey.length && last ? { kind: 'keyset' as const, binding, values: projection.cursor(last), direction: backward ? 'backward' as const : 'forward' as const }
-        : { kind: 'offset' as const, binding, offset: (continuation?.kind === 'offset' ? continuation.offset : 0) + retained.length };
-    return { ok: true, operation: 'rows.read', result: {
+    return fitDatabaseRowsRead(input, decoded.rows, { output, primaryKey: metadata.primaryKey, order: order.map(item => item.column), backward,
         columns: selected.map(column => metadata.columns.find(item => item.name === column)!),
-        rows: (backward ? retained.reverse() : retained).map(projection.row),
-        completeness: more ? { complete: false, reason: 'page', continuation: next } : { complete: true },
-    } };
+    });
 }
 
 async function readCell(query: PostgresqlQuery, input: DatabaseCellReadInputV1): Promise<DatabaseOperationResultV1> {
@@ -517,5 +508,6 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
 }
 
 export async function executePostgresqlOperation(input: DatabaseOperationInputV1, query: PostgresqlQuery, options: PostgresqlExecutionOptions = {}): Promise<DatabaseOperationResultV1> {
-    return fitDatabaseOperationResult(input, await executeDialectOperation(input, query, options));
+    const result = await executeDialectOperation(input, query, options);
+    return input.operation === 'rows.read' ? result : fitDatabaseOperationResult(input, result);
 }

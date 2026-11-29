@@ -49,7 +49,6 @@ export const DatabaseNamedCellV1Schema = z.strictObject({ column: name, value: D
 export type DatabaseNamedCellV1 = z.infer<typeof DatabaseNamedCellV1Schema>;
 export const DatabaseRowIdentityV1Schema = z.strictObject({
     key: z.array(DatabaseNamedCellV1Schema).check(z.minLength(1)),
-    original: z.array(DatabaseNamedCellV1Schema),
 });
 export type DatabaseRowIdentityV1 = z.infer<typeof DatabaseRowIdentityV1Schema>;
 export const DatabaseRowV1Schema = z.strictObject({

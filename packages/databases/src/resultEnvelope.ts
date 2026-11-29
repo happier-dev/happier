@@ -1,5 +1,6 @@
 import type {
     DatabaseCellV1,
+    DatabaseColumnV1,
     DatabaseCompletenessV1,
     DatabaseContinuationV1,
     DatabaseOperationInputV1,
@@ -16,7 +17,7 @@ import {
     isExternalActionResultWithinResponseEnvelopeLimitV1,
     measureExternalActionResultResponseEnvelopeUtf8BytesV1,
 } from '@happier-dev/plugin-sdk/actions';
-import { databaseRowsBindingV1 } from './rows.js';
+import { databaseRowProjectionV1, databaseRowsBindingV1 } from './rows.js';
 
 // Entries are typed JSON; measure their spelling without rebuilding the whole
 // Action framing for each item. The canonical owner still measures acceptance.
@@ -106,34 +107,6 @@ function projectRead(input: DatabaseReadStatementInputV1,
     return { ...result, results: projected };
 }
 
-function rowsContinuation(input: DatabaseRowsReadInputV1, result: DatabaseRowsResultV1, count: number): DatabaseContinuationV1 | undefined {
-    const binding = databaseRowsBindingV1(input);
-    const last = result.rows[count - 1];
-    if (last?.identity) {
-        const values = [...last.identity.key];
-        for (const order of input.order) {
-            if (values.some(value => value.column === order.column)) continue;
-            const cell = last.cells[result.columns.findIndex(column => column.name === order.column)];
-            const value = cell && cell.type !== 'partial' ? { column: order.column, value: cell }
-                : last.identity.original.find(value => value.column === order.column);
-            if (!value) return undefined;
-            values.push(value);
-        }
-        return { kind: 'keyset', binding, values, direction: input.page.continuation?.kind === 'keyset' ? input.page.continuation.direction : 'forward' };
-    }
-    const previous = input.page.continuation;
-    if (previous?.kind === 'keyset') return count === 0 ? previous : undefined;
-    return { kind: 'offset', binding, offset: (previous?.offset ?? 0) + count };
-}
-
-function continuation(input: DatabaseOperationInputV1, result: DatabaseRowsResultV1, count: number): DatabaseContinuationV1 | undefined {
-    if (input.operation === 'rows.read') return rowsContinuation(input, result, count);
-    if (input.operation === 'statement.run' && input.mode === 'read') {
-        return rerun(input, { kind: 'rows', offset: readRowOffset(input) + count }, Math.max(result.rows.length, count));
-    }
-    return undefined;
-}
-
 /** Ranges use native bytes; JSON escaping is measured separately by the envelope owner. */
 function cellSlicer(cell: DatabaseCellV1): { length: number; bytes: number; slice: (length: number) => DatabasePartialCellV1 } | undefined {
     const kind = cell.type === 'partial' ? cell.valueType : cell.type;
@@ -220,7 +193,8 @@ function fitList<T>(items: readonly T[], build: (items: T[], completeness: Datab
 }
 
 function fitPartialRow(input: DatabaseOperationInputV1, result: DatabaseRowsResultV1, row: DatabaseRowV1,
-    build: (result: DatabaseRowsResultV1) => DatabaseOperationResultV1): DatabaseOperationResultV1 | undefined {
+    build: (result: DatabaseRowsResultV1) => DatabaseOperationResultV1,
+    continuation: (count: number) => DatabaseContinuationV1 | undefined): DatabaseOperationResultV1 | undefined {
     const candidates = row.cells.flatMap((cell, index) => {
         const slicer = cellSlicer(cell);
         return slicer ? [{ index, slicer }] : [];
@@ -230,13 +204,11 @@ function fitPartialRow(input: DatabaseOperationInputV1, result: DatabaseRowsResu
     const render = () => {
         const cells = [...row.cells];
         for (const { index, slicer } of selected) cells[index] = slicer.slice(lengths.get(index) ?? 0);
-        const partialColumns = new Set(selected.map(({ index }) => result.columns[index]!.name));
-        const identity = row.identity ? { ...row.identity, original: row.identity.original.filter(value => !partialColumns.has(value.column)) } : undefined;
         const first = selected[0];
         const cell = first ? cells[first.index] : undefined;
         const next = cell?.type === 'partial' ? remainingCell(input, cell, row, result.columns[first!.index]!.name, row.cells[first!.index], first!.index) : undefined;
-        return build({ ...result, rows: [{ cells, ...(identity ? { identity } : {}) }],
-            completeness: incomplete(next ?? continuation(input, result, 0)) });
+        return build({ ...result, rows: [{ ...row, cells }],
+            completeness: incomplete(next ?? continuation(0)) });
     };
     for (const candidate of candidates) {
         selected.push(candidate);
@@ -259,29 +231,55 @@ function fitPartialRow(input: DatabaseOperationInputV1, result: DatabaseRowsResu
 }
 
 function fitRows(input: DatabaseOperationInputV1, result: DatabaseRowsResultV1,
-    build: (result: DatabaseRowsResultV1) => DatabaseOperationResultV1): DatabaseOperationResultV1 {
-    const backward = input.operation === 'rows.read' && input.page.continuation?.kind === 'keyset' && input.page.continuation.direction === 'backward';
-    const ordered = backward ? { ...result, rows: [...result.rows].reverse() } : result;
+    build: (result: DatabaseRowsResultV1) => DatabaseOperationResultV1,
+    continuation: (count: number) => DatabaseContinuationV1 | undefined): DatabaseOperationResultV1 {
     const framingBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1(build({ ...result, rows: [], completeness: incomplete() }));
     let bytes = 0;
     let retained = 0;
-    for (const row of ordered.rows) {
+    for (const row of result.rows) {
         const nextBytes = bytes + serializedBytes(row) + (retained > 0 ? 1 : 0);
-        const next = continuation(input, ordered, retained + 1);
+        const next = continuation(retained + 1);
         if (framingBytes + nextBytes + continuationBytes(next) > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) break;
         bytes = nextBytes;
         retained += 1;
     }
     // Preserve the complete prefix. A separate cell request retains an oversized
     // first row without reclassifying its partial value as a complete SQL cell.
-    if (retained === 0 && ordered.rows[0]) {
-        const fitted = fitPartialRow(input, result, ordered.rows[0], build);
+    if (retained === 0 && result.rows[0]) {
+        const fitted = fitPartialRow(input, result, result.rows[0], build, continuation);
         if (fitted) return fitted;
     }
-    const rows = ordered.rows.slice(0, retained);
-    if (backward) rows.reverse();
-    const fitted = build({ ...result, rows, completeness: incomplete(continuation(input, ordered, retained)) });
+    const rows = result.rows.slice(0, retained);
+    const fitted = build({ ...result, rows, completeness: incomplete(continuation(retained)) });
     return isExternalActionResultWithinResponseEnvelopeLimitV1(fitted) ? fitted : unavailable;
+}
+
+/** Fit rows while native sort values are still available in scan order. */
+export function fitDatabaseRowsRead(input: DatabaseRowsReadInputV1, nativeRows: readonly DatabaseRowV1[], plan: {
+    output: readonly string[];
+    columns: DatabaseColumnV1[];
+    primaryKey: readonly string[];
+    order: readonly string[];
+    backward: boolean;
+}): DatabaseOperationResultV1 {
+    const previous = input.page.continuation;
+    const binding = databaseRowsBindingV1(input);
+    const projection = databaseRowProjectionV1(plan.output, plan.columns.map(column => column.name), plan.primaryKey, plan.order);
+    const rows = nativeRows.slice(0, input.page.rows).map(projection.row);
+    const continuation = (count: number): DatabaseContinuationV1 => {
+        if (plan.primaryKey.length && count > 0) {
+            return { kind: 'keyset', binding, values: projection.cursor(nativeRows[count - 1]!), direction: plan.backward ? 'backward' : 'forward' };
+        }
+        return previous?.kind === 'keyset' ? previous
+            : { kind: 'offset', binding, offset: (previous?.offset ?? 0) + count };
+    };
+    const build = (result: DatabaseRowsResultV1): DatabaseOperationResultV1 => ({
+        ok: true, operation: 'rows.read', result: plan.backward ? { ...result, rows: [...result.rows].reverse() } : result,
+    });
+    const result: DatabaseRowsResultV1 = { columns: plan.columns, rows,
+        completeness: nativeRows.length > rows.length ? { complete: false, reason: 'page', continuation: continuation(rows.length) } : { complete: true } };
+    const complete = build(result);
+    return isExternalActionResultWithinResponseEnvelopeLimitV1(complete) ? complete : fitRows(input, result, build, continuation);
 }
 
 /** Fit typed database data to the canonical Action transport response envelope. */
@@ -301,7 +299,6 @@ export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, resu
             ...(input.database ? { database: input.database } : {}), ...(input.search !== undefined ? { search: input.search } : {}),
         }));
     }
-    if (result.operation === 'rows.read') return fitRows(input, result.result, next => ({ ...result, result: next }));
     if (result.operation === 'cell.read') {
         return fitCell(result.value, cell => ({ ...result, value: cell, completeness: incomplete(remainingCell(input, cell, undefined, undefined, result.value)) })) ?? unavailable;
     }
@@ -324,7 +321,11 @@ export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, resu
             const original = result.results[index]!;
             const complete = { ...fitted, results: fitted.results.map((value, position) => position === index ? original : value) };
             if (isExternalActionResultWithinResponseEnvelopeLimitV1(complete)) { fitted = complete; continue; }
-            const next = fitRows(input, original, value => ({ ...fitted, results: fitted.results.map((old, position) => position === index ? { ...original, ...value } : old) }));
+            const next = fitRows(input, original,
+                value => ({ ...fitted, results: fitted.results.map((old, position) => position === index ? { ...original, ...value } : old) }),
+                count => input.operation === 'statement.run' && input.mode === 'read'
+                    ? rerun(input, { kind: 'rows', offset: readRowOffset(input) + count }, original.rows.length)
+                    : undefined);
             if (!next.ok || next.operation !== 'statement.run') {
                 // Delivery must not relabel a successful native mutation as a
                 // failed operation merely because RETURNING metadata is large.

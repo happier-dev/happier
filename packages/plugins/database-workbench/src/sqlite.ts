@@ -137,7 +137,8 @@ function openNativeSqliteConnection(filePath: string, options: { readOnly: boole
                         bindingKey: JSON.stringify({ target: input.target, databaseIdentity }),
                         selectionKey: JSON.stringify(input.request) },
                 } } : {};
-                const result = fitDatabaseOperationResult(input, executeSqliteOperation(input, query, executionOptions));
+                const raw = executeSqliteOperation(input, query, executionOptions);
+                const result = input.operation === 'rows.read' ? raw : fitDatabaseOperationResult(input, raw);
                 checkCancellation();
                 db.exec(!result.ok || (input.operation === 'statement.explain' && input.accessMode === 'write') ? 'ROLLBACK' : 'COMMIT'); transaction = false;
                 return result;

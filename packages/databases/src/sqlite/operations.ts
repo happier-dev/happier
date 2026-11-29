@@ -19,7 +19,8 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 import { admitSqliteWorkbenchStatement, scanSqliteStatements, sqliteStatementBindings } from './statement.js';
 import { quoteSqliteIdentifier } from './identifiers.js';
-import { databaseRowProjectionV1, databaseRowsBindingV1 } from '../rows.js';
+import { fitDatabaseRowsRead } from '../resultEnvelope.js';
+import { databaseRowsBindingV1 } from '../rows.js';
 import { compileSqliteStatsV1, type SqliteStatsCompilationV1 } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
 export { quoteSqliteIdentifier } from './identifiers.js';
@@ -267,14 +268,10 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
     if (order.length) statement.text += ` ORDER BY ${order.map(item => `${quoteSqliteIdentifier(item.column)} ${(item.direction === 'asc') !== backward ? 'ASC' : 'DESC'} NULLS ${(item.nulls === 'first' || (!item.nulls && item.direction === 'asc')) !== backward ? 'FIRST' : 'LAST'}`).join(',')}`;
     statement.values.push(input.page.rows + 1); statement.text += ` LIMIT ?${statement.values.length}`;
     if (continuation?.kind === 'offset') { statement.values.push(continuation.offset); statement.text += ` OFFSET ?${statement.values.length}`; }
-    const decoded = decodeSqliteResult(query(statement)); const more = decoded.rows.length > input.page.rows;
-    const retained = decoded.rows.slice(0, input.page.rows); const last = retained.at(-1);
-    const projection = databaseRowProjectionV1(output, selected, primaryKey, order.map(item => item.column));
-    const next = primaryKey.length && last ? { kind: 'keyset' as const, binding: databaseRowsBindingV1(input), values: projection.cursor(last), direction: backward ? 'backward' as const : 'forward' as const }
-        : { kind: 'offset' as const, binding: databaseRowsBindingV1(input), offset: (continuation?.kind === 'offset' ? continuation.offset : 0) + retained.length };
-    return { ok: true, operation: input.operation, result: { columns: selected.map(column => metadata.columns.find(item => item.name === column)!),
-        rows: (backward ? retained.reverse() : retained).map(projection.row),
-        completeness: more ? { complete: false, reason: 'page', continuation: next } : { complete: true } } };
+    const decoded = decodeSqliteResult(query(statement));
+    return fitDatabaseRowsRead(input, decoded.rows, { output, primaryKey, order: order.map(item => item.column), backward,
+        columns: selected.map(column => metadata.columns.find(item => item.name === column)!),
+    });
 }
 function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<DatabaseRelationStructureV1, 'columns' | 'primaryKey'>): SqliteCompiledStatement {
     const statement: SqliteCompiledStatement = { text: '', values: [] };

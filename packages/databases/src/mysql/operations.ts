@@ -12,13 +12,13 @@ import type {
     DatabaseRelationStructureV1,
     DatabaseRelationV1,
     DatabaseRowsReadInputV1,
-    DatabaseRowsResultV1,
     DatabaseSemanticTypeV1,
     DatabaseStatementResultV1,
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
 import { admitMysqlWorkbenchStatement } from './statement.js';
-import { databaseRowProjectionV1, databaseRowsBindingV1 } from '../rows.js';
+import { fitDatabaseRowsRead } from '../resultEnvelope.js';
+import { databaseRowsBindingV1 } from '../rows.js';
 import { compileMysqlStatsV1 } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, statsSize, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
 
@@ -265,16 +265,11 @@ export function compileMysqlRowsRead(input: DatabaseRowsReadInputV1, metadata: D
     if (continuation?.kind === 'offset') { statement.text += ' OFFSET ?'; statement.values.push(continuation.offset); }
     return { statement, selected, output, order, backward };
 }
-export function decodeMysqlRowsRead(input: DatabaseRowsReadInputV1, metadata: DatabaseRelationStructureV1, plan: MysqlRowsReadPlan, native: MysqlNativeResult): DatabaseRowsResultV1 {
+export function decodeMysqlRowsRead(input: DatabaseRowsReadInputV1, metadata: DatabaseRelationStructureV1, plan: MysqlRowsReadPlan, native: MysqlNativeResult): DatabaseOperationResultV1 {
     const decoded = decodeMysqlResult(native);
-    const retained = decoded.rows.slice(0, input.page.rows);
-    const projection = databaseRowProjectionV1(plan.output, plan.selected, metadata.primaryKey, plan.order.map(item => item.column));
-    const last = retained.at(-1); const binding = databaseRowsBindingV1(input);
-    const continuation = metadata.primaryKey.length && last ? { kind: 'keyset' as const, binding, values: projection.cursor(last), direction: plan.backward ? 'backward' as const : 'forward' as const }
-        : { kind: 'offset' as const, binding, offset: (input.page.continuation?.kind === 'offset' ? input.page.continuation.offset : 0) + retained.length };
-    return { columns: plan.selected.map(column => metadata.columns.find(item => item.name === column)!),
-        rows: (plan.backward ? retained.reverse() : retained).map(projection.row),
-        completeness: decoded.rows.length > retained.length ? { complete: false, reason: 'page', continuation } : { complete: true } };
+    return fitDatabaseRowsRead(input, decoded.rows, { output: plan.output, primaryKey: metadata.primaryKey, order: plan.order.map(item => item.column), backward: plan.backward,
+        columns: plan.selected.map(column => metadata.columns.find(item => item.name === column)!),
+    });
 }
 export function compileMysqlEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: DatabaseRelationStructureV1): MysqlCompiledStatement {
     if (metadata.kind !== 'table') unavailable('relation_read_only');
@@ -365,7 +360,7 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
         case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation, true) };
         case 'rows.read': {
             const metadata = await structure(query, input.relation); const plan = compileMysqlRowsRead(input, metadata);
-            return { ok: true, operation: input.operation, result: decodeMysqlRowsRead(input, metadata, plan, await query(plan.statement)) };
+            return decodeMysqlRowsRead(input, metadata, plan, await query(plan.statement));
         }
         case 'statement.run': {
             const statements = (input.mode === 'read' ? [input.statement] : input.statements).map(statement => ({

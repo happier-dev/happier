@@ -43,7 +43,7 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
                 const later = input.page.continuation?.kind === 'offset' && input.page.continuation.offset === 1;
                 const cell = { type: 'integer', value: later ? '9007199254740995' : firstId } as const;
                 return { ok: true, operation: input.operation, result: { columns: structure.columns,
-                    rows: [{ cells: [cell], identity: { key: [{ column: 'id', value: cell }], original: [] } }],
+                    rows: [{ cells: [cell], identity: { key: [{ column: 'id', value: cell }] } }],
                     completeness: later || input.relation.name !== relation.name ? { complete: true } : {
                         complete: false, reason: 'page', continuation,
                     } } };
@@ -294,7 +294,7 @@ it('keeps typed filters, full FK Back state and loaded-only export on the same c
             if (input.operation === 'rows.read') {
                 rowReads++;
                 expect(input.filter).toEqual(location.conditions);
-                return { ok: true, operation: input.operation, result: { columns, rows: [{ cells: [{ type: 'integer', value: '9007199254740993' }, { type: 'integer', value: '4' }], identity: { key: [{ column: 'id', value: { type: 'integer', value: '9007199254740993' } }], original: [] } }], completeness: { complete: false, reason: 'page' } } };
+                return { ok: true, operation: input.operation, result: { columns, rows: [{ cells: [{ type: 'integer', value: '9007199254740993' }, { type: 'integer', value: '4' }], identity: { key: [{ column: 'id', value: { type: 'integer', value: '9007199254740993' } }] } }], completeness: { complete: false, reason: 'page' } } };
             }
             return unexpected();
         } };

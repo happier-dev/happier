@@ -236,7 +236,8 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
                 await control(write ? 'START TRANSACTION' : 'START TRANSACTION READ ONLY');
                 transaction = true;
             }
-            const result = fitDatabaseOperationResult(input, await executeMysqlOperation(input, query, executionOptions));
+            const raw = await executeMysqlOperation(input, query, executionOptions);
+            const result = input.operation === 'rows.read' ? raw : fitDatabaseOperationResult(input, raw);
             cancellation.throwIfAborted();
             if (transaction) {
                 if (result.ok && !(input.operation === 'statement.explain' && input.accessMode === 'write')) {

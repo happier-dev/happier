@@ -12,7 +12,7 @@ it('keeps incomplete and exact values intact while joining structural column fac
     const result: DatabaseRowsResultV1 = { columns, rows: [{ cells: [
         { type: 'integer', value: '9007199254740993' },
         { type: 'partial', valueType: 'binary', value: 'AA==', encoding: 'base64', range: { offset: 0, length: 1, total: 42, unit: 'bytes' } },
-    ], identity: { key: [{ column: 'id', value: { type: 'integer', value: '9007199254740993' } }], original: [] } }], completeness: { complete: false, reason: 'response_envelope' } };
+    ], identity: { key: [{ column: 'id', value: { type: 'integer', value: '9007199254740993' } }] } }], completeness: { complete: false, reason: 'response_envelope' } };
     const page = projectRelationPage(result, structure);
     expect(page.columns[0]).toMatchObject({ primaryKey: true, foreignKey: { schema: 'archive', table: 'events', column: 'parent_id' } });
     expect(page.rows[0]?.cells).toBe(result.rows[0]?.cells);

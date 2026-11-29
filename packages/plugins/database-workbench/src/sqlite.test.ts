@@ -120,14 +120,25 @@ describe('SQLite selected-file operations', () => {
         expect(await execute({ ...input, page: { rows: 2, continuation: first.result.completeness.continuation } })).toMatchObject({ ok: true, result: { rows: [{ cells: [{ value: '2' }, { value: 'two' }] }, { cells: [{ value: '3' }, { value: 'three' }] }], completeness: { complete: true } } });
         expect(await execute({ ...input, filter: { kind: 'comparison', column: 'label', operator: 'eq', value: { type: 'text', value: "' OR 1=1 --" } } })).toMatchObject({ ok: true, result: { rows: [] } });
     });
+    it('delivers each projected value once plus the editable row key', async () => {
+        const { execute } = await fixture();
+        const input = { operation: 'rows.read' as const, target, relation, columns: ['id', 'label'],
+            order: [{ column: 'bucket', direction: 'asc' as const, nulls: 'first' as const }], page: { rows: 1 } };
+        const result = await execute(input);
+        if (!result.ok || result.operation !== 'rows.read') throw new Error('Missing projected row page');
+        const [row] = result.result.rows;
+        expect(Buffer.byteLength(JSON.stringify(row))).toBe(145);
+        expect(result.result.completeness).toMatchObject({ complete: false, continuation: {
+            kind: 'keyset', values: [{ column: 'bucket', value: { type: 'null' } }, { column: 'id', value: { type: 'integer', value: '1' } }],
+        } });
+    });
     it('resumes envelope-truncated projected rows in hidden sort order without losing or repeating rows', async () => {
         const { execute, path } = await fixture();
         const db = openSqliteDatabaseSync(path);
         try {
             db.exec('CREATE TABLE projected_page (id INTEGER PRIMARY KEY, payload TEXT, rank INTEGER NOT NULL)');
-            // Cells also occur in optimistic identity originals, so two rows
-            // cross the real Action envelope while one complete row still fits.
-            const payload = 'x'.repeat(Math.floor(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 4));
+            // Two projected rows cross the real Action envelope while one complete row fits.
+            const payload = 'x'.repeat(Math.floor(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 2));
             const insert = db.prepare('INSERT INTO projected_page VALUES (?,?,?)');
             insert.run(1, payload, 30); insert.run(2, payload, 10); insert.run(3, payload, 20);
         } finally { db.close(); }
@@ -146,6 +157,18 @@ describe('SQLite selected-file operations', () => {
             if (result.result.completeness.complete || result.result.completeness.continuation?.kind !== 'keyset') throw new Error('Missing envelope continuation');
             page = { rows: 3, continuation: result.result.completeness.continuation };
         }
+        if (page.continuation?.kind !== 'keyset') throw new Error('Missing forward keyset binding');
+        const backward = await execute({ ...input, page: { rows: 3, continuation: {
+            kind: 'keyset', direction: 'backward', binding: page.continuation.binding,
+            values: [{ column: 'rank', value: { type: 'integer', value: '30' } }, { column: 'id', value: { type: 'integer', value: '1' } }],
+        } } });
+        expect(backward).toMatchObject({ ok: true, result: {
+            rows: [{ cells: [{ type: 'integer', value: '3' }, { type: 'text' }] }],
+            completeness: { complete: false, reason: 'response_envelope', continuation: {
+                kind: 'keyset', direction: 'backward', values: [{ column: 'rank', value: { type: 'integer', value: '20' } },
+                    { column: 'id', value: { type: 'integer', value: '3' } }],
+            } },
+        } });
     });
     it('applies changes atomically and rolls back earlier writes on optimistic conflicts and statement failures', async () => {
         const { execute } = await fixture();

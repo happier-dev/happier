@@ -234,10 +234,10 @@ $guard$`;
         do {
             const result = await connection.execute({ ...input, columns: [...input.columns], order: [...input.order], page: { rows: 2, ...(continuation ? { continuation } : {}) } });
             if (!result.ok || result.operation !== 'rows.read') throw new Error('Expected a typed page');
-            expect(result.result.rows[0]?.identity?.original).toEqual(expect.arrayContaining([{ column: 'n', value: expect.objectContaining({ type: expect.any(String) }) }]));
             ids.push(...result.result.rows.map(row => row.cells.slice(0, 2).map(cell => cell.type === 'integer' ? cell.value : '?').join(':')));
             const next = result.result.completeness.complete ? undefined : result.result.completeness.continuation;
             if (next && next.kind !== 'keyset') throw new Error('Expected a composite keyset');
+            if (next) expect(next.values).toEqual(expect.arrayContaining([{ column: 'n', value: expect.objectContaining({ type: expect.any(String) }) }]));
             continuation = next;
         } while (continuation);
         expect(ids).toEqual(['1:2', '1:1', '2:2', '2:1', '3:1']);

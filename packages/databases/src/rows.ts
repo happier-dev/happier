@@ -18,16 +18,15 @@ export function databaseRowProjectionV1(output: readonly string[], selected: rea
     const ordinals = (columns: readonly string[]) => columns.map(column => ({ column, index: indices.get(column)! }));
     const display = ordinals(selected);
     const key = ordinals(primaryKey);
-    const all = ordinals(output);
     const cursor = ordinals(order);
-    const named = (row: DatabaseRowV1, columns: typeof all): DatabaseNamedCellV1[] => columns.map(({ column, index }) => {
+    const named = (row: DatabaseRowV1, columns: readonly { column: string; index: number }[]): DatabaseNamedCellV1[] => columns.map(({ column, index }) => {
         const value = row.cells[index]!;
         if (value.type === 'partial') throw new Error('Unexpected partial native cell');
         return { column, value };
     });
     return {
         row: (native: DatabaseRowV1): DatabaseRowV1 => ({ cells: display.map(({ index }) => native.cells[index]!),
-            ...(key.length ? { identity: { key: named(native, key), original: named(native, all) } } : {}) }),
+            ...(key.length ? { identity: { key: named(native, key) } } : {}) }),
         cursor: (native: DatabaseRowV1) => named(native, cursor),
     };
 }
