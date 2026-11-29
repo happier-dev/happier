@@ -7525,7 +7525,7 @@ describe('mounted managed configurator', () => {
     await act(async () => screen.pressByTestId('managed-config.create'));
     await waitForHomeGovernance(() =>
       expect(route.replace).toHaveBeenCalledWith(
-        `/settings/machines/managed/waiting-managed?serverId=${encodeURIComponent(resolveServerProfileScopeIdForIdentifier(serverId))}`,
+        `/settings/machines/managed/waiting-managed?serverId=${encodeURIComponent(resolveServerProfileScopeIdForIdentifier(serverId))}&arrival=1`,
       ),
     );
     expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(2);

@@ -21,15 +21,15 @@ import { KnownHomeGate } from '@/components/sessions/access/KnownHomeGate';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 
 type ManagedMachineDetailProps = Readonly<{ managedId: string; serverId: string;
-    executeAction?: FrontDoorActionExecute }>;
+    executeAction?: FrontDoorActionExecute; arrival?: boolean }>;
 function parameter(value: string | string[] | undefined): string {
     return (Array.isArray(value) ? value[0] : value)?.trim() ?? '';
 }
 
 export function ManagedMachineDetailScreen() {
-    const params = useLocalSearchParams<{ id?: string | string[]; serverId?: string | string[] }>();
+    const params = useLocalSearchParams<{ id?: string | string[]; serverId?: string | string[]; arrival?: string | string[] }>();
     const serverId = useManagedMachineRouteScope(params.serverId);
-    return <KnownHomeGate serverId={serverId} testIDPrefix="managed-route"><ManagedMachineDetail managedId={parameter(params.id)} serverId={serverId} /></KnownHomeGate>;
+    return <KnownHomeGate serverId={serverId} testIDPrefix="managed-route"><ManagedMachineDetail managedId={parameter(params.id)} serverId={serverId} arrival={parameter(params.arrival) === '1'} /></KnownHomeGate>;
 }
 
 /** The saved managed destination resolves the server row, then opens the enrolled Machine page in the same door. */
@@ -61,7 +61,7 @@ function ManagedMachineDetailBody(props: ManagedMachineDetailProps) {
     const forbidden = entry?.status === 'denied' || actionError === 'permission_denied'
         || actionError === 'not_authenticated' || actionError === 'action_account_scope_changed';
     const enrolledMachineId = forbidden || !machine ? undefined : managedMachineEnrolledDetailId(machine, enrolledMachinePresent);
-    if (enrolledMachineId) return <Redirect href={machinePageHref({ door,
+    if (enrolledMachineId) return <Redirect href={machinePageHref({ door, arrival: props.arrival,
         target: { machineId: enrolledMachineId, serverId: props.serverId } }) as never} />;
 
     const mark = (headerMachine && !forbidden ? identity?.mark : undefined) ?? <Icon name="desktop" color={theme.colors.text.secondary} />;

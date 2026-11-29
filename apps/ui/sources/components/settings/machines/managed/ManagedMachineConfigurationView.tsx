@@ -861,7 +861,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const completeCreation = (managedId: string) => {
         if (!activeBinding?.isCurrent()) return;
         if (props.onCreated) props.onCreated({ serverId: activeBinding.serverId, managedId });
-        else router.replace(`/settings/machines/managed/${encodeURIComponent(managedId)}?serverId=${encodeURIComponent(activeBinding.serverId)}` as never);
+        else router.replace(`/settings/machines/managed/${encodeURIComponent(managedId)}?serverId=${encodeURIComponent(activeBinding.serverId)}&arrival=1` as never);
     };
     const continueCreation = async (selected: ManagedMachineSelectionDraft,
         value: ManagedMachineActionOutputV1<'machines.managed.acquire'>, abort: AbortController) => {

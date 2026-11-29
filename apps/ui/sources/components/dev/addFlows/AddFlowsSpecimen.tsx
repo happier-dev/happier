@@ -16,6 +16,7 @@ import {
 import { buildRemoteSshChecklistItems } from '@/components/onboarding/checklists/remoteSsh/buildRemoteSshChecklistItems';
 import { confirmSshHostKey, type SshHostKeyTrustRequest } from '@/components/ssh/SshHostKeyTrustSheet';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -29,10 +30,11 @@ import { t } from '@/text';
  * installs from a phone, and `SK`/`SKc` open the real host-key trust sheet (lab af-ssh Ip/Kp): a browser
  * runs SSH as a command, so these never render on a web stack. `?only=<frame>`.
  */
-const FRAMES = ['M1', 'MS', 'MX', 'H1', 'H2', 'SI', 'SK', 'SKc'] as const;
+const FRAMES = ['M1', 'MS', 'MX', 'MX-managed', 'H1', 'H2', 'SI', 'SK', 'SKc'] as const;
 type Frame = typeof FRAMES[number];
 
 const noop = () => {};
+const HARDENING_DESCRIPTION = "Security updates, SSH hardening, bounded logs, Docker, Caddy and a firewall.";
 const HOST_KEY_FIRST_USE: SshHostKeyTrustRequest = { host: '49.12.88.214', keyType: 'ssh-ed25519', fingerprint: 'SHA256:p3Ox1q9Zk2Vt7mH0rC4yN8wLb5eJ6uA1sD2fG3hJ4kL' };
 const HOST_KEY_CHANGED: SshHostKeyTrustRequest = { ...HOST_KEY_FIRST_USE, host: 'atlas', existingFingerprint: 'SHA256:Qm8vT2xR7kLp4nW9cE1yH6jB3fA5sD0gZ8uK2oN7iVt' };
 const STARTED_MS = Date.now() - 42_000;
@@ -120,7 +122,7 @@ function FrameBody(props: Readonly<{ frame: Frame }>) {
                             name="devbox"
                             facts={['Linux · x86_64', t('addFlows.machineConnectedJustNow')].join(' · ')}
                             hardeningOffer={<MachineArrivalHardeningOffer testID="specimen.arrived.hardening"
-                                description="Security updates, SSH hardening, bounded logs, Docker, Caddy and a firewall."
+                                description={HARDENING_DESCRIPTION}
                                 onReview={noop} onSkip={noop} />}
                             onStartSession={noop}
                             onAddAnother={noop}
@@ -142,6 +144,14 @@ function FrameBody(props: Readonly<{ frame: Frame }>) {
                             secondary={{ label: 'Use a key file', onPress: noop }}
                         />
                     </View>
+                </View>
+            );
+        case 'MX-managed':
+            return (
+                <View style={[styles.paper, styles.pagePaper]}>
+                    <PageHeader title="Harbor build server" />
+                    <MachineArrivalHardeningOffer testID="specimen.managed-arrival.hardening"
+                        description={HARDENING_DESCRIPTION} onReview={noop} onSkip={noop} />
                 </View>
             );
         case 'H1':

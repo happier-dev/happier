@@ -27,6 +27,7 @@ import { t } from '@/text';
 import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagnostics';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { MachineArrivalHardening } from '../add/MachineArrivalHardening';
 import { MachinePageHeader } from './MachinePageHeader';
 import { MACHINE_PAGE_COLUMN, MachinePageListHostContext, MachinePageStateContext, type MachinePageState } from './machinePageContext';
 import { useMachinePageScroll } from './machinePageScroll';
@@ -102,6 +103,17 @@ export function MachinePageScreen() {
     // observed power and kind. The same read feeds the Overview's managed sections.
     const managedEnrolled = useManagedEnrolledMachine({ enrolledMachineId: machineId || undefined, serverId });
     const enrolledDetailId = managedEnrolled.machine ? managedMachineEnrolledDetailId(managedEnrolled.machine, Boolean(machine)) : undefined;
+
+    // Consume the creation handoff once the enrolled Machine page can present it. A later visit uses the ordinary URL.
+    const arrivalTarget = JSON.stringify([serverId, machineId]);
+    const arriving = routeParams.arrival === '1' && Boolean(machine && !target.namePending)
+        && !(managedEnrolled.machine && !enrolledDetailId);
+    const [arrival, setArrival] = React.useState<string | null>(null);
+    React.useEffect(() => {
+        if (!arriving) return;
+        setArrival(arrivalTarget);
+        router.setParams({ arrival: undefined });
+    }, [arriving, arrivalTarget, router]);
 
     const [refreshKey, bumpRefreshKey] = React.useReducer((value: number) => value + 1, 0);
     const reload = React.useCallback(async () => {
@@ -221,6 +233,8 @@ export function MachinePageScreen() {
         <>
             {backLine}
             <ManagedMachinePageHeader target={target} managedEnrolled={managedEnrolled} renaming={rename.saving} onRename={rename.start} tab={tab.entry.id} />
+            {arrival === arrivalTarget ? <MachineArrivalHardening key={arrivalTarget} testID="machine-page.arrival-hardening"
+                serverId={serverId} machineId={machineId} machineName={machineName} /> : null}
             {cockpit ? <MachinePhonePageStrip model={navigation.model} onSelect={onSelectPage} /> : tabs.length > 1 ? (
                 // In the page column like every section, so the tabs line up with the header and the sheets.
                 <ItemGroup header="none" surface="none" style={styles.tabsGroup}>

@@ -5099,12 +5099,13 @@ describe('managed Machine detail', () => {
         await stopped.pressByTestIdAsync('managed-machine.progress:start');
         expect(start).toHaveBeenCalledOnce();
     });
-    it('reads the saved Home, clears refused content, and hands verified enrollment to the ordinary Machine route', async () => {
-        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-detail.test', scope: 'tab' });
-        await setServerProfileIdentityForUrl(target.serverUrl, 'srv_detail');
+    it.each([false, true])('hands verified enrollment to the Machine route from its saved Home (arrival=%s)', async (arrival) => {
+        const homeId = `srv_detail_${arrival}`;
+        const target = await upsertAndActivateServer({ serverUrl: `https://managed-detail-${arrival}.test`, scope: 'tab' });
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
         await upsertAndActivateServer({ serverUrl: 'https://other-focused.test', scope: 'tab' });
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner') });
-        const machine = { id: 'pending', homeId: 'srv_detail', custodianAccountId: 'owner',
+        const machine = { id: 'pending', homeId, custodianAccountId: 'owner',
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Retained resource', choices: {} },
             controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
             resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { resourceId: 'native-id' } },
@@ -5112,15 +5113,15 @@ describe('managed Machine detail', () => {
         let state: 'pending' | 'denied' | 'enrolled' = 'pending';
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
-            expect(url.origin).toBe('https://managed-detail.test');
+            expect(url.origin).toBe(target.serverUrl);
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
-            expect(JSON.parse(String(init?.body))).toEqual({ homeId: 'srv_detail', managedId: 'pending' });
+            expect(JSON.parse(String(init?.body))).toEqual({ homeId, managedId: 'pending' });
             if (state === 'denied') return Response.json({ code: 'permission_denied' }, { status: 403 });
             return Response.json({ ...machine, ...(state === 'enrolled' ? { enrolledMachineId: 'machine-joined' } : {}) });
         });
         const executeAction = createFrontDoorActionExecute(createDefaultActionExecutor());
-        const screen = await renderScreen(<ManagedMachineDetail managedId="pending" serverId={target.id} executeAction={executeAction} />);
+        const screen = await renderScreen(<ManagedMachineDetail managedId="pending" serverId={target.id} executeAction={executeAction} arrival={arrival} />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.progress').length).toBeGreaterThan(0);
@@ -5154,7 +5155,8 @@ describe('managed Machine detail', () => {
             await flushHookEffects();
             const redirect = screen.tree.findByType('Redirect' as never);
             // Rendered inside Settings (no door set), the enrolled machine opens in the Settings door.
-            expect(resolveHref(redirect.props.href)).toBe(`/settings/machines/machine-joined?serverId=${encodeURIComponent(target.id)}`);
+            const enrolledHref = `/settings/machines/machine-joined?serverId=${encodeURIComponent(target.id)}`;
+            expect(resolveHref(redirect.props.href)).toBe(arrival ? `${enrolledHref}&arrival=1` : enrolledHref);
         });
     });
     it('keeps an already admitted inventory identity in the header without listing for a saved-resource read', async () => {

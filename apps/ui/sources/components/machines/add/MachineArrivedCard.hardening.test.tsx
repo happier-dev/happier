@@ -1,9 +1,11 @@
 import * as React from 'react';
-import { afterEach, expect, it } from 'vitest';
+import 'fake-indexeddb/auto';
+import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/machines/machinesSettingsTestHelpers';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -11,10 +13,15 @@ import { MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/ma
 installMachinesSettingsCommonModuleMocks();
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+await loadSyncSingletonForTests();
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { MachineArrivedCard } = await import('./MachineAddPanes');
+const { MachinePageScreen } = await import('../page/MachinePageScreen');
+const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const baseline = storage.getState();
 
 afterEach(async () => {
@@ -23,7 +30,7 @@ afterEach(async () => {
     storage.setState(baseline, true);
 });
 
-it.each(['review', 'skip', 'attached', 'other-platform'] as const)('offers hardening on arrival only when applicable (%s)', async choice => {
+it.each(['review', 'skip', 'attached', 'other-platform', 'managed'] as const)('offers hardening on arrival only when applicable (%s)', async choice => {
     const homeId = 'srv_arrival_hardening';
     const machineId = 'new-linux';
     const serverId = await homes.addHome({ name: 'Arrival', serverUrl: 'https://arrival.test',
@@ -56,6 +63,10 @@ it.each(['review', 'skip', 'attached', 'other-platform'] as const)('offers harde
             },
         } } };
     } });
+    const managed = choice === 'managed';
+    if (managed) await prepareSessionDraftPersistenceStorage();
+    const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() };
+    const offer = managed ? 'machine-page.arrival-hardening' : 'arrived.hardening';
     const screen = await renderScreen(
         <AppShellPluginUiProjectionValueProvider value={{
             pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current',
@@ -63,8 +74,14 @@ it.each(['review', 'skip', 'attached', 'other-platform'] as const)('offers harde
             clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
             reloadConnectedAccountProjection: () => {},
         }}>
-            <MachineArrivedCard testID="arrived" machineId={machineId} serverId={serverId}
-                name="New Linux" facts="Linux" onStartSession={() => {}} onAddAnother={() => {}} />
+            {managed ? <InjectedAuthProvider credentials={null}>
+                <DestinationInstanceHost tabId="machine-arrival" pathname={`/machines/${machineId}`}
+                    ref={{ kind: 'machines', params: { id: machineId, serverId, arrival: '1', tab: 'security' } }}
+                    focused visible navigation={navigation}>
+                    <MachinePageScreen />
+                </DestinationInstanceHost>
+            </InjectedAuthProvider> : <MachineArrivedCard testID="arrived" machineId={machineId} serverId={serverId}
+                name="New Linux" facts="Linux" onStartSession={() => {}} onAddAnother={() => {}} />}
         </AppShellPluginUiProjectionValueProvider>,
     );
     try {
@@ -77,7 +94,7 @@ it.each(['review', 'skip', 'attached', 'other-platform'] as const)('offers harde
         }
         await waitForHomeGovernance(() => expect({
             setupReads: callsTo('machines.setup.plan').length,
-            offer: screen.findByTestId('arrived.hardening.review') !== null,
+            offer: screen.findByTestId(`${offer}.review`) !== null,
         }).toEqual({ setupReads: 1, offer: true }));
         if (choice === 'review') {
             await screen.pressByTestIdAsync('arrived.hardening.review');
@@ -86,6 +103,12 @@ it.each(['review', 'skip', 'attached', 'other-platform'] as const)('offers harde
             expect(callsTo('machines.setup.apply')).toHaveLength(0);
             await screen.pressByTestIdAsync('machine-setup-review-cancel');
             expect(screen.findByTestId('arrived.hardening.review')).toBeTruthy();
+            return;
+        }
+        if (managed) {
+            expect(navigation.setParams).toHaveBeenCalledWith({ arrival: undefined });
+            await screen.pressByTestIdAsync(`${offer}.skip`);
+            expect(screen.findByTestId(`${offer}.review`)).toBeNull();
             return;
         }
         await screen.pressByTestIdAsync('arrived.hardening.skip');
