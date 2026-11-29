@@ -33,3 +33,26 @@ export const HomeRetentionDryRunResultV1Schema = lazyZodSchema(() => z.strictObj
   byDomain: z.record(z.string().check(z.minLength(1)), HomeRetentionDryRunDomainResultV1Schema),
 }));
 export type HomeRetentionDryRunResultV1 = z.infer<typeof HomeRetentionDryRunResultV1Schema>;
+
+/** Ordered record types shown by the Home retention console and its Settings catalog.
+ * Which group a record belongs to is assigned by the Home.
+ */
+export const HOME_RETENTION_DOMAINS = Object.freeze([
+    { key: 'sessions', titleKey: 'server.retention.sessions', title: "Sessions" },
+    { key: 'reviews', titleKey: 'server.retention.reviews', title: "Reviews" },
+    { key: 'sessionSidechainMessages', titleKey: 'server.retention.sidechainMessages', title: "Subagent transcripts" },
+    { key: 'usageEvents', titleKey: 'server.retention.usageEvents', title: "Usage events" },
+    { key: 'providerAccountUsageHistory', titleKey: 'server.retention.providerAccountUsageHistory', title: "Provider usage history", runsWhenDeletionOff: true },
+    { key: 'automationRuns', titleKey: 'server.retention.automationRuns', title: "Automation runs", runsWhenDeletionOff: true },
+    { key: 'automationRunEvents', titleKey: 'server.retention.automationRunEvents', title: "Automation run events" },
+    { key: 'userFeedItems', titleKey: 'server.retention.feedItems', title: "Feed items" },
+    { key: 'homeAdministrationEvents', titleKey: 'server.retention.homeAdministrationEvents', title: "Activity (this Home’s audit)" },
+    { key: 'accountChanges', titleKey: 'server.retention.accountChanges', title: "Account changes" },
+    { key: 'voiceSessionLeases', titleKey: 'server.retention.voiceSessionLeases', title: "Voice session leases" },
+    { key: 'publicShareAccessLogs', titleKey: 'server.retention.publicShareAccessLogs', title: "Public share access logs", runsWhenDeletionOff: true },
+    { key: 'terminalAuthRequests', titleKey: 'server.retention.terminalAuthRequests', title: "Terminal auth requests" },
+    { key: 'accountAuthRequests', titleKey: 'server.retention.accountAuthRequests', title: "Account auth requests" },
+    { key: 'authPairingSessions', titleKey: 'server.retention.authPairingSessions', title: "Auth pairing sessions", runsWhenDeletionOff: true },
+    { key: 'repeatKeys', titleKey: 'server.retention.repeatKeys', title: "Repeat keys", runsWhenDeletionOff: true, expiresAutomatically: true },
+    { key: 'globalLocks', titleKey: 'server.retention.globalLocks', title: "Global locks" },
+] as const);
