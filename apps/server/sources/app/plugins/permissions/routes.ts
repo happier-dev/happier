@@ -9,7 +9,7 @@ import {
     verifyPluginInstallationPublisherHeader,
     type VerifiedPluginInstallationPublisher,
 } from "@/app/plugins/installations/publisherProof";
-import { authenticateCurrentPluginMaterializationCallerV1 } from "@/app/plugins/availability/callerMaterialization";
+import { authenticateCurrentPluginMaterializationCallerV1, type CurrentPluginMaterializationCallerV1 } from "@/app/plugins/availability/callerMaterialization";
 import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
 import {
     createPluginPermissionGrantOperations,
@@ -79,7 +79,7 @@ async function requireExactPermissionCaller(params: Readonly<{
     accountId: string;
     caller: PluginMachineMaterializationRefV1 | undefined;
     publisher: VerifiedPluginInstallationPublisher;
-}>): Promise<VerifiedPluginInstallationPublisher & { callerPluginId: string }> {
+}>): Promise<CurrentPluginMaterializationCallerV1> {
     if (!params.caller) {
         throw new PluginPermissionGrantOperationError(
             "plugin_permission_grant_caller_mismatch",
@@ -97,10 +97,7 @@ async function requireExactPermissionCaller(params: Readonly<{
             "Plugin permission caller is not the current materialization of the proven machine installation",
         );
     }
-    return {
-        ...params.publisher,
-        callerPluginId: caller.pluginId,
-    };
+    return caller;
 }
 
 function assertCallerPluginIdMatches(params: Readonly<{
@@ -148,11 +145,11 @@ export function registerPluginPermissionGrantRoutes(
                 });
                 if (input.pluginId !== undefined) {
                     assertCallerPluginIdMatches({
-                        callerPluginId: caller.callerPluginId,
+                        callerPluginId: caller.pluginId,
                         pluginId: input.pluginId,
                     });
                 }
-                input = { ...input, pluginId: caller.callerPluginId };
+                input = { ...input, pluginId: caller.pluginId };
             }
             return await operations.list({
                 accountId: userId,
@@ -176,29 +173,16 @@ export function registerPluginPermissionGrantRoutes(
                     path: GRANT_REQUEST_PATH,
                 });
                 if (!publisher) return null;
-                const caller = await requireExactPermissionCaller({
+                return await requireExactPermissionCaller({
                     accountId: userId,
                     caller: input.caller,
                     publisher,
                 });
-                assertCallerPluginIdMatches({
-                    callerPluginId: caller.callerPluginId,
-                    pluginId: input.pluginId,
-                });
-                return caller;
             })();
             return await operations.request({
                 accountId: userId,
                 userId,
-                ...(verifiedPublisher
-                    ? {
-                        publisher: {
-                            kind: "machine_installation" as const,
-                            machineId: verifiedPublisher.machineId,
-                            installationId: verifiedPublisher.installationId,
-                        },
-                    }
-                    : {}),
+                ...(verifiedPublisher ? { admittedCaller: verifiedPublisher } : {}),
                 input,
             });
         } catch (error) {
@@ -245,9 +229,9 @@ export function registerPluginPermissionGrantRoutes(
                     userId,
                     input,
                     selfRevokeAuthority: {
-                        pluginId: caller.callerPluginId,
-                        machineId: publisher.machineId,
-                        installationId: publisher.installationId,
+                        pluginId: caller.pluginId,
+                        machineId: caller.authoritySource.machineId,
+                        installationId: caller.authoritySource.installationId,
                     },
                 });
             }

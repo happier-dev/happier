@@ -5,8 +5,13 @@ import { inReadSnapshot } from "@/storage/inTx";
 
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "./operations";
 
+const currentCaller = Symbol("currentPluginMaterializationCaller");
+
 export type CurrentPluginMaterializationCallerV1 = Readonly<{
+    [currentCaller]: true;
+    accountId: string;
     pluginId: string;
+    authoritySource: Readonly<{ kind: "machine_installation"; machineId: string; installationId: string }>;
 }>;
 
 /**
@@ -46,6 +51,15 @@ export async function authenticateCurrentPluginMaterializationCallerV1(params: R
                 ? { requiredMachineOperationCapability: params.requiredMachineOperationCapability }
                 : {}),
         });
-        return current.kind === "current" ? { pluginId: current.materialization.pluginId } : null;
+        return current.kind === "current" ? {
+            [currentCaller]: true,
+            accountId: params.accountId,
+            pluginId: current.materialization.pluginId,
+            authoritySource: {
+                kind: "machine_installation",
+                machineId: params.publisher.machineId,
+                installationId: params.publisher.installationId,
+            },
+        } : null;
     });
 }

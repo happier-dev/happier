@@ -1,16 +1,23 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import Fastify from "fastify";
+import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { formatPluginWebhookEndpointIdV1, normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
+import { GENERAL_PLUGIN_PERMISSION_SUBJECT_V1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1, formatPluginWebhookEndpointIdV1, normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
 import { initEncrypt } from "@/modules/encrypt";
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
 import { recordDriverStatements } from "@/testkit/driverStatements";
+import { createSignedPluginInstallationPublisherHeader } from "@/testkit/pluginInstallationPublisherTestkit";
 
 import { authenticateCurrentPluginMaterializationCallerV1 } from "../availability/callerMaterialization";
 import { createPluginAvailabilityOperations } from "../availability/operations";
+import { createPluginPermissionGrantOperations } from "../permissions/operations";
+import { registerPluginPermissionGrantRoutes } from "../permissions/routes";
 
 import { claimPluginWebhookDeliveryV1 } from "./claimStore";
 import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
+import { resolveCurrentPluginWebhookTargetTxV1 } from "./currentTarget";
 import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
 import { ingestPluginWebhookV1 } from "./ingest";
 import { PLUGIN_WEBHOOK_ENDPOINT_PAYLOAD_BYTES_V1 } from "./policy";
@@ -36,10 +43,15 @@ vi.mock("@/storage/prismaClientConstruction", async (importOriginal) => {
     };
 });
 
+function readsFrom(table: string): string[] {
+    return statements.filter(sql => new RegExp(`^\\s*SELECT\\b[\\s\\S]*\\bFROM\\s+"(?:public"\\.)?"?${table}"`, "i").test(sql));
+}
+
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("plugin webhook delivery costs on PostgreSQL", () => {
     const routeIds: string[] = [];
     let accountId: string;
     let machineId: string;
+    const keyPair = tweetnacl.sign.keyPair();
 
     beforeAll(async () => {
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
@@ -58,6 +70,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             accountId,
             metadata: "{}",
             installationId: INSTALLATION_ID,
+            installationPublicKey: Uint8Array.from(keyPair.publicKey),
             pluginMaterializationRevision: 1n,
             operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
@@ -180,6 +193,83 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         }
     });
 
+    it("resolves a legacy exact webhook target with one Machine and materialization read each", async () => {
+        const resolve = (owner: string) => inReadSnapshot(tx => resolveCurrentPluginWebhookTargetTxV1({
+            tx, accountId: owner, serverIdentityId: SERVER_IDENTITY_ID,
+            target: { machineId, materializationId: "materialization", pluginId: PLUGIN_ID },
+        }));
+        statements.length = 0;
+        await expect(resolve(accountId)).resolves.toMatchObject({ machineInstallationId: INSTALLATION_ID, pluginVersion: VERSION });
+        const machineReads = readsFrom("Machine").length;
+        const materializationReads = readsFrom("PluginMachineMaterialization").length;
+        await expect(resolve(randomUUID())).resolves.toBeNull();
+        expect({ machineReads, materializationReads }).toEqual({ machineReads: 1, materializationReads: 1 });
+    });
+
+    it("uses the admitted exact installation for a signed permission request", async () => {
+        const path = "/v1/plugins/permissions/grants/request";
+        const app = Fastify();
+        let requester = accountId;
+        app.decorate("authenticate", async (request: { userId?: string }) => { request.userId = requester; });
+        registerPluginPermissionGrantRoutes(app as unknown as Parameters<typeof registerPluginPermissionGrantRoutes>[0]);
+        const body = {
+            pluginId: PLUGIN_ID, capability: REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1,
+            targetScope: { kind: "project", projectId: "project-1" },
+            subject: GENERAL_PLUGIN_PERMISSION_SUBJECT_V1,
+            reason: "Test exact signed permission admission",
+            requester: { kind: "plugin", pluginId: PLUGIN_ID, sessionId: "session-1" },
+            caller: { pluginId: PLUGIN_ID, machineId, materializationId: "materialization" },
+        };
+        const request = (payload = body) => app.inject({
+            method: "POST", url: path, payload,
+            headers: {
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    path, body: payload, keyPair, machineId, installationId: INSTALLATION_ID,
+                }),
+            },
+        });
+        try {
+            statements.length = 0;
+            const first = await request();
+            const response = first.json<{ pendingRequest: { id: string; status: string } }>();
+            expect(response, "signed request response").toMatchObject({ pendingRequest: { status: "pending" } });
+            const createReads = readsFrom("Machine").length;
+            statements.length = 0;
+            const replay = await request();
+            expect(replay.json()).toEqual(first.json());
+            const replayReads = readsFrom("Machine").length;
+            requester = randomUUID();
+            expect((await request()).statusCode).toBe(403);
+            requester = accountId;
+            await db.machine.update({ where: { id: machineId }, data: { installationId: "replaced-installation" } });
+            try {
+                expect((await request()).statusCode).toBe(403);
+            } finally {
+                await db.machine.update({ where: { id: machineId }, data: { installationId: INSTALLATION_ID } });
+            }
+            expect({ createReads, replayReads }).toEqual({ createReads: 2, replayReads: 2 });
+
+            const operations = createPluginPermissionGrantOperations();
+            const grant = { accountId, userId: accountId, input: { requestId: response.pendingRequest.id } };
+            statements.length = 0;
+            await expect(operations.grant(grant)).resolves.toMatchObject({ pendingRequest: { status: "granted" } });
+            expect(readsFrom("Machine")).toHaveLength(1);
+            statements.length = 0;
+            await expect(operations.grant(grant)).resolves.toMatchObject({ pendingRequest: { status: "granted" } });
+            expect(readsFrom("Machine")).toHaveLength(0);
+
+            const dismiss = await request({ ...body, targetScope: { ...body.targetScope, projectId: "project-2" } });
+            const pending = dismiss.json<{ pendingRequest: { id: string } }>().pendingRequest;
+            statements.length = 0;
+            await expect(operations.dismissRequest({
+                accountId, userId: accountId, input: { requestId: pending.id },
+            })).resolves.toMatchObject({ pendingRequest: { status: "dismissed" } });
+            expect(readsFrom("Machine")).toHaveLength(0);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("admits through one quota census and still enforces the endpoint byte limit", async () => {
         const endpoint = await createEndpoint();
         const stored = createPluginWebhookStoredEnvelopeV1({
@@ -273,7 +363,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             requiredMachineOperationCapability: "pluginWebhookClaim",
         });
         statements.length = 0;
-        await expect(authenticate(INSTALLATION_ID)).resolves.toEqual({ pluginId: PLUGIN_ID });
+        await expect(authenticate(INSTALLATION_ID)).resolves.toMatchObject({ pluginId: PLUGIN_ID });
         const reads = statements.filter(sql => /^\s*SELECT\b/i.test(sql)
             && /\bFROM\s+"(?:public"\.)?"?PluginMachineMaterialization"/i.test(sql));
         await expect(authenticate("stale-installation")).resolves.toBeNull();

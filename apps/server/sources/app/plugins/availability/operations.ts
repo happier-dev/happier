@@ -1342,6 +1342,7 @@ export type CurrentClaimablePluginMachineMaterialization =
          * a release-less intent.
          */
         declarationDigestSha256: PluginUiArtifactDigestV1;
+        machineInstallationId: string;
     }>
     | Readonly<{ kind: "notCurrent" }>;
 
@@ -1365,7 +1366,6 @@ function releaseLessDeclarationDigestForMaterialization(
 }
 
 type ClaimableMachineRowV1 = Readonly<{
-    pluginMaterializationRevision: bigint | null;
     operationProtocolCapabilities: unknown;
     operationProtocolCapabilitiesRevision: number | null;
     revokedAt: Date | null;
@@ -1530,7 +1530,8 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
     accountId: string;
     serverIdentityId: string;
     machineId: string;
-    machineInstallationId: string;
+    /** Exact callers bind their installation. Legacy routing resolves the live installation here. */
+    machineInstallationId?: string;
     materializationId: string;
     pluginId: string;
     /** Exact release holders supply their version. Occurrence callers use the selected row's version. */
@@ -1542,10 +1543,11 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
         where: {
             accountId: params.accountId,
             id: params.machineId,
-            installationId: params.machineInstallationId,
+            installationId: params.machineInstallationId ?? { not: null },
             ...(params.requirePersistentMachine ? persistentMachineWhere : {}),
         },
         select: {
+            installationId: true,
             pluginMaterializationRevision: true,
             operationProtocolCapabilities: true,
             operationProtocolCapabilitiesRevision: true,
@@ -1553,7 +1555,7 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
             replacedByMachineId: true,
         },
     });
-    if (!isClaimableMachineRowV1(machine, params.requiredMachineOperationCapability)) {
+    if (!isClaimableMachineRowV1(machine, params.requiredMachineOperationCapability) || machine.installationId === null) {
         return { kind: "notCurrent" };
     }
 
@@ -1600,7 +1602,12 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
         );
         return declarationDigestSha256 === null
             ? { kind: "notCurrent" }
-            : { kind: "current", materialization, declarationDigestSha256 };
+            : {
+                kind: "current",
+                materialization,
+                declarationDigestSha256,
+                machineInstallationId: machine.installationId,
+            };
     }
     if (
         materialization.archiveDigestSha256 !== undefined
@@ -1614,6 +1621,7 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
             kind: "current",
             materialization,
             declarationDigestSha256: materialization.archiveDigestSha256,
+            machineInstallationId: machine.installationId,
         };
     }
     return { kind: "notCurrent" };
