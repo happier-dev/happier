@@ -28,6 +28,7 @@ import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant
 import { createDatabaseEnginesService } from '@/plugins/runtime/lifecycle/contributions/databaseEngines';
 import type { DatabaseDescriptorV1, DatabaseManagedDeploymentTargetV1, DatabaseOperationInputV1 } from '@happier-dev/plugin-sdk/database';
 import type { DeploymentTargetDatabaseRuntimeV1 } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
@@ -148,11 +149,28 @@ describe('managed database attachment at the deployment owner', () => {
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
         const environment = { serverId: 'home', environmentId: stored.state.environment.environment.id,
             projectSourceId: stored.state.environment.environment.projectSourceId };
+        const provider = normalizePluginManifestV2(PLUGIN_MANIFEST);
+        const definition = provider.contributes.deploymentTargets.find(entry => entry.role === 'data');
+        if (!definition) throw new Error('Expected a managed data target definition');
+        const selected = createDeploymentTargetRoleAdmissionFixture('branches.list').state.environment.targetLinks[0]!;
+        selected.targetLink.source = { kind: 'plugin', contribution: { pluginId: provider.id, localId: definition.id } };
+        selected.targetLink.targetKind = definition.targetKind;
+        const readReceipt = stored.host.readReceipt;
+        let receiptBarrier: Promise<void> | undefined;
+        const receiptStarted = Promise.withResolvers<void>();
+        let providerStarts = 0;
         const service = createDeploymentDatabasesServiceForHost({ seed: {
             plugin: { id: 'happier.database.workbench', version: '0.0.0' }, contribution: { id: 'targets-list', qualifiedId: 'happier.database.workbench/actions/targets-list' },
             occurrenceId: 'workbench', correlationId: 'native-selection', surface: 'cli', signal: new AbortController().signal,
             approvalContext: { ...stored.request.context, authority: 'present_user' }, isOccurrenceCurrent: () => true,
-        }, contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [], readHost: async () => stored.host,
+        }, contributes: { deploymentTargets: [{ pluginId: provider.id, identity: { pluginId: provider.id, localId: definition.id },
+            definition, provenance: 'first_party', source: { kind: 'bundled' }, manifestPath: '/fixture/neon/plugin.json' }],
+            activationTargets: [] }, targetRegistrations: [], readHost: async () => ({ ...stored.host,
+            async readReceipt(input) { if (receiptBarrier) { receiptStarted.resolve(); await receiptBarrier; } return readReceipt(input); },
+        }), async prepareTarget() {
+            providerStarts++;
+            throw new PluginError({ code: 'deployment_target_role_unavailable' });
+        },
             createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy });
         try {
             expect(await service.listTargets({ scope: { kind: 'environment', environment } })).toMatchObject({ targets: [{
@@ -172,6 +190,16 @@ describe('managed database attachment at the deployment owner', () => {
             stored.state.environment.environment.dataEditorMode = 'off';
             stored.state.environment.environment.capabilities.editData = false;
             await expect(service.admit(native, 'write')).rejects.toMatchObject({ code: 'database_editing_off' });
+            stored.state.environment.environment.controllerMachineId = stored.host.machineId;
+            stored.state.environment.targetLinks = [...stored.state.environment.targetLinks, selected];
+            const releaseReceipt = Promise.withResolvers<void>();
+            receiptBarrier = releaseReceipt.promise;
+            const listing = service.listTargets({ scope: { kind: 'environment', environment } }).catch((error: unknown) => error);
+            await Promise.race([receiptStarted.promise, listing]);
+            const providerStartsWhileReceiptPending = providerStarts;
+            releaseReceipt.resolve();
+            expect(await listing).toMatchObject({ code: 'deployment_target_role_unavailable' });
+            expect(providerStartsWhileReceiptPending).toBe(1);
         } finally { await owners.dispose(); }
     });
 
