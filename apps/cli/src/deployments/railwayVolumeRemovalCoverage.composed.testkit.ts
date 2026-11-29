@@ -35,6 +35,7 @@ import { createSignedAccountContentBinding } from '../../../server/sources/testk
 import type { DeploymentSocketHomeFixture } from '../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { db } from '../../../server/sources/storage/db';
 import { inTx } from '../../../server/sources/storage/inTx';
+import { confirmOwnUiRefusal } from '../../../ui/sources/sync/ops/actions/executeMachineActionAtDaemon';
 
 type Invoke = (name: string, input: unknown) => Promise<ActionExecuteResult>;
 type Artifacts = Pick<ReturnType<typeof createCredentialedAccountArtifactStore>, 'create' | 'read'>;
@@ -183,8 +184,12 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
     const volumeUrl = `https://railway.com/project/${projectId}/volume/${volumeId}?environmentId=${otherEnvironmentId}`;
     const document = 'services:\n  web:\n    image: nginx:alpine\n';
     const pageInfo = { hasNextPage: false, endCursor: null };
+    const providerScope = { projectName: 'Billing', environmentName: 'Railway Production' };
+    let selectedEnvironmentName = providerScope.environmentName;
+    const namedVolume = { name: 'postgres-volume', provider: 'Railway' };
     const instance = (id: string, environmentId: string, serviceId: string, volumeId: string) =>
-        ({ node: { id, environmentId, serviceId, volumeId, deletedAt: null, isPendingDeletion: false } });
+        ({ node: { id, environmentId, serviceId, volumeId, deletedAt: null, isPendingDeletion: false,
+            ...(surface === 'browser' && volumeId === namedVolume.name ? { volume: { id: volumeId, name: namedVolume.name } } : {}) } });
     const writes: { kind: 'service' | 'volume'; id: string; environmentId?: string }[] = [];
     let railwayRequests = 0;
     let shared = false;
@@ -205,8 +210,11 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
         if (query.includes('volumeInstances')) {
             expect(variables).toMatchObject({ projectId });
             if (inventoryUnavailable) return Response.json({ errors: [{ message: 'Volume inventory unavailable' }] }, { status: 503 });
-            const environment = (id: string, edges: ReturnType<typeof instance>[]) => ({ node: { id, volumeInstances: { edges, pageInfo } } });
-            return Response.json({ data: { project: { id: projectId, environments: { pageInfo, edges: [
+            const environment = (id: string, edges: ReturnType<typeof instance>[]) => ({ node: { id,
+                ...(surface === 'browser' && id === environmentId ? { name: selectedEnvironmentName } : {}),
+                volumeInstances: { edges, pageInfo } } });
+            return Response.json({ data: { project: { id: projectId,
+                ...(surface === 'browser' ? { name: providerScope.projectName } : {}), environments: { pageInfo, edges: [
                 environment(environmentId, [...(servicePresent && targetHasVolume ? [instance('postgres-production', environmentId, serviceId, volumeId)] : []),
                     instance('redis-production', environmentId, 'redis-service', unrelatedVolumeId)]),
                 environment(otherEnvironmentId, shared ? [instance('postgres-staging', otherEnvironmentId, serviceId, volumeId)] : []),
@@ -233,7 +241,7 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
     try {
         for (const scenario of [
             { name: 'browser carried review', before: false, after: false, unavailable: false, browser: true,
-                preview: { kind: 'removed' }, observation: { kind: 'removed' } },
+                preview: { kind: 'removed', volume: namedVolume }, observation: { kind: 'removed' } },
             { name: 'exclusive', before: false, after: false, unavailable: false,
                 preview: { kind: 'removed' }, observation: { kind: 'removed' } },
             { name: 'shared', before: true, after: true, unavailable: false,
@@ -291,9 +299,10 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
             if (!linked.ok || !('targetLinkId' in linked)) throw new Error(`Railway fixture target link refused: ${JSON.stringify(linked)}`);
             const removal = { ...address, targetLinkId: linked.targetLinkId, requestKey: randomUUID(), reason: 'manual', providerRemoval: 'delete' };
             if ('browser' in scenario) {
-                const { execution: first, authorizationToken } = await pressDelete(removal, randomUUID());
+                const firstRequestId = randomUUID();
+                const { execution: first, authorizationToken } = await pressDelete(removal, firstRequestId);
                 expect(first).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required',
-                    details: { review: { preview: { deploymentReview: { removal: { volumeRemoval: scenario.preview } } } },
+                    details: { review: { preview: { deploymentReview: { removal: { providerScope, volumeRemoval: scenario.preview } } } },
                         reviewDigest: expect.any(String) } });
                 expect(writes).toEqual([]);
                 if (!first || first.ok || !authorizationToken) throw new Error('Expected a carried review');
@@ -302,15 +311,30 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
                 const candidate = projectDeploymentReviewedCandidateV1(reviewedInput);
                 if (!candidate || typeof details.reviewDigest !== 'string') throw new Error('Expected a bound Delete review');
                 const carried = { candidate, reviewedInput, digest: details.reviewDigest, originalAuthorizationToken: authorizationToken };
-                const { execution: changed } = await pressDelete(removal, randomUUID(), {
-                    ...carried, digest: (carried.digest.startsWith('A') ? 'B' : 'A') + carried.digest.slice(1),
-                });
-                expect(changed).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required',
-                    details: { reviewDigest: carried.digest } });
+                const renamedEnvironment = 'Renamed Railway Production';
+                selectedEnvironmentName = renamedEnvironment;
+                const { execution: stale } = await pressDelete(removal, randomUUID(), carried);
+                expect(stale).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
                 expect(writes).toEqual([]);
+                selectedEnvironmentName = providerScope.environmentName;
 
-                const { execution: confirmed } = await pressDelete(removal, randomUUID(), carried);
+                const confirmed = await confirmOwnUiRefusal(actionId, removal, {
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    runtimeAccountId: home.accountId, serverId: home.serverId, actionRequestId: firstRequestId,
+                }, first, async ({ preview }) => {
+                    expect(preview).toMatchObject({ deploymentReview: { removal: { providerScope, volumeRemoval: scenario.preview } } });
+                    return true;
+                }, async (input, digest, reviewedInput) => {
+                    const candidate = projectDeploymentReviewedCandidateV1(reviewedInput);
+                    if (!candidate) throw new Error('Browser confirmation must carry the reviewed candidate');
+                    const reply = await pressDelete(input, randomUUID(), { ...carried, candidate, digest, reviewedInput });
+                    if (!reply.execution) throw new Error('Browser confirmation did not reach the daemon');
+                    return reply.execution;
+                });
                 expect(confirmed, JSON.stringify(confirmed)).toMatchObject({ ok: true, result: { ok: true, state: 'succeeded' } });
+                expect(stale).toMatchObject({ details: { review: { preview: { deploymentReview: { removal: {
+                    providerScope: { ...providerScope, environmentName: renamedEnvironment },
+                } } } } } });
                 expect(writes).toEqual([{ kind: 'service', id: serviceId, environmentId }, { kind: 'volume', id: volumeId }]);
                 const writeCount = writes.length;
                 const repeatRequestId = randomUUID();

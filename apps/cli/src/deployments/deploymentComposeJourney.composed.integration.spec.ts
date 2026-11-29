@@ -17,6 +17,7 @@ import { z } from 'zod';
 import nacl from 'tweetnacl';
 
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionDefinitionIdV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';

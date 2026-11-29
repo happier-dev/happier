@@ -208,10 +208,9 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
     if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     if ('mode' in parsed.data && parsed.data.mode === 'preview') return { input: parsed.data,
       preview: projectNativeJsonValueForTransport(parsed.data) };
-    const confirmed = context.presentUserConfirmation?.actionId === actionId
-      && context.presentUserConfirmation.reviewDigest !== undefined;
+    // Carried confirmations rebuild the review before admission. Its digest binds the provider scope from this read.
     const prepared = await deps.prepareDeploymentTeardown({ input: parsed.data, context,
-      ...(executeCanonicalAction && !confirmed && retainedReview === undefined ? {
+      ...(executeCanonicalAction && retainedReview === undefined ? {
         invokePreview: child => invokeHostReviewedChildV1({
           parent: { actionId, input: projectNativeJsonValueForTransport(parsed.data) as Record<string, JsonValue> },
           context,
