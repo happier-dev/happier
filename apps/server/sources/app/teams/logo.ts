@@ -185,7 +185,9 @@ async function authorizeLogoMutationInTx(
         authentication?: TeamOperationAuthenticationContext;
     }>,
 ): Promise<TeamLogoError | null> {
-    const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId] });
+    const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, {
+        teamId: input.teamId, accountIds: [input.actorAccountId], discussions: 'unchanged',
+    });
     await acquireTeamMutationLockInTx(tx, input.teamId);
     await recheckAdmission();
     if (!await isServerFeatureEnabledForHome("teams", { tx, env: input.env })) return "teams_unavailable";
@@ -229,7 +231,7 @@ async function commitTeamLogoInTx(
             logoStoredSizeBytes: input.storedSizeBytes },
         select: TEAM_PROJECTION_SELECT,
     });
-    await publishTeamChangedInTx(tx, { teamId: input.teamId });
+    await publishTeamChangedInTx(tx, { teamId: input.teamId, discussions: 'unchanged' });
 
     return {
         ok: true,

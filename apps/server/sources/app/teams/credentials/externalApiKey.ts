@@ -202,6 +202,7 @@ export async function createTeamCredentialExternalApiKeyInTx(
         await acquireTeamMembershipAccountAdmissionInTx(tx, {
             teamId: resourceIdentity.teamId, accountIds: [actorAccountId, resourceIdentity.custodianAccountId],
             membershipIds: [parsed.data.teamMembershipId],
+            discussions: 'unchanged',
         });
     }
     const now = new Date(nowInput.getTime());
@@ -272,7 +273,7 @@ export async function createTeamCredentialExternalApiKeyInTx(
         actor: { kind: "account", accountId: actorAccountId },
         label: label.label,
     });
-    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId, actorAccountId, membership.accountId] });
+    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId, actorAccountId, membership.accountId], discussions: 'unchanged' });
     const key = await project(tx, row, actorAccountId, authentication.env);
     if (key === null) throw new Error('Validated external API-key label failed recipient projection');
     return { ok: true, token: formatTeamCredentialExternalApiKeyV1({ keyId, secret }), key };
@@ -318,7 +319,7 @@ export async function authorizeTeamCredentialExternalApiKeyInTx(
         where: { id: parsed.data.resourceId }, select: { custodianAccountId: true, teamId: true },
     });
     if (resourceIdentity) {
-        await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: resourceIdentity.teamId, accountIds: [actorAccountId, resourceIdentity.custodianAccountId] });
+        await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: resourceIdentity.teamId, accountIds: [actorAccountId, resourceIdentity.custodianAccountId], discussions: 'unchanged' });
     }
     const row = await tx.teamCredentialExternalApiKey.findFirst({
         where: { id: parsed.data.keyId, resourceId: parsed.data.resourceId }, select: SUMMARY_SELECT,
@@ -349,7 +350,7 @@ export async function authorizeTeamCredentialExternalApiKeyInTx(
         data: { authenticationEvidence: authenticationEvidence ?? getActivePrismaRuntime().DbNull },
         select: { id: true },
     });
-    await publishTeamChangedInTx(tx, { teamId: row.resource.team.id, additionalAccountIds: [actorAccountId] });
+    await publishTeamChangedInTx(tx, { teamId: row.resource.team.id, additionalAccountIds: [actorAccountId], discussions: 'unchanged' });
     return { ok: true, key };
 }
 
@@ -381,7 +382,7 @@ export async function revokeTeamCredentialExternalApiKeyInTx(
             label,
         });
     }
-    await publishTeamChangedInTx(tx, { teamId: managed.resource.teamId, additionalAccountIds: [managed.resource.custodianAccountId, input.actorAccountId] });
+    await publishTeamChangedInTx(tx, { teamId: managed.resource.teamId, additionalAccountIds: [managed.resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
     return { ok: true, keyId: input.keyId, revoked: true };
 }
 
@@ -411,7 +412,7 @@ export async function revokeAllTeamCredentialExternalApiKeysInTx(
             });
         }
     }
-    await publishTeamChangedInTx(tx, { teamId: managed.resource.teamId, additionalAccountIds: [managed.resource.custodianAccountId, input.actorAccountId] });
+    await publishTeamChangedInTx(tx, { teamId: managed.resource.teamId, additionalAccountIds: [managed.resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
     return { ok: true, resourceId: input.resourceId, revokedCount: deleted.count };
 }
 
@@ -475,6 +476,7 @@ export async function resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(
     await acquireTeamMembershipAccountAdmissionInTx(tx, {
         teamId: identity.resource.teamId,
         accountIds: [identity.resource.custodianAccountId], membershipIds: [identity.teamMembershipId],
+        discussions: 'unchanged',
     });
     const row = await tx.teamCredentialExternalApiKey.findUnique({
         where: { id: keyId },

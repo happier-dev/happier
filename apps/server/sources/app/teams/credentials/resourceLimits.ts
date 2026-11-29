@@ -245,9 +245,15 @@ export async function upsertTeamCredentialUsageLimitInTx(
     const parsed = TeamCredentialUsageLimitUpsertInputV1Schema.safeParse(input.body);
     if (!parsed.success) return { ok: false, error: 'invalid_limit' };
     const body = parsed.data;
-    const resourceIdentity = await tx.teamCredentialResource.findUnique({ where: { id: body.resourceId }, select: { teamId: true } });
-    if (resourceIdentity) await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: resourceIdentity.teamId,
-        accountIds: [input.actorAccountId, ...(body.limit.subjectKind === 'team_member' ? [body.limit.subjectId] : [])] });
+    const resourceIdentity = await tx.teamCredentialResource.findUnique({
+        where: { id: body.resourceId }, select: { teamId: true, custodianAccountId: true },
+    });
+    if (resourceIdentity) await acquireTeamMutationAccountAdmissionInTx(tx, {
+        teamId: resourceIdentity.teamId,
+        accountIds: [input.actorAccountId, resourceIdentity.custodianAccountId,
+            ...(body.limit.subjectKind === 'team_member' ? [body.limit.subjectId] : [])],
+        discussions: 'unchanged',
+    });
     const auth = await resolveManagerResourceInTx(tx, input.actorAccountId, body.resourceId, input.authentication);
     if (!auth.ok) return auth;
     if (auth.resource.revision !== body.expectedRevision) return { ok: false, error: 'resource_changed' };
@@ -297,7 +303,7 @@ export async function upsertTeamCredentialUsageLimitInTx(
             period: body.limit.period, metric: body.limit.metric, maximum, enabled: body.limit.enabled,
         } });
     await recordTeamCredentialResourceActivityInTx(tx, { teamId: auth.resource.teamId, resourceId: auth.resource.id, kind: 'limits_changed', actor: { kind: 'account', accountId: input.actorAccountId }, subjectDisplayName: auth.displayName });
-    await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId] });
+    await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
     const projection = await projectTeamCredentialUsageLimitsInTx(tx, {
         resourceId: auth.resource.id,
         actorAccountId: input.actorAccountId,
@@ -338,6 +344,6 @@ export async function deleteTeamCredentialUsageLimitInTx(
     await tx.teamCredentialUsageLimit.delete({ where: { id: row.id } });
     await deleteTeamCredentialUsageCountersInTx(tx, auth.resource.custodianAccountId, row.id);
     await recordTeamCredentialResourceActivityInTx(tx, { teamId: auth.resource.teamId, resourceId: auth.resource.id, kind: 'limits_changed', actor: { kind: 'account', accountId: input.actorAccountId }, subjectDisplayName: auth.displayName });
-    await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId] });
+    await publishTeamChangedInTx(tx, { teamId: auth.resource.teamId, additionalAccountIds: [auth.resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
     return { ok: true, resourceId: auth.resource.id, revision: parsed.data.expectedRevision };
 }

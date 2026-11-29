@@ -496,6 +496,7 @@ async function applyResourceReplacementInTx(
     await publishTeamChangedInTx(tx, {
         teamId: resource.teamId,
         additionalAccountIds: [resource.custodianAccountId, input.actorAccountId],
+        discussions: 'unchanged',
     });
     return { ok: true, resourceId: resource.id, revision: nextRevision };
 }
@@ -524,6 +525,7 @@ export async function updateTeamCredentialResourceInTx(
         where: { resourceId: patch.resourceId }, select: { recipientAccountId: true }, distinct: ["recipientAccountId"],
     });
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, {
+        discussions: 'unchanged',
         teamId: resourceIdentity.teamId,
         accountIds: [input.actorAccountId, resourceIdentity.custodianAccountId, ...materializedRecipients.map(row => row.recipientAccountId),
             ...await readNativeCredentialPolicyPublicationAccountIdsInTx(tx, { resourceIds: [patch.resourceId] })],
@@ -746,6 +748,6 @@ export async function updateTeamCredentialResourceInTx(
         teamId: resource.teamId, resourceId: resource.id, kind: "resource_updated",
         actor: { kind: "account", accountId: input.actorAccountId }, subjectDisplayName: displayName.label,
     });
-    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId, input.actorAccountId] });
+    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
     return { ok: true, resourceId: resource.id, revision: nextRevision };
 }

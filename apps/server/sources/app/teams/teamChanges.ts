@@ -70,8 +70,14 @@ export async function publishTeamCredentialBrokerConsumersChangedInTx(
 /** Pure complete recipient census for the Team publisher and its resource effects. */
 export async function readTeamChangePublicationAudienceInTx(
     tx: Tx,
-    input: Readonly<{ teamIds: readonly string[]; additionalAccountIds?: readonly string[]; excludeAccountIds?: readonly string[] }>,
+    input: Readonly<{
+        teamIds: readonly string[];
+        additionalAccountIds?: readonly string[];
+        excludeAccountIds?: readonly string[];
+        discussions?: 'unchanged';
+    }>,
 ): Promise<readonly string[]> {
+    if (input.discussions === 'unchanged') return readTeamsChangedAudienceInTx(tx, input);
     const [teamAccountIds, discussionAccountIds] = await Promise.all([
         readTeamsChangedAudienceInTx(tx, input),
         readDiscussionGrantAudienceForTeamsInTx(tx, input),
@@ -82,8 +88,8 @@ export async function readTeamChangePublicationAudienceInTx(
 /**
  * `discussions: 'unchanged'` is for publishers whose mutation cannot change
  * Team or Group membership, so Team-granted Discussion audiences stay as they
- * are: credential source and recipient material changes. Reconciling there
- * re-published every Team-granted Discussion to its readers on each write.
+ * are. This includes changes to credentials, branding, and pending invitations.
+ * Reconciling there re-published every Team-granted Discussion on each write.
  */
 async function publishTeamsChangedInTx(
     tx: Tx,
@@ -153,13 +159,14 @@ export async function publishTeamChangedInTx(
         teamId: string;
         additionalAccountIds?: readonly string[];
         excludeAccountIds?: readonly string[];
+        discussions?: 'unchanged';
     }>,
 ): Promise<number> {
     return await publishTeamsChangedInTx(tx, {
         teamIds: [input.teamId],
         additionalAccountIds: input.additionalAccountIds,
         excludeAccountIds: input.excludeAccountIds,
-    });
+    }, { discussions: input.discussions ?? 'reconcile' });
 }
 
 /** Material delivery changes recipient currentness and administration readiness,
@@ -291,7 +298,9 @@ export async function readAccountCredentialSourceTeamAdmissionAccountIdsInTx(
     tx: Tx, input: Readonly<{ accountId: string }>,
 ): Promise<readonly string[]> {
     const teamIds = await readAccountCredentialSourceTeamIdsInTx(tx, input.accountId);
-    const accountIds = await readTeamsChangedAudienceInTx(tx, { teamIds, additionalAccountIds: [input.accountId] });
+    const accountIds = await readTeamChangePublicationAudienceInTx(tx, {
+        teamIds, additionalAccountIds: [input.accountId], discussions: 'unchanged',
+    });
     return [...new Set([input.accountId, ...accountIds])].sort();
 }
 

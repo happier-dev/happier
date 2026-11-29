@@ -55,6 +55,6 @@ export async function deleteTeamCredentialResourceInTx(
         teamId: resource.teamId, resourceId: resource.id, kind: "resource_deleted",
         actor: { kind: "account", accountId: input.actorAccountId }, subjectDisplayName: displayName,
     });
-    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId, input.actorAccountId] });
+    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
     return { ok: true };
 }

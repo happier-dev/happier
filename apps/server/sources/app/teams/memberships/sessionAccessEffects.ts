@@ -31,6 +31,7 @@ export type TeamMutationAdmissionScope = Readonly<{
     teamId: string;
     accountIds: readonly string[];
     membershipChange?: SessionAccessMembershipChange;
+    discussions?: 'unchanged';
     affectedAccountIds?: readonly string[];
     intent?: AccountAdmissionIntent;
 }>;
@@ -52,7 +53,9 @@ async function readTeamMembershipEffectMachinesInTx(tx: Tx, change: SessionAcces
 }
 
 export async function readTeamMutationAdmissionAccountIdsInTx(tx: Tx, input: TeamMutationAdmissionScope): Promise<readonly string[]> {
-    const teamPublicationAccountIds = await readTeamChangePublicationAudienceInTx(tx, { teamIds: [input.teamId] });
+    const teamPublicationAccountIds = await readTeamChangePublicationAudienceInTx(tx, {
+        teamIds: [input.teamId], discussions: input.discussions,
+    });
     if (!input.membershipChange) return [...new Set([...input.accountIds, ...teamPublicationAccountIds])].sort();
     const change = input.membershipChange;
     const affectedAccountIds = input.affectedAccountIds ?? (await tx.teamMembership.findMany({

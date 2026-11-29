@@ -56,7 +56,9 @@ export async function readTeamCredentialBrokerPoolAdmissionAccountIdsInTx(
     input: Readonly<{ custodianAccountId: string; poolId: string }>,
 ): Promise<readonly string[]> {
     const teamIds = await readBrokerPoolTeamIdsInTx(tx, input);
-    const publicationAccountIds = await readTeamChangePublicationAudienceInTx(tx, { teamIds, additionalAccountIds: [input.custodianAccountId] });
+    const publicationAccountIds = await readTeamChangePublicationAudienceInTx(tx, {
+        teamIds, additionalAccountIds: [input.custodianAccountId], discussions: 'unchanged',
+    });
     return [...new Set([input.custodianAccountId, ...publicationAccountIds])].sort();
 }
 
@@ -98,6 +100,7 @@ export async function clearTeamCredentialBrokerPoolReferencesInTx(
         await publishTeamChangedInTx(tx, {
             teamId,
             additionalAccountIds: [input.custodianAccountId],
+            discussions: 'unchanged',
         });
     }
 }

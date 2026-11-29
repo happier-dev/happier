@@ -20,6 +20,7 @@ export async function admitTeamCredentialWithdrawalInTx(
         teamId: identity.teamId,
         accountIds: [input.actorAccountId, identity.custodianAccountId, ...input.additionalPublicationAccountIds ?? []],
         intent: "serializing",
+        discussions: 'unchanged',
     });
     await acquireTeamMutationLockInTx(tx, identity.teamId);
     await recheck();

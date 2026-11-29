@@ -291,5 +291,5 @@ export async function recordTeamInvitationEmailDeliveryResultInTx(
             lastEmailDeliveryAttemptAt: input.attemptedAt,
         },
     });
-    if (updated.count === 1) await publishTeamChangedInTx(tx, { teamId: invitation.teamId });
+    if (updated.count === 1) await publishTeamChangedInTx(tx, { teamId: invitation.teamId, discussions: 'unchanged' });
 }

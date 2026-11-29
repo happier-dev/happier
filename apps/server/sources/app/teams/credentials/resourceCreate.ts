@@ -80,6 +80,7 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
     await acquireTeamMembershipAccountAdmissionInTx(tx, {
         teamId: body.teamId,
         intent: "exclusive",
+        discussions: 'unchanged',
         accountIds: [input.actorAccountId, ...body.usageLimits.flatMap(limit => limit.subjectKind === 'team_member' ? [limit.subjectId] : [])],
         membershipIds: body.memberGrants.map(grant => grant.teamMembershipId),
     });
@@ -190,6 +191,6 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
         actor: { kind: "account", accountId: input.actorAccountId },
         subjectDisplayName: displayName.label,
     });
-    await publishTeamChangedInTx(tx, { teamId: body.teamId, additionalAccountIds: [input.actorAccountId] });
+    await publishTeamChangedInTx(tx, { teamId: body.teamId, additionalAccountIds: [input.actorAccountId], discussions: 'unchanged' });
     return { ok: true, resourceId: resource.id, revision: resource.revision };
 }

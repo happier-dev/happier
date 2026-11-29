@@ -169,12 +169,24 @@ export async function listDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInp
 
 /** Grant-entry and revocation share one private-state baseline and AccountChange publication path. */
 async function reconcileDiscussionGrantAudienceInTx(tx: Tx, discussionId: string, previousAudience: readonly string[]): Promise<void> {
-    const audience = await resolveDiscussionAudienceInTx(tx, discussionId);
-    await tx.discussionReadState.deleteMany({ where: { discussionId, accountId: { notIn: audience } } });
-    await initializeDiscussionCursorsOnGrantEntryInTx(tx, { discussionId, accountIds: audience });
-    const accountIds = [...new Set([...previousAudience, ...audience])];
-    await markDiscussionReadersChangedInTx({ tx, discussionId, additionalAccountIds: previousAudience, accessChanged: true });
-    scheduleDiscussionBadgeRefreshInTx({ tx, accountIds });
+    await reconcileDiscussionGrantAudiencesInTx(tx, new Map([[discussionId, previousAudience]]));
+}
+
+async function reconcileDiscussionGrantAudiencesInTx(
+    tx: Tx,
+    previousAudiences: ReadonlyMap<string, readonly string[]>,
+): Promise<void> {
+    const currentAudiences = await resolveDiscussionAudiencesInTx(tx, [...previousAudiences.keys()]);
+    const publicationAudiences = new Map<string, readonly string[]>();
+    for (const [discussionId, audience] of currentAudiences) {
+        await tx.discussionReadState.deleteMany({ where: { discussionId, accountId: { notIn: [...audience] } } });
+        await initializeDiscussionCursorsOnGrantEntryInTx(tx, { discussionId, accountIds: audience });
+        publicationAudiences.set(discussionId, [...new Set([...previousAudiences.get(discussionId) ?? [], ...audience])]);
+    }
+    await markDiscussionAudiencesChangedInTx(tx, publicationAudiences, true);
+    for (const accountIds of publicationAudiences.values()) {
+        scheduleDiscussionBadgeRefreshInTx({ tx, accountIds });
+    }
 }
 
 async function mutationResultInTx(tx: Tx, input: DiscussionActorInput, ownerAccountId: string, changed: boolean): Promise<DiscussionResult<DiscussionAccessGrantMutationResponseV1>> {
@@ -646,11 +658,12 @@ export async function readDiscussionGrantAudienceForTeamsInTx(tx: Tx, input: Rea
     teamIds: readonly string[]; additionalAccountIds?: readonly string[];
 }>): Promise<readonly string[]> {
     const rows = await readDiscussionGrantAudienceRowsForTeamsInTx(tx, input.teamIds);
-    const accountIds = new Set<string>();
+    if (rows.length === 0) return [];
+    const audiences = await resolveDiscussionAudiencesInTx(tx, rows.map(row => row.id));
+    const accountIds = new Set(input.additionalAccountIds);
     for (const row of rows) {
-        for (const accountId of await resolveDiscussionAudienceInTx(tx, row.id)) accountIds.add(accountId);
+        for (const accountId of audiences.get(row.id) ?? []) accountIds.add(accountId);
         for (const state of row.readStates) accountIds.add(state.accountId);
-        for (const accountId of input.additionalAccountIds ?? []) accountIds.add(accountId);
     }
     return [...accountIds].sort();
 }
@@ -660,10 +673,9 @@ export async function reconcileDiscussionGrantAudienceForTeamsInTx(tx: Tx, input
     teamIds: readonly string[]; additionalAccountIds?: readonly string[];
 }>): Promise<void> {
     const rows = await readDiscussionGrantAudienceRowsForTeamsInTx(tx, input.teamIds);
-    for (const row of rows) {
-        const previous = [...new Set([...row.readStates.map(state => state.accountId), ...input.additionalAccountIds ?? []])];
-        await reconcileDiscussionGrantAudienceInTx(tx, row.id, previous);
-    }
+    await reconcileDiscussionGrantAudiencesInTx(tx, new Map(rows.map(row => [
+        row.id, [...row.readStates.map(state => state.accountId), ...input.additionalAccountIds ?? []],
+    ])));
 }
 
 /** Account erasure preserves other people's grants while retiring its own authority and private state. */

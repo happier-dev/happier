@@ -168,6 +168,7 @@ export async function setTeamCredentialAudienceInTx(
         where: { resourceId: input.resourceId }, select: { recipientAccountId: true }, distinct: ["recipientAccountId"],
     });
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, {
+        discussions: 'unchanged',
         teamId: resourceIdentity.teamId,
         accountIds: [params.actorAccountId, resourceIdentity.custodianAccountId, ...materializedRecipients.map(row => row.recipientAccountId),
             ...await readNativeCredentialPolicyPublicationAccountIdsInTx(tx, { resourceIds: [input.resourceId] })],
@@ -296,6 +297,6 @@ export async function setTeamCredentialAudienceInTx(
         teamId: resource.teamId, resourceId: resource.id, kind: "audience_changed",
         actor: { kind: "account", accountId: params.actorAccountId }, subjectDisplayName: displayName,
     });
-    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId] });
+    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId], discussions: 'unchanged' });
     return { ok: true, resourceId: resource.id, revision: resource.revision + 1 };
 }

@@ -208,7 +208,9 @@ export async function createTeamInvitationForActorInTx(
         authentication?: TeamOperationAuthenticationContext;
     }>,
 ): Promise<TeamInvitationServiceResult<CreateTeamInvitationResult, CreateTeamInvitationError>> {
-    const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId] });
+    const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, {
+        teamId: input.teamId, accountIds: [input.actorAccountId], discussions: 'unchanged',
+    });
     await acquireTeamMutationLockInTx(tx, input.teamId);
     await recheckAdmission();
     const authorized = await requireInvitationManagerInTx(tx, {
@@ -262,7 +264,7 @@ export async function createTeamInvitationForActorInTx(
         now,
     });
     await saveRepeatKey(tx, dedupeKey, `${digest}:${record.id}`, defaultRepeatKeyExpiresAt(now));
-    await publishTeamChangedInTx(tx, { teamId: input.teamId });
+    await publishTeamChangedInTx(tx, { teamId: input.teamId, discussions: 'unchanged' });
     return {
         ok: true,
         value: {
@@ -379,7 +381,9 @@ export async function revokeTeamInvitationForActorInTx(
         authentication?: TeamOperationAuthenticationContext;
     }>,
 ): Promise<TeamInvitationServiceResult<TeamInvitationRowV1, TeamInvitationTargetError>> {
-    await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId] });
+    await acquireTeamMutationAccountAdmissionInTx(tx, {
+        teamId: input.teamId, accountIds: [input.actorAccountId], discussions: 'unchanged',
+    });
     const authorized = await requireInvitationManagerInTx(tx, {
         teamId: input.teamId,
         actorAccountId: input.actorAccountId,
@@ -398,7 +402,7 @@ export async function revokeTeamInvitationForActorInTx(
     // projection rather than an error, so a duplicated click is not a failure.
     const record = await tx.teamInvitation.findUnique({ where: { id: input.invitationId }, include: TEAM_INVITATION_DISPLAY_INCLUDE });
     if (!record || record.teamId !== input.teamId) return denied("invitation_not_found");
-    if (revoked === "revoked") await publishTeamChangedInTx(tx, { teamId: input.teamId });
+    if (revoked === "revoked") await publishTeamChangedInTx(tx, { teamId: input.teamId, discussions: 'unchanged' });
     return { ok: true, value: projectTeamInvitationRowV1(record, now, record.acceptedByAccount) };
 }
 
@@ -453,7 +457,9 @@ export async function reissueTeamInvitationForActorInTx(
         authentication?: TeamOperationAuthenticationContext;
     }>,
 ): Promise<TeamInvitationServiceResult<ReissueTeamInvitationResultValue, ReissueTeamInvitationError>> {
-    const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId] });
+    const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, {
+        teamId: input.teamId, accountIds: [input.actorAccountId], discussions: 'unchanged',
+    });
     await acquireTeamMutationLockInTx(tx, input.teamId);
     await recheckAdmission();
     const authorized = await requireInvitationManagerInTx(tx, {
@@ -508,7 +514,7 @@ export async function reissueTeamInvitationForActorInTx(
     if (outcome === "unchanged") return denied("invitation_not_active");
 
     await saveRepeatKey(tx, dedupeKey, `${digest}:${outcome.replacement.id}`, defaultRepeatKeyExpiresAt(now));
-    await publishTeamChangedInTx(tx, { teamId: input.teamId });
+    await publishTeamChangedInTx(tx, { teamId: input.teamId, discussions: 'unchanged' });
     return {
         ok: true,
         value: {
