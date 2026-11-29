@@ -17,6 +17,7 @@ import { createSessionHolderSocketPath, isSessionHolderSocketPath, readAdoptable
 import { readSessionTargetHolderArtifacts } from '@/subprocess/supervision/sessionHolderTargetArtifacts';
 import { assertSessionTargetWorkspaceUnambiguous, createTargetHolderSocketPath, serveSessionTargetRelay, type SessionTargetLaunch, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { logger } from '@/ui/logger';
+import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { TrackedSession } from '@/daemon/types';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import type { ActionOperationProgressUpdate } from '@/daemon/actionOperations/actionOperationTypes';
@@ -296,6 +297,7 @@ async function hashFile(path: string): Promise<string> {
 export async function deliverSessionTargetLaunch(input: Readonly<{
     target: Pick<ManagedSessionTarget, 'id' | 'holderPath' | 'home' | 'platform' | 'helperPath' | 'exec' | 'putFile' | 'openChannel' | 'agentEnvironment'>;
     sessionKey: string;
+    sessionId?: string;
     runnerEnvironment: Readonly<Record<string, string>>;
     providerEnvironmentKeys?: readonly string[];
     materializedRoot: string | null;
@@ -408,8 +410,11 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         try { await input.target.exec(`if ${q(input.target.helperPath)} file-lock -n -x ${q(`${base}/.live`)} -- true 2>/dev/null; then rm -rf ${q(base)}; fi`, signal); }
         finally { activeSessionTargetKeys.delete(input.sessionKey); }
     });
-    await run(sweepEndedSessionsCommand(sessions, input.target.helperPath));
-    await run(`umask 077; mkdir -p ${q(`${base}/agent-home`)}`);
+    const correlation = { sessionId: input.sessionId };
+    await measureSessionLaunchPhase('guest_session_directory', correlation, async () => {
+        await run(sweepEndedSessionsCommand(sessions, input.target.helperPath));
+        await run(`umask 077; mkdir -p ${q(`${base}/agent-home`)}`);
+    });
 
     const env: Record<string, string> = {};
     if (input.materializedRoot) {
@@ -421,9 +426,11 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         });
         const directories = [...new Set(files.map(file => posix.dirname(posix.join(base, 'agent-home', ...file.split(sep)))))];
         if (directories.length) await run(`umask 077; mkdir -p ${directories.map(q).join(' ')}`);
-        for (const file of files) {
-            await input.target.putFile(posix.join(base, 'agent-home', ...file.split(sep)), await readFile(join(root, file)), signal);
-        }
+        await measureSessionLaunchPhase('guest_credential_transfer', correlation, async () => {
+            for (const file of files) {
+                await input.target.putFile(posix.join(base, 'agent-home', ...file.split(sep)), await readFile(join(root, file)), signal);
+            }
+        });
         for (const [name, value] of Object.entries(input.runnerEnvironment)) {
             const rest = isAbsolute(value) ? isWithin(root, value) : null;
             if (rest !== null) env[name] = rest ? posix.join(base, 'agent-home', ...rest.split(sep)) : posix.join(base, 'agent-home');
@@ -443,13 +450,17 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     if (input.agentCommand) {
         const { platform } = input.target;
         const executable = await readExecutablePlatform(input.agentCommand).catch(() => null);
+        const command = input.agentCommand;
         const release = executable && executable !== 'script' && executable.os === platform.os && executable.arch === platform.arch
             ? { root: dirname(input.agentCommand), files: [basename(input.agentCommand)], command: basename(input.agentCommand) }
-            : await stageAgentCliReleaseForTarget({ platform, runtime, install: input.agentCliInstall, signal });
-        executables[input.agentCommand] = release
-            ? await placeAgentCliRelease({ target: input.target, sessionKey: input.sessionKey, release, run, signal })
-            : await installAgentCliInTarget({ target: input.target, runtime, env: installEnvironment,
-                environmentPath: posix.join(base, 'install.environment'), signal });
+            : await measureSessionLaunchPhase('guest_agent_cli_stage', correlation, () =>
+                stageAgentCliReleaseForTarget({ platform, runtime, install: input.agentCliInstall, signal }));
+        executables[command] = release
+            ? await measureSessionLaunchPhase('guest_agent_cli_transfer', correlation, () =>
+                placeAgentCliRelease({ target: input.target, sessionKey: input.sessionKey, release, run, signal }))
+            : await measureSessionLaunchPhase('guest_agent_cli_install', correlation, () =>
+                installAgentCliInTarget({ target: input.target, runtime, env: installEnvironment,
+                    environmentPath: posix.join(base, 'install.environment'), signal }));
     }
     return { executables, env, ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}),
         workspace, runtimeHome: base, lockPath: posix.join(base, '.live'), lockExecutable: input.target.helperPath };

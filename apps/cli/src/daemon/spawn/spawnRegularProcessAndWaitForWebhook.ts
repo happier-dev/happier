@@ -1,5 +1,6 @@
 import type { PersistedTakeoverAdmissionWaitRegistration } from './persistedTakeoverAdmission';
 import type { ChildProcess } from 'node:child_process';
+import { startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 
 import { buildChildExitBeforeWebhookFailure, sanitizeChildStderrTail, type CapturedChildStderr } from './childStderrDiagnostic';
 
@@ -101,6 +102,8 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   const sanitizeDiagnosticText = params.sanitizeDiagnosticText ?? ((value: string) => value);
   const trackingKey = mintSessionTrackingKey();
   const extraEnv = { ...params.extraEnvForChildWithMessage, [SESSION_TRACKING_KEY_ENV]: trackingKey };
+  const correlation = { sessionId: params.normalizedExistingSessionId || undefined };
+  const finishRunnerStart = startSessionLaunchPhase('runner_process_start', correlation);
   let started: StartedSessionProcess;
   if (params.sessionHost) {
     // Placement: this Session joins the daemon's session host; no process is started for it when
@@ -189,6 +192,8 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       terminate: () => terminateProcessTree(child, { graceMs: 1_000 }).then(() => undefined),
     };
   }
+  finishRunnerStart('completed');
+  const finishWebhookWait = startSessionLaunchPhase('runner_wait_for_webhook', correlation);
   const pid = started.pid;
   let observeHostedEnd!: () => void;
   const hostedEndObserved = new Promise<void>((resolve) => { observeHostedEnd = resolve; });
@@ -478,6 +483,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     };
   }
   const spawnResult = await spawnResultPromise;
+  finishWebhookWait(spawnResult.type === 'success' ? 'completed' : 'failed');
   spawnRequestSettled = true;
   if (
     spawnResult.type === 'error'

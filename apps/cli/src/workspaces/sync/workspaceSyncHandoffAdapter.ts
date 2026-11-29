@@ -24,6 +24,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { WorkspaceSyncSourceContextV1 } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { logger } from '@/ui/logger';
+import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveProjectAccountRowsSnapshot, ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
@@ -206,13 +207,17 @@ function copyPreparationRefusal(request: PrepareWorkspaceSyncHandoffInput, error
 /** One containing agent-free Open; the same adapter owns clean bytes, READY and commit custody. */
 export async function materializeWorkspaceSyncForOpen(adapter: WorkspaceSyncHandoffAdapter, request: PrepareWorkspaceSyncHandoffInput,
   context?: RpcHandlerContext, authority?: WorkspaceSyncHandoffSourcePhaseAuthority): Promise<Pick<WorkspaceSyncHandoffPrepared, 'copyOnceBaseline' | 'copyOnceExcludedPaths'>> {
-  const prepared = await adapter.prepare(request, authority, context).catch((error: unknown) => {
+  const correlation = { operationId: request.operationId, managedId: request.targetManaged?.managedId };
+  const prepared = await measureSessionLaunchPhase('workspace_sync_prepare', correlation, () =>
+    adapter.prepare(request, authority, context)).catch((error: unknown) => {
     throw copyPreparationRefusal(request, error) ?? error;
   });
   request.onEffectsIssued?.('finalize');
-  await adapter.finalize({ operationId: request.operationId, prepared, signal: request.signal });
+  await measureSessionLaunchPhase('workspace_sync_finalize', correlation, () =>
+    adapter.finalize({ operationId: request.operationId, prepared, signal: request.signal }));
   request.onEffectsIssued?.('commit');
-  await adapter.commit({ operationId: request.operationId, prepared, signal: request.signal });
+  await measureSessionLaunchPhase('workspace_sync_commit', correlation, () =>
+    adapter.commit({ operationId: request.operationId, prepared, signal: request.signal }));
   return {
     ...(prepared.copyOnceBaseline ? { copyOnceBaseline: prepared.copyOnceBaseline } : {}),
     ...(prepared.copyOnceExcludedPaths ? { copyOnceExcludedPaths: prepared.copyOnceExcludedPaths } : {}),

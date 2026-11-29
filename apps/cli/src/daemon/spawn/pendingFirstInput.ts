@@ -4,6 +4,7 @@ import type {
   SessionMessageProvenance,
 } from '@happier-dev/protocol';
 
+import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildAgentRuntimeFirstInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
@@ -90,7 +91,7 @@ export function clearPendingFirstInputFromEnv(env: NodeJS.ProcessEnv = sessionPr
 
 export type PendingFirstInputCommitter = Readonly<{
   hasPendingInput: boolean;
-  commit(session: Pick<ApiSessionClient, 'enqueueSessionUserMessage'>): Promise<void>;
+  commit(session: Pick<ApiSessionClient, 'enqueueSessionUserMessage'> & Partial<Pick<ApiSessionClient, 'sessionId'>>): Promise<void>;
 }>;
 
 export function createPendingFirstInputCommitter(
@@ -110,7 +111,7 @@ export function createPendingFirstInputCommitter(
       if (inFlight) return inFlight;
 
       const attempt = (async () => {
-        await session.enqueueSessionUserMessage({
+        await measureSessionLaunchPhase('first_input_admission', { sessionId: session.sessionId }, () => session.enqueueSessionUserMessage({
           text: pendingFirstInput.text,
           localId: pendingFirstInput.localId,
           meta: {
@@ -121,7 +122,7 @@ export function createPendingFirstInputCommitter(
           inputAdmission: pendingFirstInput.inputAdmission
             ?? buildAgentRuntimeFirstInputAdmissionV1(),
           requestedAction: resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap' }),
-        });
+        }));
         committed = true;
         clearPendingFirstInputFromEnv(env);
       })();

@@ -14,6 +14,7 @@ import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/nod
 
 import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { logger } from '@/ui/logger';
+import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { isOwnerOnlyPath, resolveOwnerOnlySocketRoot } from '@/utils/ipc/ownerOnlyLocalEndpoint';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -1309,20 +1310,25 @@ export function spawnSessionHolderChild(
 function spawnTargetSessionHolderChild(launch: SessionHolderLaunch & Readonly<{ role?: SessionHolderRole }>, target: SessionHolderTarget): SessionHolderChild {
     const child = new SessionHolderChild(launch.socketPath, launch.role, target);
     const sessionId = readHostedSessionScope()?.sessionId;
+    const correlation = { sessionId };
+    let finishHolderStart: ReturnType<typeof startSessionLaunchPhase> | undefined;
     let settled = false;
     const fail = (error: Error) => {
         if (settled) return;
         settled = true;
+        finishHolderStart?.('failed');
         child.abandonPendingInput(error);
         child.emit('error', error);
     };
     const q = safeBashSingleQuote;
     const prepare = async () => {
-        const prepared = target.prepareLaunch
-            ? await target.prepareLaunch({ command: launch.command, args: launch.args, ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}),
-                ...(launch.env ? { env: launch.env } : {}), ...(launch.requiredFiles ? { requiredFiles: launch.requiredFiles } : {}),
-                ...(launch.providerEnvironmentKeys ? { providerEnvironmentKeys: launch.providerEnvironmentKeys } : {}),
-                ...(launch.signal ? { signal: launch.signal } : {}) })
+        const prepareLaunch = target.prepareLaunch?.bind(target);
+        const prepared = prepareLaunch
+            ? await measureSessionLaunchPhase('guest_runner_payload', correlation, () =>
+                prepareLaunch({ command: launch.command, args: launch.args, ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}),
+                    ...(launch.env ? { env: launch.env } : {}), ...(launch.requiredFiles ? { requiredFiles: launch.requiredFiles } : {}),
+                    ...(launch.providerEnvironmentKeys ? { providerEnvironmentKeys: launch.providerEnvironmentKeys } : {}),
+                    ...(launch.signal ? { signal: launch.signal } : {}) }))
             : { command: launch.command, args: launch.args, ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}), env: {} };
         const argv = [prepared.command, ...prepared.args];
         const ready = `${launch.socketPath}.ready`;
@@ -1334,6 +1340,7 @@ function spawnTargetSessionHolderChild(launch: SessionHolderLaunch & Readonly<{ 
             `) >${q(ready)} 2>/dev/null </dev/null &`,
             `head -n 1 ${q(ready)}`, `rm -f ${q(ready)}`].join('\n');
         launch.signal?.throwIfAborted();
+        finishHolderStart = startSessionLaunchPhase('guest_holder_start', correlation);
         if (Object.keys(prepared.env).length === 0) return (await target.exec(renderLaunch(''))).stdout;
         return launchWithManagedChannelEnvironment({
             environment: prepared.env,
@@ -1356,6 +1363,7 @@ function spawnTargetSessionHolderChild(launch: SessionHolderLaunch & Readonly<{ 
         connectHolder(child, () => {
             if (settled) return;
             settled = true;
+            finishHolderStart?.('completed');
             child.emit('spawn');
             reportHeldPrimaryAgent(child, sessionId);
         }, fail);

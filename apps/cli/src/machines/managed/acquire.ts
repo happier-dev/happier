@@ -77,6 +77,7 @@ import { createManagedSshSessionTransport } from './sessionSshTransport';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
+import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { installManagedNativePayload } from './enrollmentPayload';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { MachineSetupReportInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -843,9 +844,12 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 io = ssh.io;
                 openChannel = ssh.openChannel;
             }
-            placed = request.holder ? await ensureManagedGuestSessionHolder({ io, version: request.holder.version,
-                ...(current.workspaceAttachment ? { platform: current.workspaceAttachment } : {}),
-                resolveArtifacts: request.holder.resolveArtifacts, signal: finiteSignal })
+            const phaseCorrelation = { sessionId: request.committedSessionId, managedId: request.managedId };
+            const holder = request.holder;
+            placed = holder ? await measureSessionLaunchPhase('guest_holder_delivery', phaseCorrelation, () =>
+                ensureManagedGuestSessionHolder({ io, version: holder.version,
+                    ...(current.workspaceAttachment ? { platform: current.workspaceAttachment } : {}),
+                    resolveArtifacts: holder.resolveArtifacts, signal: finiteSignal }))
                 : { platform: await probeManagedNativeGuestPlatform(io.exec, finiteSignal) };
             const setup = hydrator.readSetupDefinition(current);
             const setupRemaining = current.machineSetup?.state !== 'succeeded' && current.machineSetup?.state !== 'skipped'
@@ -865,11 +869,22 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     request.operation?.operationOwnerUpdate?.update({ progress: {
                         phase: 'ssh.installCli', label: 'Installing Happier',
                     } });
+                    let finishPhase: ReturnType<typeof startSessionLaunchPhase> | undefined;
                     const installed = await installManagedNativePayload({
                         channel,
                         homeUrl: input.serverUrl, ...placed.platform, remoteHomeDir, dedicatedIdentity: false,
                         resource: correlation.resource.value, signal: finiteSignal,
                         exec: io.exec, putFile: io.putFile, bootstrapExec: io.exec, cleanupExec: io.exec,
+                        onPhase: phase => {
+                            finishPhase?.('completed');
+                            finishPhase = startSessionLaunchPhase(`guest_happier_cli_${phase}`, phaseCorrelation);
+                        },
+                    }).then(result => {
+                        finishPhase?.('completed');
+                        return result;
+                    }, (error: unknown) => {
+                        finishPhase?.('failed');
+                        throw error;
                     });
                     setupBinaryPath = installed.binaryPath;
                     finiteSignal.throwIfAborted();

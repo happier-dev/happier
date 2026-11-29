@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { logger } from '@/ui/logger';
+
 import {
   buildPluginSessionInputAdmissionV1,
   buildWorkflowSessionInputAdmissionV2,
@@ -105,6 +107,35 @@ describe('pendingFirstInput', () => {
       localId: 'workflow-input-v2:stable',
       inputAdmission,
     }));
+  });
+
+  it('records settlement only after the first input is admitted, using Session identity without input contents', async () => {
+    const text = 'private first input';
+    const env = {
+      [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv({
+        text,
+        localId: 'spawn-first-turn:timed',
+      }),
+    };
+    const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    let settle!: () => void;
+    const enqueued = new Promise<void>(resolve => { settle = resolve; });
+    try {
+      const commit = createPendingFirstInputCommitter({ env }).commit({
+        sessionId: 'test-session',
+        enqueueSessionUserMessage: () => enqueued,
+      });
+      expect(log).not.toHaveBeenCalled();
+      settle();
+      await commit;
+      expect(log).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledWith('[Session launch] Phase timing', {
+        phase: 'first_input_admission', status: 'completed', sessionId: 'test-session',
+        startedAtMs: expect.any(Number), durationMs: expect.any(Number),
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('retains custody after a failed commit and clears the handoff only after a retry succeeds', async () => {

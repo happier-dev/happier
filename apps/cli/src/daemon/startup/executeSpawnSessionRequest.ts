@@ -14,6 +14,7 @@ import { configuration } from '@/configuration';
 import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
 import { prepareManagedSessionProjectFilesSeed, prepareManagedSessionProjectFilesSync } from './prepareManagedSessionProjectFilesSync';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, projectSessionTargetLaunchFailure, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
 import { SESSION_TARGET_PLACEMENT_ENV_KEY, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
@@ -1499,7 +1500,7 @@ export async function executeSpawnSessionRequest(
             // Resolve/validate the Agent early, but write its private launch
             // carrier only after the Account owner has materialized exact refs.
             const runnerAgentSessionBootstrap = runnerAgentSessionDescriptor
-                ? await createRunnerAgentSessionBootstrapAuthorization({
+                ? await measureSessionLaunchPhase('runner_bootstrap_selection', { sessionId: diagnosticSessionId }, () => createRunnerAgentSessionBootstrapAuthorization({
                     happyHomeDir: configuration.happyHomeDir,
                     publicReleaseRing: configuration.publicReleaseRing,
                     descriptor: runnerAgentSessionDescriptor,
@@ -1515,7 +1516,7 @@ export async function executeSpawnSessionRequest(
                             sessionConnectedAccounts: [...connectedServices.sessionConnectedAccounts],
                         } : {}),
                     } } : {}),
-                })
+                }))
                 : null;
             recordPreparationPhase('runner_bootstrap');
             if (runnerAgentSessionBootstrap) {
@@ -1578,6 +1579,7 @@ export async function executeSpawnSessionRequest(
                                     sourceHomeServerIdentityId: preparedAgentIsolationIdentity.requesterNativeIdentity.requesterIdentity.homeServerIdentityId } : {}) };
                     };
                     const launch = await deliverSessionTargetLaunch({ target: sessionTarget.target, sessionKey: sessionTarget.sessionKey,
+                        sessionId: diagnosticSessionId,
                         runnerEnvironment: extraEnvForChild, onSessionEnd: sessionTarget.onSessionEnd,
                         providerEnvironmentKeys: [...new Set([...(spawnEnvironment.providerEnvKeys ?? []),
                             ...Object.keys(connectedServiceAuth?.env ?? {})])],
@@ -1596,8 +1598,9 @@ export async function executeSpawnSessionRequest(
                             prepareSource: async request => {
                                 const runtime = params.resolveManagedProjectFilesSeed?.();
                                 if (!runtime) throw Object.assign(new Error('Managed Workspace Sync is unavailable'), { code: 'workspace_sync_unavailable' });
-                                const prepared = await prepareManagedSessionProjectFilesSeed({ ...projectFilesCustody(), ...request, runtime,
-                                    sourceRootPath: request.sourceWorkspace.rootPath });
+                                const prepared = await measureSessionLaunchPhase('guest_project_files', { sessionId: diagnosticSessionId }, () =>
+                                    prepareManagedSessionProjectFilesSeed({ ...projectFilesCustody(), ...request, runtime,
+                                        sourceRootPath: request.sourceWorkspace.rootPath }));
                                 return { ...prepared, targetRootPath: prepared.targetWorkspace.rootPath };
                             },
                             prepareSync: async request => {

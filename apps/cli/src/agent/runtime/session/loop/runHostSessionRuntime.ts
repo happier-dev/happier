@@ -1086,6 +1086,7 @@ async function runHostedSessionRuntime(
     const now = performance.now();
     logger.infoFile(`${config.uiLogPrefix} Startup phase`, {
       phase,
+      ...(opts.existingSessionId ? { sessionId: opts.existingSessionId } : {}),
       durationMs: Math.round(now - startupPhaseStartedAt),
       elapsedMs: Math.round(now - startupStartedAt),
       processUptimeMs: Math.round(process.uptime() * 1_000),
