@@ -5,6 +5,8 @@ import { createServer } from 'node:http';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { z } from 'zod/mini';
 
+import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, decodePlainArtifactStoredContent,
   encodeBase64, decodeBase64, signAccountContentKeyBindingV1, computeContentPublicKeyFingerprint,
   sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1, createWorkflowDefinitionActions,
@@ -41,7 +43,7 @@ import { createWorkBoardV1, buildWorkBoardArtifactHeaderV1 } from '@happier-dev/
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { createRoleSourceReaderV1, prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
-import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema,
+import { ArtifactAccessRecipientCensusResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema,
   ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -898,6 +900,85 @@ describe('createAccountArtifactStore', () => {
     currentMode = mode;
     controller.abort(new Error('cancelled'));
     await expect(prepared.assertCurrent()).rejects.toMatchObject({ message: 'cancelled' });
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it.each(['plain', 'e2ee'] as const)('admits a direct Artifact update once (%s)', async mode => {
+    const machineKey = new Uint8Array(randomBytes(32));
+    const credentials = mode === 'plain' ? { token: 'token', encryption: null }
+      : { token: 'token', encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+    const resource = await createResourceDataKey({ credentials, mode });
+    const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
+      : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
+    const getAccountEncryptionMode = vi.fn(async () => mode);
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode });
+    mockGet.mockResolvedValue({ status: 200, data: { id: 'direct-update', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+      dataEncryptionKey: resource.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      header: seal({ title: 'Direct update' }), body: seal({ body: 'original' }),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } });
+    mockPost.mockResolvedValue({ status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } });
+    await expect(store.update({ artifactId: 'direct-update', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+      header: { title: 'Direct update' }, body: 'updated' })).resolves.toMatchObject({ ok: true, revision: { headerVersion: 2, bodyVersion: 2 } });
+    expect(getAccountEncryptionMode).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('admits each Review mutation once and reuses its resource read (%s)', async mode => {
+    const machineKey = new Uint8Array(randomBytes(32));
+    const credentials = mode === 'plain' ? { token: 'token', encryption: null }
+      : { token: 'token', encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+    const getAccountEncryptionMode = vi.fn(async () => mode);
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode });
+    let row: Record<string, unknown> | undefined;
+    mockGet.mockImplementation(async (url: string) => ({ status: row ? 200 : 404,
+      data: url.endsWith('/recipients') ? ArtifactAccessRecipientCensusResponseV1Schema.parse({
+        artifactId: 'review-admission', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+        dataEncryptionKey: row?.dataEncryptionKey, callerDataEncryptionKey: row?.dataEncryptionKey, recipients: [],
+      }) : row }));
+    mockPost.mockImplementation(async (_url: string, wire: unknown) => {
+      const input = readCarrierMutation(wire);
+      const version = row ? Number(row.bodyVersion) + 1 : 1;
+      row = { ...row, ...input, id: 'review-admission', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+        headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version };
+      return { status: 200, data: version === 1 ? row : { success: true, headerVersion: version, bodyVersion: version } };
+    });
+    const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(store));
+    const input = { reviewId: 'review-admission', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1 };
+    const binding = await records.start(input);
+    expect(binding.roundOrdinal).toBe(1);
+    expect(getAccountEncryptionMode, 'create admits Account mode once').toHaveBeenCalledTimes(1);
+    expect(mockGet.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts/review-admission'))).toHaveLength(0);
+    for (const mutate of [
+      () => records.settle({ ...binding, outcome: 'completed', finishedAt: 2, runs: [] }),
+      () => records.start({ ...input, startedAt: 3, newRound: true }),
+      () => records.linkWorkflowRun({ ...input, roundOrdinal: 2, workflowRunId: 'workflow' }),
+    ]) {
+      getAccountEncryptionMode.mockClear(); mockGet.mockClear(); mockPost.mockClear();
+      await mutate();
+      expect(getAccountEncryptionMode, 'one mode admission per Review mutation').toHaveBeenCalledTimes(1);
+      expect(mockGet.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts/review-admission')),
+        'the mutation consumes the row already read').toHaveLength(1);
+      expect(mockPost.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts/review-admission'))).toHaveLength(1);
+    }
+    expect((await records.read(input.reviewId))?.rounds).toMatchObject([
+      { ordinal: 1, state: 'completed' }, { ordinal: 2, state: 'running' },
+    ]);
+    mockPost.mockClear();
+    mockPost.mockResolvedValue({ status: 200, data: { success: false, error: 'version-mismatch',
+      currentHeaderVersion: 9, currentBodyVersion: 9 } });
+    const settlement = { reviewId: input.reviewId, roundOrdinal: 2, outcome: 'cancelled' as const, finishedAt: 4, runs: [] };
+    await expect(records.settle(settlement)).rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    mockPost.mockClear();
+    getAccountEncryptionMode.mockResolvedValueOnce(mode === 'plain' ? 'e2ee' : 'plain');
+    await expect(records.settle(settlement)).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
+    expect(mockPost).not.toHaveBeenCalled();
+    const controller = new AbortController();
+    mockGet.mockImplementation(async () => {
+      controller.abort(new Error('review cancelled'));
+      return { status: 200, data: row };
+    });
+    await expect(records.settle({ ...settlement, signal: controller.signal })).rejects.toThrow('review cancelled');
     expect(mockPost).not.toHaveBeenCalled();
   });
 

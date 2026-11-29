@@ -46,6 +46,22 @@ describe('durable Review rounds', () => {
     await expect(f.records.start({ ...input, reviewId: 'refused' })).rejects.toMatchObject({ code: 'permission_denied' });
     expect(reads).toBe(1);
   });
+  it('updates through one admitted operation when the Artifact transport supplies it', async () => {
+    const f = fixture();
+    const input = { reviewId: 'scoped-review', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1 };
+    const binding = await f.records.start(input);
+    const read = f.transport.read;
+    const update = f.transport.update;
+    f.transport.withUpdate = async (artifactId, operation, options) => operation(await read(artifactId, options), update);
+    f.transport.read = async () => { throw new Error('Mutation bypassed its admitted operation'); };
+    expect(await f.records.settle({ ...binding, outcome: 'completed', finishedAt: 2, runs: [] }))
+      .toMatchObject({ ordinal: 1, state: 'completed' });
+    expect(await f.records.start({ ...input, startedAt: 3, newRound: true })).toMatchObject({ roundOrdinal: 2 });
+    await f.records.linkWorkflowRun({ ...input, roundOrdinal: 2, workflowRunId: 'workflow' });
+    expect(await read(input.reviewId)).toMatchObject({ body: expect.stringContaining('"ordinal":2') });
+  });
+
   it('keeps the original requester through settlement and a new round started by its custodian, while older records stay unknown', async () => {
     const f = fixture();
     const start = { reviewId: 'requester-review', title: 'Working tree changes', subjectKind: 'comparison' as const,

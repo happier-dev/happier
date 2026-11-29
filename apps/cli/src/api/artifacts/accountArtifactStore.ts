@@ -991,7 +991,7 @@ export function createAccountArtifactStore(params: Readonly<{
         codec, input.signal, input.authorizationHeaders);
     } } as const;
   };
-  const executeUpdate = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec) => {
+  const executeUpdate = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec, reuseAdmission = false) => {
     const prepared = await prepareUpdateContent(input, storedBasis, openedCodec);
     if (!prepared.ok) return prepared;
     const { stored, blob, header, body, kind, provenance, wire } = prepared;
@@ -1001,7 +1001,9 @@ export function createAccountArtifactStore(params: Readonly<{
       attempt = await retryArtifactRevisionUpdate(async () => {
         input.signal?.throwIfAborted();
         if (input.beforeWrite) await input.beforeWrite();
-        await assertOwnerAccountMode(stored, undefined, { signal: input.signal, authorizationHeaders: input.authorizationHeaders });
+        // A retained handle starts a new operation; a fresh open or bounded callback already admitted this one.
+        if (openedCodec && !reuseAdmission) await assertOwnerAccountMode(stored, undefined,
+          { signal: input.signal, authorizationHeaders: input.authorizationHeaders });
         input.signal?.throwIfAborted();
         writeAttempts += 1;
         let result;
@@ -1078,8 +1080,8 @@ export function createAccountArtifactStore(params: Readonly<{
       ? { ok: true, revision: readAcknowledgedRevision(response.data), prepared } as const
       : { ok: false, errorCode: 'update_failed', error: 'artifact_update_failed' } as const;
   };
-  const update = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec) => {
-    const res = await executeUpdate(input, storedBasis, openedCodec);
+  const update = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec, reuseAdmission = false) => {
+    const res = await executeUpdate(input, storedBasis, openedCodec, reuseAdmission);
     return res.ok ? { ok: true, revision: res.revision } as const : res;
   };
   const prepareJsonUpdate = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec) => {
@@ -1184,8 +1186,25 @@ export function createAccountArtifactStore(params: Readonly<{
       },
     };
   };
+  const readUpdateBasis = async (artifactId: string, options?: Parameters<typeof projectStoredArtifact>[1]) => {
+    const stored = await readStoredArtifact(artifactId, options);
+    if (!stored) return null;
+    const codec = await timeWebLatencyPhase('artifact.read.open', () => openStored(stored, undefined, options));
+    const artifact = await projectStoredArtifact(stored, options, codec);
+    return { stored, codec, artifact };
+  };
   const store = {
     read,
+    /** The callback's read and CAS are one admission; retained update handles remain separate operations. */
+    withUpdate: async <T>(artifactId: string,
+      operation: (artifact: AccountArtifact | null, write: (input: UpdateInput) => ReturnType<typeof update>) => Promise<T>,
+      options?: Parameters<typeof projectStoredArtifact>[1]): Promise<T> => {
+      const basis = await readUpdateBasis(artifactId, options);
+      return operation(basis?.artifact ?? null, input => update({ ...input,
+        ...(options?.signal ? { signal: options.signal } : {}),
+        ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}),
+      }, basis?.stored, basis?.codec, true));
+    },
     resolvePrivateSourceId: async (occurrence: string, options?: Parameters<typeof readAccountMode>[0]) => {
       const mode = await readAccountMode(options);
       if (mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
@@ -1202,11 +1221,8 @@ export function createAccountArtifactStore(params: Readonly<{
     prepareJsonUpdate,
     /** One operation's read/validate/CAS, without a second row/key fetch. */
     readForUpdate: async (artifactId: string, options?: Parameters<typeof projectStoredArtifact>[1]) => {
-      const stored = await readStoredArtifact(artifactId, options);
-      if (!stored) return null;
-      const codec = await timeWebLatencyPhase('artifact.read.open', () => openStored(stored, undefined, options));
-      const artifact = await projectStoredArtifact(stored, options, codec);
-      return buildUpdateHandle(stored, codec, artifact, options);
+      const basis = await readUpdateBasis(artifactId, options);
+      return basis ? buildUpdateHandle(basis.stored, basis.codec, basis.artifact, options) : null;
     },
     /** Qualified host APIs admit their own identity; reuse the Account codec, not ordinary Artifact visibility. */
     prepareStoredEnvelope: async (content: Readonly<{
@@ -1478,7 +1494,8 @@ export function createAccountArtifactStore(params: Readonly<{
       input.signal?.throwIfAborted();
       if (input.memoryDecisionSource && typeof input.body !== 'string')
         throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
-      const codec = await createCodec({ credentials: contentCredentials, mode: await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders }) });
+      const mode = await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });
+      const codec = await createCodec({ credentials: contentCredentials, mode });
       let artifactId: string;
       let idScope = input.idScope;
       if (input.header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || input.noticeAccountId !== undefined) {
@@ -1513,8 +1530,6 @@ export function createAccountArtifactStore(params: Readonly<{
       // Host-owned admission is rechecked after preparation's last await and
       // immediately before the first HTTP write. It is never a persisted field.
       if (input.beforeWrite) await input.beforeWrite();
-      await assertOwnerAccountMode({ access: 'owner', encryptionMode: codec.mode }, undefined,
-        { signal: input.signal, authorizationHeaders: input.authorizationHeaders });
       input.signal?.throwIfAborted();
       const path = content.blob?.content ? ARTIFACT_UPLOAD_PATH_V1
         : `/v1/artifacts${input.memoryDecisionSource ? '/memory-decision/create' : content.blob ? '/content/binary' : ''}`;
@@ -1565,10 +1580,13 @@ export function createAccountArtifactStore(params: Readonly<{
       // The create response contains the committed incumbent on same-id retries.
       // Decode those acknowledged bytes instead of issuing a second content read.
       const acknowledgedStored = input.includeAcknowledgedContent ? parseStoredArtifact(response.data) : null;
+      // Same-id incumbents may have a different content key; reuse admission, not the newly-created key.
+      const acknowledgedCodec = acknowledgedStored ? await openStored(acknowledgedStored, undefined,
+        { signal: input.signal }, Promise.resolve(mode)) : undefined;
       const acknowledged = acknowledgedStored ? await projectStoredArtifact(acknowledgedStored, {
         signal: input.signal, authorizationHeaders: input.authorizationHeaders,
         prepareRecipients: false,
-      }) : undefined;
+      }, acknowledgedCodec) : undefined;
       return { artifactId, revision, ...(acknowledged ? { acknowledged } : {}) };
     },
     update: (input: Parameters<typeof update>[0]) => update(input),
@@ -1888,11 +1906,12 @@ export function createCredentialedAccountArtifactStore(credentials: StoredCreden
 
 /** Content owners consume the acknowledged resource, including a same-id incumbent. */
 export function createAcknowledgedAccountArtifactTransport(
-  transport: Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'create' | 'update'> & Partial<Pick<ReturnType<typeof createAccountArtifactStore>, 'list' | 'delete'>>,
+  transport: Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'create' | 'update'> & Partial<Pick<ReturnType<typeof createAccountArtifactStore>, 'list' | 'delete' | 'withUpdate'>>,
 ): HomeHubArtifactTransportV1 & ReviewArtifactTransportV1 & Partial<Pick<ReturnType<typeof createAccountArtifactStore>, 'list' | 'delete'>> {
   return {
     read: transport.read,
     update: transport.update,
+    ...(transport.withUpdate ? { withUpdate: transport.withUpdate } : {}),
     ...(transport.list ? { list: transport.list } : {}),
     ...(transport.delete ? { delete: transport.delete } : {}),
     create: async input => {

@@ -159,6 +159,9 @@ type Revision = Readonly<{ headerVersion: number; bodyVersion: number }>;
 type Opened = Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: unknown; revision: Revision }>;
 export interface ReviewArtifactTransportV1 {
   read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<Opened | null>;
+  /** One bounded read/transform/CAS operation reuses its admitted resource and Account mode. */
+  withUpdate?<T>(artifactId: string, operation: (row: Opened | null, update: ReviewArtifactTransportV1['update']) => Promise<T>,
+    options?: Readonly<{ signal?: AbortSignal }>): Promise<T>;
   create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Opened>;
   update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<{ ok: true; revision: Revision } | { ok: false; errorCode: string }>>;
 }
@@ -231,6 +234,10 @@ function refused(code: string): never { throw Object.assign(new Error(code), { c
  * Native/workflow lifecycle owners supply the outcome; the server relation owns current state.
  */
 export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
+  const withUpdate = <T>(artifactId: string,
+    operation: (row: Opened | null, update: ReviewArtifactTransportV1['update']) => Promise<T>, signal?: AbortSignal): Promise<T> =>
+    transport.withUpdate ? transport.withUpdate(artifactId, operation, { signal })
+      : transport.read(artifactId, { signal }).then(row => operation(row, transport.update));
   return {
     async read(reviewId: string, signal?: AbortSignal): Promise<ReviewArtifactV1 | null> {
       const row = await transport.read(reviewId, { signal });
@@ -238,100 +245,104 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
     },
     async start(input: ReviewRoundStartV1): Promise<ReviewRoundBindingV1> {
       input.signal?.throwIfAborted();
-      const row = input.newRound ? await transport.read(input.reviewId, { signal: input.signal }) : null;
-      const previous = row ? openReviewArtifactV1(row) : null;
-      const lastOrdinal = previous?.rounds.at(-1)?.ordinal ?? 0;
-      const ordinal = lastOrdinal + 1;
-      // A selected retry omits other slots; their admitted identities still belong to
-      // the retained roster when a later round includes them again.
-      const admittedDisplayNames: Record<string, string> = {};
-      const admittedAgentIds: Record<string, string> = {};
-      for (const round of previous?.rounds ?? []) {
-        Object.assign(admittedDisplayNames, round.reviewerDisplayNames);
-        Object.assign(admittedAgentIds, round.reviewerAgentIds);
-      }
-      Object.assign(admittedDisplayNames, input.reviewerDisplayNames);
-      Object.assign(admittedAgentIds, input.reviewerAgentIds);
-      const reviewerDisplayNames = Object.fromEntries(input.reviewerIds.flatMap(id => {
-        const name = admittedDisplayNames[id];
-        return name ? [[id, name]] : [];
-      }));
-      const reviewerAgentIds = Object.fromEntries(input.reviewerIds.flatMap(id => {
-        const agentId = admittedAgentIds[id];
-        return agentId ? [[id, agentId]] : [];
-      }));
-      const comparisonId = input.comparisonCapture?.input.comparisonId ?? input.comparisonId;
-      const reviewMetadata = reviewRoundStartMetadata(input, ordinal);
-      const requestedBy = previous ? previous.requestedBy : input.requestedBy;
-      const next: ReviewArtifactV1 = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: input.reviewId,
-        // Later writers and rounds cannot replace the person who requested this Review.
-        ...(requestedBy ? { requestedBy } : {}),
-        title: previous?.title ?? input.title, rounds: [...previous?.rounds ?? [], { ordinal,
-          ...(comparisonId ? { comparisonId } : {}),
-          ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: 'running', startedAt: input.startedAt,
-          finishedAt: null, reviewerIds: [...input.reviewerIds], runs: [],
-          ...(Object.keys(reviewerDisplayNames).length ? { reviewerDisplayNames } : {}),
-          ...(Object.keys(reviewerAgentIds).length ? { reviewerAgentIds } : {}) }] };
-      if (!row) {
-        try {
-          await transport.create({ artifactId: input.reviewId, ...content(next), reviewMetadata, signal: input.signal });
-        } catch (error) {
-          if (input.newRound || readActionErrorCodeV1(error) !== 'conflict') throw error;
-          const existing = await transport.read(input.reviewId, { signal: input.signal });
-          if (!existing) throw error;
-          return { reviewId: input.reviewId, roundOrdinal: openReviewArtifactV1(existing).rounds.at(-1)?.ordinal ?? 0 };
+      const start = async (row: Opened | null, update: ReviewArtifactTransportV1['update']): Promise<ReviewRoundBindingV1> => {
+        const previous = row ? openReviewArtifactV1(row) : null;
+        const lastOrdinal = previous?.rounds.at(-1)?.ordinal ?? 0;
+        const ordinal = lastOrdinal + 1;
+        // A selected retry omits other slots; their admitted identities still belong to
+        // the retained roster when a later round includes them again.
+        const admittedDisplayNames: Record<string, string> = {};
+        const admittedAgentIds: Record<string, string> = {};
+        for (const round of previous?.rounds ?? []) {
+          Object.assign(admittedDisplayNames, round.reviewerDisplayNames);
+          Object.assign(admittedAgentIds, round.reviewerAgentIds);
         }
-      }
-      else {
-        const result = await transport.update({ artifactId: input.reviewId, expectedRevision: row.revision, ...content(next), reviewMetadata, signal: input.signal });
-        if (!result.ok) refused(result.errorCode);
-      }
-      return { reviewId: input.reviewId, roundOrdinal: ordinal };
+        Object.assign(admittedDisplayNames, input.reviewerDisplayNames);
+        Object.assign(admittedAgentIds, input.reviewerAgentIds);
+        const reviewerDisplayNames = Object.fromEntries(input.reviewerIds.flatMap(id => {
+          const name = admittedDisplayNames[id];
+          return name ? [[id, name]] : [];
+        }));
+        const reviewerAgentIds = Object.fromEntries(input.reviewerIds.flatMap(id => {
+          const agentId = admittedAgentIds[id];
+          return agentId ? [[id, agentId]] : [];
+        }));
+        const comparisonId = input.comparisonCapture?.input.comparisonId ?? input.comparisonId;
+        const reviewMetadata = reviewRoundStartMetadata(input, ordinal);
+        const requestedBy = previous ? previous.requestedBy : input.requestedBy;
+        const next: ReviewArtifactV1 = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: input.reviewId,
+          // Later writers and rounds cannot replace the person who requested this Review.
+          ...(requestedBy ? { requestedBy } : {}),
+          title: previous?.title ?? input.title, rounds: [...previous?.rounds ?? [], { ordinal,
+            ...(comparisonId ? { comparisonId } : {}),
+            ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: 'running', startedAt: input.startedAt,
+            finishedAt: null, reviewerIds: [...input.reviewerIds], runs: [],
+            ...(Object.keys(reviewerDisplayNames).length ? { reviewerDisplayNames } : {}),
+            ...(Object.keys(reviewerAgentIds).length ? { reviewerAgentIds } : {}) }] };
+        if (!row) {
+          try {
+            await transport.create({ artifactId: input.reviewId, ...content(next), reviewMetadata, signal: input.signal });
+          } catch (error) {
+            if (input.newRound || readActionErrorCodeV1(error) !== 'conflict') throw error;
+            const existing = await transport.read(input.reviewId, { signal: input.signal });
+            if (!existing) throw error;
+            return { reviewId: input.reviewId, roundOrdinal: openReviewArtifactV1(existing).rounds.at(-1)?.ordinal ?? 0 };
+          }
+        }
+        else {
+          const result = await update({ artifactId: input.reviewId, expectedRevision: row.revision, ...content(next), reviewMetadata, signal: input.signal });
+          if (!result.ok) refused(result.errorCode);
+        }
+        return { reviewId: input.reviewId, roundOrdinal: ordinal };
+      };
+      return input.newRound ? withUpdate(input.reviewId, start, input.signal) : start(null, transport.update);
     },
     /** The composed Workflow exists before its identity becomes visible in the Review. */
     async linkWorkflowRun(input: Omit<ReviewRoundStartV1, 'title'> & ReviewRoundBindingV1 & Readonly<{ workflowRunId: string }>): Promise<void> {
-      const row = await transport.read(input.reviewId, { signal: input.signal });
-      if (!row) refused('artifact_not_found');
-      const result = await transport.update({ artifactId: input.reviewId, expectedRevision: row.revision,
-        ...content(openReviewArtifactV1(row)), reviewMetadata: reviewRoundStartMetadata(input, input.roundOrdinal), signal: input.signal });
-      if (!result.ok) refused(result.errorCode);
+      return withUpdate(input.reviewId, async (row, update) => {
+        if (!row) refused('artifact_not_found');
+        const result = await update({ artifactId: input.reviewId, expectedRevision: row.revision,
+          ...content(openReviewArtifactV1(row)), reviewMetadata: reviewRoundStartMetadata(input, input.roundOrdinal), signal: input.signal });
+        if (!result.ok) refused(result.errorCode);
+      }, input.signal);
     },
     async settle(input: ReviewRoundSettlementV1): Promise<ReviewArtifactBodyV1['rounds'][number]> {
       input.signal?.throwIfAborted();
-      const row = await transport.read(input.reviewId, { signal: input.signal });
-      if (!row) refused('artifact_not_found');
-      const current = openReviewArtifactV1(row);
-      const round = current.rounds.find(item => item.ordinal === input.roundOrdinal);
-      if (!round) refused('invalid-params');
-      if (round.state !== 'running') return round;
-      const byReviewer = new Map((input.reviewerOutcomes ?? []).flatMap(reviewer =>
-        reviewer.outcome === 'completed' && reviewer.quality
-          ? [[reviewer.key, reviewer.quality] as const] : []));
-      const reviewerQuality = round.reviewerIds.flatMap(reviewerId => {
-        const quality = byReviewer.get(reviewerId);
-        const displayName = round.reviewerDisplayNames?.[reviewerId];
-        return quality ? [{ reviewerId, ...(displayName ? { displayName } : {}), ...quality }] : [];
-      });
-      const reviewerOutcomes = round.reviewerIds.map(reviewerId =>
-        settleReviewerOutcome(reviewerId, round.reviewerDisplayNames?.[reviewerId], round.reviewerAgentIds?.[reviewerId], input));
-      // Reviewer receipts own coverage even when the containing Workflow failed.
-      // With no executable reviewers, the lifecycle owner supplies the result.
-      const outcome = reviewerOutcomes.length === 0 ? input.outcome
-        : reviewerOutcomes.every(reviewer => reviewer.outcome === 'cancelled') ? 'cancelled'
-        : projectReviewRoundOutcomeV1(round.reviewerIds, input.reviewerOutcomes ?? []);
-      const reviewerQuestionSummaries = (input.reviewerOutcomes ?? []).flatMap(reviewer =>
-        round.reviewerIds.includes(reviewer.key) && reviewer.questionSummary
-          ? [{ reviewerId: reviewer.key, ...reviewer.questionSummary }] : []);
-      const nextRound = { ...round, reviewerQuestionSummaries, state: outcome, finishedAt: input.finishedAt, runs: [...input.runs],
-        ...(reviewerQuality.length ? { reviewerQuality } : {}),
-        ...(reviewerOutcomes.length ? { reviewerOutcomes } : {}),
-        ...(outcome === 'completed' && reviewerQuality.length > 0 ? { medianQualityScore: medianReviewerScore(reviewerQuality) } : {}),
-        ...(input.summary === undefined ? {} : { summary: input.summary }) };
-      const next = { ...current, rounds: current.rounds.map(item => item === round ? nextRound : item) };
-      const reviewMetadata: ReviewMetadataWriteV1 = { currentRoundOrdinal: input.roundOrdinal, state: outcome, finishedAt: input.finishedAt };
-      const result = await transport.update({ artifactId: input.reviewId, expectedRevision: row.revision, ...content(next), reviewMetadata, signal: input.signal });
-      if (!result.ok) refused(result.errorCode);
-      return nextRound;
+      return withUpdate(input.reviewId, async (row, update) => {
+        if (!row) refused('artifact_not_found');
+        const current = openReviewArtifactV1(row);
+        const round = current.rounds.find(item => item.ordinal === input.roundOrdinal);
+        if (!round) refused('invalid-params');
+        if (round.state !== 'running') return round;
+        const byReviewer = new Map((input.reviewerOutcomes ?? []).flatMap(reviewer =>
+          reviewer.outcome === 'completed' && reviewer.quality
+            ? [[reviewer.key, reviewer.quality] as const] : []));
+        const reviewerQuality = round.reviewerIds.flatMap(reviewerId => {
+          const quality = byReviewer.get(reviewerId);
+          const displayName = round.reviewerDisplayNames?.[reviewerId];
+          return quality ? [{ reviewerId, ...(displayName ? { displayName } : {}), ...quality }] : [];
+        });
+        const reviewerOutcomes = round.reviewerIds.map(reviewerId =>
+          settleReviewerOutcome(reviewerId, round.reviewerDisplayNames?.[reviewerId], round.reviewerAgentIds?.[reviewerId], input));
+        // Reviewer receipts own coverage even when the containing Workflow failed.
+        // With no executable reviewers, the lifecycle owner supplies the result.
+        const outcome = reviewerOutcomes.length === 0 ? input.outcome
+          : reviewerOutcomes.every(reviewer => reviewer.outcome === 'cancelled') ? 'cancelled'
+          : projectReviewRoundOutcomeV1(round.reviewerIds, input.reviewerOutcomes ?? []);
+        const reviewerQuestionSummaries = (input.reviewerOutcomes ?? []).flatMap(reviewer =>
+          round.reviewerIds.includes(reviewer.key) && reviewer.questionSummary
+            ? [{ reviewerId: reviewer.key, ...reviewer.questionSummary }] : []);
+        const nextRound = { ...round, reviewerQuestionSummaries, state: outcome, finishedAt: input.finishedAt, runs: [...input.runs],
+          ...(reviewerQuality.length ? { reviewerQuality } : {}),
+          ...(reviewerOutcomes.length ? { reviewerOutcomes } : {}),
+          ...(outcome === 'completed' && reviewerQuality.length > 0 ? { medianQualityScore: medianReviewerScore(reviewerQuality) } : {}),
+          ...(input.summary === undefined ? {} : { summary: input.summary }) };
+        const next = { ...current, rounds: current.rounds.map(item => item === round ? nextRound : item) };
+        const reviewMetadata: ReviewMetadataWriteV1 = { currentRoundOrdinal: input.roundOrdinal, state: outcome, finishedAt: input.finishedAt };
+        const result = await update({ artifactId: input.reviewId, expectedRevision: row.revision, ...content(next), reviewMetadata, signal: input.signal });
+        if (!result.ok) refused(result.errorCode);
+        return nextRound;
+      }, input.signal);
     },
   };
 }

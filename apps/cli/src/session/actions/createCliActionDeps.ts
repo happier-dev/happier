@@ -1788,6 +1788,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const invoke = <T>(operation: () => Promise<T>) => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
       return createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport({
+        withUpdate: (artifactId, operation, options) => invoke(() => roleArtifactStore.withUpdate(artifactId, operation,
+          { ...options, authorizationHeaders })),
         read: (artifactId, options) => invoke(() => roleArtifactStore.read(artifactId, { ...options, authorizationHeaders })),
         create: input => invoke(() => roleArtifactStore.create({ ...input, authorizationHeaders })),
         update: input => invoke(() => roleArtifactStore.update({ ...input, authorizationHeaders })),
