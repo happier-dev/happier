@@ -1,5 +1,13 @@
 # PARTIAL · Monitoring source fixes landed, live acceptance remains open
 
+## Post-restart continuation
+
+**R238, R253 and R255 remain partial.** The resumed lane committed the remaining earlier report evidence in `b11c4c482ea`. The collector and accessibility fixes are all ancestors of HEAD.
+
+- **R238.** The retained run shows HTTP 200 for the signed assignment before the enrolled daemon restart and a successful redeploy of the same E2EE Team Environment after the PID changed. The log contains no explicit signed assignment readback after the restart. A fresh read and the one carrying J1–J6 / PROGRAM §9 replay remain open. The fixture entitlement was revoked during prior retirement. O-DEPLOY restored the keyless bed on Cut 62 at 20:48 UTC. A fresh Team Muse grant and a mounted Workflow editor remain prerequisites. The source App previously returned HTTP 500 before Workflow mount. The last CLI and UI comparisons stopped before diagnostics with `EWORKSPACEBUNDLELOCKBUSY`; the Tests log ends at admission. [Restart evidence](../../../tmp/DBW-P7-MONITORING-1129/continuation3-r238-restart-fixed.log) · [Board](../../2026-10-26-implementation/BOARD.md)
+- **R253/R255.** The fleet restart HOLD lifted at 20:41 UTC. The separate nl1 disk HOLD remained active. The managed nl1 status showed 34,509,348,864 available bytes and 72,666,584 KiB unreserved memory. Windows2 Linux first passed at 21,438,584 KiB, then fell to 14,630,452 KiB with 537,772,060,672 bytes free at fixture launch. The command exited before creating a root. linux1 passed at 18,363,564 KiB and 159,154,290,688 bytes but exposed no Docker or Podman executable or Docker socket. The retained SQLite QA stack is pinned to nl1, and the Stack owner rejects remote-to-remote data handoffs. The owned App was not started, so both whole-page Orca and mounted trace resize remain unrun. [Windows2 launch gate](../../../tmp/DBW-P7-MONITORING-1129/continuation4-windows2-orca-prep.log) · [Retained data owner](../../../../apps/stack/scripts/utils/dev_targets/retained_server_data.mjs#L169)
+- No new fixture root, workload, account, image or broker entitlement was created during this continuation. The one carrying replay remains unused. The next run needs one admitted QA host, a loaded stack at HEAD for the Orca and trace gates, and an authoring-ready Team Muse Home for the joined replay.
+
 ## Current continuation
 
 **R253 landed in `ee5e84f2f9f` and `e107a6ee6ac`. R255 landed in `b8dce6da622`.** The five verified rows are R213, R248, Q075, Q076 and Q079. The live grading for R253 and R255 remains partial pending a run against a loaded App that carries the fixes. R238 remains partial.
