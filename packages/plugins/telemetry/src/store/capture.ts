@@ -78,7 +78,9 @@ function detailBody(event: Pick<CaptureSummaryEvent, 'id' | 'worktree' | 'detail
  const result = JSON.stringify({ truncated: true, preview: points.slice(0, low).join('') });
  return result;
 }
-export function createCaptureStore(db: DaemonDatabase, publish: (keys: readonly string[]) => void) {
+export type CapturePublish = (keys: readonly string[], kinds?: ReadonlyMap<string, ReadonlySet<CaptureEvent['kind']>>) => void;
+
+export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) {
  const metricStore = createMetricStore(queryPage);
  async function queryPage<T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[],
   requested: number, prefixLength?: number) {
@@ -215,8 +217,13 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
   },
   async write(events: readonly CaptureEvent[], changedCoveragePartition?: string): Promise<readonly string[]> {
    if (!events.length) return [];
-   const changed = new Set<string>();
-   if (changedCoveragePartition !== undefined) changed.add(changedCoveragePartition);
+   const changed = new Map<string, Set<CaptureEvent['kind']>>();
+   const markChanged = (partition: string, kind: CaptureEvent['kind']) => {
+    const kinds = changed.get(partition);
+    if (kinds) kinds.add(kind);
+    else changed.set(partition, new Set([kind]));
+   };
+   if (changedCoveragePartition !== undefined) markChanged(changedCoveragePartition, 'coverage');
    let changedTraceIds: Set<string> | undefined;
    await db.transaction(async tx => {
     // Local observations and the lookup used by settled worktree removal commit together.
@@ -227,14 +234,14 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
       indexedWorktrees.add(event.worktree);
      }
      if (event.kind === 'metric') {
-      if (await writeMetricPoint(tx, event.worktree, event.metric)) changed.add(event.worktree);
+      if (await writeMetricPoint(tx, event.worktree, event.metric)) markChanged(event.worktree, event.kind);
       continue;
      }
      if (event.kind === 'exception') {
       const inserted = await tx.execute(exceptionSql, exceptionWriteFields.map(field => field === 'escaped'
        ? (event.escaped === undefined ? null : Number(event.escaped)) : event[field] ?? null));
       // The stack lives once, in the same detail table and retention as every other capture detail.
-      if (inserted.changes) { await tx.execute(detailSql, [event.id, event.worktree, event.at, detailBody(event)]); changed.add(event.worktree); }
+      if (inserted.changes) { await tx.execute(detailSql, [event.id, event.worktree, event.at, detailBody(event)]); markChanged(event.worktree, event.kind); }
       continue;
      }
      const result = await tx.execute(summarySql, summaryWriteFields.map(field => field === 'genAi'
@@ -247,14 +254,14 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
      // Coverage snapshots persist loss that was published by ingestion or is
      // already included in this write's changed partitions.
      if (event.kind !== 'coverage' && (result.changes || detailsChanged)) {
-      changed.add(event.worktree);
+      markChanged(event.worktree, event.kind);
       if (event.source === 'otlp' && (event.kind === 'query' || event.kind === 'span') && event.traceId) {
        (changedTraceIds ??= new Set()).add(event.traceId);
       }
      }
     }
    });
-   if (changed.size) publish([...changed]);
+   if (changed.size) publish([...changed.keys()], changed);
    return [...(changedTraceIds ?? [])];
   },
   listPage,
@@ -290,7 +297,7 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
     // page enter the analysis projection; all history stays at the SQL owner.
     const statement = `WITH RECURSIVE
 capturePartition AS (SELECT ? AS worktree),
-endpointCandidates AS (SELECT id,at,traceId,spanId,COALESCE(serviceName,'') AS serviceName,endpointMethod AS method,endpointRoute AS route,outcome,httpStatusCode,durationMs FROM captureSummaries WHERE ${predicates.join(' AND ')}),
+endpointCandidates AS MATERIALIZED (SELECT id,at,traceId,spanId,COALESCE(serviceName,'') AS serviceName,endpointMethod AS method,endpointRoute AS route,outcome,httpStatusCode,durationMs FROM captureSummaries WHERE ${predicates.join(' AND ')}),
 endpointGroups AS (
  SELECT serviceName,method,route,COUNT(*) AS requestCount,
  SUM(CASE WHEN outcome = 'error' OR httpStatusCode >= 500 THEN 1 ELSE 0 END) AS errorCount,

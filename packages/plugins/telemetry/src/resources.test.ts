@@ -127,6 +127,11 @@ describe('capture demanded Resource through real public Actions', () => {
                 expect(invalidations).toBe(0);
                 await lease.runtime.store.write([{ id: 'elsewhere', kind: 'span', source: 'otlp', worktree: 'environment:elsewhere', at: 1500 }]);
                 expect(invalidations).toBe(0);
+                await lease.runtime.store.write([
+                    { id: 'unrelated-log', kind: 'log', source: 'otlp', worktree: 'environment:app', at: 1500 },
+                    { id: 'unrelated-query', kind: 'query', source: 'otlp', worktree: 'environment:empty', at: 1500 },
+                ]);
+                expect(invalidations).toBe(0);
                 const batch = ['app', 'empty'].map(environmentId => ({ id: 'more', kind: 'span' as const, spanKind: 2,
                     source: 'otlp' as const, worktree: `environment:${environmentId}`, serviceName: 'third', durationMs: 1, at: 2100 }));
                 await lease.runtime.store.write(batch);

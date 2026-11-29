@@ -70,7 +70,7 @@ async function createServiceColumnProducer(context: ResourceContext, input: Plug
     const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal,
         services: { storage: { daemon: { database: databaseService } } } });
     let invalidate: (() => void) | undefined;
-    const stop = subscribe(admitted.map(({ environmentId }) => telemetryPartition(environmentId)), () => invalidate?.());
+    const stop = subscribe(admitted.map(({ environmentId }) => telemetryPartition(environmentId)), () => invalidate?.(), ['metric', 'span']);
     return {
         async read(invocation: Parameters<NonNullable<PluginDynamicResourceRuntime['read']>>[0]) {
             invocation.signal.throwIfAborted();
@@ -115,6 +115,15 @@ type RollingCaptureDemand = Extract<database.DatabaseCaptureResourceInputV1,
 function isRollingCaptureDemand(demand: database.DatabaseCaptureResourceInputV1): demand is RollingCaptureDemand {
     return Object.hasOwn(database.DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, demand.view);
 }
+
+const rollingCaptureKinds = {
+    metrics: ['metric', 'span'],
+    costs: ['span', 'query'],
+    endpoints: ['span', 'query'],
+    logs: ['log'],
+    traces: ['span'],
+    queries: ['query'],
+} as const satisfies Record<RollingCaptureDemand['view'], readonly import('./store/capture.js').CaptureEvent['kind'][]>;
 
 async function readRollingCapturePage(demand: RollingCaptureDemand,
     readers: ReturnType<typeof createCaptureSelectedSourceReaders>, admission: AdmittedCaptureSource, windowMs: number):
@@ -174,7 +183,8 @@ export function createCaptureResourceRuntime(options: Readonly<{
                             await admission.release();
                             throw new PluginError({ code: 'plugin_resource_aborted' });
                         }
-                        stop = options.subscribe([admission.partition], () => invalidate?.());
+                        stop = options.subscribe([admission.partition], () => invalidate?.(),
+                            follow.kind === 'rolling' ? rollingCaptureKinds[follow.input.view] : undefined);
                         return { readers: createCaptureSelectedSourceReaders(admission), admission };
                     });
                 // The host calls observe before its baseline read. Keep the first typed failure for that read.

@@ -2,7 +2,8 @@ import { once } from 'node:events';
 import { createServer, Server } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
-import type { AccountKvTransaction, DaemonDatabaseService, PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type AccountKvTransaction, type DaemonDatabaseRow, type DaemonDatabaseService,
+    type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { createCaptureActionProducers, createCaptureActions, createCaptureSelectedSourceReaders } from './actions.js';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -48,6 +49,38 @@ function accountStorageFixture() {
 }
 
 describe('capture Action producer bindings', () => {
+    it('returns one host-sized page and a usable cursor for wide retained query and trace summaries', async () => {
+        const fixture = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(fixture.db);
+            let calls = 0;
+            const runtime = createCaptureRuntime({ database: { ...fixture.db, async query<T extends DaemonDatabaseRow>(...args: Parameters<typeof fixture.db.query>) {
+                calls++;
+                const rows = await fixture.db.query<T>(...args);
+                // Scalar-only worker result rows are encoded as JSON, excluding the array delimiters.
+                if (Buffer.byteLength(JSON.stringify(rows)) - 2 > PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultBytes) {
+                    throw Object.assign(new Error('Fixture SQLite result exceeds the host limit'), { code: 'daemon_database_result_too_large' });
+                }
+                return rows;
+            } }, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+            const source = { kind: 'worktree' as const, ...project, workspaceId: 'workspace' };
+            const readers = createCaptureSelectedSourceReaders({ source, partition: 'selected', runtime });
+            await runtime.store.write(['query', 'span'].flatMap(kind => Array.from({ length: 100 }, (_, at) => ({
+                id: `${kind}-${at}`, worktree: 'selected', kind: kind as 'query' | 'span', source: 'otlp' as const, at,
+                ...(kind === 'query' ? { shape: 'select '.padEnd(500, 'x') } : { spanKind: 2, endpointRoute: '/items'.padEnd(500, 'x') }),
+            }))));
+            for (const read of [readers.listCapturedQueries, readers.listCapturedTraces]) {
+                calls = 0;
+                const first = await read({ source, page: { limit: 100 } });
+                expect(calls).toBeLessThanOrEqual(4);
+                expect(first.items.length).toBeGreaterThan(0);
+                expect(first.nextCursor).toEqual({ at: first.items.at(-1)?.at, id: first.items.at(-1)?.id });
+                const next = await read({ source, page: { limit: 100, before: first.nextCursor } });
+                expect(next.items[0]?.at).toBe(first.items.at(-1)!.at - 1);
+            }
+        } finally { fixture.close(); }
+    });
+
     it('registers canonical public Actions over the real SQLite reader and excludes demanded bodies from summaries', async () => {
         const fixture = createCaptureSqliteFixture();
         try {

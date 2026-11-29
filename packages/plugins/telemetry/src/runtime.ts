@@ -3,7 +3,7 @@ import type { DeploymentTelemetryAssignmentV1 } from '@happier-dev/plugin-sdk';
 import { metricPointId } from './store/metrics.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
-import { createCaptureStore, type CaptureEvent, type CaptureExceptionEvent } from './store/capture.js';
+import { createCaptureStore, type CaptureEvent, type CaptureExceptionEvent, type CapturePublish } from './store/capture.js';
 import { exceptionFingerprint, exceptionTopFrame } from './exceptions/grouping.js';
 import { createCaptureIngest } from './store/ingest.js';
 import type { NormalizeDatabaseStatement, NormalizedException, NormalizedResourceIdentity, NormalizedTelemetryBatch, OtlpAdmission, OtlpSignal } from './otlp/types.js';
@@ -33,7 +33,7 @@ function exceptionEvent(input: Readonly<{ id: string; context: CapturePartition;
 export function createCaptureRuntime(input: {
  database: DaemonDatabase;
  normalizeStatement: NormalizeDatabaseStatement;
- publish: (partitions: readonly string[]) => void;
+ publish: CapturePublish;
 }) {
  const store = createCaptureStore(input.database, input.publish);
  const ingest = createCaptureIngest(store.write, (_coverage, partitions) => input.publish(partitions));
@@ -132,12 +132,11 @@ export function createCaptureRuntime(input: {
      }
      return admission;
     },
-    withWriter: ingest.exclusive,
     async onBatch(batch, context) {
      const events = normalizeBatch(batch, context, options.admit !== undefined);
-     const result = await ingest.write(events, batch.rejectedRecords ? {
+     const result = await ingest.exclusive(() => ingest.write(events, batch.rejectedRecords ? {
       partition: context.partition, count: batch.rejectedRecords, physicalRootIdentity: context.physicalRootIdentity,
-     } : undefined);
+     } : undefined));
      if (result.accepted) {
       if (options.admit) {
        const fingerprints = [...new Set(events.flatMap(event => event.kind === 'exception' ? [event.fingerprint] : []))];

@@ -6,7 +6,7 @@ import type { DaemonDatabase, DaemonDatabaseService, DaemonDatabaseRetentionChan
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { bindLocalCapture } from './launch.js';
 import { createCaptureRuntime, type CaptureRuntime } from './runtime.js';
-import { captureDatabaseDefinition } from './store/capture.js';
+import { captureDatabaseDefinition, type CaptureEvent, type CapturePublish } from './store/capture.js';
 import { readCapturePreference, type CaptureProjectScope } from './configuration.js';
 import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './telemetry/databaseFindings.js';
 
@@ -36,12 +36,17 @@ export function createCaptureBackgroundOwner() {
  let running: RunningCapture | null = null;
  type Binding = { database: DaemonDatabase; signal: AbortSignal };
  let shared: { runtime: CaptureRuntime; bindings: Set<Binding> } | null = null;
- const listeners = new Map<string, Set<PartitionListener>>();
- function publish(partitions: readonly string[]) {
+ const listeners = new Map<string, Map<PartitionListener, readonly CaptureEvent['kind'][] | undefined>>();
+ const publish: CapturePublish = (partitions, kinds) => {
   const affected = new Set<PartitionListener>();
-  for (const partition of partitions) for (const listener of listeners.get(partition) ?? []) affected.add(listener);
+  for (const partition of partitions) {
+   const changed = kinds?.get(partition);
+   for (const [listener, selectedKinds] of listeners.get(partition) ?? []) {
+    if (!changed || !selectedKinds || changed.has('coverage') || selectedKinds.some(kind => changed.has(kind))) affected.add(listener);
+   }
+  }
   for (const listener of affected) listener();
- }
+ };
  const databaseDefinition = { ...captureDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) { publish(change.keys); } };
  async function acquireRuntime(context: CaptureRuntimeContext): Promise<{ runtime: CaptureRuntime; release(): Promise<void> }> {
   const binding = { database: await context.services.storage.daemon.database('capture', { ...databaseDefinition, signal: context.signal }), signal: context.signal };
@@ -151,11 +156,11 @@ export function createCaptureBackgroundOwner() {
   },
   run: run satisfies BackgroundServiceRunner,
   readRuntime(): CaptureRuntime | null { return shared?.runtime ?? null; },
-  subscribe(partitions: readonly string[], listener: PartitionListener): () => void {
+  subscribe(partitions: readonly string[], listener: PartitionListener, kinds?: readonly CaptureEvent['kind'][]): () => void {
    for (const partition of partitions) {
-    const selected = listeners.get(partition) ?? new Set<PartitionListener>();
+    const selected = listeners.get(partition) ?? new Map();
     listeners.set(partition, selected);
-    selected.add(listener);
+    selected.set(listener, kinds);
    }
    return () => {
     for (const partition of partitions) {

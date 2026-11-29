@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { request } from 'node:http';
 import protobuf from 'protobufjs';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { createCanonicalJsonSigningInput, type PluginWorktreeDatabaseMemberV1 } from '@happier-dev/plugin-sdk';
@@ -54,6 +55,32 @@ async function post(endpoint: string, signal: 'traces' | 'logs' | 'metrics', bod
 }
 
 describe('capture runtime through real HTTP and SQLite', () => {
+    it('persists wire observations while an admitted exporter is still uploading', async () => {
+        const f = await fixture();
+        const admitted = Promise.withResolvers<void>();
+        const received = Promise.withResolvers<number | undefined>();
+        const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition },
+            admit() { admitted.resolve(); return { accepted: true, context: { partition } }; } });
+        const upload = request(`${receiver.endpoint}/v1/traces`, { method: 'POST', headers: { 'content-type': 'application/json' } },
+            response => { response.resume(); received.resolve(response.statusCode); });
+        upload.on('error', received.reject);
+        upload.write('{');
+        try {
+            await admitted.promise;
+            // Let the receiver enter the body read with the connection still open.
+            await new Promise<void>(resolve => setImmediate(resolve));
+            f.runtime.observeWire([{
+                id: 'wire-while-uploading', kind: 'transaction', connectionId: 'wire', startedAt: 1,
+                durationMs: 1, outcome: 'commit', executionIds: [],
+            }], { partition });
+            expect(f.runtime.ingest.coverage(partition).lostObservations).toBe(0);
+        } finally {
+            upload.end('}');
+            try { await received.promise; }
+            finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
+        }
+    });
+
     it('retains the same log identity and attributes from JSON and protobuf on one receiver', async () => {
         const f = await fixture();
         const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition } });

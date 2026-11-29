@@ -218,9 +218,9 @@ export type CaptureSourceAdmission = (input: CaptureSourceInput, context: Plugin
 /** Actions and a demanded Resource share the exact same selected-source DTO projection. */
 export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSource) {
     const machineId = selected.source.kind === 'worktree' ? selected.source.machineId : selected.collectorMachineId;
-    const page = <Item extends database.DatabaseCaptureSummaryV1>(items: readonly Item[], limit: number) => {
-        const last = items.at(-1);
-        return { ok: true as const, source: selected.source, items: [...items], ...(last && items.length === limit ? { nextCursor: { at: last.at, id: last.id } } : {}) };
+    const readSummaryPage = async (input: import('./store/capture.js').CaptureListInput) => {
+        const { items, nextCursor } = await selected.runtime.store.listPage(input);
+        return { ok: true as const, source: selected.source, items: [...items], ...(nextCursor && { nextCursor }) };
     };
     return {
         async readCapturedCosts(input: database.DatabaseCaptureCostsReadInputV1) {
@@ -239,8 +239,8 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
             return { ...status, ...observations, environmentReadiness };
         },
         async listCapturedQueries(input: database.DatabaseCaptureQueriesListInputV1) {
-            return page(await selected.runtime.store.list({ ...input.page, since: input.since, until: input.until,
-                traceId: input.traceId, worktree: selected.partition, databaseMember: selected.databaseMember, kind: 'query' }), input.page.limit);
+            return readSummaryPage({ ...input.page, since: input.since, until: input.until,
+                traceId: input.traceId, worktree: selected.partition, databaseMember: selected.databaseMember, kind: 'query' });
         },
         async getCapturedQuery(input: database.DatabaseCaptureQueryGetInputV1) {
             const detail = await selected.runtime.store.detail(selected.partition, input.id,
@@ -250,11 +250,8 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                 detail: detail?.log === undefined ? detail : { ...detail, secretMasking: 'incomplete' } };
         },
         async listCapturedTraces(input: database.DatabaseCaptureTracesListInputV1) {
-            const operands = { ...input.page, since: input.since, until: input.until, worktree: selected.partition };
-            const items = input.appLlmCalls
-                ? await selected.runtime.store.list({ ...operands, kind: 'span', appLlmCalls: input.appLlmCalls })
-                : await createCaptureReader(selected.runtime.store).requests(operands);
-            return page(items, input.page.limit);
+            return readSummaryPage({ ...input.page, since: input.since, until: input.until, worktree: selected.partition, kind: 'span',
+                ...(input.appLlmCalls ? { appLlmCalls: input.appLlmCalls } : { spanKind: 2 }) });
         },
         async getCapturedTrace(input: database.DatabaseCaptureTraceGetInputV1): Promise<database.DatabaseCaptureTraceGetResultV1> {
             const { source, runtime, partition } = selected;
@@ -274,10 +271,9 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                 ...(findings && { findings }) };
         },
         async listCapturedLogs(input: database.DatabaseCaptureLogsListInputV1) {
-            const { items, nextCursor } = await selected.runtime.store.listPage({ ...input.page, since: input.since, until: input.until,
+            return readSummaryPage({ ...input.page, since: input.since, until: input.until,
                 serviceName: input.serviceName, severityNumber: input.severityNumber,
                 worktree: selected.partition, kind: 'log' });
-            return { ok: true as const, source: selected.source, items: [...items], ...(nextCursor && { nextCursor }) };
         },
         async listCapturedEndpoints(input: database.DatabaseCaptureEndpointsListInputV1) {
             const { source, runtime, partition } = selected;
