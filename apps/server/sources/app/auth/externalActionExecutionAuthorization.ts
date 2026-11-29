@@ -4,6 +4,7 @@ import { WIDGET_CATALOG_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isLiveAgentInventoryActionIdV1, isContributedActionRoot } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { readDatabaseActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MACHINE_REMOVE_ACTION_ID_V1, MACHINE_REPLACEMENT_SET_ACTION_ID_V1, MACHINE_REPLACEMENT_CLEAR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
@@ -206,7 +207,7 @@ import { isRequesterProjectExecutionActionV1, PROJECT_FINITE_ACTION_RPC_METHODS_
 import { WorkspaceSyncPrepareBetweenRequestV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { MACHINE_TERMINAL_ACTION_IDS, MACHINE_TERMINAL_LIST_ACTION_ID_V1,
     isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
-import { ExternalActionRequestEnvelopeSchema, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionRequestEnvelopeSchema, projectExternalActionContributedActionEnvelopeV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { ProjectServiceRelocateInputV1Schema, isProjectServiceMoveChildInputV1, readProjectServiceMoveChildMachineV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { readDiscussionSecondOpinionModelChildV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -619,6 +620,16 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     const accountPlaced = spec?.executionPlacement === 'account' && input.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
         && !placements.includes('machine') && !placements.includes('client');
     const clientCarrier = spec?.executionPlacement === 'client' && !spec.bindings?.rpcMethod && !placements.includes('machine');
+    let contributedMachineRole: ReturnType<typeof readDatabaseActionMachineAdmissionV1>;
+    if (input.actionId === ACTION_INVOKE_ACTION_ID_V1 && input.envelope?.target?.kind === 'machine'
+        && input.envelope.target.machineId === input.machineId) {
+        try {
+            const contribution = projectExternalActionContributedActionEnvelopeV1({ actionId: input.actionId, envelope: input.envelope });
+            contributedMachineRole = contribution && readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(contribution));
+        } catch {
+            return { kind: 'denied', code: 'unsupported_operation' };
+        }
+    }
     // This Machine carries an Account Action; it does not execute its domain
     // effect. Use admits the carrier, while the Account route owns the actual
     // Session/resource permission (including managed wake's separate Manage).
@@ -642,7 +653,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         requireOnline: input.requireOnline ?? (input.carrier === 'select' && isLiveAgentInventoryActionIdV1(input.actionId)),
         ...(input.actionId === 'approval.request.decide'
             ? { rpcMethod: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED }
-            : accountPlaced || clientCarrier ? {} : { actionId: input.actionId }) });
+            : contributedMachineRole ? { requiredRole: contributedMachineRole, operationRpcMethod: input.actionId }
+                : accountPlaced || clientCarrier ? {} : { actionId: input.actionId }) });
     if (sessionSpawnAdmission?.managedPresetAcquisition) {
         if (sessionSpawnAdmission.executionTarget.serverId !== sessionSpawnAdmission.managedPresetAcquisition.selection.homeId
             || sessionSpawnAdmission.executionTarget.machineId !== input.machineId) return { kind: 'denied', code: 'access_denied' };

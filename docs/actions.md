@@ -2911,6 +2911,12 @@ admitted catalog snapshot and contributor-occurrence fence. Both paths retain
 the shared enabled/surface/approval owners; the external API `action.invoke`
 admission and fixed API approval replay contract are unchanged.
 
+In 0.3 development, Home's signed Machine admission reads the wrapped Database
+Action's declared Machine role. Capture Status declares Use, and the Capture
+handler selects the requester's Worktree partition. Actions without a signed
+role declaration use the wrapper's Manage policy. Raw Machine RPC keeps its
+existing transport policy.
+
 In 0.3 development, built-in Action specs may declare `outputFailures` to name a
 refusal discriminant and its code field. Terminal settlement maps only a matching
 declared branch after output-schema validation. Capability preview/get/set declare

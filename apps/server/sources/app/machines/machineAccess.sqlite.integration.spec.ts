@@ -43,6 +43,7 @@ import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACTIVITY_CANCEL_ACTION_ID_V
     DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1,
     DATABASE_STRUCTURE_READ_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -414,6 +415,30 @@ describe('Machine current access (real SQLite)', () => {
             expect(await placed('action.invoke', { action, input: { ...operands, target: environmentTarget } }), actionId)
                 .toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: requester.id });
         }
+    });
+
+    it('admits Capture Status with Machine Use while preserving Capture Configure Manage and the original Account', async () => {
+        const f = await fixture();
+        const member = await account();
+        const foreign = await account();
+        const project = { serverId: 'home', machineId: f.machine.id, projectId: 'capture-project' };
+        const source = { kind: 'worktree', ...project, workspaceId: 'capture-worktree' };
+        const admit = (actorAccountId: string, targetActionId: string, input: unknown) =>
+            inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId, machineId: f.machine.id, actionId: 'action.invoke', carrier: 'select',
+                envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: f.machine.id },
+                    input: { action: parseQualifiedPluginActionId(targetActionId)!, input } },
+                authentication: { authenticationAuthority: 'present_user' },
+            }));
+        const status = (actorAccountId: string) => admit(actorAccountId, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, { source });
+        expect(await status(f.owner.id)).toMatchObject({ kind: 'admitted', role: 'manage' });
+        expect(await status(member.id)).toEqual({ kind: 'denied', code: 'access_denied' });
+        await grant(f.owner.id, f.machine.id, member.id, 'view');
+        expect(await status(foreign.id)).toEqual({ kind: 'denied', code: 'access_denied' });
+        expect(await admit(member.id, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true }))
+            .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
+        expect(await status(member.id)).toMatchObject({ kind: 'admitted', role: 'use',
+            actorAccountId: member.id, custodianAccountId: f.owner.id });
     });
 
     it('admits machine-scoped plugin daemon Actions for Manage through authenticated ingress, refusing Can use', async () => {

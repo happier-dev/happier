@@ -30,6 +30,8 @@ type Metadata = Pick<PluginActionContributionV2,
         automationSubject?: Readonly<{ kind: 'database'; field: 'target' }>;
         /** Database privilege for a local preference mutation. */
         databaseAccess?: 'read';
+        /** Explicit Use admission for a signed invocation of this target Action. */
+        machineAdmission?: 'use';
     }>;
 
 const read = { dangerLevel: 'safe', readOnly: true, placementBindings: [] } satisfies Omit<Metadata, 'title'>;
@@ -158,7 +160,7 @@ const databaseActionDeclarations = {
         confirmation: { title: 'Dismiss this database finding?' },
     },
     [database.DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1]: { ...read, title: 'Prepare database brief' },
-    [database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1]: { ...read, title: 'Read database capture status',
+    [database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1]: { ...read, machineAdmission: 'use', title: 'Read database capture status',
         description: 'Read the configured capabilities and retained capture coverage for the selected Environment or worktree.' },
     [database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: { ...read, title: 'List captured queries',
         description: 'Page through captured database query summaries within the requested source and time range.' },
@@ -215,13 +217,20 @@ const databaseActionDeclarations = {
 
 function projectPluginMetadata<T extends Record<string, Metadata>>(declarations: T) {
     return Object.fromEntries(Object.entries(declarations).map(([id, declaration]) => {
-        const { automationSubject: _automationSubject, databaseAccess: _databaseAccess, ...metadata } = declaration;
+        const { automationSubject: _automationSubject, databaseAccess: _databaseAccess,
+            machineAdmission: _machineAdmission, ...metadata } = declaration;
         return [id, metadata];
-    })) as { [K in keyof T]: Omit<T[K], 'automationSubject' | 'databaseAccess'> };
+    })) as { [K in keyof T]: Omit<T[K], 'automationSubject' | 'databaseAccess' | 'machineAdmission'> };
 }
 
 /** The strict plugin declaration contains only its public authoring fields. */
 export const databaseActionMetadata = projectPluginMetadata(databaseActionDeclarations);
+
+export function readDatabaseActionMachineAdmissionV1(actionId: string): 'use' | undefined {
+    if (!database.isDatabaseActionIdV1(actionId)) return undefined;
+    const declaration = databaseActionDeclarations[actionId];
+    return 'machineAdmission' in declaration ? declaration.machineAdmission : undefined;
+}
 
 /** Catalog and admitted invocation consume the same Database operand declaration. */
 export function readDatabaseActionAutomationMetadataV1(actionId: string): Readonly<{
