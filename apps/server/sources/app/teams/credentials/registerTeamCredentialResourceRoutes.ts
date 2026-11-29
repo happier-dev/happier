@@ -824,7 +824,7 @@ export function registerTeamCredentialResourceRoutes(
                 authentication,
             }));
             if (!result.ok) return fail(reply, result.error);
-            if ('directSources' in result.page) return reply.send(result.page);
+            if ('directSources' in result.page) return reply.send({ ...result.page, resources: [] });
             const enriched = await projectTeamCredentialBrokerAdministrationReadiness(
                 app,
                 request.userId,
