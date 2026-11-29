@@ -219,7 +219,13 @@ export function compileMysqlRowsRead(input: DatabaseRowsReadInputV1, metadata: D
     const backward = continuation?.kind === 'keyset' && continuation.direction === 'backward';
     if (continuation?.kind === 'keyset') where.push(keysetPredicate(order, continuation.values, statement, backward));
     statement.text = `SELECT ${output.map(quoteMysqlIdentifier).join(',')} FROM ${qualified(input.relation)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`;
-    if (order.length) statement.text += ` ORDER BY ${order.map(item => `(${quoteMysqlIdentifier(item.column)} IS NULL) ${nullsFirst(item) !== backward ? 'DESC' : 'ASC'},${quoteMysqlIdentifier(item.column)} ${(item.direction === 'asc') !== backward ? 'ASC' : 'DESC'}`).join(',')}`;
+    if (order.length) statement.text += ` ORDER BY ${order.map(item => {
+        const column = quoteMysqlIdentifier(item.column);
+        const ascending = (item.direction === 'asc') !== backward;
+        const first = nullsFirst(item) !== backward;
+        const needsNullOrder = first !== ascending && metadata.columns.find(definition => definition.name === item.column)?.nullable;
+        return `${needsNullOrder ? `(${column} IS NULL) ${first ? 'DESC' : 'ASC'},` : ''}${column} ${ascending ? 'ASC' : 'DESC'}`;
+    }).join(',')}`;
     statement.text += ' LIMIT ?'; statement.values.push(input.page.rows + 1);
     if (continuation?.kind === 'offset') { statement.text += ' OFFSET ?'; statement.values.push(continuation.offset); }
     return { statement, selected, output, order, backward };

@@ -152,6 +152,12 @@ function bind(statement: PostgresqlCompiledStatement, value: DatabaseValueV1): s
     statement.values.push(postgresqlParameter(value));
     return `$${statement.values.length}`;
 }
+function matchValue(column: string, parameter: string | null, cast = ''): string {
+    return parameter === null ? `${column} IS NULL` : `${column}${cast} = ${parameter}${cast}`;
+}
+function matchKey(statement: PostgresqlCompiledStatement, key: DatabaseNamedCellV1): string {
+    return matchValue(quotePostgresqlIdentifier(key.column), key.value.type === 'null' ? null : bind(statement, key.value));
+}
 export function compilePostgresqlFilter(filter: DatabaseFilterV1, statement: PostgresqlCompiledStatement): string {
     switch (filter.kind) {
         case 'null': return `${quotePostgresqlIdentifier(filter.column)} IS ${filter.isNull ? '' : 'NOT '}NULL`;
@@ -260,13 +266,13 @@ function keysetPredicate(order: readonly DatabaseOrderV1[], values: readonly Dat
         const cell = values.find(value => value.column === item.column)?.value;
         if (!cell) invalid('invalid_page_continuation');
         const column = quotePostgresqlIdentifier(item.column);
-        const value = bind(statement, cell);
+        const value = cell.type === 'null' ? null : bind(statement, cell);
         const ascending = (item.direction === 'asc') !== backward;
         const nullsFirst = (item.nulls === 'first' || (!item.nulls && item.direction === 'desc')) !== backward;
-        const after = cell.type === 'null' ? (nullsFirst ? `${column} IS NOT NULL` : 'FALSE')
+        const after = value === null ? (nullsFirst ? `${column} IS NOT NULL` : 'FALSE')
             : `(${column} ${ascending ? '>' : '<'} ${value}${nullsFirst ? '' : ` OR ${column} IS NULL`})`;
         alternatives.push(`(${[...prior, after].join(' AND ')})`);
-        prior.push(`${column} IS NOT DISTINCT FROM ${value}`);
+        prior.push(matchValue(column, value));
     }
     return `(${alternatives.join(' OR ')})`;
 }
@@ -319,7 +325,7 @@ async function readCell(query: PostgresqlQuery, input: DatabaseCellReadInputV1):
     const binary = definition.semanticType === 'binary';
     if (input.range.unit !== (binary ? 'bytes' : 'utf8_bytes')) invalid('invalid_cell_range_unit');
     const statement: PostgresqlCompiledStatement = { text: '', values: [] };
-    const key = input.key.map(item => `${quotePostgresqlIdentifier(item.column)} IS NOT DISTINCT FROM ${bind(statement, item.value)}`);
+    const key = input.key.map(item => matchKey(statement, item));
     const column = quotePostgresqlIdentifier(input.column);
     const bytes = binary ? column : `convert_to(${column}::text,'UTF8')`;
     statement.values.push(String(BigInt(input.range.offset) + 1n)); const offset = `$${statement.values.length}`;
@@ -382,7 +388,7 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
     if (change.kind === 'insert') {
         statement.text = change.values.length ? `INSERT INTO ${qualified(relation)} (${change.values.map(item => quotePostgresqlIdentifier(item.column)).join(',')}) VALUES (${change.values.map(item => write(item.column, item.value)).join(',')})` : `INSERT INTO ${qualified(relation)} DEFAULT VALUES`;
     } else {
-        const predicates = change.key.map(item => `${quotePostgresqlIdentifier(item.column)} IS NOT DISTINCT FROM ${bind(statement, item.value)}`);
+        const predicates = change.key.map(item => matchKey(statement, item));
         if (change.kind === 'update') {
             for (const item of change.values) {
                 const original = change.original.find(value => value.column === item.column);
@@ -390,9 +396,8 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
                 const definition = metadata.columns.find(value => value.name === item.column);
                 const column = quotePostgresqlIdentifier(item.column);
                 // JSON and unsupported native types (for example XML) may lack equality; compare their original native text.
-                predicates.push(definition?.nativeType === 'json' || definition?.semanticType === 'unknown'
-                    ? `${column}::text IS NOT DISTINCT FROM ${bind(statement, original.value)}::text`
-                    : `${column} IS NOT DISTINCT FROM ${bind(statement, original.value)}`);
+                const cast = definition?.nativeType === 'json' || definition?.semanticType === 'unknown' ? '::text' : '';
+                predicates.push(matchValue(column, original.value.type === 'null' ? null : bind(statement, original.value), cast));
             }
             statement.text = `UPDATE ${qualified(relation)} SET ${change.values.map(item => `${quotePostgresqlIdentifier(item.column)}=${write(item.column, item.value)}`).join(',')} WHERE ${predicates.join(' AND ')}`;
         } else statement.text = `DELETE FROM ${qualified(relation)} WHERE ${predicates.join(' AND ')}`;
@@ -489,7 +494,7 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
                 if (result.rowCount !== 1) {
                     if (result.rowCount === 0 && change.kind === 'update') {
                         const keyStatement: PostgresqlCompiledStatement = { text: '', values: [] };
-                        const key = change.key.map(item => `${quotePostgresqlIdentifier(item.column)} IS NOT DISTINCT FROM ${bind(keyStatement, item.value)}`);
+                        const key = change.key.map(item => matchKey(keyStatement, item));
                         keyStatement.text = `SELECT 1 FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')} LIMIT 1`;
                         const keyResult = await query(keyStatement);
                         throw new PostgresqlOperationError({ ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex,
