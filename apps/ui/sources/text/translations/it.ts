@@ -9650,6 +9650,10 @@ settingsSession: {
               askAgentToSuggestReplyOptionsTitle: 'Ask the agent to suggest reply options',
               askAgentToSuggestReplyOptionsEnabledSubtitle: 'The prompt asks agents to propose quick reply options when useful.',
               askAgentToSuggestReplyOptionsDisabledSubtitle: 'The prompt does not ask agents to add quick reply options.',
+              planStepsGuidanceTitle: 'Chiedi agli agenti di tenere un piano',
+              planStepsGuidanceDescription: 'Gli agenti elencano i passaggi dei lavori più lunghi e segnano i progressi, così puoi seguirli.',
+              visualSuggestionsTitle: 'Suggerisci elementi visivi',
+              visualSuggestionsDescription: 'Gli agenti possono rispondere con un grafico, una tabella o un diagramma quando spiega più del testo. Puoi sempre chiederne uno quando vuoi.',
           },
       defaultPermissions: {
         title: "Permessi predefiniti",

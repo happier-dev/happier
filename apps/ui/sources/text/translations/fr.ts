@@ -8847,6 +8847,10 @@ settingsSession: {
               askAgentToSuggestReplyOptionsTitle: 'Demander à l’agent de suggérer des réponses',
               askAgentToSuggestReplyOptionsEnabledSubtitle: 'Le prompt demande aux agents de proposer des réponses rapides quand c’est utile.',
               askAgentToSuggestReplyOptionsDisabledSubtitle: 'Le prompt ne demande pas aux agents d’ajouter des réponses rapides.',
+              planStepsGuidanceTitle: 'Demander aux agents de tenir un plan',
+              planStepsGuidanceDescription: 'Les agents listent les étapes des tâches longues et indiquent leur avancement, pour que vous puissiez suivre.',
+              visualSuggestionsTitle: 'Suggérer des visuels',
+              visualSuggestionsDescription: 'Les agents peuvent répondre avec un graphique, un tableau ou un diagramme quand cela explique mieux que du texte. Vous pouvez toujours en demander un.',
           },
           defaultPermissions: {
               title: 'Permissions par défaut',

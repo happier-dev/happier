@@ -9303,6 +9303,10 @@ settingsSession: {
               askAgentToSuggestReplyOptionsTitle: 'Ask the agent to suggest reply options',
               askAgentToSuggestReplyOptionsEnabledSubtitle: 'The prompt asks agents to propose quick reply options when useful.',
               askAgentToSuggestReplyOptionsDisabledSubtitle: 'The prompt does not ask agents to add quick reply options.',
+              planStepsGuidanceTitle: 'Просить агентов вести план',
+              planStepsGuidanceDescription: 'Агенты перечисляют шаги долгой работы и отмечают прогресс, чтобы вы могли за ним следить.',
+              visualSuggestionsTitle: 'Предлагать визуализации',
+              visualSuggestionsDescription: 'Агенты могут ответить графиком, таблицей или диаграммой, если это нагляднее текста. Вы всегда можете попросить об этом сами.',
           },
       defaultPermissions: {
         title: "Разрешения по умолчанию",

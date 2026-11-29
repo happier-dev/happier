@@ -8851,6 +8851,10 @@ settingsSession: {
               askAgentToSuggestReplyOptionsTitle: 'Ask the agent to suggest reply options',
               askAgentToSuggestReplyOptionsEnabledSubtitle: 'The prompt asks agents to propose quick reply options when useful.',
               askAgentToSuggestReplyOptionsDisabledSubtitle: 'The prompt does not ask agents to add quick reply options.',
+              planStepsGuidanceTitle: 'Demana als agents que mantinguin un pla',
+              planStepsGuidanceDescription: 'Els agents enumeren els passos de les feines llargues i marquen el progrés perquè el puguis seguir.',
+              visualSuggestionsTitle: 'Suggereix elements visuals',
+              visualSuggestionsDescription: 'Els agents poden respondre amb un gràfic, una taula o un diagrama quan expliqui més que el text. Sempre pots demanar-ne un.',
           },
           defaultPermissions: {
               title: 'Permisos per defecte',

@@ -7981,6 +7981,10 @@ settingsSession: {
               askAgentToSuggestReplyOptionsTitle: 'Ask the agent to suggest reply options',
               askAgentToSuggestReplyOptionsEnabledSubtitle: 'The prompt asks agents to propose quick reply options when useful.',
               askAgentToSuggestReplyOptionsDisabledSubtitle: 'The prompt does not ask agents to add quick reply options.',
+              planStepsGuidanceTitle: '讓代理維護計畫',
+              planStepsGuidanceDescription: '代理會列出較長工作的步驟並標記進度，方便你追蹤。',
+              visualSuggestionsTitle: '建議使用視覺化內容',
+              visualSuggestionsDescription: '當圖表、表格或示意圖比文字更清楚時，代理可能會以此回答。你隨時都可以主動要求。',
           },
           defaultPermissions: {
               title: '預設權限',

@@ -34,8 +34,17 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
     expect(resolveCodingPromptBehaviorV1(settingsLike)).toEqual({
       v: 1,
       sessionTitleUpdates: 'initial',
+      planStepsGuidance: true,
+      visualSuggestions: true,
       responseOptions: 'agent',
     });
+  });
+
+  it('keeps the Account plan steps and visual switches when a profile override applies', () => {
+    expect(resolveCodingPromptBehaviorV1WithOverride({
+      settingsLike: { codingPromptBehaviorV1: { planStepsGuidance: false, visualSuggestions: false } },
+      override: { responseOptions: 'disabled' },
+    })).toMatchObject({ planStepsGuidance: false, visualSuggestions: false, responseOptions: 'disabled' });
   });
 
   it.each(['initial', 'ongoing', 'disabled'] as const)('preserves an explicit %s title preference', (sessionTitleUpdates) => {
@@ -68,6 +77,8 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
       expect(result).toEqual({
         v: 1,
         sessionTitleUpdates: 'initial', // from global default
+        planStepsGuidance: true,
+        visualSuggestions: true,
         responseOptions: 'disabled',   // from override
       });
     });
@@ -108,7 +119,7 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
         override: undefined,
       });
 
-      expect(result).toEqual({ v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled' });
+      expect(result).toEqual({ v: 1, sessionTitleUpdates: 'initial', planStepsGuidance: true, visualSuggestions: true, responseOptions: 'disabled' });
     });
 
     it('null override => returns global', () => {
@@ -159,6 +170,8 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
         codingPromptBehaviorV1: {
           v: 1,
           sessionTitleUpdates: 'initial',
+          planStepsGuidance: true,
+          visualSuggestions: true,
           responseOptions: 'disabled',
         },
       });
@@ -189,6 +202,8 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
         codingPromptBehaviorV1: {
           v: 1,
           sessionTitleUpdates: 'initial',
+          planStepsGuidance: true,
+          visualSuggestions: true,
           responseOptions: 'disabled',
         },
       });
@@ -206,6 +221,8 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
         codingPromptBehaviorV1: {
           v: 1,
           sessionTitleUpdates: 'initial',
+          planStepsGuidance: true,
+          visualSuggestions: true,
           responseOptions: 'disabled',
         },
       });

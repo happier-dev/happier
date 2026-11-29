@@ -8860,6 +8860,10 @@ settingsSession: {
               askAgentToSuggestReplyOptionsTitle: 'Den Agent bitten, Antwortvorschläge zu machen',
               askAgentToSuggestReplyOptionsEnabledSubtitle: 'Der Prompt bittet Agents, bei Bedarf schnelle Antwortoptionen vorzuschlagen.',
               askAgentToSuggestReplyOptionsDisabledSubtitle: 'Der Prompt bittet Agents nicht um schnelle Antwortoptionen.',
+              planStepsGuidanceTitle: 'Agenten einen Plan führen lassen',
+              planStepsGuidanceDescription: 'Agenten listen die Schritte längerer Arbeit auf und markieren den Fortschritt, damit du ihn verfolgen kannst.',
+              visualSuggestionsTitle: 'Visualisierungen vorschlagen',
+              visualSuggestionsDescription: 'Agenten können mit einem Diagramm, einer Tabelle oder einer Grafik antworten, wenn das mehr erklärt als Text. Du kannst jederzeit selbst danach fragen.',
           },
           defaultPermissions: {
               title: 'Standardberechtigungen',

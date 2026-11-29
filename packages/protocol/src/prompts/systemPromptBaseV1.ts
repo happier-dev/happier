@@ -2,6 +2,7 @@ import { trimIdent } from '../strings/trimIdent.js';
 import { isSessionHappierToolsEnabled } from '../mcpServers/sessionSelectionV1.js';
 import {
   isCodingPromptResponseOptionsEnabled,
+  resolveCodingPromptBehaviorV1,
   resolveCodingPromptSessionTitleInstructionModeV1,
 } from './codingPromptBehaviorV1.js';
 
@@ -62,6 +63,18 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1 = trimIdent(`
   Treat these \`@path\` references as file paths relative to the session/worktree. When you see them, open and analyze the referenced files before answering.
 `);
 
+export const HAPPIER_BASE_SYSTEM_PROMPT_DIAGRAMS_V1 = trimIdent(`
+  # Diagrams
+
+  A \`mermaid\` code block in your Markdown reply renders as a diagram in Happier. Use one when a structure you changed or explained (architecture, data flow, before and after) is clearer as a diagram than as prose; otherwise answer in prose.
+`);
+
+export const HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_V1 = trimIdent(`
+  # Plan steps
+
+  When you keep a plan or todo list for work with several distinct steps, Happier shows it to the user. Write the steps before you start, keep exactly one step in progress, mark each step complete as soon as it is done, and keep step titles stable when you update the list.
+`);
+
 export function buildHappierBaseSystemPromptV1(args?: Readonly<{
   settings?: Record<string, unknown> | null | undefined;
   sessionTitleToolAvailable?: boolean;
@@ -78,6 +91,9 @@ export function buildHappierBaseSystemPromptV1(args?: Readonly<{
   if (isCodingPromptResponseOptionsEnabled(args?.settings)) {
     blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1);
   }
+  const behavior = resolveCodingPromptBehaviorV1(args?.settings);
+  if (behavior.planStepsGuidance) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_V1);
+  if (behavior.visualSuggestions) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_DIAGRAMS_V1);
   blocks.push(
     HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1,

@@ -9045,6 +9045,10 @@ settingsSession: {
               askAgentToSuggestReplyOptionsTitle: 'Ask the agent to suggest reply options',
               askAgentToSuggestReplyOptionsEnabledSubtitle: 'The prompt asks agents to propose quick reply options when useful.',
               askAgentToSuggestReplyOptionsDisabledSubtitle: 'The prompt does not ask agents to add quick reply options.',
+              planStepsGuidanceTitle: '让代理维护计划',
+              planStepsGuidanceDescription: '代理会列出较长工作的步骤并标记进度，方便你跟进。',
+              visualSuggestionsTitle: '建议使用可视化内容',
+              visualSuggestionsDescription: '当图表、表格或示意图比文字更清楚时，代理可能会以此回答。你随时都可以主动要求。',
           },
     defaultPermissions: {
       title: "默认权限",

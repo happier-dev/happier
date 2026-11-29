@@ -9565,6 +9565,10 @@ settingsSession: {
               askAgentToSuggestReplyOptionsTitle: 'Ask the agent to suggest reply options',
               askAgentToSuggestReplyOptionsEnabledSubtitle: 'The prompt asks agents to propose quick reply options when useful.',
               askAgentToSuggestReplyOptionsDisabledSubtitle: 'The prompt does not ask agents to add quick reply options.',
+              planStepsGuidanceTitle: 'エージェントに計画を立てさせる',
+              planStepsGuidanceDescription: '長めの作業では、エージェントが手順を一覧にして進捗を記録するので、流れを追えます。',
+              visualSuggestionsTitle: 'ビジュアルを提案する',
+              visualSuggestionsDescription: '文章より伝わるときは、エージェントがグラフ・表・図で回答することがあります。いつでも自分から依頼することもできます。',
           },
       defaultPermissions: {
         title: "デフォルト権限",
