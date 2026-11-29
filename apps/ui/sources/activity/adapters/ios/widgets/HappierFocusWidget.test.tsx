@@ -34,6 +34,7 @@ vi.mock('react-native', async (importOriginal) => {
     return {
         ...actual,
         PlatformColor: (value: string) => value,
+        DynamicColorIOS: (value: { light: string; dark: string }) => ({ dynamic: value }),
     };
 });
 

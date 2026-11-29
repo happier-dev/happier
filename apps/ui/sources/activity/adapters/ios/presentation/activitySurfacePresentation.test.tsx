@@ -30,6 +30,7 @@ vi.mock('react-native', async (importOriginal) => {
     return {
         ...actual,
         PlatformColor: (value: string) => value,
+        DynamicColorIOS: (value: { light: string; dark: string }) => ({ dynamic: value }),
     };
 });
 
@@ -38,10 +39,9 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildActivitySurfaceSnapshot } from '@/activity/presentation/activitySurfaceSnapshot';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import {
-    resolveActivitySurfaceAttentionTintName,
+    resolveActivitySurfaceAttentionTone,
     resolveActivitySurfaceAttentionSymbol,
     isActivitySurfaceUrgentAttentionState,
-    resolveActivitySurfaceCompactLabel,
     renderActivitySurfaceCounts,
     resolveActivitySurfaceSessionCardButtonStyle,
     renderActivitySurfaceOverflowBadge,
@@ -103,13 +103,6 @@ describe('activitySurfacePresentation helpers', () => {
         expect(badge.props.modifiers?.some((modifier) => modifier?.$type === 'background')).toBe(true);
     });
 
-    it('prefers overflow counts over long compact labels', () => {
-        expect(resolveActivitySurfaceCompactLabel({
-            session: createSessionCard(),
-            overflowCount: 2,
-        })).toBe('+2');
-    });
-
     it('prefers preview text over status text for shared primary detail rendering', () => {
         expect(resolveActivitySurfacePrimaryDetailText(createSessionCard())).toBe('Need your approval');
     });
@@ -119,22 +112,27 @@ describe('activitySurfacePresentation helpers', () => {
         expect(resolveActivitySurfaceAttentionSymbol('action_required')).toBe('exclamationmark.bubble.fill');
     });
 
-    it('alternates the thinking symbol on a deterministic one second cadence', () => {
+    it('keeps one thinking symbol whatever the time of the render', () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-05-05T12:00:00.000Z'));
-        expect(resolveActivitySurfaceAttentionSymbol('thinking')).toBe('sparkles');
-
+        const first = resolveActivitySurfaceAttentionSymbol('thinking');
         vi.setSystemTime(new Date('2026-05-05T12:00:01.000Z'));
-        expect(resolveActivitySurfaceAttentionSymbol('thinking')).toBe('sparkles.rectangle.stack.fill');
-
+        expect(resolveActivitySurfaceAttentionSymbol('thinking')).toBe(first);
         vi.useRealTimers();
     });
 
-    it('maps attention states to stable system tint names', () => {
-        expect(resolveActivitySurfaceAttentionTintName('permission_required')).toBe('systemRed');
-        expect(resolveActivitySurfaceAttentionTintName('action_required')).toBe('systemOrange');
-        expect(resolveActivitySurfaceAttentionTintName('thinking')).toBe('systemBlue');
-        expect(resolveActivitySurfaceAttentionTintName('waiting')).toBe('secondaryLabel');
+    it('gives a failed Session its own visible symbol instead of the idle one', () => {
+        expect(resolveActivitySurfaceAttentionSymbol('failed')).toBe('exclamationmark.triangle.fill');
+        expect(resolveActivitySurfaceAttentionSymbol('failed')).not.toBe(resolveActivitySurfaceAttentionSymbol('waiting'));
+    });
+
+    it('speaks one state vocabulary: amber needs you, rose failed, every other glyph stays ink', () => {
+        expect(resolveActivitySurfaceAttentionTone('permission_required')).toBe('attention');
+        expect(resolveActivitySurfaceAttentionTone('action_required')).toBe('attention');
+        expect(resolveActivitySurfaceAttentionTone('failed')).toBe('danger');
+        expect(resolveActivitySurfaceAttentionTone('thinking')).toBe('ink');
+        expect(resolveActivitySurfaceAttentionTone('unread')).toBe('ink');
+        expect(resolveActivitySurfaceAttentionTone('waiting')).toBe('ink');
     });
 
     it('uses a shared plain button style so the session chrome comes from the custom surface', () => {
@@ -162,7 +160,7 @@ describe('activitySurfacePresentation helpers', () => {
                 (button.props.children as React.ReactElement<{ children?: React.ReactNode }>).props.children
             )[0] as React.ReactElement<{ children?: React.ReactNode }>).props.children
         )[0] as React.ReactElement<{ modifiers?: unknown[] }>;
-        expect(image.props.modifiers).toContain('systemRed');
+        expect(image.props.modifiers).toContainEqual({ dynamic: { light: '#945200', dark: '#E0B65A' } });
         const texts = collectTextValues(button);
 
         expect(texts).toEqual([

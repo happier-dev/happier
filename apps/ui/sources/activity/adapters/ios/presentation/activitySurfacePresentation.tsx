@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { PlatformColor } from 'react-native';
+import { DynamicColorIOS, PlatformColor, type ColorValue } from 'react-native';
 
 import { Button, HStack, Image, Text, VStack } from '@expo/ui/swift-ui';
 import {
@@ -16,11 +16,13 @@ import {
     type BuiltInModifier,
 } from '@expo/ui/swift-ui/modifiers';
 import type { SFSymbol } from 'sf-symbols-typescript';
+import { listSessionPresentationStatesForWorkStatusFilterV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 
 import { ACTIVITY_SURFACE_TARGETS, createActivitySurfaceSessionTarget } from '@/activity/actions/activitySurfaceTargets';
 import type { ActivitySurfaceSnapshot } from '@/activity/presentation/activitySurfaceSnapshot';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
 import { activityInstanceKey } from '@/sync/domains/session/sessionAddress';
+import { darkTheme, lightTheme } from '@/theme';
 import { resolveLiveActivityUpdateBudget } from '../liveActivities/resolveLiveActivityUpdateBudget';
 
 export type ActivitySurfaceWidgetPreset = 'focus' | 'sessions';
@@ -56,6 +58,22 @@ export function isActivitySurfaceUrgentAttentionState(
     return resolveLiveActivityUpdateBudget({ attentionState, runtimeVisibility: 'foreground_unlocked' }).template === 'urgentAttention';
 }
 
+// One state vocabulary, read from the Protocol Work status owner: amber means the Session needs you,
+// rose means it failed, and every other glyph stays ink.
+const NEEDS_YOU_STATES: ReadonlySet<string> = new Set(listSessionPresentationStatesForWorkStatusFilterV1('needs_you'));
+const FAILED_STATES: ReadonlySet<string> = new Set(listSessionPresentationStatesForWorkStatusFilterV1('failed'));
+const OFFLINE_STATES: ReadonlySet<string> = new Set(listSessionPresentationStatesForWorkStatusFilterV1('offline'));
+
+export type ActivitySurfaceAttentionTone = 'attention' | 'danger' | 'ink';
+
+export function resolveActivitySurfaceAttentionTone(
+    attentionState: ActivitySurfaceSessionViewModel['attentionState'],
+): ActivitySurfaceAttentionTone {
+    if (NEEDS_YOU_STATES.has(attentionState)) return 'attention';
+    if (FAILED_STATES.has(attentionState)) return 'danger';
+    return 'ink';
+}
+
 export function resolveActivitySurfaceAttentionSymbol(
     attentionState: ActivitySurfaceSessionViewModel['attentionState'],
 ): SFSymbol {
@@ -64,39 +82,37 @@ export function resolveActivitySurfaceAttentionSymbol(
             return 'hand.raised.fill';
         case 'action_required':
             return 'exclamationmark.bubble.fill';
+        case 'failed':
+            return 'exclamationmark.triangle.fill';
+        case 'finished_unseen':
+            return 'checkmark';
         case 'thinking':
-            return Math.floor(Date.now() / 1_000) % 2 === 0 ? 'sparkles' : 'sparkles.rectangle.stack.fill';
+            return 'sparkles';
         case 'pending_input':
             return 'clock.badge.exclamationmark';
         case 'mentioned':
             return 'at.circle.fill';
         case 'unread':
             return 'tray.full.fill';
-        case 'waiting':
         default:
-            return 'circle.dotted';
+            return OFFLINE_STATES.has(attentionState) ? 'wifi.slash' : 'circle.dotted';
     }
 }
 
-export function resolveActivitySurfaceAttentionTintName(
-    attentionState: ActivitySurfaceSessionViewModel['attentionState'],
-): string {
-    switch (attentionState) {
-        case 'permission_required':
-            return 'systemRed';
-        case 'action_required':
-            return 'systemOrange';
-        case 'thinking':
-            return 'systemBlue';
-        case 'pending_input':
-            return 'systemYellow';
-        case 'finished_unseen':
-        case 'mentioned':
-        case 'unread':
-            return 'systemIndigo';
-        case 'waiting':
-        default:
-            return 'secondaryLabel';
+function resolveActivitySurfaceAttentionToneColor(tone: ActivitySurfaceAttentionTone): ColorValue {
+    switch (tone) {
+        case 'attention':
+            return DynamicColorIOS({
+                light: lightTheme.colors.state.attention.foreground,
+                dark: darkTheme.colors.state.attention.foreground,
+            });
+        case 'danger':
+            return DynamicColorIOS({
+                light: lightTheme.colors.state.danger.foreground,
+                dark: darkTheme.colors.state.danger.foreground,
+            });
+        case 'ink':
+            return PlatformColor('secondaryLabel');
     }
 }
 
@@ -104,7 +120,7 @@ export function buildActivitySurfaceAttentionIconModifiers(
     attentionState: ActivitySurfaceSessionViewModel['attentionState'],
 ): BuiltInModifier[] {
     return [
-        foregroundStyle(PlatformColor(resolveActivitySurfaceAttentionTintName(attentionState))),
+        foregroundStyle(resolveActivitySurfaceAttentionToneColor(resolveActivitySurfaceAttentionTone(attentionState))),
     ];
 }
 
@@ -112,17 +128,6 @@ export function resolveActivitySurfacePrimaryDetailText(
     session: ActivitySurfaceRenderableSession,
 ): string | null {
     return session.previewText ?? session.statusText ?? session.subtitle ?? null;
-}
-
-export function resolveActivitySurfaceCompactLabel(params: Readonly<{
-    session: ActivitySurfaceRenderableSession;
-    overflowCount?: number;
-}>): string {
-    if ((params.overflowCount ?? 0) > 0) {
-        return `+${params.overflowCount}`;
-    }
-
-    return resolveActivitySurfacePrimaryDetailText(params.session) ?? params.session.title;
 }
 
 export function resolveActivitySurfaceDetailLines(
@@ -419,57 +424,9 @@ export function renderActivitySurfaceSessionStrip(
     );
 }
 
-export function renderActivitySurfaceOpenPrimaryButton(
-    label: string,
-    target: string = ACTIVITY_SURFACE_TARGETS.openPrimarySession,
-): React.ReactElement {
-    return renderActivitySurfaceActionChip(label, target);
-}
-
 export function renderActivitySurfaceOpenInboxButton(
     label: string,
     target: string = ACTIVITY_SURFACE_TARGETS.openInbox,
 ): React.ReactElement {
     return renderActivitySurfaceActionChip(label, target);
-}
-
-export function renderActivitySurfaceAttentionCountBadge(
-    value: number,
-    label: string,
-): React.ReactElement {
-    return (
-        <VStack modifiers={buildPanelModifiers({ elevated: true, paddingAll: 10, radius: 18 })} spacing={2}>
-            <Text modifiers={[font({ weight: 'bold', design: 'rounded', size: 18 })]}>
-                {value}
-            </Text>
-            <Text modifiers={[font({ weight: 'semibold', design: 'rounded', size: 11 }), foregroundStyle({ type: 'hierarchical', style: 'secondary' })]}>
-                {label}
-            </Text>
-        </VStack>
-    );
-}
-
-export function renderActivitySurfacePrimarySummary(
-    title: string,
-    detailLines: readonly string[],
-): React.ReactElement {
-    return (
-        <VStack modifiers={buildPanelModifiers({ paddingAll: 12, radius: 22 })} spacing={6}>
-            <Text modifiers={[font({ weight: 'semibold', design: 'rounded', size: 15 }), lineLimit(1)]}>
-                {title}
-            </Text>
-            {detailLines.map((line) => (
-                <Text
-                    key={line}
-                    modifiers={[
-                        font({ size: 12 }),
-                        lineLimit(1),
-                        foregroundStyle({ type: 'hierarchical', style: 'secondary' }),
-                    ]}
-                >
-                    {line}
-                </Text>
-            ))}
-        </VStack>
-    );
 }

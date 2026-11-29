@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { readdirSync } = require('node:fs');
+const { existsSync, readdirSync } = require('node:fs');
 const { createRequire } = require('node:module');
 
 const appConfigRequire = createRequire(__filename);
@@ -29,6 +29,20 @@ function normalizeVariantOverride(raw) {
         return 'production';
     }
     return '';
+}
+
+// Live Activity identity marks: one template asset per Agent plugin's canonical agent-mark.svg,
+// keyed by the plugin (Agent) id the snapshot's identity.assetKey carries.
+function resolveLiveActivityAgentMarkAssets() {
+    const pluginsDir = path.join(__dirname, '../../packages/plugins');
+    const assets = {};
+    for (const entry of readdirSync(pluginsDir, { withFileTypes: true })) {
+        const markPath = path.join(pluginsDir, entry.name, 'assets', 'agent-mark.svg');
+        if (entry.isDirectory() && existsSync(markPath)) {
+            assets[`agent-mark-${entry.name}`] = path.relative(__dirname, markPath);
+        }
+    }
+    return assets;
 }
 
 function readBoolEnv(name, defaultValue = false) {
@@ -553,13 +567,14 @@ const baseExpoConfig = {
                             description: "Shows multiple active sessions and their current attention state.",
                             supportedFamilies: ["systemSmall", "systemMedium", "systemLarge"],
                         },
-                        {
-                            name: "HappierFocusLiveActivity",
-                            displayName: "Happier Focus Live",
-                            description: "Shows the focused session on the Lock Screen and in the Dynamic Island.",
-                            supportedFamilies: ["accessoryRectangular"],
-                        },
                     ],
+                    // The Live Activity is drawn natively over the same JSON snapshot; agent marks
+                    // come from each Agent plugin's canonical agent-mark.svg.
+                    liveActivity: {
+                        widgetName: "HappierFocusLiveActivityWidget",
+                        sourceFiles: ["./widgets/native/HappierFocusLiveActivityView.swift"],
+                        svgAssets: resolveLiveActivityAgentMarkAssets(),
+                    },
                 }
             ],
             "expo-mail-composer",
