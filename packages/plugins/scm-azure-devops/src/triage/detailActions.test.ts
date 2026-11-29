@@ -433,6 +433,35 @@ describe('Azure policies plane', () => {
     expect(settled.evaluations[0]?.isBuildValidation).toBe(false);
   });
 
+  it('fetches statuses and the first page of policy evaluations concurrently', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const seam = harness(respondWith(collection([
+      {
+        evaluationId: 'e1',
+        status: 'approved',
+        configuration: { isBlocking: true, type: { id: 'aaaaaaaa-0000-0000-0000-000000000000', displayName: 'Reviewers' } },
+      },
+    ])));
+    const baseRequest = seam.context.services.http.request;
+    seam.context.services.http.request = async (request) => {
+      const isPolicyFetch = request.url.includes('/statuses') || request.url.includes('/policy/evaluations');
+      if (isPolicyFetch) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+      }
+      return baseRequest(request);
+    };
+
+    const settled = AzurePoliciesResultV1Schema.parse(
+      await readAzureDevOpsPolicies(planeInput(), seam.context),
+    );
+    expect(settled.kind).toBe('policies');
+    expect(maxInFlight).toBe(2);
+  });
+
   it('classifies a build validation only by its documented configuration type id', async () => {
     const seam = harness(respondWith(collection([
       {

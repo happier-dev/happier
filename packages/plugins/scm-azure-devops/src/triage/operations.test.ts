@@ -628,14 +628,14 @@ describe('Azure DevOps Triage scan', () => {
     expect(recorder.urls).toHaveLength(0);
   });
 
-  it('refuses a configured base retargeted while its credential is materializing', async () => {
-    let publishedBases: readonly string[] = [BASE_URL];
-    const recorder = createRecorder(happyPath(), {
-      publishedBases: () => publishedBases,
-      onMaterialize: () => {
-        publishedBases = ['https://dev.azure.com/other-org'];
-      },
-    });
+  it('checks configured base currency once at admission rather than re-checking after materialization', async () => {
+    let listAccountCalls = 0;
+    const recorder = createRecorder(happyPath());
+    const baseListAccounts = recorder.services.connectedAccounts.listAccounts.bind(recorder.services.connectedAccounts);
+    recorder.services.connectedAccounts.listAccounts = async (...args) => {
+      listAccountCalls += 1;
+      return baseListAccounts(...args);
+    };
 
     const result = await runAzureTriageScan({
       services: recorder.services,
@@ -647,11 +647,8 @@ describe('Azure DevOps Triage scan', () => {
       signal: new AbortController().signal,
     });
 
-    expect(result.kind).toBe('failed');
-    if (result.kind !== 'failed') throw new Error('a retargeted configured base must not be read');
-    expect(result.failure.code).toBe('azure-devops/configured-base-stale');
-    expect(recorder.materializedAccounts).toEqual([accountRef('account-1')]);
-    expect(recorder.urls).toHaveLength(0);
+    expect(result.kind).toBe('complete');
+    expect(listAccountCalls).toBe(1);
   });
 
   it('does not report a configured account disconnected when a truncated listing omitted it', async () => {
@@ -951,6 +948,9 @@ describe('Azure DevOps Triage scan', () => {
           pullRequest(100 + index)
         )));
       }
+      if (request.url.includes('searchCriteria.reviewerId')) {
+        return page([]);
+      }
       throw new Error(`unexpected request: ${request.url}`);
     });
 
@@ -967,7 +967,7 @@ describe('Azure DevOps Triage scan', () => {
         code: 'azure-devops/provider-overdelivery',
       },
     });
-    expect(recorder.urls.some((url) => url.includes('searchCriteria.reviewerId'))).toBe(false);
+    expect(recorder.urls.some((url) => url.includes('%24skip=30') || url.includes('$skip=30'))).toBe(false);
   });
 
   it('refuses a continuation replayed against another configured base before provider reads', async () => {
@@ -2368,5 +2368,71 @@ describe('Azure pull request opened from an identity-only link', () => {
     } finally {
       await kit.dispose();
     }
+  });
+
+  it('overlaps connectionData and pull request reread in runAzureTriageGet after authorizing once', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const baseRecorder = createRecorder((request) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/connectionData')) return { body: CONNECTION_DATA };
+      if (path === identityPath || path === retainedPath) return { body: pullRequest(22) };
+      throw new Error(`Unexpected Azure request path: ${path}`);
+    });
+    const baseTransport = baseRecorder.services.transport;
+    const services: AzureTriageReadServices = {
+      ...baseRecorder.services,
+      async transport(request) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlight -= 1;
+        return baseTransport(request);
+      },
+    };
+    const result = await runAzureTriageGet({
+      services,
+      request: input,
+      signal: new AbortController().signal,
+    });
+    expect(result.kind).toBe('present');
+    expect(maxInFlight).toBe(2);
+    expect(baseRecorder.materializedAccounts).toHaveLength(1);
+  });
+
+  it('overlaps authored and reviewer pull request lanes in walkAzureScan when both fit the remaining budget', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const baseRecorder = createRecorder(happyPath({
+      authored: [pullRequest(17)],
+      reviewer: [pullRequest(18)],
+    }));
+    const baseTransport = baseRecorder.services.transport;
+    const services: AzureTriageReadServices = {
+      ...baseRecorder.services,
+      async transport(request) {
+        const isLane = request.url.includes('searchCriteria.creatorId') || request.url.includes('searchCriteria.reviewerId');
+        if (isLane) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          inFlight -= 1;
+        }
+        return baseTransport(request);
+      },
+    };
+    const result = await runAzureTriageScan({
+      services,
+      request: {
+        v: 1,
+        instance: configuredInstance(),
+        page: { kind: 'initial', limit: 64 },
+      },
+      signal: new AbortController().signal,
+    });
+    expect(result.kind).toBe('complete');
+    if (result.kind !== 'complete') return;
+    expect(maxInFlight).toBe(2);
+    expect(result.observations.map((o) => o.localRef.entryId)).toEqual(['17', '18']);
   });
 });
