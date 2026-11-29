@@ -295,14 +295,23 @@ describe('Deployment Action front door', () => {
     expect(writes).toEqual([preparedInput]);
   });
 
-  it.each(['preview', 'companion'] as const)('retains template-derived preview runtime placement only for the exact admitted preview reference (%s)', async path => {
+  it.each([
+    { name: 'the admitted preview', path: 'preview', change: {}, errorCode: null },
+    { name: 'the admitted companion', path: 'companion', change: {}, errorCode: null },
+    { name: 'a changed template', path: 'preview', change: { preview: { templateEnvironmentId: 'other-template' } }, errorCode: 'approval_stale' },
+    { name: 'a changed template revision', path: 'preview', change: { preview: { expectedTemplateRevision: 8 } }, errorCode: 'approval_stale' },
+    { name: 'a changed pull request', path: 'preview', change: { preview: { pullRequestId: 'pr-18' } }, errorCode: 'approval_stale' },
+    { name: 'a changed runtime link', path: 'preview', change: { preview: { runtimeTargetLinkId: 'other-runtime' } }, errorCode: 'approval_stale' },
+    { name: 'a changed companion parent', path: 'companion', change: { previewCompanionOfEnvironmentId: 'another-main-preview' }, errorCode: 'approval_stale' },
+    { name: 'a missing companion parent', path: 'companion', change: { previewCompanionOfEnvironmentId: undefined }, errorCode: 'invalid_action_output' },
+  ] as const)('checks the prepared preview Create for $name', async ({ path, change, errorCode }) => {
     const reference = { templateEnvironmentId: 'template', expectedTemplateRevision: 7,
       pullRequestId: 'pr-17', runtimeTargetLinkId: 'template-runtime' };
     const repository = { kind: 'github', deployment: 'https://github.com', repository: 'owner/app' };
     const input = { serverId: 'home', projectSourceId: 'source', requestKey: 'preview-create',
       purpose: path === 'companion' ? 'standard' : 'preview', protection: 'nonProduction', deployerMode: 'managers',
       ...(path === 'companion' ? { previewCompanionOfEnvironmentId: 'main-preview' } : {}), preview: { ...reference,
-        headSha: 'a'.repeat(40), provenance: { v: 1, templateEnvironmentId: reference.templateEnvironmentId,
+        pullRequestTitle: 'Add preview', headSha: 'a'.repeat(40), provenance: { v: 1, templateEnvironmentId: reference.templateEnvironmentId,
           runtimeTargetLinkId: reference.runtimeTargetLinkId, repository, headRepository: repository,
           pullRequestId: reference.pullRequestId, pullRequestNumber: 17, author: { id: 'author', login: 'contributor' } } } };
     const preparedInput = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: input.serverId,
@@ -317,7 +326,7 @@ describe('Deployment Action front door', () => {
       buildMachineId: 'template-builder', retainPreviousDeployments: 0 },
       sources: { controllerMachineId: 'explicit', buildMachineId: 'explicit', retainPreviousDeployments: 'project' } },
       creationDefaultsBasis: { projectSourceId: 'source', sourceRevision: 1, projectDefaultsRevision: 2, content: null } };
-    let reviewedInput = preparedInput;
+    const reviewedInput = { ...preparedInput, ...change, preview: { ...reference, ...('preview' in change ? change.preview : {}) } };
     const writes: unknown[] = [];
     const executor = createActionExecutor({
       resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(
@@ -331,22 +340,14 @@ describe('Deployment Action front door', () => {
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       serverId: 'home', runtimeAccountId: 'owner' } as const;
     const prepared = await executor.prepare('deployments.environments.create', input, context);
+    if (errorCode !== null) {
+      expect(prepared).toMatchObject({ kind: 'settled', result: { ok: false, errorCode } });
+      expect(writes).toEqual([]);
+      return;
+    }
     expect(prepared.kind, JSON.stringify(prepared)).toBe('ready');
     if (prepared.kind !== 'ready') throw new Error('Expected admitted preview creation');
     await expect(prepared.invocation.run()).resolves.toMatchObject({ ok: true });
-    expect(writes).toEqual([preparedInput]);
-    if (path === 'companion') for (const parent of ['another-main-preview', undefined]) {
-      const { previewCompanionOfEnvironmentId: _parent, ...withoutParent } = preparedInput;
-      reviewedInput = { ...withoutParent, ...(parent ? { previewCompanionOfEnvironmentId: parent } : {}) };
-      await expect(executor.prepare('deployments.environments.create', input, context)).resolves.toMatchObject({
-        kind: 'settled', result: { ok: false, errorCode: parent === undefined ? 'invalid_action_output' : 'approval_stale' },
-      });
-      expect(writes).toEqual([preparedInput]);
-    }
-    reviewedInput = { ...preparedInput, preview: { ...reference, expectedTemplateRevision: 8 } };
-    await expect(executor.prepare('deployments.environments.create', input, context)).resolves.toMatchObject({
-      kind: 'settled', result: { ok: false, errorCode: 'approval_stale' },
-    });
     expect(writes).toEqual([preparedInput]);
   });
 

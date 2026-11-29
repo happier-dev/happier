@@ -12,6 +12,10 @@ import { ActionsSettingsV1Schema, type ActionExecutorContext } from '@happier-de
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { prepareHostReviewedChildPolicyV1, prepareHostReviewedChildrenV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleApproval';
 import { prepareForkPreviewCreateForHost } from './forkPreviewCreateForHost';
+import { resolvePreviewWorkflowForHost } from './previewWorkflowForHost';
+import { resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentEnvironmentCreateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -86,6 +90,8 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
     const published = new Map<string, Record<string, unknown>>();
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(url).pathname;
+        if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
+        if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
         if (path === '/v1/account/encryption/currentness') return { status: 200,
             data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
@@ -113,6 +119,12 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
     vi.spyOn(axios, 'request').mockImplementation(async request => {
         const path = new URL(request.url!).pathname;
         const projection = new URL(request.url!).searchParams.get('projection');
+        const sourceId = template.environment.projectSourceId;
+        if (request.method === 'GET' && path === `/v1/projects/sources/${sourceId}`) return { status: 200,
+            data: { ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'Project',
+                owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner' } } };
+        if (request.method === 'GET' && path === `/v1/projects/${sourceId}/deployment-defaults`) return { status: 200,
+            data: { ok: true, projectSourceId: sourceId, sourceRevision: 1, revision: 0, content: null } };
         if (request.method === 'GET' && projection === 'approvalScope') {
             const environment = path.endsWith('/fork-child') ? forkEnvironment : template.environment;
             return { status: 200, data: { ok: true, environment: { id: environment.id, purpose: environment.purpose,
@@ -323,6 +335,58 @@ it.each([
     expect(mutations).toEqual([]);
     expect(stored.get('fork-approval')?.execution, JSON.stringify({ result, mutations,
         execution: stored.get('fork-approval')?.execution })).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+    expect(native).not.toHaveBeenCalled();
+});
+
+it.each([
+    { action: 'opened', title: undefined },
+    { action: 'opened', title: 'Add preview' },
+    { action: 'synchronize', title: 'Add preview' },
+] as const)('creates a same-repository PR preview for $action with title $title', async ({ action, title }) => {
+    const { executor, context, template, approvals, mutations, native } = fixture({
+        inventory: 'complete', productionPage: 0, sameRepository: true, allowCreate: true,
+    });
+    const { environment, content } = template;
+    environment.revision = 4;
+    environment.protection = 'production';
+    environment.controllerMachineId = 'host';
+    const repository = content.previewTemplate!.repository;
+    content.previewTemplate = { ...content.previewTemplate!, forkPreviews: 'off', bindingBlueprints: [] };
+    const composed = await resolvePreviewWorkflowForHost({
+        templateRef: { serverId: environment.serverId, environmentId: environment.id },
+        occurrenceKey: action,
+        event: { id: '17', number: 1, action, ...(title === undefined ? {} : { title }),
+            headSha: (action === 'opened' ? 'a' : 'b').repeat(40), headRef: 'topic', baseRef: 'main',
+            baseRepository: repository, headRepository: repository, author: { id: 'owner', login: 'owner', kind: 'human' } },
+        readEnvironment: async () => ({ environment, content, targetLinks: template.targetLinks.map(row => row.targetLink) }),
+        readTargetLink: async () => { throw new Error('No data targets selected'); },
+        readTargetDeclaration: async () => { throw new Error('No data targets selected'); },
+    });
+    if (composed.kind !== 'available') throw new Error(composed.reason);
+    const step = composed.definition.blocks[0];
+    if (step?.kind !== 'action' || step.actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
+        throw new Error('Expected PR preview Create as the first Workflow step');
+    }
+    const input = Object.fromEntries(await Promise.all(Object.entries(step.input).map(async ([field, binding]) =>
+        [field, await resolveWorkflowActionFieldBinding(binding, { inputs: {},
+            resolveResult: async () => { throw new Error('Create is the first step'); },
+            resolveWorkspace: async () => { throw new Error('Preview Create uses the template'); },
+        })])));
+    const workflowContext = {
+        ...context, ...buildWorkflowActionContext({ runId: 'preview-run',
+            authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } }),
+    };
+    const child = { action: step.actionId, role: 'workflow.step', input: normalizeStrictJsonValue(input) };
+    const policy = prepareHostReviewedChildPolicyV1(child, workflowContext);
+    if (!policy) throw new Error('Expected saved Workflow child policy');
+    const port = createHostReviewedChildPortV1({ actionId: 'execution.run.action',
+        input: { runId: 'preview-run', actionId: child.action, input }, context: workflowContext,
+        plan: { children: [child] }, policies: [policy], reviewAdmitted: true,
+        execute: (input, context, actionId) => executor.execute(actionId, input, context) });
+    const created = await port.invoke(child);
+    expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { ok: true, environmentId: 'fork-child' } });
+    expect(mutations.filter(path => path === 'POST /v1/deployments/environments')).toHaveLength(1);
+    expect(approvals).toEqual([]);
     expect(native).not.toHaveBeenCalled();
 });
 

@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectDeploymentPreviewReferenceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewReferenceV1';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { DeploymentEnvironmentCreateInputV1Schema,
     type ActionExecutorContext, type DeploymentEnvironmentCreateInputV1,
@@ -258,17 +259,16 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                         ...await createContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, data.content, { templateDataTargetLinkId: data.targetLink.id }),
                     });
                     const prepared = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: input.serverId,
-                        projectSourceId: input.projectSourceId, newProject: input.newProject, requestKey: input.requestKey, protection: input.protection,
+                        ...(input.projectSourceId === undefined ? {} : { projectSourceId: input.projectSourceId }),
+                        ...(input.newProject === undefined ? {} : { newProject: input.newProject }),
+                        requestKey: input.requestKey, protection: input.protection,
                         purpose: input.purpose, deployerMode: input.deployerMode,
                         ...(input.previewCompanionOfEnvironmentId === undefined ? {} : {
                             previewCompanionOfEnvironmentId: input.previewCompanionOfEnvironmentId }),
                         ...(input.managedRetention === undefined ? {} : { managedRetention: input.managedRetention }),
                         ...(input.deployerPrincipals === undefined ? {} : { deployerPrincipals: input.deployerPrincipals }),
                         controllerMachineId: input.controllerMachineId,
-                        ...(input.preview === undefined ? {} : { preview: {
-                            templateEnvironmentId: input.preview.templateEnvironmentId, expectedTemplateRevision: input.preview.expectedTemplateRevision,
-                            pullRequestId: input.preview.pullRequestId, runtimeTargetLinkId: input.preview.runtimeTargetLinkId,
-                        } }),
+                        ...(input.preview === undefined ? {} : { preview: projectDeploymentPreviewReferenceV1(input.preview) }),
                         ...(previewDataTargetLinks.length ? { previewDataTargetLinks } : {}),
                         ...(input.buildMachineId === undefined ? {} : { buildMachineId: input.buildMachineId }),
                         ...(input.copyFrom === undefined ? {} : { copyFrom: input.copyFrom, copyPlan: copy!.copyPlan,

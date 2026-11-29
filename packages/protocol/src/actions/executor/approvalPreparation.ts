@@ -28,6 +28,7 @@ import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema, Deployme
   DeploymentDeployIntentInputV1Schema, DeploymentRollbackIntentInputV1Schema, DeploymentPromoteIntentInputV1Schema,
   DeploymentTeardownAuthoredInputV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { DeploymentTemplateInstantiationReviewV1Schema } from '../../deployments/deploymentTemplateInstantiationV1.js';
+import { projectDeploymentPreviewReferenceV1 } from '../../deployments/deploymentPreviewReferenceV1.js';
 import { DeploymentRailpackReviewV1Schema } from '../../deployments/deploymentReviewV1.js';
 import { WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1 } from '../../widgets/actionsV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
@@ -169,7 +170,7 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
     if (authored.definition?.from === 'repository' && !sameStrictJsonValue(review.data.buildStrategy ?? null,
       railpack === undefined ? null : { kind: 'railpack', overrides: railpack, bindingPhases: [] }))
       return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
-    const { provenance: _provenance, headSha: _headSha, ...previewReference } = authored.preview ?? {};
+    const previewReference = authored.preview === undefined ? null : projectDeploymentPreviewReferenceV1(authored.preview);
     if (candidate.serverId !== authored.serverId || candidate.projectSourceId !== authored.projectSourceId
       || !sameStrictJsonValue(candidate.newProject ?? null, authored.newProject ?? null)
       || candidate.requestKey !== authored.requestKey || candidate.protection !== authored.protection
@@ -178,7 +179,7 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
       || candidate.managedRetention !== authored.managedRetention
       || !sameStrictJsonValue(candidate.deployerPrincipals ?? null, authored.deployerPrincipals ?? null)
       || !sameStrictJsonValue(candidate.copyFrom ?? null, authored.copyFrom ?? null)
-      || !sameStrictJsonValue(candidate.preview ?? null, authored.preview === undefined ? null : previewReference)
+      || !sameStrictJsonValue(candidate.preview ?? null, previewReference)
       // Preview placement comes from this exact template admission at the host.
       // Ordinary creation retains the person's explicit runtime selection.
       || authored.preview === undefined

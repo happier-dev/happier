@@ -12,7 +12,7 @@ import { readDeploymentTemplateDeployIntentV1 } from './deploymentTemplateInstan
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentEnvironmentCopySourceV1Schema } from './deploymentEnvironmentCopyV1.js';
-import { DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
+import { DeploymentPreviewReferenceV1Schema, projectDeploymentPreviewReferenceV1 } from './deploymentPreviewReferenceV1.js';
 import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, MachineSetupPlanInputV1Schema } from '../machines/managed/actionsV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '../local/services/actionIdsV1.js';
@@ -115,7 +115,7 @@ export function projectDeploymentPreparationAdmissionV1(actionId: string, input:
         ? { workspace: { kind: 'workspace-ref', id: readRecord(value.definition).workspaceId } } : {}),
       ...(value.copyFrom === undefined ? {} : { copyFrom: { environmentId: readRecord(value.copyFrom).environmentId,
         expectedRevision: readRecord(value.copyFrom).expectedRevision } }),
-      ...(value.preview === undefined ? {} : { preview: z.object(DeploymentPreviewReferenceV1Schema.shape).parse(value.preview) }),
+      ...(value.preview === undefined ? {} : { preview: projectDeploymentPreviewReferenceV1(value.preview) }),
       ...(value.previewCompanionOfEnvironmentId === undefined ? {} : { previewCompanionOfEnvironmentId: value.previewCompanionOfEnvironmentId }),
       ...(value.contentArtifactId === undefined ? {} : { candidate: { contentArtifactId: value.contentArtifactId,
         contentHeaderVersion: value.contentHeaderVersion, contentBodyVersion: value.contentBodyVersion } }),
