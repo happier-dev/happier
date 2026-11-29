@@ -15,7 +15,7 @@ import type { MachineManagedServiceHandle } from '@/plugins/runtime/invocation/s
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { preserveUnconfirmedNativeProcess } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
-import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId, selectServerProfileHomeIdentityMatches } from '@/server/serverProfiles';
 import { createMachineServiceRowProjection, projectMachineServiceName } from './machineServiceRowProjection';
 import { createMachineServicePreflightMatcher } from './machineServicePreflightSelection';
 import { selectVisibleMachineProjectServices, type MachineServiceDisclosureRequest } from './machineServiceDisclosure';
@@ -579,11 +579,12 @@ export function createMachineServicesRuntime(input: Readonly<{
         if (!lease) return [];
         try {
             const owner = lease.registry.projectManagedServices;
-            const projects: ProjectManagedServiceHandle[] = [];
-            for (const handle of owner.listProjectServices()) {
+            const candidates = owner.listProjectServices().flatMap(handle => {
                 const authority = handle.kind === 'workspace' ? handle.workspace : handle;
-                if (authority.machineId === target.machineId && await isServerProfileHomeIdentity(target.serverId, authority.serverId)) projects.push(handle);
-            }
+                return authority.machineId === target.machineId ? [{ handle, serverId: authority.serverId }] : [];
+            });
+            const matches = await selectServerProfileHomeIdentityMatches(candidates.map(candidate => candidate.serverId), target.serverId);
+            const projects = candidates.filter(candidate => matches.has(candidate.serverId)).map(candidate => candidate.handle);
             const handles: ServiceHandle[] = [...projects, ...owner.listMachineServices().filter(exact)];
             return await Promise.all(handles.filter(handle => handle.isCurrent() && !handle.retirementSignal.aborted).map(async handle => {
                 const result = await accounting(handle, lifetime.signal);

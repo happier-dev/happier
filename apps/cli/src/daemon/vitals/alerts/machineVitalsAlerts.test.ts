@@ -38,7 +38,15 @@ describe('machine vitals alert lifecycle', () => {
     } });
     await policy.reload();
     let history = await createMinuteHistoryStore({ directory });
-    let sampler = createMachineVitalsSampler({ readers: reader, historyStore: history, monotonicMs: () => Date.now() - initialTime });
+    const accountingStarted = Promise.withResolvers<void>();
+    const serviceAccounting = Promise.withResolvers<void>();
+    let sampler = createMachineVitalsSampler({ readers: reader, historyStore: history, monotonicMs: () => Date.now() - initialTime,
+      async readServiceUsage() {
+        accountingStarted.resolve();
+        await serviceAccounting.promise;
+        return [];
+      },
+    });
     const deliveries: MachineVitalsAlertTransitionV1[] = [];
     const events: MachineVitalsAlertTransitionV1[] = [];
     const emit = (transition: MachineVitalsAlertTransitionV1) => { events.push(transition); };
@@ -50,7 +58,12 @@ describe('machine vitals alert lifecycle', () => {
     };
     let alerts = createMachineVitalsAlerts({ sampler, historyStore: history, policy, notify, emit });
     await sampler.start();
-    await vi.advanceTimersByTimeAsync(60_000);
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await accountingStarted.promise;
+      expect(events).toHaveLength(0);
+      expect(deliveries).toHaveLength(0);
+    } finally { serviceAccounting.resolve(); }
     await sampler.start();
     await alerts.stop();
     await sampler.stop();

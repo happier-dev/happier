@@ -29,7 +29,7 @@ export function registerMachineVitalsLiveStream(options: Readonly<{
                 const initial = send({ v: 1, kind: 'snapshot', snapshot });
                 if (!initial.ok) return initial;
                 let cursor = snapshot.sample?.sampledAt ?? 0;
-                const stopObserving = sampler.subscribe(() => {
+                const stopObserving = sampler.subscribeLive(() => {
                     for (const sample of sampler.samplesSince(cursor, view)) {
                         const result = send({ v: 1, kind: 'sample', sample: projectMachineVitalsSample(sample, view) });
                         if (!result.ok) {

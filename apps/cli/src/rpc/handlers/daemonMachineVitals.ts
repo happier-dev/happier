@@ -74,15 +74,27 @@ export function registerDaemonMachineVitalsRpcHandlers(
     rpc.registerHandler(RPC_METHODS.DAEMON_VITALS_WATCH, async (raw: unknown, context) => {
         const request = MachineVitalsWatchInputV1Schema.parse(raw);
         const assertLocal = bindAdmission(request, context);
-        const cursor = request.sinceSampledAt ?? options.sampler.latest()?.sampledAt ?? 0;
-        const newer = () => options.sampler.samplesSince(cursor, request.view);
+        const { sampler } = options;
+        const cursor = request.sinceSampledAt ?? sampler.latest()?.sampledAt ?? 0;
+        let evaluated: Readonly<{
+            point: ReturnType<MachineVitalsSampler['latest']>;
+            samples: ReturnType<MachineVitalsSampler['samplesSince']>;
+        }> | undefined;
+        const newer = () => {
+            const point = sampler.latest();
+            // A wall-clock step can repeat a timestamp while publishing a different ring state.
+            if (!evaluated || evaluated.point !== point) {
+                evaluated = { point, samples: sampler.samplesSince(cursor, request.view) };
+            }
+            return evaluated.samples;
+        };
         try {
             const parked = await parkWatch({
                 isNewer: () => newer().length > 0,
                 read: () => newer().map(sample => projectMachineVitalsSample(sample, request.view)),
                 subscribe(listener) {
-                    const unsubscribe = options.sampler.subscribe(() => { if (newer().length) listener(); });
-                    const release = request.view === 'overview' ? options.sampler.demandOverview() : options.sampler.demand('summary');
+                    const unsubscribe = sampler.subscribe(() => { if (newer().length) listener(); });
+                    const release = request.view === 'overview' ? sampler.demandOverview() : sampler.demand('summary');
                     return () => { unsubscribe(); release(); };
                 },
                 signal: context?.signal,

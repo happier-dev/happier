@@ -28,8 +28,67 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonPluginUiResourceReadResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { RpcHandler } from '@/api/rpc/types';
+import * as persistence from '@/persistence';
 
 describe('Machine Services exact demand cost', () => {
+    it('reads saved Home identity once for a minute of alias accounting and excludes foreign handles', async () => {
+        const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        const target = { serverId: 'srv_accounting_home', machineId: 'machine' };
+        const runtime = createMachineServicesRuntime({ target, readMetadata: () => ({ status: 'unavailable' }),
+            captureMetadataPort() { throw new Error('Accounting cannot write metadata'); } });
+        const savedSettings = await persistence.readSettings();
+        const profile = (id: string, homeServerIdentityId: string) => {
+            const serverUrl = `https://${id}.example.test`;
+            return { id, name: id, serverUrl, webappUrl: serverUrl, createdAt: 1, updatedAt: 1,
+                homeConnectionDescriptorAuthority: 'exact' as const,
+                homeConnectionDescriptor: { v: 1 as const, homeServerIdentityId, canonicalServerUrl: serverUrl, revision: 1,
+                    endpoints: [{ kind: 'https' as const, url: serverUrl }] } };
+        };
+        // Supply one saved settings snapshot at the filesystem boundary and count reads of it.
+        const readSettings = vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...savedSettings, servers: {
+            local: profile('local', target.serverId), foreign: profile('foreign', 'srv_accounting_foreign'),
+        } });
+        const accounted: string[] = [];
+        try {
+            expect(await runtime.sampleUsage()).toEqual([]);
+            expect(readSettings).toHaveBeenCalledTimes(0);
+            const services = ['web', 'worker', 'foreign'];
+            const document = `services:\n${services.map(service => `  ${service}:\n    image: example/web\n`).join('')}`;
+            const materializer = createDeploymentSourceMaterializationPort({ registry: createScmBackendRegistry([]), async admit() {
+                return { environmentId: 'environment', environmentInstanceId: 'instance', deploymentId: 'deployment',
+                    machineId: target.machineId, installationId: 'installation', deploymentRoot: join(fixture.happyHomeDir, 'deployments'),
+                    artifactDirectory: join(fixture.happyHomeDir, 'artifacts'), definition: { kind: 'stored' as const, contentRevision: 1,
+                        document, composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`,
+                        profiles: [], services }, async assertCurrent() {} };
+            } });
+            const release = await materializer.materialize({ environmentId: 'environment', deploymentId: 'deployment' });
+            await release.commit();
+            for (const composeService of services) {
+                await fixture.registry.projectManagedServices.superviseProject({ kind: 'environment',
+                    serverId: composeService === 'foreign' ? 'foreign' : 'local',
+                    machineId: target.machineId,
+                    environmentId: release.environmentId, environmentInstanceId: release.environmentInstanceId,
+                    deploymentId: release.deploymentId, release, composeService, serviceId: `instance/${composeService}`,
+                    specIdentity: composeService, isCurrent: () => true, releaseObservation: async () => {}, nativeEffects: { keys: [] },
+                    processSpec: { mode: { kind: 'native', observationOnly: true, builtinLifecycle: {
+                        async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
+                        async readAccounting() { accounted.push(composeService); return { kind: 'sample', samples: [
+                            { nativeResourceId: composeService, cpuPercent: 25, memoryBytes: 256 },
+                        ] }; },
+                        async stop() { throw new Error('Accounting cannot stop native work'); },
+                    } } },
+                });
+            }
+            readSettings.mockClear();
+            expect(await runtime.sampleUsage()).toEqual(['web', 'worker'].map(service =>
+                ({ serviceId: `instance/${service}`, cpuPercent: 25, memoryBytes: 256 })));
+            expect(accounted).toEqual(['web', 'worker']);
+            expect(readSettings).toHaveBeenCalledTimes(1);
+        } finally {
+            readSettings.mockRestore(); await runtime.dispose(); await fixture.dispose();
+        }
+    });
+
     it('observes native inventory without Account credentials and retires before Environment disclosure needs observation', async () => {
         const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
         const target = { serverId: 'home', machineId: 'machine' };

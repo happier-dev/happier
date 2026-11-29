@@ -325,6 +325,7 @@ describe('Machine vitals Machine admission', () => {
     });
     it('does not resolve summary watches on two-second live ticks', async () => {
         const { sampler, handlers } = await sampledSetup();
+        const evaluations = vi.spyOn(sampler, 'samplesSince');
         const releaseLive = sampler.demand('live');
         try {
             let resolved = false;
@@ -335,7 +336,17 @@ describe('Machine vitals Machine admission', () => {
             expect(resolved).toBe(false);
             await advance(sampler, 2000);
             expect(MachineVitalsWatchResultV1Schema.parse(await pending)).toMatchObject({ changed: true, samples: [{ sampledAt: initialTime + 16_000 }] });
+            expect(evaluations, 'one cursor evaluation at arm plus one for each of eight live points').toHaveBeenCalledTimes(9);
         } finally { releaseLive(); }
+    });
+    it('evaluates an immediately ready Watch cursor once even when it is no longer retained', async () => {
+        const { sampler, handlers } = await sampledSetup();
+        const evaluations = vi.spyOn(sampler, 'samplesSince');
+        const result = await handlers.get(RPC_METHODS.DAEMON_VITALS_WATCH)!({
+            machineId: 'm', view: 'overview', sinceSampledAt: initialTime - 3_600_000,
+        }, context('recipient', 'use'));
+        expect(MachineVitalsWatchResultV1Schema.parse(result)).toMatchObject({ changed: true, samples: [{ sampledAt: initialTime }] });
+        expect(evaluations).toHaveBeenCalledTimes(1);
     });
     it('keeps memory detail attached to summary readings while filtering independent Overview extras', async () => {
         const { sampler, handlers } = await sampledSetup();

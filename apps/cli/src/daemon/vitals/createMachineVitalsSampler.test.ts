@@ -99,7 +99,15 @@ describe('createMachineVitalsSampler', () => {
         { view: 'overview' as const, intervalMs: 2_000, samples: 30 },
     ])('pushes $samples $view samples in one visible minute and stops at release', async ({ view, intervalMs, samples }) => {
         await writeCounters();
-        const sampler = await setup();
+        const serviceAccounting = Promise.withResolvers<void>();
+        const accountingStarted = Promise.withResolvers<void>();
+        const sampler = await setup({ async readServiceUsage() {
+            accountingStarted.resolve();
+            await serviceAccounting.promise;
+            return [{ serviceId: 'web', cpuPercent: 25, memoryBytes: 256 }];
+        } });
+        const committedMinutes: number[] = [];
+        const unsubscribe = sampler.subscribe(({ minute }) => { if (minute) committedMinutes.push(minute.t); });
         const registry = createMachineLiveStreamCaptureRegistry();
         const retirement = new AbortController();
         registerMachineVitalsLiveStream({ registry, sampler, signal: retirement.signal, readAttention: () => undefined });
@@ -123,10 +131,19 @@ describe('createMachineVitalsSampler', () => {
             expect(result.ok).toBe(true);
             if (!result.ok) throw new Error(result.reasonCode);
             expect(frames).toEqual([{ v: 1, kind: 'snapshot', snapshot: expect.objectContaining({ state: 'reporting' }) }]);
-            for (let i = 0; i < samples; i++) {
+            for (let i = 0; i < samples - 1; i++) {
                 await vi.advanceTimersByTimeAsync(intervalMs);
                 await sampler.start();
             }
+            await vi.advanceTimersByTimeAsync(intervalMs);
+            await accountingStarted.promise;
+            expect.soft(frames, 'the minute-boundary live frame arrives while Service accounting is held').toHaveLength(samples + 1);
+            expect(committedMinutes).toHaveLength(0);
+            expect(sampler.minutes(initialTime)).toHaveLength(0);
+            serviceAccounting.resolve();
+            await sampler.start();
+            expect(committedMinutes).toEqual([initialTime + 60_000]);
+            expect(sampler.minutes(initialTime)[0]?.services).toEqual([{ serviceId: 'web', cpuPercent: 25, memoryBytes: 256 }]);
             expect(frames).toHaveLength(samples + 1);
             for (const update of frames.slice(1)) {
                 expect(update.kind).toBe('sample');
@@ -136,7 +153,7 @@ describe('createMachineVitalsSampler', () => {
             await vi.advanceTimersByTimeAsync(60_000);
             await sampler.start();
             expect(frames).toHaveLength(samples + 1);
-        } finally { retirement.abort(); await sampler.stop(); }
+        } finally { serviceAccounting.resolve(); unsubscribe(); retirement.abort(); await sampler.stop(); }
     });
 
     it('samples service accounting only on the existing minute clock, never on history reads', async () => {

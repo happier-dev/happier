@@ -62,6 +62,49 @@ describe('native vitals reader contract', () => {
         }
     });
 
+    it('starts all six optional Darwin probes after the core sample without waiting for any optional result', async () => {
+        const core = Promise.withResolvers<void>();
+        const firstOptional = Promise.withResolvers<void>();
+        const optional = Promise.withResolvers<void>();
+        const controller = new AbortController();
+        const probes: string[] = [];
+        const raw = JSON.parse(output(0));
+        raw.sample.volumes[0].apfsContainerId = 'container';
+        const execFile = vi.fn<ProcessCustodyExecFile>().mockImplementation(async (command, args, options) => {
+            if (command === '/helper') {
+                await core.promise;
+                return { stdout: JSON.stringify(raw), stderr: '' };
+            }
+            expect(options?.signal).toBe(controller.signal);
+            const probe = command === '/usr/bin/pmset' ? args[1] : command.split('/').at(-1)!;
+            probes.push(probe);
+            firstOptional.resolve();
+            await optional.promise;
+            const outputs: Record<string, string> = {
+                networksetup: 'Hardware Port: Wired\nDevice: Ethernet\n',
+                vm_stat: 'Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages wired down: 2.\nPages occupied by compressor: 1.\nFile-backed pages: 1.\n',
+                batt: "Now drawing from 'AC Power'\n -InternalBattery-0 80%; charging; 1:00 remaining\n",
+                therm: 'CPU_Speed_Limit = 100', ioreg: '+-o GPU "model" = "Test GPU" "Device Utilization %" = 20',
+                osascript: '75000',
+            };
+            return { stdout: outputs[probe] ?? '', stderr: '' };
+        });
+        const reader = createDarwinMachineVitalsReader({ executablePath: '/helper', execFile, signal: controller.signal });
+        const pending = reader.read({ sampledAt: 0, monotonicMs: 0, intervalMs: 2_000, overview: true, overviewExtras: true, power: true });
+        try {
+            expect(probes).toEqual([]);
+            core.resolve();
+            await firstOptional.promise;
+            expect.soft(probes).toEqual(['networksetup', 'vm_stat', 'batt', 'therm', 'ioreg', 'osascript']);
+        } finally { core.resolve(); optional.resolve(); }
+        expect(await pending).toMatchObject({ state: 'reporting', sample: {
+            memory: { composition: expect.arrayContaining([{ kind: 'wired', bytes: 8192 }]) },
+            network: { interfaces: expect.arrayContaining([expect.objectContaining({ label: 'Wired' })]) },
+            power: { onAC: true }, battery: { pct: 80 }, thermal: { throttled: false }, gpu: [{ busyPct: 20 }],
+            disk: { volumes: [expect.objectContaining({ availableIncludingPurgeableBytes: 75000 })] },
+        } });
+    });
+
     it('measures Darwin composition with each Overview memory read and never reuses failed VM output', async () => {
         let usedBytes = 22_000;
         let wiredPages = 2;

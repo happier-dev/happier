@@ -42,6 +42,9 @@ export interface MachineVitalsSampler {
     latest(): MachineVitalsSampleV1 | null;
     host(): MachineVitalsHostFactsV1 | null;
     state(): MachineVitalsSamplerState;
+    /** Observe the published live point as soon as it enters the ring. */
+    subscribeLive(listener: (sample: MachineVitalsSampleV1) => void): () => void;
+    /** Observe a sample after minute accounting, with a minute only when committed. */
     subscribe(listener: (event: SampleEvent) => void): () => void;
     demand(view: 'summary' | 'live'): () => void;
     demandOverview(): () => void;
@@ -60,6 +63,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         return schedule(callback, delayMs);
     });
     const clearTimeoutFn = input.clearTimeoutFn ?? ((handle) => clearTimeout(handle as NodeJS.Timeout));
+    const liveListeners = new Set<(sample: MachineVitalsSampleV1) => void>();
     const listeners = new Set<(event: SampleEvent) => void>();
     const defaultPolicy = input.readPolicy ? null : MachineResourcesPolicyV1Schema.parse({ v: 1 });
     const readPolicy = input.readPolicy ?? (() => defaultPolicy);
@@ -219,6 +223,9 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             if (!isDeepStrictEqual(host, result.host)) host = result.host;
             ring.push({ sample: point, monotonicAt });
             while (ring.length && ring[0].monotonicAt <= monotonicAt - HOUR_MS) ring.shift();
+            for (const listener of liveListeners) {
+                try { listener(point); } catch (error) { onError(error); }
+            }
             const currentMinute = Math.floor((observedBoundary ?? sampledAt) / MINUTE_MS);
             if (lastBucketMinute !== null && currentMinute > lastBucketMinute + 1) bucket = [];
             let minute: MachineVitalsMinuteRecordV1 | undefined;
@@ -303,6 +310,10 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         latest: (): MachineVitalsSampleV1 | null => latest,
         host: (): MachineVitalsHostFactsV1 | null => host,
         state: (): MachineVitalsSamplerState => currentState,
+        subscribeLive(listener) {
+            liveListeners.add(listener);
+            return () => { liveListeners.delete(listener); };
+        },
         subscribe: (listener: (event: SampleEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         demand,
         demandOverview: () => demand('live', true),
