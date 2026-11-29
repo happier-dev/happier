@@ -3,6 +3,7 @@ import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugi
 import {
     encodePluginAccountAvailabilityMaterializationsReadV1,
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+    PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { FastifyReply } from "fastify";
 import { EPHEMERAL_HOSTED_WEB_ASSET_DELIVERY_HEADERS_V1 } from '@happier-dev/protocol/plugins/ui/hostedWebAssetPolicy';
@@ -249,15 +250,32 @@ export function registerPluginAvailabilityRoutes(
         }
     });
 
-    app.post(materializationsReadPath, {
+    app.post<{ Querystring: { [PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY]?: string } }>(materializationsReadPath, {
         preHandler: app.authenticate,
     }, async (request, reply) => {
         try {
-            // Transport encoding: identical Machine UI-artifact lists are sent once.
-            return encodePluginAccountAvailabilityMaterializationsReadV1(await operations.readMaterializations({
-                accountId: requestUserId(request),
-                input: request.body,
-            }), { compactCensus: request.headers.accept === PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE });
+            const accountId = requestUserId(request);
+            const materializations = await operations.readMaterializations({ accountId, input: request.body });
+            const includeIntents = request.query[PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY] === '1';
+            const body = encodePluginAccountAvailabilityMaterializationsReadV1(materializations, {
+                compactCensus: request.headers.accept === PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+            });
+            if (!includeIntents) return body;
+
+            const knownPluginIds = new Set<string>();
+            for (const snapshot of materializations.snapshots) {
+                for (const row of snapshot.materializations) knownPluginIds.add(row.pluginId);
+            }
+            try {
+                const intentCensus = await operations.listIntentIds({ accountId, input: { knownPluginIds: [...knownPluginIds] } });
+                return { ...body, intentCensus };
+            } catch (error) {
+                // Preserve the admitted inventory and let the existing census
+                // retry classify the failure through the ordinary intent route.
+                request.log.warn({ code: error instanceof PluginAvailabilityOperationError ? error.code : undefined },
+                    'Combined plugin Availability census could not include its first intent page');
+                return body;
+            }
         } catch (error) {
             await sendOperationError(reply, error);
             return reply;

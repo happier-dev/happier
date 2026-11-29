@@ -6235,6 +6235,12 @@ projections (intent, release, UI Artifact links, package assets and hosting
 capability), including explicit null intents for removed or machine-only ids.
 The server delegates each projection to the same exact-read owner; bootstrap
 does not issue one HTTP request per plugin or maintain another freshness cache.
+A cold client requests `materializations.read?includeIntentCensus=1`.
+The Home feeds the discovered Machine plugin ids into the same first intent
+page and returns it as `intentCensus` alongside the compact inventory. The
+reader continues with `intents.list` when another page is needed or when a Home
+returns only the inventory. The compact response remains independently
+negotiated through `Accept`.
 Individual unreadable projections appear in `failedPluginIds`. A caller that consumes
 only intent and release facts sends `omitDeclarations: true`: the CLI execution-selection
 reads get no `currentDeclaration` or `machineDeclarations` (11 KB instead of 8.3 MB for 29

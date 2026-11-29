@@ -82,6 +82,7 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 export const PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE = 'application/vnd.happier.plugin-availability-census-v1+json';
+export const PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY = 'includeIntentCensus';
 
 /** Set identity is independent of report ordering and JSON object field order. */
 export function digestPluginMachineUiArtifactSetV1(artifacts: readonly PluginMachineUiArtifactV1[]): PluginUiArtifactDigestV1 {

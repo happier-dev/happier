@@ -30,6 +30,7 @@ export {
   encodePluginAccountAvailabilityMaterializationsReadV1,
   isAdmittedPluginMachineUiArtifactSetV1,
   PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+  PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
 } from './load.js';
 export {
   PluginPortableReleaseManifestV1Schema,
@@ -689,6 +690,7 @@ export type PluginAccountAvailabilityMaterializationsReadResponseV1 = Readonly<{
   snapshots: readonly PluginMachineMaterializationSnapshotV1[];
   inventoryComplete?: boolean;
   releases?: readonly PluginReleaseFactsV1[];
+  intentCensus?: PluginAccountAvailabilityIntentsListResponseV1;
 }>;
 /**
  * Decodes the `materializations.read` transport: Machines reporting the same
@@ -706,6 +708,8 @@ export const PluginAccountAvailabilityMaterializationsReadResponseV1Schema: z.Zo
     inventoryComplete: z.optional(z.boolean()),
     /** Immutable facts for reported portable coordinates, independent of enabled selection intent. */
     releases: z.optional(z.readonly(z.array(PluginReleaseFactsV1LoadSchema))),
+    /** Present only for a client that negotiated the cold census with intents. */
+    intentCensus: z.optional(PluginAccountAvailabilityIntentsListResponseV1Schema),
   }),
 ));
 

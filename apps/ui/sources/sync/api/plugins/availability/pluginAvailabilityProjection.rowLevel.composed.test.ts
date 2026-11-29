@@ -59,7 +59,7 @@ function createFakeHome(input: Readonly<{ machines: number; plugins: number }>) 
     };
     const request = async (path: string, init?: RequestInit): Promise<Response> => {
         const body = JSON.parse(String(init?.body ?? '{}'));
-        if (path === paths.materializations) {
+        if (new URL(path, 'https://home.test').pathname === paths.materializations) {
             const parsed = PluginAvailabilityMaterializationsReadActionInputV1Schema.parse(body);
             const filter = parsed.pluginIds ? new Set(parsed.pluginIds) : null;
             if (!filter) served.fullMaterializationReads += 1;

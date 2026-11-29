@@ -852,6 +852,39 @@ describe("plugin Availability operations", () => {
         }
     });
 
+    it('serves the canonical first intent page with the opted-in materialization census', async () => {
+        await seedAccountAndMachine();
+        const accountOnly = 'com.acme.account-only';
+        await db.accountPluginIntent.create({ data: { accountId: ACCOUNT_ID, pluginId: accountOnly,
+            desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [] } });
+        const reported = await operations().reportMaterializations({ accountId: ACCOUNT_ID, publisherMachineId: MACHINE_ID,
+            input: { expectedRevision: null, snapshot: { serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
+                materializations: [{ serverIdentityId: SERVER_IDENTITY_ID, machineId: MACHINE_ID,
+                    materializationId: 'census-installation', pluginId: PLUGIN_ID, version: RELEASE.version,
+                    sourceClass: 'bundledFirstParty', portableRelease: false, uiArtifacts: [],
+                    enabled: true, trustState: 'trusted', observedAt: 1 }] } } });
+        expect(reported.outcome).toBe('replaced');
+
+        await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+            const post = (url: string, payload: unknown, accept?: string) => app.inject({ method: 'POST', url, payload,
+                headers: { 'x-test-user-id': ACCOUNT_ID, ...(accept ? { accept } : {}) } });
+            const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
+            const accept = 'application/vnd.happier.plugin-availability-census-v1+json';
+            const bundled = await post(`${path}?includeIntentCensus=1`, {}, accept);
+            const legacy = await post(path, {}, accept);
+            const separatePage = await post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
+                { knownPluginIds: [PLUGIN_ID] });
+            expect(bundled.statusCode, bundled.body).toBe(200);
+            expect(legacy.statusCode, legacy.body).toBe(200);
+            expect(separatePage.statusCode, separatePage.body).toBe(200);
+            const { intentCensus, ...inventory } = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(bundled.json());
+            expect(inventory).toEqual(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(legacy.json()));
+            expect(legacy.json()).not.toHaveProperty('intentCensus');
+            expect(intentCensus).toEqual(PluginAvailabilityIntentsListActionOutputV1Schema.parse(separatePage.json()));
+            expect(intentCensus?.intentReads.find(entry => entry.pluginId === PLUGIN_ID)?.response.intent).toBeNull();
+        });
+    });
+
     it('reads a named plugin set in one exact request with the single-read projection, Account-scoped', async () => {
         await seedAccountAndMachine();
         const otherAccountId = 'account-plugin-availability-other';

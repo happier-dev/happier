@@ -5,6 +5,7 @@ import {
     PluginAvailabilityMaterializationsReadActionOutputV1Schema,
     PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
+    PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY,
     type PluginAccountDeclarationBodyV1,
     type PluginAvailabilityMaterializationsReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
@@ -405,10 +406,17 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
                 // An omitted Machine cannot be merged row-level: read everything.
             }
 
+            let firstIntentPage: PluginAvailabilityMaterializationsReadActionOutputV1['intentCensus'];
             if (!materializations) {
+                const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
+                // An older Home still recognizes the compact Accept type and
+                // can ignore the opt-in while serving the same inventory.
+                const censusPath = knownPluginIds.size === 0
+                    ? `${path}?${PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY}=1`
+                    : path;
                 const materializationsBody = await postJson(
                     capturedAuthority,
-                    PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'],
+                    censusPath,
                     {},
                     controller.signal,
                     'materializations',
@@ -419,6 +427,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
                 if (!isCurrent(lifetime, serverSnapshot, epoch)) return null;
                 materializations = parsePluginAvailabilityResponse(PluginAvailabilityMaterializationsReadActionOutputV1Schema,
                     materializationsBody, 'materializations', lifetime.scope);
+                firstIntentPage = materializations.intentCensus;
             }
 
             const pluginIds = new Set(knownPluginIds);
@@ -429,8 +438,8 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             }
             const sortedPluginIds = [...pluginIds].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
             // Materializations discover plugins that have no Account intent row.
-            // The batch must include them and remembered deletions on this first
-            // refresh, so it depends on the completed machine inventory read.
+            // A bundled first page already includes them; the same paging path
+            // handles the remaining ids and servers that answer with inventory only.
             const failedPluginIds = new Set<string>();
             const intentReadsByPluginId = new Map<string, ReturnType<typeof PluginAvailabilityIntentsListActionOutputV1Schema.parse>['intentReads'][number]>();
             const accountedPluginIds = new Set<string>();
@@ -440,10 +449,15 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             do {
                 let page: ReturnType<typeof PluginAvailabilityIntentsListActionOutputV1Schema.parse>;
                 try {
-                    const body = await postIntentList(capturedAuthority, sortedPluginIds, controller.signal, lifetime.scope, cursor);
-                    if (!isCurrent(lifetime, serverSnapshot, epoch)) return null;
-                    page = parsePluginAvailabilityResponse(PluginAvailabilityIntentsListActionOutputV1Schema, body,
-                        'intent_census', lifetime.scope);
+                    if (firstIntentPage) {
+                        page = firstIntentPage;
+                        firstIntentPage = undefined;
+                    } else {
+                        const body = await postIntentList(capturedAuthority, sortedPluginIds, controller.signal, lifetime.scope, cursor);
+                        if (!isCurrent(lifetime, serverSnapshot, epoch)) return null;
+                        page = parsePluginAvailabilityResponse(PluginAvailabilityIntentsListActionOutputV1Schema, body,
+                            'intent_census', lifetime.scope);
+                    }
                 } catch (error) {
                     if (!isCurrent(lifetime, serverSnapshot, epoch)) return null;
                     if (isPluginAvailabilityResponseFailure(error)) terminalFailure = error;
