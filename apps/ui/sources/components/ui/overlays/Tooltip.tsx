@@ -7,6 +7,7 @@ import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
+import { HelpTextSideContext } from './helpTextSide';
 
 /**
  * Focusable help text, with no action unless the text itself is the control. A pointer shows it on hover and a
@@ -37,6 +38,8 @@ export function Tooltip(props: Readonly<{
     // A press on the wrapped control answers the pointer until it leaves, as on an IconButton.
     const { isVisible, onPressIn: suppress, onHoverOut: resetSuppression } = useActionTooltip(undefined, props.hidden);
     const touchReadout = Platform.OS !== 'web' && props.label !== '';
+    // Below by default; a bar floating at the bottom of its page asks for its help above (flipped where no room).
+    const side = React.use(HelpTextSideContext);
     return (
         <Pressable
             ref={anchorRef}
@@ -65,7 +68,8 @@ export function Tooltip(props: Readonly<{
                 <HeldKeyboardCommandHint commandId={props.shortcutCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} />
             ) : null}
             {Platform.OS === 'web' && props.label !== '' && isVisible({ hovered, focused }) ? (
-                <DeferredAnchoredTooltip activationKey={`${hovered}:${focused}`} anchorRef={anchorRef} label={label} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
+                <DeferredAnchoredTooltip activationKey={`${hovered}:${focused}`} anchorRef={anchorRef} label={label}
+                    placement={side === 'above' ? 'top' : 'bottom'} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
             ) : null}
             {touchReadout && held ? (
                 <DeferredAnchoredTooltip activationKey="held" anchorRef={anchorRef} label={label} placement="top" testID={props.testID ? `${props.testID}-tooltip` : undefined} />

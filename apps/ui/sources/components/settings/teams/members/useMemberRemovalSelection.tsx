@@ -88,7 +88,7 @@ export function useMemberRemovalSelection(input: Readonly<{
     } }), [store]);
     const bar = <CorePluginUiPresentationScope><ListMultiSelectionProvider store={store}>
         <ListSelectionActionBar testID="team-members-selection-bar"
-            actions={[{ id: 'remove', label: t('common.remove'), glyph: 'close', tone: 'danger', busy,
+            actions={[{ id: 'remove', label: t('common.remove'), glyph: 'delete', tone: 'danger', busy,
                 disabled: busy || !input.canMutate || approvals.approvalPending, testID: 'team-members-bulk-remove' }]}
             onAction={remove} />
     </ListMultiSelectionProvider></CorePluginUiPresentationScope>;

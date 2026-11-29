@@ -85,6 +85,7 @@ const PLUGIN_UI_ICON_TOKEN_TO_ICON_NAME: Readonly<Record<PluginUiIconTokenV1, Ic
     heart: 'heart',
     shield: 'shield',
     edit: 'pencil-simple',
+    delete: 'trash',
     pulse: 'pulse',
     chart: 'chart-line',
     database: 'database',

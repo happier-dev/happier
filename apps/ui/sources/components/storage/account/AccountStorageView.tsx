@@ -898,6 +898,8 @@ function AccountStorageItems(
               testID="storage:collection"
               model={model}
               selection={{ multiple: { store: model.selectionStore! } }}
+              // The touch Select/Done control ends its own row; while the selection bar shows, the bar's ✕ is the one way out.
+              header={(slots) => <StorageSelectionModeSlot control={slots.selection} barShows={(model.selection?.count ?? 0) > 0} />}
               anatomy={anatomy}
               useRowActions={useStorageItemRowActions}
               // The owner asked for delete from this view: each row's "…" shows at rest, at both widths.
@@ -1014,6 +1016,23 @@ function useStorageItemRowActions(item: AccountStorageItem): CollectionRowAction
       else if (id === 'delete') return operations.remove();
     },
   };
+}
+
+/**
+ * The touch way into selection ("Select", then "Done" while nothing is chosen). Once rows are chosen the selection bar
+ * shows with its ✕, so the control steps back rather than offer a second exit; it keeps its slot, so nothing moves.
+ */
+function StorageSelectionModeSlot(props: Readonly<{ control: React.ReactNode; barShows: boolean }>) {
+  if (props.control == null) return null;
+  return (
+    <View style={stylesheet.selectionModeRow}>
+      <View pointerEvents={props.barShows ? 'none' : 'auto'} aria-hidden={props.barShows || undefined}
+        importantForAccessibility={props.barShows ? 'no-hide-descendants' : 'auto'} accessibilityElementsHidden={props.barShows}
+        style={props.barShows ? stylesheet.steppedBack : null}>
+        {props.control}
+      </View>
+    </View>
+  );
 }
 
 /** Selected cleanup delegates dispatch and per-row typed failures to the catalog's existing target path. */
@@ -1211,6 +1230,8 @@ function AccountStorageAsk() {
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
+  selectionModeRow: { flexDirection: 'row', justifyContent: 'flex-end' },
+  steppedBack: { opacity: 0 },
   list: {
     paddingTop: 0,
   },

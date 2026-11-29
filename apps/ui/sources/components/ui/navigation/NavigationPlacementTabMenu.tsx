@@ -29,7 +29,8 @@ export function NavigationPlacementTabMenu(props: Readonly<{
         placementLabels: props.placementLabels, customizeLabel: props.customizeLabel });
     const title = props.item.menuTitle ?? props.item.title;
     return <ContextMenu testID={props.testID} anchorRef={props.anchorRef} open={props.open} onOpenChange={props.onOpenChange}
-        items={menu.items} separateCategories placement="top" popoverPortalWebTarget="body" popoverAccessibilityLabel={title}
+        // The window bounds it, not the pane: a menu held from a control near a pane edge still centres on that control.
+        items={menu.items} separateCategories placement="top" popoverPortalWebTarget="body" popoverBoundaryRef={null} popoverAccessibilityLabel={title}
         header={<Text style={{ padding: theme.space.s12, color: theme.colors.text.secondary }}>{title}</Text>}
         onSelect={id => { props.onOpenChange(false); return menu.onSelect(id); }} />;
 }

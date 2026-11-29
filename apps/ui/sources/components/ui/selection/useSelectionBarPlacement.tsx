@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import type { HappierSelectionActionBarAction } from '@happier-dev/plugin-ui/presentation';
 import { NavigationPlacementCustomizer } from '@/components/ui/navigation/NavigationPlacementCustomizer';
 import { NavigationPlacementTabMenu } from '@/components/ui/navigation/NavigationPlacementTabMenu';
@@ -13,8 +12,8 @@ import type { SelectionBarListType } from './selectionBarListTypes';
 export function useSelectionBarPlacement(listType: SelectionBarListType, actions: readonly HappierSelectionActionBarAction[]) {
     const address = React.useMemo(() => ({ selectionBar: listType }), [listType]);
     const { preferences } = useNavigationSurfacePlacement(address);
-    const anchorRef = React.useRef<View>(null);
-    const [heldId, setHeldId] = React.useState<string | null>(null);
+    // The held verb and its own box: the placement menu opens at that verb, not at the middle of the bar.
+    const [held, setHeld] = React.useState<Readonly<{ id: string; anchor: Readonly<{ current: unknown }> }> | null>(null);
     const items = React.useMemo(() => selectionBarPlacementItems(actions), [actions]);
     const customize = React.useCallback(() => {
         Modal.show({ component: NavigationPlacementCustomizer, props: {
@@ -25,17 +24,17 @@ export function useSelectionBarPlacement(listType: SelectionBarListType, actions
     }, [address, items]);
     const resolvedActions = React.useMemo(() => [
         ...resolveSelectionBarActions(actions, preferences).map(action => ({ ...action,
-            onLongPress: () => setHeldId(action.id),
+            onLongPress: (anchor: Readonly<{ current: unknown }>) => setHeld({ id: action.id, anchor }),
         })),
-        { id: 'customize-bar', label: t('navigationPlacement.customizeBar'), placement: 'menu' as const,
+        { id: 'customize-bar', label: t('navigationPlacement.customizeBar'), placement: 'menu' as const, separated: true,
             testID: 'selection-bar-customize', onPress: customize,
             renderIcon: (color: string, size: number) => <Icon name="sliders-horizontal" size={size} color={color} /> },
     ], [actions, preferences, customize]);
-    const heldItem = items.find(item => item.id === heldId);
-    const menu = heldItem ? <NavigationPlacementTabMenu testID="selection-bar-placement-menu" address={address}
-        item={heldItem} preferences={preferences} open anchorRef={anchorRef}
-        onOpenChange={open => { if (!open) setHeldId(null); }} onCustomize={customize}
+    const heldItem = held ? items.find(item => item.id === held.id) : undefined;
+    const menu = held && heldItem ? <NavigationPlacementTabMenu testID="selection-bar-placement-menu" address={address}
+        item={heldItem} preferences={preferences} open anchorRef={held.anchor}
+        onOpenChange={open => { if (!open) setHeld(null); }} onCustomize={customize}
         // The customizer's own word for the menu (In ⋯) and the menu row that opens it.
         placementLabels={{ overflow: t('navigationPlacement.inMenu') }} customizeLabel={t('navigationPlacement.customizeBar')} /> : null;
-    return { actions: resolvedActions, anchorRef, menu };
+    return { actions: resolvedActions, menu };
 }

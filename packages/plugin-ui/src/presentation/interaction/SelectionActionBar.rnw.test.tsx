@@ -300,4 +300,50 @@ describe('HappierSelectionActionBar held verb', () => {
       mounted.unmount();
     }
   });
+
+  // The placement menu opens at the verb that was held, not at the middle of the bar.
+  it('hands the held verb its own anchor: a node around that verb alone', async () => {
+    const anchors: unknown[] = [];
+    const mounted = mountThroughReactNativeWeb(
+      <HappierSelectionActionBar visible label="2 selected" count={2}
+        actions={actions(() => {}).map((action) => ({ ...action, onLongPress: (anchor: Readonly<{ current: unknown }>) => anchors.push(anchor.current) }))}
+        dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={host} reducedMotion />,
+    );
+    try {
+      const send = buttonNamed(mounted.container, 'Send to session')!;
+      await act(async () => { send.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })); });
+      const anchor = anchors[0] as HTMLElement;
+      expect(anchor).toBeInstanceOf(HTMLElement);
+      expect(anchor.contains(send)).toBe(true);
+      expect(anchor.contains(buttonNamed(mounted.container, 'Copy')!)).toBe(false);
+    } finally {
+      mounted.unmount();
+    }
+  });
+});
+
+describe('HappierSelectionActionBar overflow rows', () => {
+  // A folded verb keeps its glyph and keys under ⋯; the bar's own setting row is set apart from the verbs.
+  it('hands each ⋯ row its action\'s glyph, shortcut and whether a rule sets it apart', () => {
+    let items: readonly Parameters<HappierSelectionActionBarHost['OverflowMenu']>[0]['items'][number][] = [];
+    const recording: HappierSelectionActionBarHost = { ...host, OverflowMenu: (props) => { items = props.items; return <>{props.renderTrigger(() => undefined)}</>; } };
+    const copyIcon = glyph('copy');
+    const mounted = mountThroughReactNativeWeb(
+      <HappierSelectionActionBar visible label="2 selected" count={2} moreLabel="More actions"
+        actions={[
+          { id: 'copy', label: 'Copy', renderIcon: copyIcon, shortcutCommandId: 'transcript.copy', placement: 'menu', onPress: () => {} },
+          { id: 'customize', label: 'Customize bar…', renderIcon: glyph('sliders'), placement: 'menu', separated: true, onPress: () => {} },
+        ]}
+        dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={recording} reducedMotion />,
+    );
+    try {
+      expect(items.map((item) => [item.id, item.shortcutCommandId, item.separated === true, typeof item.renderIcon])).toEqual([
+        ['copy', 'transcript.copy', false, 'function'],
+        ['customize', undefined, true, 'function'],
+      ]);
+      expect(items[0]!.renderIcon).toBe(copyIcon);
+    } finally {
+      mounted.unmount();
+    }
+  });
 });

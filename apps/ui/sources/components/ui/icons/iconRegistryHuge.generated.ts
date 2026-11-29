@@ -6,7 +6,7 @@
 import Album01Icon from '@hugeicons/core-free-icons/Album01Icon';
 import Alert01Icon from '@hugeicons/core-free-icons/Alert01Icon';
 import AlertCircleIcon from '@hugeicons/core-free-icons/AlertCircleIcon';
-import Archive01Icon from '@hugeicons/core-free-icons/Archive01Icon';
+import Archive03Icon from '@hugeicons/core-free-icons/Archive03Icon';
 import ArrowAllDirectionIcon from '@hugeicons/core-free-icons/ArrowAllDirectionIcon';
 import ArrowDown01Icon from '@hugeicons/core-free-icons/ArrowDown01Icon';
 import ArrowDown02Icon from '@hugeicons/core-free-icons/ArrowDown02Icon';
@@ -279,7 +279,7 @@ import type { IconName } from './iconRegistry.generated';
 
 /** Concepts HugeIcons can draw. A concept absent here falls back to the Phosphor registry. */
 export const HUGE_ICON_REGISTRY = {
-    'archive': Archive01Icon,
+    'archive': Archive03Icon,
     'arrow-arc-left': ArrowTurnBackwardIcon,
     'arrow-arc-right': ArrowTurnForwardIcon,
     'arrow-circle-down': CircleArrowDown01Icon,

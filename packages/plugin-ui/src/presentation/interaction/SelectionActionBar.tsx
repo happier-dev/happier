@@ -38,17 +38,27 @@ export type HappierSelectionActionBarAction = Readonly<{
    * primary fill and is announced as the checked radio. Options of one choice are all `secondary`.
    */
   selected?: boolean;
+  /** Under ⋯, a rule sets this row apart from the verbs above it: the bar's own setting (Customize bar…), not a verb. */
+  separated?: boolean;
   onPress: () => unknown;
-  /** A held finger or a right-click on the verb: its runtime's placement menu (keep in bar, move to ⋯, customize). */
-  onLongPress?: () => void;
+  /**
+   * A held finger or a right-click on the verb: its runtime's placement menu (keep in bar, move to ⋯, customize).
+   * `anchor` is the held verb's own box, so the menu opens at that verb rather than at the middle of the bar.
+   */
+  onLongPress?: (anchor: Readonly<{ current: unknown }>) => void;
 }>;
 
+/** One row under ⋯: the folded action's name, glyph and keys, as the bar would have drawn it. */
 export type HappierSelectionActionBarOverflowItem = Readonly<{
   id: string;
   label: string;
   disabled?: boolean;
   destructive?: boolean;
   testID?: string;
+  renderIcon?: (color: string, size: number) => ReactNode;
+  shortcutCommandId?: string;
+  /** A rule above this row sets it apart from the verbs (the bar's own setting). */
+  separated?: boolean;
 }>;
 
 /**
@@ -263,6 +273,13 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const [containerWidth, setContainerWidth] = useState(0);
   const [labeledWidth, setLabeledWidth] = useState(0);
   const [glyphWidth, setGlyphWidth] = useState(0);
+  // Each inline verb's own box, handed to its held menu as the anchor.
+  const verbAnchors = useRef(new Map<string, { current: unknown }>()).current;
+  const verbAnchor = (id: string) => {
+    let anchor = verbAnchors.get(id);
+    if (!anchor) { anchor = { current: null }; verbAnchors.set(id, anchor); }
+    return anchor;
+  };
 
   useEffect(() => {
     if (props.visible) setPresent(true);
@@ -436,8 +453,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         {presented.label !== undefined && (layout.inline.length > 0 || layout.overflow.length > 0) ? divider : null}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP, ...(capsule ? { flex: 1, justifyContent: 'space-around' } : {}) }}>
           {layout.inline.map((action) => hinted(action.label, action.shortcutCommandId, action.id, (
+            <View key={action.id} ref={(node) => { verbAnchor(action.id).current = node; }} collapsable={false}>
             <HappierPressable
-              key={action.id}
               testID={action.testID}
               accessibilityLabel={action.accessibilityLabel ?? action.label}
               disabled={action.disabled}
@@ -447,10 +464,10 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
               hitReach={ACTION_HIT_REACH}
               onPress={action.onPress}
               {...(action.onLongPress ? {
-                onLongPress: action.onLongPress,
+                onLongPress: () => action.onLongPress?.(verbAnchor(action.id)),
                 onContextMenu: (event: unknown) => {
                   (event as { preventDefault?: () => void }).preventDefault?.();
-                  action.onLongPress?.();
+                  action.onLongPress?.(verbAnchor(action.id));
                 },
               } : {})}
               // Rounded, never clipping: the hit area reaches past the pill, so its primary fill carries the radius itself.
@@ -461,6 +478,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
             >
               {actionFace(action, layout.labels)}
             </HappierPressable>
+            </View>
           )))}
           {layout.overflow.length > 0 ? (
             <props.host.OverflowMenu
@@ -471,6 +489,9 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
                 disabled: action.disabled || action.busy,
                 destructive: action.emphasis === 'destructive',
                 testID: action.testID,
+                renderIcon: action.renderIcon,
+                ...(action.shortcutCommandId === undefined ? {} : { shortcutCommandId: action.shortcutCommandId }),
+                ...(action.separated ? { separated: true } : {}),
               }))}
               onSelect={(id) => { layout.overflow.find((action) => action.id === id)?.onPress(); }}
               renderTrigger={(open) => hinted(props.moreLabel ?? '', undefined, 'more', (

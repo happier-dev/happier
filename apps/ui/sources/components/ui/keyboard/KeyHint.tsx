@@ -13,6 +13,7 @@ import { resolveThemeRaisedEdge } from '@/components/ui/surfaces/themeRaisedEdge
 import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
 import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
 import type { KeyboardCommandId } from '@/keyboard/types';
+import { HelpTextSideContext } from '@/components/ui/overlays/helpTextSide';
 
 export type KeyHintProps = Readonly<{
     label: string;
@@ -151,18 +152,19 @@ export function KeyCombinationHint(props: Readonly<{ label: string; tone?: KeyHi
 }
 
 const heldStyles = StyleSheet.create((theme) => ({
-    // A zero-height line on the control's lower edge: the badge centres on it, outside layout.
+    // A zero-height line on the control's lower edge (upper, where help opens above): the badge centres on it, outside layout.
     edge: {
         position: 'absolute',
         left: 0,
         right: 0,
-        bottom: 0,
         height: 0,
         alignItems: 'center',
         justifyContent: 'center',
         zIndex: 1,
         pointerEvents: 'none',
     },
+    edgeBelow: { bottom: 0 },
+    edgeAbove: { top: 0 },
     badge: {
         paddingHorizontal: theme.space.s4,
         paddingVertical: theme.space.s2,
@@ -198,11 +200,12 @@ export function HeldKeyboardCommandHint(props: Readonly<{ commandId: KeyboardCom
 /** Mounted only while shown, so a resting control holds no theme subscription for it. */
 function HeldHintBadge(props: Readonly<{ label: string; testID?: string }>): React.ReactElement {
     const badgeRef = React.useRef<View | null>(null);
+    const side = React.use(HelpTextSideContext);
     React.useLayoutEffect(() => {
         if (Platform.OS === 'web') clearEarlierHeldHints(badgeRef.current as unknown as HTMLElement | null);
     }, []);
     return (
-        <View style={heldStyles.edge} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <View style={[heldStyles.edge, side === 'above' ? heldStyles.edgeAbove : heldStyles.edgeBelow]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
             <View ref={badgeRef} testID={props.testID} style={heldStyles.badge} {...{ dataSet: { heldKeyHint: 'true' } }}>
                 <Text style={heldStyles.label} numberOfLines={1}>{formatKeybindingInline(props.label)}</Text>
                 <SurfaceRim role="floating" radius={KEYCAP_RADIUS_PX} border={null} />

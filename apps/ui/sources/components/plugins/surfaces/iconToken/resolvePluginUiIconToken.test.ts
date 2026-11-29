@@ -74,6 +74,7 @@ const EXPECTED_PRIVATE_ICON_NAMES: Readonly<Record<string, IconName>> = Object.f
     heart: 'heart',
     shield: 'shield',
     edit: 'pencil-simple',
+    delete: 'trash',
     pulse: 'pulse',
     chart: 'chart-line',
     database: 'database',

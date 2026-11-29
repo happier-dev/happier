@@ -107,7 +107,7 @@ function ScopedRoleCollectionList(props: RoleCollectionListProps & Readonly<{ sc
             footer={<>
                 {props.footer}
                 <List.SelectionActionBar testID="settings.roles.bulk.bar" actions={[{
-                    id: 'remove', label: t('common.delete'), glyph: 'close', tone: 'danger', busy, disabled: busy || !execution.ready, testID: 'settings.roles.bulk.remove',
+                    id: 'remove', label: t('common.delete'), glyph: 'delete', tone: 'danger', busy, disabled: busy || !execution.ready, testID: 'settings.roles.bulk.remove',
                 }]} onAction={remove} />
             </>}
         />

@@ -59,4 +59,29 @@ describe('KeyHint', () => {
 
         expect(screen.getTextContent()).not.toContain('esc-disabled-marker');
     });
+
+    // A bar floating at the bottom of its page has content right under it: its held keys straddle the upper edge.
+    it('puts the held key badge on the control\'s upper edge where help opens above, and the lower edge by default', async () => {
+        const { HeldKeyboardCommandHint } = await import('./KeyHint');
+        const { HelpTextSideContext } = await import('@/components/ui/overlays/helpTextSide');
+        const { KeyboardShortcutHintsShownContext, KeyboardShortcutLabelsContext } = await import('@/keyboard/shortcutLabels');
+        const { StyleSheet } = await import('react-native');
+        const shown = { subscribe: () => () => {}, getState: () => true };
+        const labels = { 'transcript.copy': 'Alt+Shift+C' } as unknown as React.ContextType<typeof KeyboardShortcutLabelsContext>;
+        const edgeOf = async (side: 'above' | 'below') => {
+            const screen = await renderScreen(<KeyboardShortcutHintsShownContext.Provider value={shown}>
+                <KeyboardShortcutLabelsContext.Provider value={labels}>
+                    <HelpTextSideContext.Provider value={side}>
+                        <HeldKeyboardCommandHint commandId={'transcript.copy' as never} testID="held" />
+                    </HelpTextSideContext.Provider>
+                </KeyboardShortcutLabelsContext.Provider>
+            </KeyboardShortcutHintsShownContext.Provider>);
+            const badge = screen.findByTestId('held');
+            expect(badge).not.toBeNull();
+            const edge = StyleSheet.flatten(badge!.parent!.props.style) as { top?: number; bottom?: number };
+            return { top: edge.top, bottom: edge.bottom };
+        };
+        expect(await edgeOf('above')).toEqual({ top: 0, bottom: undefined });
+        expect(await edgeOf('below')).toEqual({ top: undefined, bottom: 0 });
+    });
 });

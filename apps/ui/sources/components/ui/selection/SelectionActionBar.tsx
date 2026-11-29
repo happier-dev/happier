@@ -5,13 +5,14 @@ import {
     type HappierSelectionActionBarHost,
     type HappierSelectionActionBarOverflowItem,
     type HappierSelectionActionBarProps,
+    type HappierMaterialSurfaceRender,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -25,7 +26,14 @@ import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { resolveFloatingTabBarBottomPadding } from '@/components/ui/navigation/floatingTabBarBottomInset';
 import type { KeyboardCommandId } from '@/keyboard/types';
-import { resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
+import { resolveThemeRaisedEdge, resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
+import { resolveThemeSurfaceBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
+import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
+import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
+import { readSurfaceStyleProperty } from '@/components/ui/surfaces/surfaceStyle';
+import { shadowLevelStyle } from '@/shadowElevation';
+import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { HelpTextSideContext } from '@/components/ui/overlays/helpTextSide';
 
 function CoreSelectionBarText(props: React.ComponentProps<HappierSelectionActionBarHost['Text']>): React.ReactElement {
     return (
@@ -49,17 +57,27 @@ function CoreSelectionBarOverflowMenu(props: Readonly<{
     renderTrigger: (open: () => void) => React.ReactNode;
 }>): React.ReactElement {
     const [open, setOpen] = React.useState(false);
+    const { theme } = useUnistyles();
+    const shortcuts = React.use(KeyboardShortcutLabelsContext);
     return (
         <DropdownMenu
             open={open}
             onOpenChange={setOpen}
-            items={props.items.map((item) => ({
-                id: item.id,
-                title: item.label,
-                ...(item.disabled ? { disabled: true } : {}),
-                ...(item.destructive ? { destructive: true } : {}),
-                ...(item.testID ? { testID: item.testID } : {}),
-            }))}
+            // The bar's own setting (Customize bar…) sits under a rule, apart from the verbs.
+            separateCategories
+            items={props.items.map((item) => {
+                const shortcut = item.shortcutCommandId === undefined ? undefined : shortcuts[item.shortcutCommandId as KeyboardCommandId];
+                return {
+                    id: item.id,
+                    title: item.label,
+                    category: item.separated ? 'setting' : 'verb',
+                    ...(item.renderIcon ? { icon: item.renderIcon(item.destructive ? theme.colors.state.danger.foreground : theme.colors.text.secondary, ICON_SIZE.sm) } : {}),
+                    ...(shortcut ? { shortcut } : {}),
+                    ...(item.disabled ? { disabled: true } : {}),
+                    ...(item.destructive ? { destructive: true } : {}),
+                    ...(item.testID ? { testID: item.testID } : {}),
+                };
+            })}
             onSelect={(id) => {
                 setOpen(false);
                 props.onSelect(id);
@@ -79,6 +97,35 @@ function CoreSelectionBarActionHint(props: React.ComponentProps<NonNullable<Happ
     const commandId = props.shortcutCommandId as KeyboardCommandId | undefined;
     return <Tooltip label={props.label} shortcutCommandId={commandId} focusable={false}>{props.children}</Tooltip>;
 }
+
+/**
+ * The bar floats over its page's content, so it stands on the floating edge menus wear: the floating hairline drawn
+ * by the rim, and the menu step of elevation on a frame around the glass (DESIGN.md → Materials).
+ */
+const renderSelectionBarMaterialSurface: HappierMaterialSurfaceRender = (input) => <SelectionBarMaterialSurface {...input} />;
+
+function SelectionBarMaterialSurface(input: Parameters<HappierMaterialSurfaceRender>[0]): React.ReactElement {
+    const radius = readSurfaceStyleProperty(input.style, 'borderRadius');
+    const corner = typeof radius === 'number' ? radius : 0;
+    return (
+        <View style={[materialStyles.lift, { borderRadius: corner }]}>
+            {renderThemeMaterialSurface({
+                ...input,
+                style: [input.style, materialStyles.edge],
+                children: <>{input.children}<SurfaceRim role="floating" radius={corner} border="modal" /></>,
+            })}
+        </View>
+    );
+}
+
+const materialStyles = StyleSheet.create((theme) => ({
+    lift: { maxWidth: '100%', ...shadowLevelStyle(theme.colors.shadowLevels[2]) },
+    edge: resolveThemeSurfaceBorderStyle({
+        borderColor: theme.colors.border.modal,
+        edge: resolveThemeRaisedEdge(theme, 'modal'),
+        rim: surfaceUsesRim('floating', theme.dark),
+    }),
+}));
 
 const CORE_SELECTION_BAR_HOST: HappierSelectionActionBarHost = {
     Text: CoreSelectionBarText,
@@ -141,10 +188,13 @@ export function SelectionActionBar({ placement, listType, ...props }: SelectionA
             reducedMotion={reducedMotion}
             moreLabel={t('common.moreActions')}
             gradient={resolveThemeSurfaceFinish(theme, 'floating')}
-            renderMaterialSurface={renderThemeMaterialSurface}
+            renderMaterialSurface={renderSelectionBarMaterialSurface}
         />
     );
-    const content = <View ref={selectionPlacement.anchorRef} style={{ width: '100%' }}>{bar}{selectionPlacement.menu}</View>;
+    // The bar sits at the bottom of what it acts on, so its controls' help opens above it, never over that content.
+    const content = <HelpTextSideContext.Provider value="above">
+        <View style={{ width: '100%' }}>{bar}{selectionPlacement.menu}</View>
+    </HelpTextSideContext.Provider>;
     if (placement !== 'pinned') return content;
     // In the tab bar's own slot while it holds the phone's bottom; else above the floating bottom chrome when the shell
     // draws one (it reports its height), else above the safe area.

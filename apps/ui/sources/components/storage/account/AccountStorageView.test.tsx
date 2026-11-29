@@ -654,6 +654,36 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     } finally { await screen.unmount(); await disconnect(); }
   });
 
+  // One way out of a live selection: the bar's ✕. The touch Select/Done control keeps its slot (nothing moves) but steps
+  // back while the bar shows, and is the way out again only while nothing is chosen yet.
+  it('offers the bar\'s dismiss as the one exit while rows are selected, and Done only while nothing is chosen', async () => {
+    const disconnect = await serve(null);
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await vi.waitFor(() => expect(itemOrder(screen)).toContain(LARGE));
+      const collection = screen.findAll(node => node.props.testID === 'storage:collection' && node.props.model).at(0)!;
+      const store = collection.props.selection.multiple.store;
+      const modeControl = () => screen.findAll(node => node.props.testID === 'happier-list-selection-mode' && node.props.onPress).at(0);
+      const steppedBack = () => {
+        let node = modeControl()?.parent ?? null;
+        while (node) {
+          if (node.props?.importantForAccessibility === 'no-hide-descendants' && node.props?.pointerEvents === 'none') return true;
+          node = node.parent;
+        }
+        return false;
+      };
+      await vi.waitFor(() => expect(modeControl()).toBeDefined());
+      await act(async () => { store.enter(); });
+      expect(steppedBack()).toBe(false);
+      await act(async () => { store.setSelectedKeys([LARGE]); });
+      await vi.waitFor(() => expect(screen.findAll(node => node.props.testID === 'storage:selection' && node.props.dismiss).at(0)?.props.visible).toBe(true));
+      expect(modeControl()).toBeDefined();
+      expect(steppedBack()).toBe(true);
+    } finally { await screen.unmount(); await disconnect(); }
+  });
+
   it('retains a refused selected file while removing its selected sibling, and dismissal clears the shared selection', async () => {
     const disconnect = await serve(null, { pages: [[...PAGE_1, { ...file(BLOB3, 'discussion-2', 'message-3', 1_000), viewerMayRemove: true }], []],
       refuseRemovalBlob: BLOB3 });
