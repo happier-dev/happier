@@ -6,6 +6,7 @@ import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient, type Prisma
 import { createDbMaintenanceClient } from "@/storage/prismaClientConstruction";
 import { recordDriverStatements } from "@/testkit/driverStatements";
 
+import { authenticateCurrentPluginMaterializationCallerV1 } from "../availability/callerMaterialization";
 import { createPluginAvailabilityOperations } from "../availability/operations";
 
 import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
@@ -172,6 +173,21 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         } finally {
             await db.pluginWebhookDelivery.delete({ where: { id: first.deliveryId } });
         }
+    });
+
+    it("looks up the exact materialization once for a signed caller", async () => {
+        const authenticate = (installationId: string) => authenticateCurrentPluginMaterializationCallerV1({
+            accountId,
+            caller: { pluginId: PLUGIN_ID, machineId, materializationId: "materialization" },
+            publisher: { machineId, installationId },
+            requiredMachineOperationCapability: "pluginWebhookClaim",
+        });
+        statements.length = 0;
+        await expect(authenticate(INSTALLATION_ID)).resolves.toEqual({ pluginId: PLUGIN_ID });
+        const reads = statements.filter(sql => /^\s*SELECT\b/i.test(sql)
+            && /\bFROM\s+"(?:public"\.)?"?PluginMachineMaterialization"/i.test(sql));
+        await expect(authenticate("stale-installation")).resolves.toBeNull();
+        expect(reads).toHaveLength(1);
     });
 
     it("reads the release and its Account cursor in one statement", async () => {

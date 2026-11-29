@@ -34,26 +34,6 @@ export async function authenticateCurrentPluginMaterializationCallerV1(params: R
     if (params.caller.machineId !== params.publisher.machineId) return null;
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     return await inReadSnapshot(async (tx) => {
-        const row = await tx.pluginMachineMaterialization.findUnique({
-            where: {
-                machineId_materializationId: {
-                    machineId: params.caller.machineId,
-                    materializationId: params.caller.materializationId,
-                },
-            },
-            select: {
-                accountId: true,
-                pluginId: true,
-                version: true,
-                machine: { select: { installationId: true } },
-            },
-        });
-        if (
-            !row
-            || row.accountId !== params.accountId
-            || row.pluginId !== params.caller.pluginId
-            || row.machine.installationId !== params.publisher.installationId
-        ) return null;
         const current = await resolveCurrentClaimablePluginMachineMaterializationTx({
             tx,
             accountId: params.accountId,
@@ -61,12 +41,11 @@ export async function authenticateCurrentPluginMaterializationCallerV1(params: R
             machineId: params.caller.machineId,
             machineInstallationId: params.publisher.installationId,
             materializationId: params.caller.materializationId,
-            pluginId: row.pluginId,
-            version: row.version,
+            pluginId: params.caller.pluginId,
             ...(params.requiredMachineOperationCapability
                 ? { requiredMachineOperationCapability: params.requiredMachineOperationCapability }
                 : {}),
         });
-        return current.kind === "current" ? { pluginId: row.pluginId } : null;
+        return current.kind === "current" ? { pluginId: current.materialization.pluginId } : null;
     });
 }
