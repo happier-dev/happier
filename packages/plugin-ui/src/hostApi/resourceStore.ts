@@ -989,7 +989,8 @@ export function createPluginUiResourceStore(input: Readonly<{
         entry.watchFailureTerminal = !failure.unsupported && !failure.retryable;
         const previous = entry.snapshot;
         const hasValue = previous.value !== undefined;
-        const pending = input.client.delivery === 'pages' && !entry.reading ? 'idle' : previous.pending;
+        const deferredInitialRead = input.client.skipInitialReadOnLiveWatch === true && !hasValue && !entry.reading;
+        const pending = (input.client.delivery === 'pages' || deferredInitialRead) && !entry.reading ? 'idle' : previous.pending;
         if (!failure.unsupported) {
           publishResourceFailure(entry, resourceError, failure.retryable ? 'reconnecting' : 'ended', pending);
         } else {
@@ -1005,10 +1006,12 @@ export function createPluginUiResourceStore(input: Readonly<{
         // invalidation channel failed: if that baseline is still pending it
         // remains current, and if it has settled it is already authoritative.
         if (input.client.delivery !== 'pages' && !entry.reading
-          && (retainedBaseline && (failure.unsupported || failure.retryable)
-            || (input.client.skipInitialReadOnLiveWatch === true && entry.snapshot.value === undefined && failure.unsupported))
+          && (retainedBaseline && (failure.unsupported || failure.retryable) || deferredInitialRead)
           && !hasLostResourceReadAuthority(resourceError)) {
+          if (deferredInitialRead) settleRefreshWaiters(entry);
           requestRead(entry, entry.snapshot.value === undefined ? 'initial' : 'refresh');
+        } else if (deferredInitialRead) {
+          settleRefreshWaiters(entry);
         }
         if (input.client.delivery === 'pages' && !entry.reading) settleRefreshWaiters(entry);
         if (failure.unsupported || !failure.retryable || hasLostResourceReadAuthority(resourceError)) return;

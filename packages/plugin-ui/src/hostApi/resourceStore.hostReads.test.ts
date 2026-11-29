@@ -387,4 +387,21 @@ describe('host reads in the canonical Resource store', () => {
       expect(fallbackRead).toHaveBeenCalledTimes(1);
     } finally { releaseFallback(); fallbackStore.dispose(); }
   });
+
+  it('does not stick at pending: initial and falls back to readResource on non-unsupported watch failure under skipInitialReadOnLiveWatch', async () => {
+    const fallbackRead = vi.fn(async () => content('recovered-baseline'));
+    const store = createPluginUiResourceStore({ client: {
+      skipInitialReadOnLiveWatch: true,
+      readResource: fallbackRead,
+      watchResource: async () => { throw Object.assign(new Error('Daemon offline'), { code: 'unavailable', retryable: true }); },
+    } });
+    const entry = store.getEntry('offline-watch');
+    const release = entry.subscribe(() => {}, true);
+    try {
+      await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
+        digest: 'recovered-baseline', freshness: 'fresh', pending: 'idle', subscription: 'reconnecting',
+      }));
+      expect(fallbackRead).toHaveBeenCalledTimes(1);
+    } finally { release(); store.dispose(); }
+  });
 });

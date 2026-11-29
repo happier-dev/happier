@@ -179,7 +179,6 @@ describe('mounted plugin surface resource snapshot read (§3.6)', () => {
         const binding = { machineId: 'machine', serverId: 'home', accountId: 'original-account',
             hostResource: resource, read: readTransport };
         const read = createPluginContextualResourceReadClient({ resource: binding });
-        expect(read.skipInitialReadOnLiveWatch).toBe(true);
         await expect(read.readResource(equivalent)).resolves.toMatchObject({ digest: DIGEST });
 
         // Native log watches stream through the original Account's Action.

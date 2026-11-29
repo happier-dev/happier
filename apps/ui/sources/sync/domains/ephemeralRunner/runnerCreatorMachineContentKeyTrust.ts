@@ -30,6 +30,11 @@ import {
  * A device-local per-scope index keyed by scope digest records which Machine IDs
  * have retained creator custody so hydration with 0 local runners performs 0
  * per-machine keychain reads without ever trusting server-supplied `machine.kind`.
+ *
+ * Note: v0.3 is the first release with ephemeral runner creator trust (no v0.2
+ * legacy per-machine records exist), and every production/test writer goes
+ * through `retainRunnerCreatorMachineContentKeyTrust`, which persists the
+ * per-scope index atomically before returning.
  */
 export type RunnerCreatorMachineContentKeyTrustV1 = Readonly<{
     activationId: string;
@@ -50,14 +55,20 @@ type StoredRunnerCreatorMachineTrustIndexV1 = Readonly<{
 const STORAGE_PREFIX = 'happier-runner-machine-trust-v1';
 const INDEX_STORAGE_PREFIX = 'happier-runner-machine-trust-index-v1';
 
+// Monotonic globals that are NEVER reset on cache invalidation so an in-flight
+// cold read from an earlier epoch/version can never overwrite a fresher state.
+let nextScopeIndexVersion = 1;
+let globalCacheEpoch = 1;
+
 const scopeDigestBySuffix = new Map<string, Promise<string>>();
-const scopeIndexByDigest = new Map<string, ReadonlySet<string>>();
+const scopeIndexBySuffix = new Map<string, ReadonlySet<string>>();
 const pendingScopeIndexLoads = new Map<string, Promise<ReadonlySet<string>>>();
-const scopeIndexVersionByDigest = new Map<string, number>();
-const indexMutationTailByScopeDigest = new Map<string, Promise<void>>();
+const scopeIndexVersionBySuffix = new Map<string, number>();
+const indexMutationTailBySuffix = new Map<string, Promise<void>>();
 
 const trustByScopedMachine = new Map<string, RunnerCreatorMachineContentKeyTrustV1 | null>();
 const pendingLoads = new Map<string, Promise<RunnerCreatorMachineContentKeyTrustV1 | null>>();
+const machineLoadVersionByKey = new Map<string, number>();
 
 function memoKey(scope: ServerAccountScope, machineId: string): string {
     return serverAccountScopedResourceKey(scope, machineId);
@@ -121,53 +132,64 @@ function parseStoredIndex(value: string | null): Set<string> {
     return ids;
 }
 
-function bumpScopeIndexVersion(scopeDigest: string): void {
-    scopeIndexVersionByDigest.set(scopeDigest, (scopeIndexVersionByDigest.get(scopeDigest) ?? 0) + 1);
-    pendingScopeIndexLoads.delete(scopeDigest);
+function bumpScopeIndexVersion(scopeSuffix: string): number {
+    const next = nextScopeIndexVersion++;
+    scopeIndexVersionBySuffix.set(scopeSuffix, next);
+    pendingScopeIndexLoads.delete(scopeSuffix);
+    return next;
 }
 
-async function serializeScopeIndexMutation<T>(scopeDigest: string, run: () => Promise<T>): Promise<T> {
-    const previous = indexMutationTailByScopeDigest.get(scopeDigest) ?? Promise.resolve();
+function bumpMachineLoadVersion(key: string): number {
+    const next = nextScopeIndexVersion++;
+    machineLoadVersionByKey.set(key, next);
+    pendingLoads.delete(key);
+    return next;
+}
+
+async function serializeScopeIndexMutation<T>(scopeSuffix: string, run: () => Promise<T>): Promise<T> {
+    const previous = indexMutationTailBySuffix.get(scopeSuffix) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((resolve) => {
         release = resolve;
     });
-    indexMutationTailByScopeDigest.set(scopeDigest, current);
+    indexMutationTailBySuffix.set(scopeSuffix, current);
     await previous;
     try {
         return await run();
     } finally {
         release();
-        if (indexMutationTailByScopeDigest.get(scopeDigest) === current) {
-            indexMutationTailByScopeDigest.delete(scopeDigest);
+        if (indexMutationTailBySuffix.get(scopeSuffix) === current) {
+            indexMutationTailBySuffix.delete(scopeSuffix);
         }
     }
 }
 
 async function loadScopeIndex(scope: ServerAccountScope): Promise<ReadonlySet<string>> {
-    const scopeDigest = await scopeDigestBase64Url(scope);
-    const cached = scopeIndexByDigest.get(scopeDigest);
+    const scopeSuffix = serverAccountScopeKeySuffix(scope);
+    const cached = scopeIndexBySuffix.get(scopeSuffix);
     if (cached !== undefined) return cached;
-    const pending = pendingScopeIndexLoads.get(scopeDigest);
+    const pending = pendingScopeIndexLoads.get(scopeSuffix);
     if (pending) return await pending;
-    const version = scopeIndexVersionByDigest.get(scopeDigest) ?? 0;
+    const epoch = globalCacheEpoch;
+    const version = scopeIndexVersionBySuffix.get(scopeSuffix) ?? 0;
     const load = (async (): Promise<ReadonlySet<string>> => {
+        const scopeDigest = await scopeDigestBase64Url(scope);
         const parsed = parseStoredIndex(await readDeviceLocalStorageString(indexStorageKey(scopeDigest)));
-        if ((scopeIndexVersionByDigest.get(scopeDigest) ?? 0) === version) {
-            scopeIndexByDigest.set(scopeDigest, parsed);
+        if (globalCacheEpoch === epoch && (scopeIndexVersionBySuffix.get(scopeSuffix) ?? 0) === version) {
+            scopeIndexBySuffix.set(scopeSuffix, parsed);
             return parsed;
         }
-        // A mutation raced with this cold read; prefer the fresher committed index.
-        const fresher = scopeIndexByDigest.get(scopeDigest);
+        // A mutation or invalidation raced with this cold read; never poison the cache with stale data.
+        const fresher = scopeIndexBySuffix.get(scopeSuffix);
         if (fresher !== undefined) return fresher;
         return parseStoredIndex(await readDeviceLocalStorageString(indexStorageKey(scopeDigest)));
     })();
-    pendingScopeIndexLoads.set(scopeDigest, load);
+    pendingScopeIndexLoads.set(scopeSuffix, load);
     try {
         return await load;
     } finally {
-        if (pendingScopeIndexLoads.get(scopeDigest) === load) {
-            pendingScopeIndexLoads.delete(scopeDigest);
+        if (pendingScopeIndexLoads.get(scopeSuffix) === load) {
+            pendingScopeIndexLoads.delete(scopeSuffix);
         }
     }
 }
@@ -187,23 +209,29 @@ export async function retainRunnerCreatorMachineContentKeyTrust(input: Readonly<
         activationId: input.activationId,
         activationSigningPublicKey: input.activationSigningPublicKey,
     };
+    const scopeSuffix = serverAccountScopeKeySuffix(scope);
     const scopeDigest = await scopeDigestBase64Url(scope);
+    const key = memoKey(scope, machineId);
     await writeDeviceLocalStorageString(await storageKey(scope, machineId), JSON.stringify(record));
-    await serializeScopeIndexMutation(scopeDigest, async () => {
-        bumpScopeIndexVersion(scopeDigest);
+    await serializeScopeIndexMutation(scopeSuffix, async () => {
+        bumpScopeIndexVersion(scopeSuffix);
+        bumpMachineLoadVersion(key);
         try {
             const current = parseStoredIndex(await readDeviceLocalStorageString(indexStorageKey(scopeDigest)));
             current.add(machineId);
             const payload: StoredRunnerCreatorMachineTrustIndexV1 = { v: 1, machineIds: [...current] };
             await writeDeviceLocalStorageString(indexStorageKey(scopeDigest), JSON.stringify(payload));
-            scopeIndexByDigest.set(scopeDigest, current);
-            trustByScopedMachine.set(memoKey(scope, machineId), {
+            // Bump again after persistence so any read that started mid-mutation cannot overwrite the committed index.
+            bumpScopeIndexVersion(scopeSuffix);
+            bumpMachineLoadVersion(key);
+            scopeIndexBySuffix.set(scopeSuffix, current);
+            trustByScopedMachine.set(key, {
                 activationId: record.activationId,
                 activationSigningPublicKey: record.activationSigningPublicKey,
             });
         } catch (error) {
-            scopeIndexByDigest.delete(scopeDigest);
-            bumpScopeIndexVersion(scopeDigest);
+            scopeIndexBySuffix.delete(scopeSuffix);
+            bumpScopeIndexVersion(scopeSuffix);
             throw error;
         }
     });
@@ -217,13 +245,15 @@ export async function removeRunnerCreatorMachineContentKeyTrust(input: Readonly<
     const scope = createServerAccountScope(input.scope.homeServerIdentityId, input.scope.creatorAccountId);
     const machineId = input.machineId.trim();
     if (!scope || !machineId) return;
+    const scopeSuffix = serverAccountScopeKeySuffix(scope);
     const scopeDigest = await scopeDigestBase64Url(scope);
-    await removeDeviceLocalStorageString(await storageKey(scope, machineId));
-    await serializeScopeIndexMutation(scopeDigest, async () => {
-        bumpScopeIndexVersion(scopeDigest);
-        trustByScopedMachine.delete(memoKey(scope, machineId));
-        pendingLoads.delete(memoKey(scope, machineId));
+    const key = memoKey(scope, machineId);
+    await serializeScopeIndexMutation(scopeSuffix, async () => {
+        bumpScopeIndexVersion(scopeSuffix);
+        bumpMachineLoadVersion(key);
+        trustByScopedMachine.delete(key);
         try {
+            await removeDeviceLocalStorageString(await storageKey(scope, machineId));
             const current = parseStoredIndex(await readDeviceLocalStorageString(indexStorageKey(scopeDigest)));
             current.delete(machineId);
             if (current.size === 0) {
@@ -232,40 +262,45 @@ export async function removeRunnerCreatorMachineContentKeyTrust(input: Readonly<
                 const payload: StoredRunnerCreatorMachineTrustIndexV1 = { v: 1, machineIds: [...current] };
                 await writeDeviceLocalStorageString(indexStorageKey(scopeDigest), JSON.stringify(payload));
             }
-            scopeIndexByDigest.set(scopeDigest, current);
+            // Bump again after persistence so any concurrent cold read cannot resurrect removed trust.
+            bumpScopeIndexVersion(scopeSuffix);
+            bumpMachineLoadVersion(key);
+            trustByScopedMachine.delete(key);
+            scopeIndexBySuffix.set(scopeSuffix, current);
         } catch (error) {
-            scopeIndexByDigest.delete(scopeDigest);
-            bumpScopeIndexVersion(scopeDigest);
+            scopeIndexBySuffix.delete(scopeSuffix);
+            bumpScopeIndexVersion(scopeSuffix);
             throw error;
         }
     });
 }
 
-/** Invalidates the in-memory creator-trust projection for one scope or all scopes. */
+/** Synchronously invalidates the in-memory creator-trust projection for one scope or all scopes. */
 export function invalidateRunnerCreatorMachineContentKeyTrustCache(scope?: ServerAccountScope): void {
     if (!scope) {
+        globalCacheEpoch += 1;
+        nextScopeIndexVersion += 1;
         scopeDigestBySuffix.clear();
-        scopeIndexByDigest.clear();
+        scopeIndexBySuffix.clear();
         pendingScopeIndexLoads.clear();
-        scopeIndexVersionByDigest.clear();
         trustByScopedMachine.clear();
         pendingLoads.clear();
         return;
     }
-    const prefix = serverAccountScopeKeySuffix(scope);
-    for (const key of trustByScopedMachine.keys()) {
-        if (key.startsWith(prefix)) trustByScopedMachine.delete(key);
+    const scopeSuffix = serverAccountScopeKeySuffix(scope);
+    scopeDigestBySuffix.delete(scopeSuffix);
+    scopeIndexBySuffix.delete(scopeSuffix);
+    bumpScopeIndexVersion(scopeSuffix);
+    for (const key of [...trustByScopedMachine.keys()]) {
+        if (key.startsWith(scopeSuffix)) {
+            trustByScopedMachine.delete(key);
+            bumpMachineLoadVersion(key);
+        }
     }
-    for (const key of pendingLoads.keys()) {
-        if (key.startsWith(prefix)) pendingLoads.delete(key);
-    }
-    const digestPromise = scopeDigestBySuffix.get(prefix);
-    scopeDigestBySuffix.delete(prefix);
-    if (digestPromise) {
-        void digestPromise.then((scopeDigest) => {
-            scopeIndexByDigest.delete(scopeDigest);
-            bumpScopeIndexVersion(scopeDigest);
-        }, () => {});
+    for (const key of [...pendingLoads.keys()]) {
+        if (key.startsWith(scopeSuffix)) {
+            bumpMachineLoadVersion(key);
+        }
     }
 }
 
@@ -288,12 +323,18 @@ export async function loadRunnerCreatorMachineContentKeyTrust(
     }
     const existingPending = pendingLoads.get(key);
     if (existingPending) return await existingPending;
+    const loadEpoch = globalCacheEpoch;
+    const loadVersion = machineLoadVersionByKey.get(key) ?? 0;
     const load = (async () => {
         const stored = parseStored(await readDeviceLocalStorageString(await storageKey(scope, normalizedMachineId)));
-        // Retention may have completed while the cold read was pending.
-        const trust = trustByScopedMachine.get(key) ?? stored;
-        trustByScopedMachine.set(key, trust);
-        return trust;
+        if (globalCacheEpoch === loadEpoch && (machineLoadVersionByKey.get(key) ?? 0) === loadVersion) {
+            const trust = trustByScopedMachine.get(key) ?? stored;
+            trustByScopedMachine.set(key, trust);
+            return trust;
+        }
+        // A mutation or invalidation raced with this cold read; never resurrect stale trust.
+        const fresher = trustByScopedMachine.get(key);
+        return fresher !== undefined ? fresher : stored;
     })();
     pendingLoads.set(key, load);
     try {
@@ -305,11 +346,14 @@ export async function loadRunnerCreatorMachineContentKeyTrust(
 
 /** Test-only: drops the in-memory projection so a case starts from storage. */
 export function resetRunnerCreatorMachineContentKeyTrustProjectionForTests(): void {
+    globalCacheEpoch += 1;
+    nextScopeIndexVersion += 1;
     scopeDigestBySuffix.clear();
-    scopeIndexByDigest.clear();
+    scopeIndexBySuffix.clear();
     pendingScopeIndexLoads.clear();
-    scopeIndexVersionByDigest.clear();
-    indexMutationTailByScopeDigest.clear();
+    scopeIndexVersionBySuffix.clear();
+    indexMutationTailBySuffix.clear();
     trustByScopedMachine.clear();
     pendingLoads.clear();
+    machineLoadVersionByKey.clear();
 }

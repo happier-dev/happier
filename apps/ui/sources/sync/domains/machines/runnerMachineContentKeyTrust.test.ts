@@ -11,6 +11,7 @@ import {
 import { encodeBase64 } from '@/encryption/base64';
 import * as deviceLocalStorage from '@/auth/storage/deviceLocalStorage';
 import {
+    invalidateRunnerCreatorMachineContentKeyTrustCache,
     loadRunnerCreatorMachineContentKeyTrust,
     removeRunnerCreatorMachineContentKeyTrust,
     resetRunnerCreatorMachineContentKeyTrustProjectionForTests,
@@ -506,5 +507,55 @@ describe('resolveRunnerMachineContentKeyTrustV1', () => {
             machineId: 'machine-7',
         });
         expect(trustAfterRemove?.trustedMachineKind).toBeUndefined();
+    });
+
+    it('prevents an in-flight cold index read from overwriting retained trust after retain + cache invalidation', async () => {
+        let releaseStaleRead!: () => void;
+        const staleReadGate = new Promise<void>(resolve => { releaseStaleRead = resolve; });
+        const realRead = deviceLocalStorage.readDeviceLocalStorageString;
+        let intercepted = false;
+        const readSpy = vi.spyOn(deviceLocalStorage, 'readDeviceLocalStorageString').mockImplementation(async (key) => {
+            if (!intercepted && key.startsWith('happier-runner-machine-trust-index-v1.')) {
+                intercepted = true;
+                // Simulate a stale read that observed empty storage before retain happened.
+                const snapshot = await realRead(key);
+                await staleReadGate;
+                return snapshot;
+            }
+            return await realRead(key);
+        });
+
+        // Start a cold index read that observes empty storage (null) and suspends.
+        const staleColdLookup = resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: scope.serverId,
+            machineId: 'machine-race',
+        });
+        await vi.waitFor(() => expect(intercepted).toBe(true));
+
+        // While the stale cold read is still in flight, retain creator trust and invalidate all caches.
+        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+        const publicKey = encodeBase64(signing.publicKey, 'base64url');
+        await retainRunnerCreatorMachineContentKeyTrust({
+            scope: { homeServerIdentityId: scope.serverId, creatorAccountId: scope.accountId },
+            machineId: 'machine-race',
+            activationId: ACTIVATION_ID,
+            activationSigningPublicKey: publicKey,
+        });
+        invalidateRunnerCreatorMachineContentKeyTrustCache();
+
+        // Release the stale in-flight cold read (which carries null/empty index from before retain).
+        releaseStaleRead();
+        await staleColdLookup;
+        readSpy.mockRestore();
+
+        // A subsequent lookup MUST see the retained creator trust (stale read must NOT have poisoned the index cache).
+        const resolved = await resolveRunnerMachineContentKeyTrustV1({
+            credentials: dataKeyCredentials,
+            homeServerIdentityId: scope.serverId,
+            machineId: 'machine-race',
+        });
+        expect(resolved?.trustedMachineKind).toBe('ephemeral_session_runner');
+        expect(resolved?.expectedRunnerBinding.accountSigningPublicKeyBase64Url).toBe(publicKey);
     });
 });
