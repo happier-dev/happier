@@ -71,7 +71,11 @@ it('starts the dotenv scan while the launched service projection is pending and 
 
 it('discovers the selected launched service from prepared originals, isolates custody and removes it on service release', async () => {
     let accessReads = 0;
-    const measuredStorage = { ...storage, daemon: { ...storage.daemon, async get() { accessReads++; return null; } } };
+    let manualScans = 0;
+    const measuredStorage = { ...storage, daemon: { ...storage.daemon,
+        async get() { accessReads++; return null; },
+        async list() { manualScans++; return { items: [] }; },
+    } };
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage: measuredStorage } });
     const observer = kit.registration('serviceLaunchEnvironments', 'database-discovery');
     let release: (() => Promise<void>) | undefined;
@@ -80,13 +84,19 @@ it('discovers the selected launched service from prepared originals, isolates cu
         if (!observer) throw new Error('Missing database discovery contribution');
         const original = 'postgresql://app:private-selected@localhost:5432/selected';
         const unrelatedVariables = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`APP_SETTING_${i}`, `value-${i}`]));
+        const projectionStarted = Promise.withResolvers<void>();
+        const releaseProjection = Promise.withResolvers<void>();
+        let holdProjection = false;
         const launch = {
             workspace: { id: 'selected', serverId: 'home', machineId: 'machine', rootPath: '/selected', projectKey: 'project' },
             project: { serverId: 'home', projectId: 'project' }, requester: { accountId: 'alice', installationId: 'installation' },
             serviceId: 'postgres', serviceName: 'billing-db', physicalRootIdentity: '/physical/selected', executionPlacement: { mode: 'spawn', machineId: 'machine' }, assignedPorts: {},
             async readEnvironment() { return { projectedEnvironment: { DATABASE_URL: 'postgresql://capture@localhost/replacement' }, provenance: {} }; },
-            async readDeclaredEnvironment() { return { projectedEnvironment: { ...unrelatedVariables, API_URL: 'https://api.example.test', CUSTOM_DATABASE: original },
-                provenance: { CUSTOM_DATABASE: { source: 'dotenv', file: '.env' } } }; },
+            async readDeclaredEnvironment() {
+                if (holdProjection) { projectionStarted.resolve(); await releaseProjection.promise; }
+                return { projectedEnvironment: { ...unrelatedVariables, API_URL: 'https://api.example.test', CUSTOM_DATABASE: original },
+                    provenance: { CUSTOM_DATABASE: { source: 'dotenv', file: '.env' } } };
+            },
         } satisfies PluginServiceLaunchEnvironmentInputV1;
         const retained = await observer.prepare(launch);
         if (retained.kind === 'unchanged') release = retained.release;
@@ -95,12 +105,19 @@ it('discovers the selected launched service from prepared originals, isolates cu
             source: { kind: 'service', serviceId: 'postgres', variable: 'CUSTOM_DATABASE' } }]);
         const list = (selectedScope: typeof scope = scope) => kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
             { scope: selectedScope }, identity);
-        const result = await list();
+        holdProjection = true;
+        const listing = list();
+        await Promise.race([projectionStarted.promise, listing]);
+        const manualScansWhileLaunchedPending = manualScans;
+        holdProjection = false;
+        releaseProjection.resolve();
+        const result = await listing;
         expect(result).toMatchObject({ targets: [{ engine: 'postgresql',
             // Named by the service's own name, never its id (a native service id is a hash).
             label: 'billing-db · CUSTOM_DATABASE', origin: { label: 'billing-db' }, access: { canRead: true, canWrite: true }, target: { ...scope,
             source: { kind: 'service', serviceId: 'postgres', variable: 'CUSTOM_DATABASE' } } }], completeness: { complete: true } });
         expect(accessReads).toBe(1);
+        expect(manualScansWhileLaunchedPending).toBe(1);
         expect(JSON.stringify(result)).not.toContain('private-selected');
         expect(JSON.stringify(result)).not.toContain(original);
         await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), {

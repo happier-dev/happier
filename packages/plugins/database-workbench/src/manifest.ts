@@ -62,9 +62,11 @@ const admitDatabaseOperation: DatabaseOperationAdmission = async ({ input, conte
 const runtime = createDatabaseRuntime({
     async listTargets(input, context) {
         if (input.scope.kind === 'environment') return deploymentTargets(context.services).listTargets(input);
-        const discovered = await worktreeTargets.list({ input, ...worktreeRequest(context) });
-        const manual = await manualTargets(context).list({ input, requester: resolveDatabaseRequesterKindV1(context), signal: context.signal });
-        return { targets: [...discovered.targets, ...manual.targets], completeness: { complete: true } };
+        const discovered = worktreeTargets.list({ input, ...worktreeRequest(context) });
+        const manual = manualTargets(context).list({ input, requester: resolveDatabaseRequesterKindV1(context), signal: context.signal });
+        // Retain the worktree discovery refusal when both paths fail.
+        void manual.catch(() => {});
+        return { targets: [...(await discovered).targets, ...(await manual).targets], completeness: { complete: true } };
     },
     resolve({ input, context, access }) {
         if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).resolve(input, access);
