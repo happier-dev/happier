@@ -173,8 +173,8 @@ import {
 type PluginCaller = Extract<PluginInvocationCaller, Readonly<{ kind: 'plugin' }>>;
 type JsonRecord = Readonly<Record<string, JsonValue>>;
 type IngressAttemptRetention = Readonly<{
-  /** The background owner observes completion and drains its work on shutdown. */
-  retainDiscussionAttempt: (attempt: Promise<unknown>) => void;
+  /** The background owner settles its schedule before releasing attempt custody. */
+  retainDiscussionAttempt: (attempt: Promise<unknown>, release: () => void) => void;
 }>;
 type IngressExecutionSource = Readonly<{ pullRequestProvider?: SessionPullRequestProvider; providerDisplayName?: string | null }> & (
   | Readonly<{
@@ -5104,15 +5104,17 @@ async function dispatchIngressObligation(input: Parameters<typeof dispatchIngres
       assertNotAborted(input.context.signal);
       return settleFailedIngressDueWork({ context: input.context, obligation: input.obligation, error });
     }
-  }).finally(() => { activeIngressAttempts.delete(key); });
-  activeIngressAttempts.set(key, { signal: input.context.signal, settlement: running });
+  });
+  const release = () => { activeIngressAttempts.delete(key); };
+  const settlement = retain === undefined ? running.finally(release) : running;
+  activeIngressAttempts.set(key, { signal: input.context.signal, settlement });
   if (retain !== undefined) {
-    retain(running);
+    retain(settlement, release);
     // The durable obligation can be replayed without holding the
     // connection poll. Its provider checkpoint still waits for native handoff.
     return 'unsettled';
   }
-  return running;
+  return settlement;
 }
 
 /** Account-wide due rows belong only to their connection's current Home and Machine. */

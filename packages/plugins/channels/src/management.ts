@@ -3952,18 +3952,18 @@ export async function refreshSessionPullRequestBindingsForInvocation(input: Read
   });
   if (changes.length === 0) return { connectionRow: input.connectionRow, bindingRows: input.bindingRows };
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  // A captured provider result must not settle private Session state after a
-  // newer binding mutation won while that provider read was in flight.
+  // Settlement belongs to the whole Session, including retained links whose
+  // native observations are owned by another connection. Admit the captured
+  // revisions from that same membership read before any Session effects.
+  const current = await readSessionPullRequestBindingRows({
+    collection, sessionIds: new Set(changes.map(change => change.sessionId)), signal: context.signal,
+  });
+  const revisions = new Map(current.map(({ row }) => [row.rowId, row.revision]));
   for (const change of changes) {
-    const retained = await collection.get(change.row.rowId, { signal: context.signal });
-    if (retained === null || retained.revision !== change.row.revision) {
+    if (revisions.get(change.row.rowId) !== change.row.revision) {
       throw pluginError('channels_pr_observation_conflict', 'PR observation lost its retained binding revision.', true);
     }
   }
-  // Settlement belongs to the whole Session, including retained links whose
-  // native observations are owned by another connection.
-  const current = (await Promise.all([...new Set(changes.map(change => change.sessionId))]
-    .map(sessionId => readSessionPullRequestBindings(sessionId, context)))).flat();
   const changesById = new Map(changes.map(change => [change.binding.id, change]));
   const next = current.map(entry => changesById.get(entry.binding.id) ?? entry);
   const before = new Map(resolveSessionPullRequestLinksV1(current.map(entry => entry.binding), input.provider).map(row => [row.sessionId, row.pullRequestLinks]));

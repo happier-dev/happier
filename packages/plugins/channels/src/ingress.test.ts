@@ -106,7 +106,7 @@ import { classifySupervisorFailure } from './supervisorFailure.js';
 import { conversationRetryDelayMs } from './retryBackoff.js';
 import * as commandPolicy from './commandPolicy.js';
 import { manageSessionPullRequestWatchForInvocation, readSessionPullRequestWatchForSession } from './sessionPullRequestWatch.js';
-import { withChannelStateSessionIdentity } from './collectionMigrations.js';
+import { migrateChannelStateV11ToV12, withChannelStateSessionIdentity } from './collectionMigrations.js';
 import { createIngressSupervisor } from './checkpointedPollSupervisor.js';
 import { createIngressCensusValue } from './testkit/legacyIngressCensus.js';
 import { resourceText } from './testkit/resourceContract.js';
@@ -298,6 +298,11 @@ function stateRow(
   const rowId = value.id;
   if (typeof rowId !== 'string') throw new Error('State rows require their canonical id.');
   return { rowId, revision, value, ...(options?.deleted === true ? { deleted: true } : {}) };
+}
+
+function retainedPrBindingRow(value: Readonly<Record<string, unknown>>, revision = 1): StoredStateRow {
+  if (!isChannelStateJsonRecord(value)) throw new Error('Expected a JSON PR binding fixture.');
+  return stateRow(migrateChannelStateV11ToV12(value), revision);
 }
 
 function record(value: unknown): Readonly<Record<string, unknown>> {
@@ -534,6 +539,7 @@ type IngressHarnessOptions = Readonly<{
   pollExecutionOrigin?: PluginMachineExecutionOriginV1;
   getPollExecutionOrigin?: () => PluginMachineExecutionOriginV1;
   beforeCollectionGet?: (input: Readonly<{ rowId: string }>) => void;
+  beforeCollectionQuery?: (input: Readonly<{ index: string }>) => void;
   afterCollectionQuery?: (input: Readonly<{ index: string; rowIds: readonly string[] }>) => void;
   beforeCollectionPut?: (input: Readonly<{ value: Readonly<Record<string, unknown>> }>) => void;
   beforeCollectionForget?: (input: Readonly<{ rowId: string; expectedRevision: number }>) => void;
@@ -1036,6 +1042,7 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
       limit: number;
     }>) {
       assertChannelsTestCollectionQueryLimit(request.limit);
+      options.beforeCollectionQuery?.(request);
       if (request.index === CHANNEL_STATE_INDEX_ID.bySessionKindBindingUpdateV1
         || request.index === CHANNEL_STATE_INDEX_ID.byHeldBot
         || request.index === CHANNEL_STATE_INDEX_ID.byConnectionKindV1
@@ -6173,7 +6180,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       replaceConnectionPayload(harness.rows, { providerConnectionKey: native.input.providerConnectionKey });
       const binding = harness.rows.get('binding-1')!;
       const payload = record(binding.value.payload);
-      harness.rows.set(binding.rowId, stateRow({ ...binding.value, payload: { ...payload, endpoint: githubPullRequestUpdatesEndpoint,
+      harness.rows.set(binding.rowId, retainedPrBindingRow({ ...binding.value, payload: { ...payload, endpoint: githubPullRequestUpdatesEndpoint,
         target: { ...record(payload.target), pullRequestLink: githubPullRequestUpdatesEndpoint.pullRequest,
           pullRequestWatch: { policy: { mode: 'analyse', archiveAfterMerge: false } } },
       } }, binding.revision));
@@ -6234,7 +6241,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       replaceConnectionPayload(harness.rows, { providerConnectionKey: native.input.providerConnectionKey });
       const binding = harness.rows.get('binding-1')!;
       const payload = record(binding.value.payload);
-      harness.rows.set(binding.rowId, stateRow({ ...binding.value, payload: { ...payload, endpoint: githubPullRequestUpdatesEndpoint,
+      harness.rows.set(binding.rowId, retainedPrBindingRow({ ...binding.value, payload: { ...payload, endpoint: githubPullRequestUpdatesEndpoint,
         target: { ...record(payload.target), pullRequestLink: githubPullRequestUpdatesEndpoint.pullRequest,
           pullRequestWatch: { policy: { mode: 'address', archiveAfterMerge: false },
             progress: { roundsStarted: 2, continuationRounds: 0, cause: { kind: 'feedback' }, sourceHeadSha: native.state.sha } } },
@@ -6285,7 +6292,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       setAutomationBindingWithoutFinalResult(harness.rows);
       const binding = harness.rows.get('binding-1')!;
       const payload = record(binding.value.payload);
-      harness.rows.set(binding.rowId, stateRow({ ...binding.value, payload: { ...payload, endpoint: githubPullRequestUpdatesEndpoint,
+      harness.rows.set(binding.rowId, retainedPrBindingRow({ ...binding.value, payload: { ...payload, endpoint: githubPullRequestUpdatesEndpoint,
         target: { ...record(payload.target), scopedTrigger: { sessionId: 'session-1', triggerId: 'trigger-1', triggerRevision: 0,
           triggerKind: 'prComment', principalPolicy: 'repositoryWriters', pullRequest: githubPullRequestUpdatesEndpoint.pullRequest } },
       } }, binding.revision));
@@ -6430,7 +6437,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       : { kind: 'batch', observations: [entry], pullRequestEndpoints: [terminal], checkpointAfterBatch: { cursor: 'terminal' } } });
     const binding = harness.rows.get('binding-1')!;
     const payload = record(binding.value.payload);
-    harness.rows.set(binding.rowId, stateRow({ ...binding.value, payload: { ...payload, endpoint,
+    harness.rows.set(binding.rowId, retainedPrBindingRow({ ...binding.value, payload: { ...payload, endpoint,
       target: { ...record(payload.target), pullRequestLink: endpoint.pullRequest,
         pullRequestWatch: { policy: { mode: 'analyse', archiveAfterMerge: false } } },
     } }, binding.revision));
@@ -10732,7 +10739,7 @@ describe('Conversation checkpointed-poll ingress', () => {
       ] } });
     const original = harness.rows.get('binding-1')!;
     const payload = record(original.value.payload);
-    harness.rows.set('binding-1', stateRow({ ...original.value, payload: { ...payload, enabled: false, endpoint,
+    harness.rows.set('binding-1', retainedPrBindingRow({ ...original.value, payload: { ...payload, enabled: false, endpoint,
       target: { ...record(payload.target), pullRequestLink: endpoint.pullRequest } } }));
     await expect(runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context)).resolves.toMatchObject({ kind: 'committed' });
     expect(harness.execute).not.toHaveBeenCalled();
@@ -10764,7 +10771,7 @@ describe('Conversation checkpointed-poll ingress', () => {
     });
     const original = harness.rows.get('binding-1')!;
     const payload = record(original.value.payload);
-    harness.rows.set('binding-1', stateRow({ ...original.value, payload: { ...payload, enabled: false, endpoint,
+    harness.rows.set('binding-1', retainedPrBindingRow({ ...original.value, payload: { ...payload, enabled: false, endpoint,
       target: { ...record(payload.target), pullRequestLink: endpoint.pullRequest } } }));
     await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
     const pending = runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
@@ -10792,6 +10799,79 @@ describe('Conversation checkpointed-poll ingress', () => {
       evidence: { kind: 'action', code: 'channels_pr_observation_conflict' },
     });
   });
+
+  it.each(['current', 'disabled', 'moved', 'deleted'] as const)(
+    'admits changed PRs in one membership read before settlement (%s binding)',
+    async race => {
+      const pr = (number: number, state: 'open' | 'merged', observedAt: number) => ({
+        kind: 'githubPullRequest', audience: 'shared', id: `pr-${number}`, parentId: '77',
+        pullRequest: { repository: 'acme/widgets', number }, pullRequestState: { state, observedAt },
+      });
+      const gets: string[] = [];
+      const membershipPages: string[][] = [];
+      let raced = false;
+      const harness = createIngressHarness({
+        pollResult: { kind: 'checkpointOnly', checkpointAfterBatch: { cursor: 'merged' },
+          pullRequestEndpoints: [pr(1, 'merged', 20), pr(2, 'merged', 20)] },
+        beforeCollectionGet: ({ rowId }) => { if (rowId.startsWith('binding-')) gets.push(rowId); },
+        beforeCollectionQuery: ({ index }) => {
+          if (index !== CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1 || raced || race === 'current') return;
+          raced = true;
+          const { rowId, revision, value } = harness.rows.get('binding-2')!;
+          if (race === 'deleted') {
+            harness.rows.delete(rowId);
+            return;
+          }
+          const payload = record(value.payload);
+          const target = { ...record(payload.target), sessionId: race === 'moved' ? 'session-3' : 'session-2' };
+          const next = { ...value, payload: { ...payload, target, enabled: race !== 'disabled' } };
+          harness.rows.set(rowId, retainedPrBindingRow(next, revision + 1));
+        },
+        afterCollectionQuery: ({ index, rowIds }) => {
+          if (index === CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1) membershipPages.push([...rowIds]);
+        },
+        execute: async () => ({ updated: true }),
+      });
+      const original = harness.rows.get('binding-1')!;
+      const payload = record(original.value.payload);
+      harness.rows.set('connection-2', stateRow({ ...channelConnection(), id: 'connection-2', 'connection-id': 'connection-2' }));
+      for (const [number, sessionId, connectionId] of [
+        [1, 'session-1', 'connection-1'], [2, 'session-2', 'connection-1'], [3, 'session-1', 'connection-2'],
+      ] as const) {
+        const id = `binding-${number}`;
+        const endpoint = pr(number, 'open', 10);
+        const target = { ...record(payload.target), sessionId, pullRequestLink: endpoint.pullRequest };
+        const value = { ...original.value, id, 'binding-id': id, 'connection-id': connectionId,
+          payload: { ...payload, enabled: true, endpoint, target } };
+        harness.rows.set(id, retainedPrBindingRow(value));
+      }
+      const checkpoint = currentCheckpoint(harness.rows);
+      const result = await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
+      if (race !== 'current') {
+        expect(raced).toBe(true);
+        expect(result).toMatchObject({ kind: 'retry' });
+        expect(harness.execute).not.toHaveBeenCalled();
+        expect(harness.rows.get('binding-1')?.revision).toBe(1);
+        expect(currentCheckpoint(harness.rows)).toBe(checkpoint);
+        expect(record(harness.rows.get('connection-1')?.value.payload).pollFailure).toMatchObject({
+          evidence: { kind: 'action', code: 'channels_pr_observation_conflict' },
+        });
+        return;
+      }
+      expect(result).toMatchObject({ kind: 'committed' });
+      expect({ exactBindingReads: gets, membershipPages }).toEqual({
+        exactBindingReads: [], membershipPages: [['binding-1', 'binding-3', 'binding-2']],
+      });
+      expect(harness.execute.mock.calls.map(([id, input]) => [id, input])).toEqual([
+        ['session.read_state.set', { sessionId: 'session-2', state: 'read' }],
+        ['session.attention.set', { sessionId: 'session-2', standing: false }],
+      ]);
+      for (const id of ['binding-1', 'binding-2']) {
+        expect(record(record(harness.rows.get(id)?.value.payload).endpoint).pullRequestState).toEqual({ state: 'merged', observedAt: 20 });
+      }
+      expect(harness.rows.get('binding-3')?.revision).toBe(1);
+    },
+  );
 
   it.each([false, true])('keeps a Session standing while another retained PR is open, then settles after the last PR closes (different connections: %s)', async crossConnection => {
     const pr = (number: number, state: string, observedAt: number) => ({ kind: 'githubPullRequest', audience: 'shared',
@@ -10862,11 +10942,11 @@ describe('Conversation checkpointed-poll ingress', () => {
     const payload = record(original.value.payload);
     for (const number of [1, 2]) {
       const id = `binding-${number}`;
-      harness.rows.set(id, stateRow({ ...original.value, id, 'binding-id': id,
+      harness.rows.set(id, retainedPrBindingRow({ ...original.value, id, 'binding-id': id,
         payload: { ...payload, enabled: true, endpoint,
           target: { ...record(payload.target), pullRequestLink: endpoint.pullRequest, pullRequestWatch: watch } } }));
     }
-    harness.rows.set('custom-binding', stateRow({ ...original.value, id: 'custom-binding', 'binding-id': 'custom-binding',
+    harness.rows.set('custom-binding', retainedPrBindingRow({ ...original.value, id: 'custom-binding', 'binding-id': 'custom-binding',
       payload: { ...payload, enabled: true, endpoint, target: { kind: 'automation', automationId: 'automation-1', policy: { resultDelivery: 'none' },
         scopedTrigger: { sessionId: 'session-1', triggerId: 'trigger-1', triggerRevision: 1, triggerKind: 'ciFailed',
           principalPolicy: 'repositoryWriters', pullRequest: endpoint.pullRequest } } } }));
@@ -10902,7 +10982,7 @@ describe('Conversation checkpointed-poll ingress', () => {
     const payload = record(original.value.payload);
     for (const number of [1, 2]) {
       const id = `binding-${number}`;
-      harness.rows.set(id, stateRow({ ...original.value, id, 'binding-id': id,
+      harness.rows.set(id, retainedPrBindingRow({ ...original.value, id, 'binding-id': id,
         payload: { ...payload, enabled: true, endpoint, target: { ...record(payload.target),
           pullRequestLink: endpoint.pullRequest, pullRequestWatch: { policy: { mode: 'notify', archiveAfterMerge: true } } } } }));
     }

@@ -260,14 +260,21 @@ export function createIngressSupervisor(
       });
       heldBotObservations.set(sessionId, observation);
     };
-    const retainDiscussionAttempt = (attempt: Promise<unknown>): void => {
-      // Dispatch releases row custody before notifying us. A Collection wake
-      // alone can run earlier, skip the busy row and park its next due attempt.
-      void attempt.then(invalidateDueWork, error => {
-        if (supervisorController.signal.aborted) return;
-        logIngressSupervisorFailure(context, 'due-work', error);
-        dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
+    const retainDiscussionAttempt = (attempt: Promise<unknown>, release: () => void): void => {
+      const finish = () => {
+        release();
         invalidateDueWork();
+      };
+      // A watch may already have woken the pump. Publish backoff before the
+      // failed attempt becomes eligible to be selected again.
+      void attempt.then(finish, error => {
+        try {
+          if (supervisorController.signal.aborted) return;
+          dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
+          logIngressSupervisorFailure(context, 'due-work', error);
+        } finally {
+          finish();
+        }
       });
     };
     const runPoll = options.runPoll ?? (async (input, workerContext) => await runConversationCheckpointedPollForInvocation(
