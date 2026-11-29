@@ -13,8 +13,14 @@ import sodium from '@/encryption/libsodium.lib';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 
 const modal = vi.hoisted(() => ({ alert: vi.fn(), confirm: vi.fn<() => Promise<boolean>>(), show: vi.fn((_config: unknown) => 'modal-id') }));
+const phone = vi.hoisted(() => ({ platform: 'web', authenticate: vi.fn<() => Promise<{ success: boolean }>>() }));
+vi.mock('expo-local-authentication', () => ({ authenticateAsync: phone.authenticate }));
 installSettingsViewCommonModuleMocks({ storage: 'real', modal: async () =>
-    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: modal }).module });
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: modal }).module,
+    reactNative: async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+        Platform: { get OS() { return phone.platform; } },
+    }),
+});
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
@@ -33,6 +39,8 @@ beforeEach(async () => {
     restoreExecutor = await installRealActionExecutorModuleLoader();
     resetAccountSecurityProjectionStoreForTests(); modal.alert.mockClear(); modal.show.mockClear();
     modal.confirm.mockReset();
+    phone.platform = 'web';
+    phone.authenticate.mockReset();
 });
 afterEach(async () => {
     standardCleanup(); await connection?.dispose(); connection = undefined;
@@ -99,6 +107,34 @@ it.each([false, true])('opens a passwordless local key only after confirmation =
     expect(modal.confirm).toHaveBeenCalledOnce();
     await act(async () => { confirmation.resolve(confirmed); });
     expect(modal.show).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+});
+
+it.each([false, true])('opens a phone-held passwordless key only after phone unlock success = %s', async (success) => {
+    await prepare({ email: null, localSecret: true });
+    phone.platform = 'ios';
+    const unlock = createDeferred<{ success: boolean }>();
+    phone.authenticate.mockReturnValueOnce(unlock.promise);
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    await screen.pressByTestIdAsync('settings-account-recovery-key');
+    expect(modal.show).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(phone.authenticate).toHaveBeenCalledOnce());
+    expect(modal.confirm).not.toHaveBeenCalled();
+    await act(async () => { unlock.resolve({ success }); });
+    expect(modal.show).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect(homes.requestsFor('/v1/account/security')).toHaveLength(1);
+});
+
+it('keeps a password option for a Home with a phone-held key', async () => {
+    await prepare({ localSecret: true });
+    phone.platform = 'android';
+    const screen = await renderSecurity();
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
+    await screen.pressByTestIdAsync('settings-account-recovery-key');
+    expect(modal.show.mock.calls[0]?.[0]).toMatchObject({
+        props: { email: 'person@example.test', unlockWithPhone: expect.any(Function) },
+    });
+    expect(phone.authenticate).not.toHaveBeenCalled();
 });
 
 it('marks a plain Account recovery key as not applicable', async () => {

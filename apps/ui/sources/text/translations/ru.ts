@@ -15203,6 +15203,8 @@ settingsSession: {
     accountServiceForgotExplanation: ({ accountService }: { accountService: string }) => `Мы отправим вам ссылку для сброса пароля ${accountService}.`,
     hideRecoveryKey: "Скрыть ключ восстановления",
     showRecoveryKey: "Показать ключ восстановления",
+    unlockWithPhone: "Разблокировать телефоном",
+    phoneUnlockFailed: "Не удалось разблокировать телефон. Проверьте блокировку устройства и попробуйте снова.",
     accountIdCopy: "Скопировать ID аккаунта",
     accountIdLabel: "ID аккаунта",
     accountServiceBenefitFindHomes: "Ваши Home найдены",

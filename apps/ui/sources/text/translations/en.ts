@@ -18237,6 +18237,8 @@ const enSettingsAccount = {
   }) => `We’ll email you a link to reset your ${accountService} password.`,
   hideRecoveryKey: 'Hide recovery key',
   showRecoveryKey: 'Show recovery key',
+  unlockWithPhone: 'Unlock with phone',
+  phoneUnlockFailed: 'Couldn’t unlock your phone. Check your device lock and try again.',
   accountIdCopy: 'Copy account ID',
   accountIdLabel: 'Account ID',
   accountServiceBenefitFindHomes: 'Your Homes, found',

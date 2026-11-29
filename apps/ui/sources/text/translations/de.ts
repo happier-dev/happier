@@ -15434,6 +15434,8 @@ settingsSession: {
         accountServiceForgotExplanation: ({ accountService }: { accountService: string }) => `Wir senden dir einen Link, um dein Passwort für ${accountService} zurückzusetzen.`,
         hideRecoveryKey: "Wiederherstellungsschlüssel ausblenden",
         showRecoveryKey: "Wiederherstellungsschlüssel anzeigen",
+        unlockWithPhone: "Mit dem Handy entsperren",
+        phoneUnlockFailed: "Das Handy konnte nicht entsperrt werden. Prüfe die Gerätesperre und versuche es erneut.",
         accountIdCopy: "Konto-ID kopieren",
         accountIdLabel: "Konto-ID",
         accountServiceBenefitFindHomes: "Deine Homes, gefunden",

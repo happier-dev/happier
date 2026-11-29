@@ -15228,6 +15228,8 @@ settingsSession: {
     accountServiceForgotExplanation: ({ accountService }: { accountService: string }) => `Nous t’envoyons un lien pour réinitialiser ton mot de passe ${accountService}.`,
     hideRecoveryKey: "Masquer la clé de récupération",
     showRecoveryKey: "Afficher la clé de récupération",
+    unlockWithPhone: "Déverrouiller avec le téléphone",
+    phoneUnlockFailed: "Impossible de déverrouiller le téléphone. Vérifiez le verrouillage de l’appareil et réessayez.",
     accountIdCopy: "Copier l’ID du compte",
     accountIdLabel: "ID du compte",
     accountServiceBenefitFindHomes: "Tes Homes, retrouvés",

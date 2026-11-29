@@ -12500,6 +12500,8 @@ settingsSession: {
         accountServiceForgotExplanation: ({ accountService }: { accountService: string }) => `我們會寄送連結，讓你重設 ${accountService} 的密碼。`,
         hideRecoveryKey: "隱藏復原金鑰",
         showRecoveryKey: "顯示復原金鑰",
+        unlockWithPhone: "使用手機解鎖",
+        phoneUnlockFailed: "無法解鎖手機。請檢查裝置鎖定設定後再試一次。",
         accountIdCopy: "複製帳戶 ID",
         accountIdLabel: "帳戶 ID",
         accountServiceBenefitFindHomes: "自動找到你的 Home",

@@ -1,9 +1,11 @@
 import React from 'react';
 import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 
+import { RecoveryKeyUnlockModal } from '@/components/account/RecoveryKeyUnlockModal';
 import { AccountAddDeviceMenu } from '@/components/settings/account/AccountAddDeviceAction';
 import { AccountDevicesSectionView } from '@/components/settings/account/AccountDevicesSection';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -15,6 +17,9 @@ const signIns: readonly AccountSignIn[] = [
         lastSeenAt: 1_786_193_100_000, machineId: 'studio', current: false },
     { id: 'phone', kind: 'account', method: 'qr', label: 'iPhone', createdAt: 1_785_678_000_000,
         lastSeenAt: 1_786_106_700_000, machineId: null, current: false },
+    // A sign-in that never reported a name: titled by what it is.
+    { id: 'unnamed', kind: 'account', method: 'key_challenge', label: null, createdAt: 1_786_100_000_000,
+        lastSeenAt: null, machineId: null, current: false },
 ];
 const machineNames = { studio: 'Studio Mac' };
 
@@ -37,6 +42,21 @@ export default function AccountDevicesDevScreen() {
                         { confirmText: t('settingsAccount.deviceSignIns.signOut'), destructive: true },
                     );
                     if (confirmed) setRows(previous => previous.filter(row => row.id !== id));
+                }}
+            />
+            <Item
+                title={t('settingsAccount.showRecoveryKey')}
+                testID="dev-phone-recovery-key-unlock"
+                onPress={() => {
+                    Modal.show({
+                        component: RecoveryKeyUnlockModal,
+                        props: {
+                            email: 'person@example.test',
+                            request: async () => Response.json({}, { status: 401 }),
+                            onUnlocked: () => {},
+                            unlockWithPhone: async () => 'failed' as const,
+                        },
+                    });
                 }}
             />
         </ItemList>

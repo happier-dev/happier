@@ -15578,6 +15578,8 @@ settingsSession: {
     accountServiceForgotExplanation: ({ accountService }: { accountService: string }) => `Ti invieremo un link per reimpostare la password di ${accountService}.`,
     hideRecoveryKey: "Nascondi la chiave di recupero",
     showRecoveryKey: "Mostra la chiave di recupero",
+    unlockWithPhone: "Sblocca con il telefono",
+    phoneUnlockFailed: "Impossibile sbloccare il telefono. Controlla il blocco del dispositivo e riprova.",
     accountIdCopy: "Copia l’ID account",
     accountIdLabel: "ID account",
     accountServiceBenefitFindHomes: "I tuoi Home, trovati",

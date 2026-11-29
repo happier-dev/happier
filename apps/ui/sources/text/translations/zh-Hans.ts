@@ -14875,6 +14875,8 @@ settingsSession: {
     accountServiceForgotExplanation: ({ accountService }: { accountService: string }) => `我们会发送一个链接，用于重置你的 ${accountService} 密码。`,
     hideRecoveryKey: "隐藏恢复密钥",
     showRecoveryKey: "显示恢复密钥",
+    unlockWithPhone: "使用手机解锁",
+    phoneUnlockFailed: "无法解锁手机。请检查设备锁定设置后重试。",
     accountIdCopy: "复制账户 ID",
     accountIdLabel: "账户 ID",
     accountServiceBenefitFindHomes: "自动找到你的 Home",

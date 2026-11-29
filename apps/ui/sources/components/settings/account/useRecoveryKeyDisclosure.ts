@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { isLegacyAuthCredentials, type RecoveryKeyReminderTarget } from '@/auth/storage/tokenStorage';
@@ -8,9 +9,10 @@ import { recordRecoveryKeyHandled } from '@/components/account/useRecoveryKeyRem
 import { Modal } from '@/modal';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { t } from '@/text';
-import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
  * Whose recovery key is opened. `home` (the default) is the signed-in Home Account: its local secret,
@@ -42,7 +44,7 @@ export function useRecoveryKeyDisclosure(
     /** Opens the backup disclosure (the key, copy, download/share, "I saved it"). */
     open: () => void;
     /**
-     * Runs `use` after password unlock or confirmation for a passwordless Home.
+     * Runs `use` after the Home's password, phone unlock, or desktop confirmation.
      * The caller owns the secret it receives and must not keep it.
      */
     withRecoveryKey: (use: (secret: string | Uint8Array) => void | Promise<void>) => void;
@@ -87,12 +89,43 @@ export function useRecoveryKeyDisclosure(
             });
             return;
         }
+        const unlockOnPhone = secret !== null && (Platform.OS === 'ios' || Platform.OS === 'android');
+        const lifetime = captureActiveServerAccountScopeCurrentness();
+        const phoneLifetime = unlockOnPhone ? captureActiveServerAccountScopeLifetime() : null;
+        const unlockWithPhone = unlockOnPhone ? async (
+            signal?: AbortSignal,
+            close?: () => void,
+        ): Promise<'cancelled' | 'failed' | 'unlocked'> => {
+            if (!phoneLifetime?.isCurrent() || signal?.aborted) return 'cancelled';
+            let unlocked = false;
+            try {
+                const { authenticateAsync } = await import('expo-local-authentication');
+                if (!phoneLifetime.isCurrent() || signal?.aborted) return 'cancelled';
+                const result = await authenticateAsync({ promptMessage: t('settingsAccount.showRecoveryKey') });
+                if (!result.success && (result.error === 'user_cancel' || result.error === 'system_cancel' || result.error === 'app_cancel')) {
+                    return 'cancelled';
+                }
+                unlocked = result.success;
+            } catch {
+                // A development build without the module cannot unlock the key.
+            }
+            if (!phoneLifetime.isCurrent() || signal?.aborted) return 'cancelled';
+            if (!unlocked) return 'failed';
+            close?.();
+            await use(secret);
+            return 'unlocked';
+        } : undefined;
         if (!recoveryEmail) {
             if (!secret) {
                 Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.secretKeyMissing'));
                 return;
             }
-            const lifetime = captureActiveServerAccountScopeCurrentness();
+            if (unlockWithPhone) {
+                fireAndForget(unlockWithPhone().then(outcome => {
+                    if (outcome === 'failed') Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.phoneUnlockFailed'));
+                }));
+                return;
+            }
             const controller = new AbortController();
             const retirement = lifetime.onRetire(() => controller.abort());
             void (async () => {
@@ -109,7 +142,6 @@ export function useRecoveryKeyDisclosure(
             })();
             return;
         }
-        const lifetime = captureActiveServerAccountScopeCurrentness();
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         const request = async (...args: Parameters<ServerFetch>) => {
@@ -124,6 +156,7 @@ export function useRecoveryKeyDisclosure(
             props: {
                 email: recoveryEmail,
                 request,
+                unlockWithPhone,
                 onUnlocked: async (recovered) => {
                     if (lifetime.isCurrent()) await use(recovered.slice());
                 },

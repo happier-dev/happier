@@ -15364,6 +15364,8 @@ settingsSession: {
     accountServiceForgotExplanation: ({ accountService }: { accountService: string }) => `Te enviaremos un enlace para restablecer tu contraseña de ${accountService}.`,
     hideRecoveryKey: "Ocultar la clave de recuperación",
     showRecoveryKey: "Mostrar la clave de recuperación",
+    unlockWithPhone: "Desbloquear con el teléfono",
+    phoneUnlockFailed: "No se pudo desbloquear el teléfono. Comprueba el bloqueo del dispositivo y vuelve a intentarlo.",
     accountIdCopy: "Copiar el ID de la cuenta",
     accountIdLabel: "ID de la cuenta",
     accountServiceBenefitFindHomes: "Tus Homes, encontrados",

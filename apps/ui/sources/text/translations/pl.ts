@@ -15193,6 +15193,8 @@ settingsSession: {
     accountServiceForgotExplanation: ({ accountService }: { accountService: string }) => `Wyślemy Ci link do zresetowania hasła do ${accountService}.`,
     hideRecoveryKey: "Ukryj klucz odzyskiwania",
     showRecoveryKey: "Pokaż klucz odzyskiwania",
+    unlockWithPhone: "Odblokuj telefonem",
+    phoneUnlockFailed: "Nie udało się odblokować telefonu. Sprawdź blokadę urządzenia i spróbuj ponownie.",
     accountIdCopy: "Kopiuj ID konta",
     accountIdLabel: "ID konta",
     accountServiceBenefitFindHomes: "Twoje Home, odnalezione",

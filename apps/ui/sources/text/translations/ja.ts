@@ -15642,6 +15642,8 @@ settingsSession: {
     accountServiceForgotExplanation: ({ accountService }: { accountService: string }) => `${accountService} のパスワードをリセットするリンクをメールでお送りします。`,
     hideRecoveryKey: "復旧キーを隠す",
     showRecoveryKey: "復旧キーを表示",
+    unlockWithPhone: "スマートフォンでロックを解除",
+    phoneUnlockFailed: "スマートフォンのロックを解除できませんでした。端末のロック設定を確認して、もう一度お試しください。",
     accountIdCopy: "アカウント ID をコピー",
     accountIdLabel: "アカウント ID",
     accountServiceBenefitFindHomes: "Home が見つかる",
