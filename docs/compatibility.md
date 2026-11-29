@@ -378,6 +378,18 @@ wire epoch and adds no compatibility adapter. The inspected `../0.2` frontier
 at `73c533b470ac33a7605b50689b6cd93089a3ae6f` has no deployment suggestion
 Action contract.
 
+## Native deployment receipt Event sources (unreleased 0.3)
+
+The closed receipt Event source config accepts a selected Environment and target
+without a provider credential principal. Setup captures that principal only for
+provider targets; native targets consume the existing receipt invalidation and
+do not schedule provider observations. Existing provider and Environment-wide
+configs remain readable. Matching Protocol, SDK schema projections and
+machine-services manifests load together; earlier strict development readers
+reject the new native targeted shape. No migration, new field, wire epoch or
+compatibility adapter is added. The inspected `../0.2` frontier at
+`9d13311c372a320c3fb82ea83981612cf1fa0102` has no receipt Event source schema.
+
 ## Database finding Event binding IDs (unreleased 0.3)
 
 Database finding source contract version 2 publishes the Home-qualified binding ID

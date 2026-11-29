@@ -160,6 +160,9 @@ export const DeploymentReceiptEventSourceConfigV1Schema = lazyZodSchema(() => z.
   z.strictObject({ ...sourceAddress, observingSince: timestamp, periodMs: z.optional(periodMs),
     targetLinkId: z.optional(z.never()), credentialPrincipal: z.optional(z.never()), previewChildren: z.optional(z.literal(true))
   }).check(z.refine(input => input.environmentId !== undefined || input.previewChildren === undefined, 'Preview observation requires an Environment')),
+  // Native targets consume receipt wakes; only provider targets capture observation credentials.
+  z.strictObject({ ...sourceAddress, environmentId: id, observingSince: timestamp, periodMs: z.optional(periodMs),
+    targetLinkId: id, credentialPrincipal: z.optional(z.never()), previewChildren: z.optional(z.never()) }),
   z.strictObject({ ...sourceAddress, environmentId: id, observingSince: timestamp, periodMs: z.optional(periodMs),
     targetLinkId: id, credentialPrincipal: DeploymentTargetCredentialPrincipalV1Schema, previewChildren: z.optional(z.never()) }),
 ]));
@@ -208,7 +211,7 @@ export type PlatformFailureEnrollmentSourceV1 = z.infer<typeof PlatformFailureEn
  * wakes do not. This is a read-back of H3's source contract, never a timer or a default. */
 export function readDeploymentReceiptEventPendingObservationV1(sourceConfig: unknown): Readonly<{ periodMs: number | null }> | null {
   const config = DeploymentReceiptEventSourceConfigV1Schema.safeParse(sourceConfig);
-  return config.success && config.data.targetLinkId !== undefined
+  return config.success && config.data.credentialPrincipal !== undefined
     ? { periodMs: config.data.periodMs ?? null } : null;
 }
 const receipt = { environmentId: id, deploymentId: id, targetLinkId: id, receiptRevision: revision, observedAt: timestamp };

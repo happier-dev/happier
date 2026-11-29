@@ -383,6 +383,12 @@ it('captures the exact current plugin runtime principal and chosen period at tar
         targetLinkId: config.targetLinkId, periodMs: 7300 }, h.context);
     expect(result).toMatchObject({ sourceConfig: { ...config, periodMs: 7300 } });
     expect(h.execute.mock.calls.map(([id]) => id)).toEqual(['deployments.environments.get', 'deployments.observation.get']);
+    const execute = h.execute.getMockImplementation()!;
+    h.execute.mockImplementation((id, input) => id === 'deployments.observation.get'
+        ? Promise.resolve({ ok: false, error: 'credential_scope_denied' })
+        : execute(id, input));
+    await expect(setup.run({ v: 1, serverId: config.serverId, environmentId: config.environmentId,
+        targetLinkId: config.targetLinkId }, h.context)).rejects.toMatchObject({ code: 'credential_scope_denied' });
     h.environment.runtimeTargetLinkId = 'replacement-target';
     await expect(setup.run({ v: 1, serverId: config.serverId, environmentId: config.environmentId,
         targetLinkId: config.targetLinkId }, h.context)).rejects.toMatchObject({ code: 'deployment_target_unavailable' });

@@ -14,6 +14,13 @@ it('supports kind-wide deployment receipt observation without an Environment sel
   expect(events.DeploymentReceiptListInputV1Schema.parse(receiptAddress)).toEqual(receiptAddress);
 });
 
+it('keeps a targeted native receipt source independent of provider observation cadence', () => {
+  const source = { v: 1, serverId: 'home', environmentId: 'environment', targetLinkId: 'target', observingSince: 10 };
+  expect(events.DeploymentReceiptEventSourceConfigV1Schema.parse(source)).toEqual(source);
+  expect(events.readDeploymentReceiptEventSubjectV1(source)).toEqual({ kind: 'environment', environmentId: 'environment' });
+  expect(events.readDeploymentReceiptEventPendingObservationV1(source)).toBeNull();
+});
+
 it('projects the exact private receipt failure phase without disclosing content', () => {
   const reference = { contentArtifactId: 'receipt', contentHeaderVersion: 2, contentBodyVersion: 3 };
   const artifact = { artifactId: 'receipt', revision: { headerVersion: 2, bodyVersion: 3 },
