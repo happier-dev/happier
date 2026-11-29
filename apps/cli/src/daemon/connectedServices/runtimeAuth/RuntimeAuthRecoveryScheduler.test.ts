@@ -967,6 +967,8 @@ describe('RuntimeAuthRecoveryScheduler', () => {
         'local-b': { ...failure, sourceProviderAccountId: 'acct-2' },
         'other-org': { ...failure, sourceProviderOrganizationId: 'org-2' },
         'unknown-account': { ...failure, sourceProviderAccountId: null },
+        'unproven-org': { ...failure, quotaScope: 'organization', sourceProviderOrganizationId: null },
+        'account-scope': { ...failure, quotaScope: 'account', sourceProviderOrganizationId: null },
         'superseded-generation': { ...failure, groupId: 'main', groupGeneration: 1 },
         cancelled: failure,
         off: failure,
@@ -983,9 +985,13 @@ describe('RuntimeAuthRecoveryScheduler', () => {
         matchesAllowance: () => true,
       };
       await scheduler.wakeMatchingQuotaRecoveries({ ...observation, fetchedAtMs: nowMs });
-      await scheduler.wakeMatchingQuotaRecoveries({ ...observation, providerOrganizationId: null });
-      expect(continueAfterUsageLimitReset).not.toHaveBeenCalled();
       expect(recover).not.toHaveBeenCalled();
+
+      await scheduler.wakeMatchingQuotaRecoveries({ ...observation, providerOrganizationId: null });
+      expect(recover.mock.calls.map(([input]) => input.sessionId)).toEqual(['account-scope']);
+      expect(scheduler.read('unproven-org')?.status).toBe('waiting');
+
+      recover.mockClear();
       await scheduler.wakeMatchingQuotaRecoveries(observation);
       expect(continueAfterUsageLimitReset).not.toHaveBeenCalled();
       expect(recover.mock.calls.map(([input]) => input.sessionId).sort()).toEqual(['local-a', 'local-a-sibling']);

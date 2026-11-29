@@ -1909,13 +1909,15 @@ export class RuntimeAuthRecoveryScheduler {
       reason: 'quota_observed',
       matches: (intent) => {
         const source = intent.classification;
+        const sourceOrganizationId = source.sourceProviderOrganizationId ?? null;
         // Profiles still use reset-timed continuation. Only the group recovery path
         // can reconsider quota before reset without treating the trigger as readiness.
         return intent.status === 'waiting' && Boolean(intent.attemptId)
           && intent.groupId !== null && source.kind === 'usage_limit'
           && intent.resumePromptMode !== 'off' && input.fetchedAtMs > intent.armedAtMs
           && source.sourceProviderAccountId === input.providerAccountId
-          && (source.sourceProviderOrganizationId ?? null) === input.providerOrganizationId
+          && sourceOrganizationId === input.providerOrganizationId
+          && (source.quotaScope !== 'organization' || sourceOrganizationId !== null)
           && input.matchesSource(source) && input.matchesAllowance(source.providerLimitId ?? null);
       },
       isSameAttempt: (observed, current) => observed.attemptId === current.attemptId,
