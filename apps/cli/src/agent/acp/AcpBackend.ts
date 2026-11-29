@@ -366,7 +366,15 @@ export type SessionConfigOption = Readonly<{
 
 const EXPLICIT_PROVIDER_PERMISSION_CONTEXT = { permissionMode: 'default', requiresExplicitDecision: true } as const;
 
-export type AcpPermissionCallContext = Readonly<{ permissionMode?: PermissionMode; requiresExplicitDecision?: boolean }>;
+export type AcpPermissionCallContext = Readonly<{
+  permissionMode?: PermissionMode;
+  requiresExplicitDecision?: boolean;
+  /**
+   * The user's own prompt turn: its requests, pending ones included, answer to the session's permission mode as the
+   * user changes it. Work that outlives the turn keeps the policy it was admitted under instead.
+   */
+  followsSessionPolicy?: boolean;
+}>;
 
 /** Policies that may own the same provider request: identical admitted policies stand, anything else needs an explicit decision. */
 function mergeAdmittedPermissionContexts(
@@ -1206,7 +1214,12 @@ export class AcpBackend implements AgentBackend {
   private captureProviderToolContext(toolCallId: string): void {
     if (!this.providerSourceLifetime || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()
       || !this.activePermissionContext || !this.toolCalls.get(toolCallId) || this.providerToolContexts.has(toolCallId)) return;
-    this.providerToolContexts.set(toolCallId, this.activePermissionContext);
+    this.providerToolContexts.set(toolCallId, this.admittedPolicyOf(this.activePermissionContext));
+  }
+
+  /** The concrete policy a context stands for now: the user's turn answers to the session's current mode. */
+  private admittedPolicyOf(context: AcpPermissionCallContext): AcpPermissionCallContext {
+    return context.followsSessionPolicy ? this.currentSessionPermissionContext() : context;
   }
 
   /**
@@ -1215,8 +1228,9 @@ export class AcpBackend implements AgentBackend {
    */
   private getLivePermissionContext(): AcpPermissionCallContext | undefined {
     const background = this.providerBackgroundPermissionContext;
-    if (this.providerSource?.hasUnattributedWork?.() !== true || !background) return this.activePermissionContext;
-    return mergeAdmittedPermissionContexts(this.activePermissionContext, background);
+    const active = this.activePermissionContext?.followsSessionPolicy ? this.userTurnPermissionContext() : this.activePermissionContext;
+    if (this.providerSource?.hasUnattributedWork?.() !== true || !background) return active;
+    return mergeAdmittedPermissionContexts(active && this.admittedPolicyOf(active), background);
   }
 
   /**
@@ -1242,6 +1256,11 @@ export class AcpBackend implements AgentBackend {
       toolCallId, 'The agent closed the tool call without waiting for an answer',
     ) === true;
     if (pending.withdrawn) logger.debug(`[AcpBackend] Withdrew the permission request the agent abandoned: ${toolCallId}`);
+  }
+
+  /** The user's own prompt turn follows the session's permission mode as it changes. */
+  private userTurnPermissionContext(): AcpPermissionCallContext {
+    return Object.freeze({ ...this.currentSessionPermissionContext(), followsSessionPolicy: true });
   }
 
   /** The policy the session admits new foreground work under right now. */
@@ -3829,7 +3848,7 @@ export class AcpBackend implements AgentBackend {
     }
 
     this.emit({ type: 'status', status: 'running' });
-    this.beginResponseTurn(this.spawnedProviderTurnSource ? this.currentSessionPermissionContext() : undefined);
+    this.beginResponseTurn(this.spawnedProviderTurnSource ? this.userTurnPermissionContext() : undefined);
     const turnGeneration = this.turnGeneration;
 
     type PromptErrorDisposition =

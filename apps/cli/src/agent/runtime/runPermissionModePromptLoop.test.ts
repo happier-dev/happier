@@ -1986,6 +1986,70 @@ describe('runPermissionModePromptLoop', () => {
     expect(permissionHandler.setPermissionMode).toHaveBeenLastCalledWith('yolo');
   });
 
+  it.each([
+    { when: 'while its turn runs', duringTurn: true },
+    { when: 'between turns', duringTurn: false },
+  ])('applies a composer permission change to the running provider $when, without waiting for a prompt', async ({ duringTurn }) => {
+    const session = createMutableApiSessionClientFixture<PromptLoopMetadata>({ overrides: { onUserMessage: () => undefined } });
+    session.__setMetadata(createPromptLoopMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 1 }));
+    const metadataWaiters: Array<(updated: boolean) => void> = [];
+    session.waitForMetadataUpdate = (signal?: AbortSignal) => new Promise<boolean>((resolve) => {
+      metadataWaiters.push(resolve);
+      signal?.addEventListener('abort', () => resolve(false), { once: true });
+    });
+    const publishComposerMode = () => {
+      session.__setMetadata(createPromptLoopMetadata({ permissionMode: 'yolo', permissionModeUpdatedAt: 2 }));
+      for (const notify of metadataWaiters.splice(0)) notify(true);
+    };
+    const state = createPermissionModeQueueState({ session, initialPermissionMode: 'default' });
+    const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[LiveModeTest]' });
+    let releaseTurn = () => {};
+    let turnEnded = false;
+    const happierApprovalAtProviderApply: unknown[] = [];
+    const runtime = Object.assign(createRuntime(), {
+      sendPrompt: vi.fn(async () => {
+        if (duringTurn) await new Promise<void>((resolve) => { releaseTurn = resolve; });
+        turnEnded = true;
+      }),
+      applyPermissionModeInPlace: vi.fn(async () => {
+        happierApprovalAtProviderApply.push(permissionHandler.getImmediateDecision('probe', 'Edit', {})?.decision ?? null);
+        return true;
+      }),
+    });
+    state.messageQueue.push({ text: 'first', localId: 'local-live-mode-1' }, { permissionMode: 'default' });
+
+    const abort = new AbortController();
+    let shouldExit = false;
+    const loop = runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+      session, messageQueue: state.messageQueue, permissionHandler, runtime,
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => shouldExit,
+      getAbortSignal: () => abort.signal, keepAlive: () => {}, setThinking: () => {}, sendReady: () => {},
+      currentPermissionModeUpdatedAt: state.getCurrentPermissionModeUpdatedAt(),
+      getCurrentPermissionMode: () => state.getCurrentPermissionMode() ?? 'default',
+      setCurrentPermissionMode: state.setCurrentPermissionMode,
+      setCurrentPermissionModeUpdatedAt: state.setCurrentPermissionModeUpdatedAt,
+      formatPromptErrorMessage: String,
+    });
+
+    await vi.waitFor(() => expect(runtime.sendPrompt).toHaveBeenCalledTimes(1));
+    if (!duringTurn) await vi.waitFor(() => expect(turnEnded && metadataWaiters.length > 0).toBe(true));
+    publishComposerMode();
+
+    await vi.waitFor(() => expect(runtime.applyPermissionModeInPlace).toHaveBeenCalledTimes(1));
+    expect(turnEnded).toBe(!duringTurn);
+    expect(happierApprovalAtProviderApply).toEqual(['approved']);
+    expect(state.getCurrentPermissionMode()).toBe('yolo');
+
+    shouldExit = true;
+    releaseTurn();
+    abort.abort();
+    await loop;
+    expect(runtime.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(runtime.reset).not.toHaveBeenCalled();
+  });
+
   it('drops vendor resume without transcript replay when permission settings change on a runtime that requires a fresh session', async () => {
     const fetchRecentTranscriptTextItemsForAcpImport = vi.fn(async () => [
       { role: 'user' as const, text: 'Remember project codename CONTEXT-ALPHA.' },

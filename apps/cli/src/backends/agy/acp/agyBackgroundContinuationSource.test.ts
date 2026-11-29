@@ -227,6 +227,7 @@ async function fixture(run: (input: {
   backend: AcpBackend;
   events: AgentMessage[];
   permissionSession: FakePermissionSession;
+  permissionHandler: ProviderEnforcedPermissionHandler;
   agentPid: number;
 }) => Promise<void>, getPermissionMode: () => 'default' | 'yolo' = () => 'default', version?: string): Promise<void> {
   await withTempDir('agy-background-continuation-', async (directory) => {
@@ -243,7 +244,7 @@ async function fixture(run: (input: {
     try {
       await backend.startSession();
       pid = (await backend.requestExtension<{ pid: number }>('test/status', {})).pid;
-      await run({ backend, events, permissionSession, agentPid: pid });
+      await run({ backend, events, permissionSession, permissionHandler, agentPid: pid });
     } finally {
       try { await backend.dispose(); }
       finally { if (pid && isPidAlive(pid)) process.kill(pid, 'SIGKILL'); }
@@ -519,6 +520,24 @@ describe('createAgyBackgroundContinuationSource', () => {
         await backend.requestExtension('test/finish-foreground', {});
         await successor;
       }
+    }, () => mode);
+  });
+
+  it('approves the running prompt\'s pending request when the composer switches the session to YOLO', async () => {
+    let mode: 'default' | 'yolo' = 'default';
+    await fixture(async ({ backend, permissionSession, permissionHandler }) => {
+      const sent = backend.sendPrompt(SESSION_ID, 'build in the background');
+      await expect.poll(() => pendingPermissionIds(permissionSession)).toHaveLength(1);
+      const [requestId] = pendingPermissionIds(permissionSession);
+
+      mode = 'yolo';
+      permissionHandler.setPermissionMode('yolo');
+      backend.rebasePermissionPolicyOnLiveWork();
+
+      await expect.poll(() => pendingPermissionIds(permissionSession)).toEqual([]);
+      await sent;
+      await backend.waitForResponseComplete();
+      expect(permissionSession.snapshot().completedRequests?.[requestId!]).toMatchObject({ status: 'approved' });
     }, () => mode);
   });
 
