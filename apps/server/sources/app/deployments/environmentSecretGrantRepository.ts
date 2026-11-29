@@ -106,6 +106,8 @@ function grantRow(grant: z.infer<typeof MachineSecretGrantV1Schema>) {
 export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
     environmentId: string;
     grants: readonly MachineSecretGrantV1[];
+    /** Already-read current grants from the same locked Environment transaction. */
+    existingGrants?: readonly MachineSecretGrantV1[];
     /** The semantic writer has proved unchanged immutable content and captures. */
     retainAcceptedBuildCustody?: true;
     /** The public semantic writer admits an actual seal mutation, not equal-seal maintenance. */
@@ -119,8 +121,10 @@ export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
         if (desired.has(key)) return invalidGrant();
         desired.set(key, parsed.data);
     }
-    const existing = new Map((await tx.machineSecretGrant.findMany({ where: { environmentId: input.environmentId } }))
-        .map(row => [row.subjectKey, storedGrant(row)]));
+    const existing = input.existingGrants
+        ? new Map(input.existingGrants.map(grant => [storageKey(grant), grant]))
+        : new Map((await tx.machineSecretGrant.findMany({ where: { environmentId: input.environmentId } }))
+            .map(row => [row.subjectKey, storedGrant(row)]));
     const acceptedBuilders = new Set((input.retainAcceptedBuildCustody ? await tx.deployment.findMany({
         where: { environmentId: input.environmentId, state: { in: deploymentInProgressStates() } },
         select: { acceptedControllerMachineId: true, acceptedControllerInstallationId: true,

@@ -104,7 +104,8 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
   const promoting = 'kind' in nativeAdmission && nativeAdmission.kind === 'promote';
   if (promoting) {
     const source = await loadDeploymentEnvironmentInTx(tx, root.accountId, root.serverIdentityId,
-      nativeAdmission.sourceEnvironmentId, authentication);
+      nativeAdmission.sourceEnvironmentId, authentication, undefined,
+      { projectSourceId: environment.row.projectSourceId, admission: environment.admission });
     if (!source.ok || !canDeployDeploymentEnvironment(source.admission, source.row)
       || !await tx.deployment.findFirst({ where: { id: nativeAdmission.sourceDeploymentId,
         environmentId: source.row.id }, select: { id: true } })) return { ok: false, phase: 'promote_source' };
@@ -139,19 +140,6 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     const sourceOwner = source.admission.owner;
     const destinationRow = environment.row;
     const destinationLinkId = nativeAdmission.targetLinkId;
-    const readSource = (copySealRecipient?: true) => readDeploymentTargetAuthorizationInTx(
-      tx,
-      sourceRow,
-      {
-        ...sourceAdmission,
-        source: { kind: 'repository', snapshotId },
-        environmentId: sourceRow.id,
-        targetLinkId: origin.targetLinkId,
-      },
-      { actorAccountId: root.accountId, owner: sourceOwner },
-      undefined,
-      copySealRecipient,
-    );
     // Only a non-member is read further: a copy seal recipient restores into the
     // destination it serves (its own active runtime member) on the person's own Machine.
     const isCopySealRecipient = async () => {
@@ -162,7 +150,19 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
           member.machineId === root.machineId && member.installationId === root.installationId)
         && (await admitDeploymentCopyRestoreRecipientInTx(tx, root.accountId, root)).ok;
     };
-    const sourceRead = (await readSource()) ?? (await isCopySealRecipient() ? await readSource(true) : null);
+    const sourceRead = await readDeploymentTargetAuthorizationInTx(
+      tx,
+      sourceRow,
+      {
+        ...sourceAdmission,
+        source: { kind: 'repository', snapshotId },
+        environmentId: sourceRow.id,
+        targetLinkId: origin.targetLinkId,
+      },
+      { actorAccountId: root.accountId, owner: sourceOwner },
+      undefined,
+      isCopySealRecipient,
+    );
     if (!sourceRead?.ok) return { ok: false, phase: 'restore_source' };
   }
   if (

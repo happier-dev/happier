@@ -33,7 +33,7 @@ import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, 
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { deploymentContentReference, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx } from './deploymentStoredContent';
-import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryPublicationAccountIdsInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
+import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
 import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, createProjectSourceInTx,
@@ -141,6 +141,7 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow
 export async function loadDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string, serverId: string, environmentId: string,
     authentication: DeploymentAuthentication = {},
     acceptedRead?: Readonly<{ environmentId: string }>,
+    knownSourceAdmission?: Readonly<{ projectSourceId: string; admission: DeploymentSourceAdmission }>,
 ) {
     const row = await tx.deploymentEnvironment.findUnique({ where: { id: environmentId },
         include: { principals: deploymentEnvironmentPrincipalSelect,
@@ -151,6 +152,12 @@ export async function loadDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         if (!custody) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load.source_custody', causeKind: 'binding_missing' });
         return { ok: true as const, row, admission: { ...custody,
             canManage: false, canDeployMember: false, effectivePrincipals: [] } satisfies DeploymentSourceAdmission };
+    }
+    if (knownSourceAdmission && row.projectSourceId === knownSourceAdmission.projectSourceId) {
+        if (await readCurrentServerIdentityId(process.env, tx) !== serverId) {
+            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
+        }
+        return { ok: true as const, row, admission: knownSourceAdmission.admission };
     }
     const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId, { serverId, projectSourceId: row.projectSourceId }, authentication);
     if (!source.ok) return source;
@@ -494,12 +501,16 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         if (inventory.capturedMachineIds === null || inventory.domains.length > 0
             && !inventory.capturedMachineIds.includes(loaded.row.edgeMachineId)) return deploymentFailure('deployment_conflict');
     }
+    type RuntimeLinkRow = NonNullable<Awaited<ReturnType<Tx['deploymentTargetLink']['findFirst']>>> & {
+        machines: Awaited<ReturnType<Tx['deploymentTargetLinkMachine']['findMany']>>;
+    };
+    let runtimeLink: RuntimeLinkRow | null | undefined;
     if (ingress !== undefined && ingress !== null) {
-        const runtime = loaded.row.runtimeTargetLinkId ? await tx.deploymentTargetLink.findFirst({ where: {
-            id: loaded.row.runtimeTargetLinkId, environmentId: loaded.row.id, deletedAt: null, detachedAt: null,
-        }, select: { targetKind: true, machines: { select: { machineId: true } } } }) : null;
-        if (runtime?.targetKind !== 'ownServer' || runtime.machines.length === 0
-            || ingress.kind === 'edgeCaddy' && runtime.machines.length < 2) return deploymentFailure('deployment_invalid');
+        runtimeLink = loaded.row.runtimeTargetLinkId ? await tx.deploymentTargetLink.findFirst({ where: {
+            id: loaded.row.runtimeTargetLinkId, environmentId: loaded.row.id, deletedAt: null,
+        }, include: { machines: { orderBy: { position: 'asc' } } } }) : null;
+        if (!runtimeLink || runtimeLink.detachedAt !== null || runtimeLink.targetKind !== 'ownServer' || runtimeLink.machines.length === 0
+            || ingress.kind === 'edgeCaddy' && runtimeLink.machines.length < 2) return deploymentFailure('deployment_invalid');
     }
     const placementAdmissions = [
         ...(input.patch?.buildMachineId !== undefined && buildMachineId !== loaded.row.buildMachineId
@@ -508,11 +519,13 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     ];
     const content = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, loaded.admission.owner, input);
     if (!content.ok) return content;
+    let previousContent: Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>> | undefined;
     let definitionChanged = content.content === null
         && !isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input));
     if (content.content) {
         const previous = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, loaded.admission.owner, loaded.row);
         if (!previous.ok) return previous;
+        previousContent = previous;
         if (!isDeepStrictEqual(content.content.ingress, ingress === undefined ? previous.content?.ingress : ingress ?? undefined)) {
             return deploymentFailure('deployment_conflict');
         }
@@ -594,7 +607,9 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
             ...(ingress !== undefined ? { edgeMachineId } : {}),
             ...(input.patch?.deployerPrincipals !== undefined ? { deployerPrincipals: input.patch.deployerPrincipals } : {}),
             ...(input.patch?.dataEditors !== undefined ? { dataEditors: input.patch.dataEditors } : {}),
-            ...(input.patch?.protection !== undefined ? { protection: input.patch.protection } : {}) });
+            ...(input.patch?.protection !== undefined ? { protection: input.patch.protection } : {}) },
+            undefined, { candidateContent: content, ...(previousContent ? { previousContent } : {}),
+                ...(runtimeLink !== undefined ? { runtimeLink } : {}) });
     }
     if (buildChanged) {
         // Only the canonical plain reader can prove there is no binding custody.
@@ -689,6 +704,13 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         deployerPrincipals?: readonly PrincipalRefV1[];
         dataEditorMode?: string; dataAgentAccess?: string; dataEditors?: readonly PrincipalRefV1[] }>,
     executionBinding?: ExternalActionExecutionAuthorizationBindingV1,
+    preloaded?: Readonly<{
+        candidateContent?: Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>;
+        previousContent?: Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>;
+        runtimeLink?: (NonNullable<Awaited<ReturnType<Tx['deploymentTargetLink']['findFirst']>>> & {
+            machines: Awaited<ReturnType<Tx['deploymentTargetLinkMachine']['findMany']>>;
+        }) | null;
+    }>,
 ) {
     // The signed binding writer admits this effect only for Attach or Create Apply.
     const readAccessSetup = readDeploymentDatabaseReadAccessSetupV1(executionBinding?.deploymentReadAdmission);
@@ -715,10 +737,11 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             if (denied) return denied;
         }
     }
-    const link = loaded.row.runtimeTargetLinkId ? await tx.deploymentTargetLink.findFirst({
-        where: { id: loaded.row.runtimeTargetLinkId, environmentId: loaded.row.id, deletedAt: null },
-        include: { machines: { orderBy: { position: 'asc' } } },
-    }) : null;
+    const link = preloaded && 'runtimeLink' in preloaded ? preloaded.runtimeLink ?? null
+        : loaded.row.runtimeTargetLinkId ? await tx.deploymentTargetLink.findFirst({
+            where: { id: loaded.row.runtimeTargetLinkId, environmentId: loaded.row.id, deletedAt: null },
+            include: { machines: { orderBy: { position: 'asc' } } },
+        }) : null;
     // A reviewed read setup writes one managed login, so it is a managed-data-role write like any other.
     const platformRuntime = link?.sourceKind === 'plugin' && !placement;
     const workersLink = link?.targetKind === 'cloudflare-workers';
@@ -732,11 +755,16 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         ...input.referencedSavedSecretRevisions,
         ...(readDeploymentBindingSavedSecretRevisionsV1(loaded.row.referencedSavedSecretRevisions) ?? []),
     ].map(capture => capture.resourceId))];
+    let knownAccountIds: readonly string[] | undefined;
+    let telemetryAudiences: ReadonlyMap<string, readonly string[]> | undefined;
     if (resourceIds.length > 0) {
+        knownAccountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);
+        telemetryAudiences = telemetryPublicationMachineIds.length > 0
+            ? await readDeploymentTelemetryMachineAudiencesInTx(tx, telemetryPublicationMachineIds) : undefined;
         await acquireSavedSecretReferencePublicationAccountsInTx(tx, { accountId: actorAccountId, resourceIds,
             publicationAccountIds: [
-                ...await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]),
-                ...await readDeploymentTelemetryPublicationAccountIdsInTx(tx, telemetryPublicationMachineIds),
+                ...knownAccountIds,
+                ...(telemetryAudiences ? [...telemetryAudiences.values()].flat() : []),
             ] });
     }
     const linkCandidate = input.targetLinkContent;
@@ -760,11 +788,10 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
                 || !isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input))
                 || !isDeepStrictEqual(deploymentContentReference(link), deploymentContentReference(linkCandidate)))
                 return deploymentFailure('deployment_conflict');
-            await stampDeploymentTelemetryAssignmentInTx(tx, loaded.row.id, stamp);
-            await tx.deploymentEnvironment.update({
-                where: { id: loaded.row.id }, data: clearedDeploymentTelemetryPendingAssignment,
-            });
-            await publishDeploymentTelemetryMachinesInTx(tx, [stamp.machineId]);
+            await stampDeploymentTelemetryAssignmentInTx(tx, loaded.row.id, stamp, undefined, { clearPending: true });
+            const stampAudience = telemetryAudiences?.get(stamp.machineId);
+            await publishDeploymentTelemetryMachinesInTx(tx, [stamp.machineId],
+                stampAudience ? new Map([[stamp.machineId, stampAudience]]) : undefined);
             return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision };
         }
         if ((!workersLink && link.targetKind !== 'vercel') || input.expectedRevision !== telemetryAdmission.expectedRevision)
@@ -788,7 +815,8 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     }
     const buildMachineId = placement?.buildMachineId ?? loaded.row.buildMachineId;
     const runtimeInstallations = link ? readDeploymentTargetRuntimeInstallations(link) : [];
-    const preparedContent = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, loaded.admission.owner, input);
+    const preparedContent = preloaded?.candidateContent
+        ?? await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, loaded.admission.owner, input);
     if (!preparedContent.ok) return preparedContent;
     // Readable content names its data-role links; opaque content leaves the server the current link relation only.
     // A Link carries one binding per role (writer and limited reader), so the content names it once per role.
@@ -803,7 +831,8 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const controllerInstallation = controller?.installationId ? { machineId: controller.id, installationId: controller.installationId } : null;
     if (controllerManagesData && !controllerInstallation) return deploymentFailure('deployment_conflict');
     const previous = isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input)) ? preparedContent
-        : await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, loaded.admission.owner, loaded.row);
+        : preloaded?.previousContent
+            ?? await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, loaded.admission.owner, loaded.row);
     if (!previous.ok) return previous;
     if (preparedContent.content && (!previous.content || (!placement
         && !isDeploymentEnvironmentBindingsOnlyUpdateV1(previous.content, preparedContent.content,
@@ -1033,7 +1062,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         && previousCaptures.every((capture, index) => capture !== null && typeof capture === 'object' && !Array.isArray(capture)
             && capture.resourceId === referencedSavedSecretRevisions[index]!.resourceId
             && capture.revision === referencedSavedSecretRevisions[index]!.revision);
-    const grantsChanged = await syncEnvironmentSecretGrantsInTx(tx, { environmentId: loaded.row.id, grants,
+    const grantsChanged = await syncEnvironmentSecretGrantsInTx(tx, { environmentId: loaded.row.id, grants, existingGrants,
         ...(!contentOrPlacementChanged ? { admitMutation } : {}),
         ...(retainAcceptedBuildCustody ? { retainAcceptedBuildCustody: true } : {}) });
     if (grantsChanged === null) return deploymentFailure('deployment_conflict');
@@ -1097,7 +1126,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         { id: linkCandidate.targetLinkId, revision: linkCandidate.expectedTargetLinkRevision + 1 });
     if (firstTelemetryStamp) await stampDeploymentTelemetryAssignmentInTx(tx, loaded.row.id, firstTelemetryStamp);
     if (telemetryPublicationMachineIds.length > 0)
-        await publishDeploymentTelemetryMachinesInTx(tx, telemetryPublicationMachineIds);
-    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1);
+        await publishDeploymentTelemetryMachinesInTx(tx, telemetryPublicationMachineIds, telemetryAudiences);
+    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1, undefined, false, knownAccountIds);
     return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1 };
 }

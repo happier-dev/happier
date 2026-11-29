@@ -17,13 +17,15 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { ManagedControlAdmissionInputV1Schema, ManagedListInputV1Schema,
     managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { Tx } from '@/storage/inTx';
-import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx, canManageProjectSourceOwnerInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx, canManageProjectSourceOwnerInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, readDeploymentReferenceServiceListEnvironmentIdV1,
     readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, readCreatedDeploymentEnvironmentIdInTx,
     type DeploymentEnvironmentRow } from './deploymentEnvironmentService';
-import { admitDeploymentMachineInTx, projectDeploymentSourceMachinePlacementFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { admitDeploymentMachineInTx, admitDeploymentMachinesInTx, projectDeploymentSourceAdmission, projectDeploymentSourceMachinePlacementFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPreviewCompanionMainInTx } from './previewEnvironmentRelation';
 import { deploymentInProgressStates, readAcceptedDeploymentReceiptInTx } from './deploymentAcceptedExecution';
@@ -1734,27 +1736,69 @@ export function isSetupDeploymentPreparationReadEffect(binding: ExternalActionEx
     return readDeclaredPreparationScope(binding)?.setupReads.includes(effectActionId) === true;
 }
 
-/** Setup spends current requester Manage on the exact prepared runtime member. */
-async function readSetupDeploymentEnvironment(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
-    selected: SetupDeployment, authentication: DeploymentAuthentication) {
-    if (deploymentPreparationOperationForActionV1(binding.actionId) !== 'setup') return null;
-    const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId, selected.environment.id, authentication);
-    if (!loaded.ok || !loaded.admission.canManage) return null;
-    const member = await readSetupDeploymentTargetInTx(tx, loaded.row, selected);
-    return member && !await admitDeploymentMachineInTx(tx, loaded.admission.owner,
-        member.machineId, 'target', member.installationId) ? loaded.row : null;
+/** Setup spends current requester Manage on the exact prepared runtime members in one batched pass. */
+async function admitSetupDeploymentEnvironmentsInTx(tx: Tx, binding: ExternalActionExecutionAuthorizationBindingV1,
+    deployments: readonly SetupDeployment[], authentication: DeploymentAuthentication,
+): Promise<boolean> {
+    if (deployments.length === 0) return true;
+    if (deploymentPreparationOperationForActionV1(binding.actionId) !== 'setup') return false;
+    if (await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return false;
+    const uniqueEnvironmentIds = [...new Set(deployments.map(selected => selected.environment.id))];
+    const environments = new Map<string, {
+        id: string; projectSourceId: string; revision: number; runtimeTargetLinkId: string | null;
+        runtimeTargetLink: {
+            id: string; environmentId: string; revision: number; sourceKind: string; role: string; targetKind: string;
+            deletedAt: Date | null; detachedAt: Date | null;
+            machines: Array<{ machineId: string; installationId: string }>;
+        } | null;
+    }>();
+    for (const ids of portableQueryChunks({ values: uniqueEnvironmentIds, bindingsPerValue: 1 })) {
+        for (const row of await tx.deploymentEnvironment.findMany({
+            where: { id: { in: [...ids] }, deletedAt: null },
+            select: {
+                id: true, projectSourceId: true, revision: true, runtimeTargetLinkId: true,
+                runtimeTargetLink: {
+                    select: {
+                        id: true, environmentId: true, revision: true, sourceKind: true, role: true, targetKind: true,
+                        deletedAt: true, detachedAt: true,
+                        machines: { select: { machineId: true, installationId: true } },
+                    },
+                },
+            },
+        })) environments.set(row.id, row);
+    }
+    const matched: Array<{ projectSourceId: string; machineId: string; installationId: string }> = [];
+    for (const selected of deployments) {
+        const environment = environments.get(selected.environment.id);
+        const link = environment?.runtimeTargetLink;
+        const member = link?.machines.find(candidate => candidate.machineId === selected.machineId);
+        if (!environment || environment.revision !== selected.environment.revision
+            || environment.runtimeTargetLinkId !== selected.target.id
+            || !link || link.id !== selected.target.id || link.environmentId !== environment.id || link.deletedAt !== null || link.detachedAt !== null
+            || link.revision !== selected.target.revision || link.sourceKind !== 'host' || link.role !== 'runtime'
+            || link.targetKind !== 'ownServer' || !member) return false;
+        matched.push({ projectSourceId: environment.projectSourceId, machineId: member.machineId, installationId: member.installationId });
+    }
+    const sources = await resolveProjectSourcesAccessInTx(tx, binding.accountId,
+        [...new Set(matched.map(item => item.projectSourceId))], authentication, { includeDeleted: true });
+    const machinesByOwner = new Map<string, { owner: ProjectSourceOwnerV1; inputs: Array<{ machineId: string; role: 'target'; installationId: string }> }>();
+    for (const item of matched) {
+        const read = sources.get(item.projectSourceId);
+        if (!read?.ok) return false;
+        const admission = projectDeploymentSourceAdmission(read);
+        if (!admission.canManage) return false;
+        const ownerKey = admission.owner.kind === 'account' ? `account:${admission.owner.accountId}` : `team:${admission.owner.teamId}`;
+        const bucket = machinesByOwner.get(ownerKey);
+        const input = { machineId: item.machineId, role: 'target' as const, installationId: item.installationId };
+        if (bucket) bucket.inputs.push(input);
+        else machinesByOwner.set(ownerKey, { owner: admission.owner, inputs: [input] });
+    }
+    for (const { owner, inputs } of machinesByOwner.values()) {
+        if (!(await admitDeploymentMachinesInTx(tx, owner, inputs)).ok) return false;
+    }
+    return true;
 }
 
-async function readSetupDeploymentTargetInTx(tx: Tx, environment: DeploymentEnvironmentRow, selected: SetupDeployment) {
-    if (environment.deletedAt || environment.revision !== selected.environment.revision
-        || environment.runtimeTargetLinkId !== selected.target.id) return null;
-    const link = await tx.deploymentTargetLink.findFirst({ where: { id: selected.target.id, environmentId: environment.id,
-        deletedAt: null, detachedAt: null }, include: { machines: { where: { machineId: selected.machineId } } } });
-    const member = link?.machines[0];
-    if (!link || link.revision !== selected.target.revision || link.sourceKind !== 'host' || link.role !== 'runtime'
-        || link.targetKind !== 'ownServer' || !member) return null;
-    return member;
-}
 async function readTemplateEnvironmentId(tx: Tx, binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId'>, admission: TemplateAdmission) {
     return admission.environment.kind === 'existing' ? admission.environment.environmentId
         : readCreatedDeploymentEnvironmentIdInTx(tx, binding.accountId, admission.environment.requestKey);
@@ -1933,9 +1977,7 @@ async function isOtherDeploymentPreparationAuthorizedInTx(tx: Tx, binding: Exter
         const receivers = await resolveMachineAdmissionsInTx(tx, { actorAccountId: binding.accountId,
             machineIds: receiverMachineIds.filter(machineId => machineId !== binding.machineId || binding.admittedMachineRole === undefined) });
         if ([...receivers.values()].some(receiver => receiver.kind !== 'admitted' || receiver.role !== 'manage')) return false;
-        for (const selected of admission.deployments) {
-            if (!await readSetupDeploymentEnvironment(tx, binding, selected, authentication)) return false;
-        }
+        if (!await admitSetupDeploymentEnvironmentsInTx(tx, binding, admission.deployments, authentication)) return false;
         for (const app of admission.catalogApps ?? []) {
             if (!admission.machineTargets?.includes(app.machineId)
                 || !(await readTemplateInstantiationAuthorizationInTx(tx, { ...binding,
@@ -1945,13 +1987,15 @@ async function isOtherDeploymentPreparationAuthorizedInTx(tx: Tx, binding: Exter
         return true;
     }
     if (deploymentPreparationOperationForActionV1(binding.actionId) !== admission.operation) return false;
+    let knownSourceAdmission: Readonly<{ projectSourceId: string; admission: ReturnType<typeof projectDeploymentSourceAdmission> }> | undefined;
     if (admission.source) {
         const source = await resolveProjectSourceAccessInTx(tx, binding.accountId, admission.source.id, authentication);
         if (!source.ok || admission.operation === 'prepare' && source.source.revision !== admission.source.revision) return false;
+        knownSourceAdmission = { projectSourceId: admission.source.id, admission: projectDeploymentSourceAdmission(source) };
     }
     if (admission.environment) {
         const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId,
-            admission.environment.id, authentication);
+            admission.environment.id, authentication, undefined, knownSourceAdmission);
         if (!loaded.ok || loaded.row.deletedAt || !admission.source || loaded.row.projectSourceId !== admission.source.id) return false;
     }
     return true;
@@ -2114,9 +2158,20 @@ export async function isDeploymentPreparationHttpPurposeInTx(tx: Tx,
         let artifactId: string;
         try { artifactId = decodeURIComponent(match[1]); } catch { return false; }
         if (encodeURIComponent(artifactId) !== match[1] || !routeMatches({ id: artifactId })) return false;
-        for (const sourceId of new Set(catalogSources.map(selected => selected.source.id))) {
-            const defaults = await readProjectDeploymentDefaultsContentInTx(tx, binding.accountId, sourceId);
-            if (defaults.ok && defaults.content?.contentArtifactId === artifactId) return true;
+        const catalogSourceIds = [...new Set(catalogSources.map(selected => selected.source.id))];
+        if (catalogSourceIds.length > 0) {
+            let matchedSourceId: string | undefined;
+            for (const ids of portableQueryChunks({ values: catalogSourceIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                const match = await tx.projectDeploymentDefaults.findFirst({
+                    where: { projectSourceId: { in: [...ids] }, contentArtifactId: artifactId, contentHeaderVersion: { not: null }, contentBodyVersion: { not: null } },
+                    select: { projectSourceId: true },
+                });
+                if (match) { matchedSourceId = match.projectSourceId; break; }
+            }
+            if (matchedSourceId) {
+                const defaults = await readProjectDeploymentDefaultsContentInTx(tx, binding.accountId, matchedSourceId);
+                if (defaults.ok && defaults.content?.contentArtifactId === artifactId) return true;
+            }
         }
         let selected = deployments.find(selected => selected.candidate.contentArtifactId === artifactId);
         if (!selected) {

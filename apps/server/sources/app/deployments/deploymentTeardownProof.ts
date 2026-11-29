@@ -18,6 +18,26 @@ function projectLatestTeardown(latest: TeardownAttempt | null) {
         && latest.settledAt && accepted && parsed.success ? parsed.data : null };
 }
 
+/** Derive the latest non-skipped receipt from already-loaded Environment deployments without extra SQL. */
+export function selectLatestDeploymentTeardownFromRows(
+    deployments: readonly (TeardownAttempt & Pick<Deployment, 'requestedAt'>)[],
+    targetLinkId: string,
+): Readonly<{ teardown: ReturnType<typeof projectLatestTeardown>; hasEarlierNonSkipped: boolean }> {
+    let latest: (TeardownAttempt & Pick<Deployment, 'requestedAt'>) | null = null;
+    let nonSkippedCount = 0;
+    for (const row of deployments) {
+        if (row.targetLinkId !== targetLinkId || row.state === DEPLOYMENT_SKIPPED_STATE_V1) continue;
+        nonSkippedCount += 1;
+        if (!latest) {
+            latest = row;
+            continue;
+        }
+        const timeDiff = row.requestedAt.getTime() - latest.requestedAt.getTime();
+        if (timeDiff > 0 || (timeDiff === 0 && row.id > latest.id)) latest = row;
+    }
+    return { teardown: projectLatestTeardown(latest), hasEarlierNonSkipped: nonSkippedCount > 1 };
+}
+
 /** A newer attempt supersedes cleanup evidence even when it leaves U unchanged. */
 export async function readLatestDeploymentTeardownInTx(tx: Tx, link: Readonly<{ id: string; environmentId: string }>) {
     return projectLatestTeardown(await tx.deployment.findFirst({ where: { environmentId: link.environmentId, targetLinkId: link.id,

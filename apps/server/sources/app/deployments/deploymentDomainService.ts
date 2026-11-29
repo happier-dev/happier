@@ -18,7 +18,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { readProjectSourceCustodyInTx } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourceCustodyInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { deploymentFailure, deploymentMachineUnavailable, admitDeploymentMachinesInTx, type DeploymentAuthentication } from './deploymentAdmission';
 import { projectDeploymentListRow } from './deploymentListProjection';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx,
@@ -435,7 +435,7 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     const repeatKey = `deployments.domains.add:${actorAccountId}:${input.environmentId}:${input.requestKey}`;
     const digest = deploymentIntentDigest(input);
     const repeated = await fetchRepeatKey(tx, repeatKey, now);
-    const previous = await tx.deploymentDomain.findUnique({ where: { id: input.domainId } });
+    const previous = membership ? membership.domain : await tx.deploymentDomain.findUnique({ where: { id: input.domainId } });
     if (repeated) return repeated === digest && previous?.environmentId === loaded.row.id
         ? domainResult(previous, loaded.row.revision) : deploymentFailure('deployment_conflict');
     if (loaded.row.revision !== input.expectedRevision || loaded.row.runtimeTargetLinkId !== input.targetLinkId)
@@ -448,7 +448,7 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     }
     if (previous ? previous.deletedAt || previous.state === 'removing' || previous.revision !== input.expectedDomainRevision
         : input.expectedDomainRevision !== undefined) return deploymentFailure('deployment_conflict');
-    const link = await tx.deploymentTargetLink.findFirst({ where: { id: input.targetLinkId, environmentId: loaded.row.id,
+    const link = membership ? membership.link : await tx.deploymentTargetLink.findFirst({ where: { id: input.targetLinkId, environmentId: loaded.row.id,
         role: 'runtime', deletedAt: null, detachedAt: null }, include: { machines: true } });
     if (!link || link.revision !== input.expectedTargetLinkRevision) {
         return deploymentFailure('deployment_conflict');
@@ -518,12 +518,19 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     const contentFailure = membership ? null : await admitDeploymentStoredContentInTx(tx, actorAccountId, owner, input, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1);
     if (contentFailure) return contentFailure;
     const keys = new Map<string, string>();
-    for (const ids of portableQueryChunks({ values: [...new Set(input.placements.map(item => item.machineId))], bindingsPerValue: 1 })) {
-        const machines = await tx.machine.findMany({ where: { id: { in: [...ids] }, revokedAt: null, replacedByMachineId: null },
-            select: { id: true, installationId: true, installationPublicKey: true } });
-        for (const machine of machines) if (machine.installationPublicKey && input.placements.some(item =>
-            item.machineId === machine.id && item.installationId === machine.installationId)) {
-            keys.set(machine.id, encodeBase64(machine.installationPublicKey, 'base64url'));
+    if (placements) {
+        for (const item of input.placements) {
+            const publicKey = placements.installationPublicKeys.get(item.machineId);
+            if (publicKey) keys.set(item.machineId, encodeBase64(publicKey, 'base64url'));
+        }
+    } else {
+        for (const ids of portableQueryChunks({ values: [...new Set(input.placements.map(item => item.machineId))], bindingsPerValue: 1 })) {
+            const machines = await tx.machine.findMany({ where: { id: { in: [...ids] }, revokedAt: null, replacedByMachineId: null },
+                select: { id: true, installationId: true, installationPublicKey: true } });
+            for (const machine of machines) if (machine.installationPublicKey && input.placements.some(item =>
+                item.machineId === machine.id && item.installationId === machine.installationId)) {
+                keys.set(machine.id, encodeBase64(machine.installationPublicKey, 'base64url'));
+            }
         }
     }
     if (input.placements.some(item => !keys.has(item.machineId))) return deploymentFailure('deployment_access_denied');
@@ -721,14 +728,24 @@ export async function prepareDeploymentDomainContentInTx(tx: Tx, actorAccountId:
     if (!binding || actionId === undefined || !isDeploymentDomainAddActionIdV1(actionId) || binding.accountId !== actorAccountId
         || binding.serverIdentityId !== input.serverId) return deploymentFailure('deployment_access_denied');
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
-    const job = await readAcceptedDeploymentDomainInTx(tx, binding, input);
-    if (!job || job.row.state !== 'pending' || !job.capture.desired
-        || !isDeepStrictEqual(deploymentContentReference(job.row), input.capture.content)) {
+    const domainRow = isDomainContinuationBinding(binding) ? await tx.deploymentDomain.findFirst({
+        where: { id: input.domainId, environmentId: input.environmentId, revision: input.expectedDomainRevision, deletedAt: null },
+        include: { environment: { include: { projectSource: true } } },
+    }) : null;
+    const captures = domainRow ? readCaptures(domainRow) : null;
+    const capture = captures?.find(item => isDeepStrictEqual(publicCapture(item), input.capture));
+    const execution = capture?.execution;
+    if (!domainRow || !captures || !capture || !execution || domainRow.state !== 'pending' || !capture.desired
+        || capture.placement.actionOperationId !== input.actionOperationId
+        || !matchesAcceptedDeploymentDomainCapture(binding, capture)
+        || !isDeepStrictEqual(deploymentContentReference(domainRow), input.capture.content)) {
         return deploymentFailure('deployment_conflict');
     }
-    const environment = await tx.deploymentEnvironment.findUnique({ where: { id: input.environmentId } });
-    const custody = environment ? await readProjectSourceCustodyInTx(tx, environment.projectSourceId) : null;
-    if (!environment || !custody) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.content.prepare', causeKind: environment ? 'binding_missing' : 'not_found' });
+    const job = { row: domainRow, capture, captures, execution };
+    const environment = domainRow.environment;
+    const parsedSource = sourceFromRow(environment.projectSource);
+    const custody = parsedSource.success ? { source: parsedSource.data, owner: sourceOwner(parsedSource.data) } : null;
+    if (!custody) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.content.prepare', causeKind: 'binding_missing' });
     // This is the manager's authority captured at Domain admission. Deploy-only
     // membership reconciliation cannot update the Environment Artifact.
     const environmentReference = deploymentContentReference(environment);
@@ -764,9 +781,14 @@ export async function prepareDeploymentDomainContentInTx(tx: Tx, actorAccountId:
 export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDomainTransitionInputV1) {
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.transition.server', causeKind: 'server_mismatch' });
-    const row = await tx.deploymentDomain.findFirst({ where: { id: input.domainId, environmentId: input.environmentId } });
-    const environment = await tx.deploymentEnvironment.findUnique({ where: { id: input.environmentId } });
-    if (!row || !environment) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.transition.load', causeKind: 'not_found' });
+    const row = await tx.deploymentDomain.findFirst({
+        where: { id: input.domainId, environmentId: input.environmentId },
+        include: { environment: { include: { projectSource: true } } },
+    });
+    if (!row) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.transition.load', causeKind: 'not_found' });
+    const environment = row.environment;
+    const parsedSource = sourceFromRow(environment.projectSource);
+    const custody = parsedSource.success ? { source: parsedSource.data, owner: sourceOwner(parsedSource.data) } : null;
     const provider = readProviderCapture(row);
     if (provider) {
         const observation = input.providerObservation;
@@ -779,7 +801,6 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
         const removed = body.state === 'removed';
         if (removed !== (row.state === 'removing')) return deploymentFailure('deployment_conflict');
         let reference = deploymentContentReference(row);
-        const custody = await readProjectSourceCustodyInTx(tx, environment.projectSourceId);
         if (!custody) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.transition.source_custody', causeKind: 'binding_missing' });
         if (body.contentUpdate) {
             const updated = await updateDeploymentStoredContentInTx(tx, provider.placement.accountId, custody,
@@ -837,7 +858,6 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
     const now = await readTransactionDatabaseTime(tx);
     const changed = await tx.deploymentDomain.update({ where: { id: row.id }, data: { state,
         ...(deleted ? { deletedAt: now } : {}), observedAt: now, capturedPlacements: retained, revision: { increment: 1 } } });
-    const custody = await readProjectSourceCustodyInTx(tx, environment.projectSourceId);
     if (custody) await publishDeploymentChangesInTx(tx, custody, environment.id, environment.revision);
     return domainResult(changed, environment.revision);
 }

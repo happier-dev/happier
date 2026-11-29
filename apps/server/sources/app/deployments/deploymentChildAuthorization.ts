@@ -416,7 +416,8 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
         const promotion = routing.promotion;
         if (!('admission' in loaded)) return false;
         const source = await loadDeploymentEnvironmentInTx(tx, binding.accountId, routing.input.serverId,
-            promotion.sourceEnvironmentId, authentication);
+            promotion.sourceEnvironmentId, authentication, undefined,
+            { projectSourceId: loaded.row.projectSourceId, admission: loaded.admission });
         if (!source.ok || !canDeployDeploymentEnvironment(source.admission, source.row)
             || !canPromoteToDeploymentEnvironment(source.row, loaded.row, loaded.admission)
             || !await tx.deployment.findFirst({ where: { id: promotion.sourceDeploymentId,

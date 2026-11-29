@@ -8,6 +8,8 @@ import { readProjectSourceContentReferencesInTx } from '@/app/projects/sources/p
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readDeploymentTargetCleanupBlockerInTx } from './deploymentDispositionService';
 import { readDeploymentPendingContent } from './deploymentPendingService';
+import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
+import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows } from './deploymentTeardownProof';
 import { clearErasedAccountDeploymentEnvironmentReferencesInTx } from '@/app/automations/automationDeploymentEnvironment';
 
 /** Erasure disclosure opens only the deleting Account's shared Environment headers. */
@@ -179,11 +181,18 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             return refuseGraph('graph_dependencies', scope);
         }
         const activeDomainTargets = new Set(row.domains.filter(domain => !domain.deletedAt).map(domain => domain.targetLinkId));
+        const knownLinks = row.targetLinks.map(projectDeploymentTargetHeader);
+        const linkTeardowns = new Map(row.targetLinks.map(link => [link.id, selectLatestDeploymentTeardownFromRows(row.deployments, link.id)]));
+        let installations: ReturnType<typeof readDeploymentTeardownInstallationsInTx> | undefined;
+        const readInstallations = () => installations ??= readDeploymentTeardownInstallationsInTx(tx,
+            [...linkTeardowns.values()].flatMap(({ teardown }) => teardown.proof?.machines.map(member => member.machineId) ?? []));
         for (const link of row.targetLinks) {
             if (blocksByAuthorship(link.createdByAccountId)) return refuseGraph('graph_dependencies', scope);
             const target = { ...scope, targetLinkId: link.id, targetKind: link.targetKind };
             if (link.activeDeploymentId && !receiptSet.has(link.activeDeploymentId)) return refuseGraph('graph_dependencies', target);
-            const blocker = await readDeploymentTargetCleanupBlockerInTx(tx, link, row.runtimeTargetLinkId, activeDomainTargets.has(link.id));
+            const preloadedTeardown = linkTeardowns.get(link.id)!;
+            const blocker = await readDeploymentTargetCleanupBlockerInTx(tx, link, row.runtimeTargetLinkId, activeDomainTargets.has(link.id),
+                { knownLinks, ...preloadedTeardown, readInstallations });
             if (blocker) return refuseGraph(blocker, target);
         }
         if (row.automations.some(automation => automation.accountId !== accountId && !automation.deletedAt)) {

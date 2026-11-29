@@ -15,10 +15,11 @@ import { createDeploymentReadScopeV1 } from '@happier-dev/protocol/actions/specs
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
-import { loadDeploymentTargetRowsInTx, readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
+import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { canEditDeploymentEnvironmentData, projectDeploymentRuntimeInstallationReplacedFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import type { DeploymentContentReference } from './deploymentStoredContent';
@@ -41,14 +42,24 @@ export async function readRegistryAppUpdateAuthorizationInTx(tx: Tx, binding: Ex
     const admission = binding.registryAppUpdateAdmission;
     if (!admission || binding.actionId !== registryIds.REGISTRY_UPDATES_CHECK_ACTION_ID_V1 || binding.target.kind !== 'machine'
         || binding.target.machineId !== binding.machineId) return null;
-    const rows = await Promise.all(admission.environments.map(async demand => {
-        const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId,
-            demand.environmentId, authentication);
-        return loaded.ok && !loaded.row.deletedAt && loaded.row.revision === demand.expectedRevision ? loaded.row : null;
-    }));
-    if (rows.some(row => row === null)) return null;
-    return { environmentIds: rows.flatMap(row => row ? [row.id] : []),
-        artifactIds: rows.flatMap(row => row ? [row.contentArtifactId] : []) };
+    if (admission.environments.length === 0) return { environmentIds: [], artifactIds: [] };
+    if (await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return null;
+    const rows = new Map<string, { id: string; projectSourceId: string; revision: number; contentArtifactId: string }>();
+    const uniqueEnvironmentIds = [...new Set(admission.environments.map(demand => demand.environmentId))];
+    for (const ids of portableQueryChunks({ values: uniqueEnvironmentIds, bindingsPerValue: 1 })) {
+        for (const row of await tx.deploymentEnvironment.findMany({
+            where: { id: { in: [...ids] }, deletedAt: null },
+            select: { id: true, projectSourceId: true, revision: true, contentArtifactId: true },
+        })) rows.set(row.id, row);
+    }
+    if (admission.environments.some(demand => rows.get(demand.environmentId)?.revision !== demand.expectedRevision)) return null;
+    const sources = await resolveProjectSourcesAccessInTx(tx, binding.accountId,
+        [...new Set([...rows.values()].map(row => row.projectSourceId))], authentication, { includeDeleted: true });
+    if (admission.environments.some(demand => !sources.get(rows.get(demand.environmentId)!.projectSourceId)?.ok)) return null;
+    return {
+        environmentIds: admission.environments.map(demand => demand.environmentId),
+        artifactIds: admission.environments.map(demand => rows.get(demand.environmentId)!.contentArtifactId),
+    };
 }
 
 /** Finite registry work keeps its admitted Environments; only their current Artifact membership is selected here. */
@@ -198,17 +209,38 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     if ('projectId' in admission) {
         const source = await resolveProjectSourceAccessInTx(tx, binding.accountId, admission.projectId, authentication);
         if (!source.ok) return null;
-        const contents = await Promise.all(admission.environments.map(async demand => {
-            const environment = await tx.deploymentEnvironment.findUnique({ where: { id: demand.environmentId } });
-            if (!environment || environment.deletedAt || environment.projectSourceId !== admission.projectId
-                || environment.controllerMachineId !== admission.machineId || environment.revision !== demand.expectedRevision) return null;
-            const links = await loadDeploymentTargetRowsInTx(tx, environment.id);
-            const reads = [{ reference: environment, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, access: 'read' as const },
+        if (admission.environments.length === 0) return { ok: true, artifactIds: [] };
+        const uniqueEnvironmentIds = [...new Set(admission.environments.map(demand => demand.environmentId))];
+        const environments = new Map<string, { id: string; revision: number; contentArtifactId: string;
+            contentHeaderVersion: number; contentBodyVersion: number }>();
+        for (const ids of portableQueryChunks({ values: uniqueEnvironmentIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            for (const row of await tx.deploymentEnvironment.findMany({
+                where: { id: { in: [...ids] }, deletedAt: null, projectSourceId: admission.projectId,
+                    controllerMachineId: admission.machineId },
+                select: { id: true, revision: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
+            })) environments.set(row.id, row);
+        }
+        if (admission.environments.some(demand => environments.get(demand.environmentId)?.revision !== demand.expectedRevision)) return null;
+        const linksByEnvironment = new Map<string, Array<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>>();
+        for (const ids of portableQueryChunks({ values: uniqueEnvironmentIds, bindingsPerValue: 1 })) {
+            for (const link of await tx.deploymentTargetLink.findMany({
+                where: { environmentId: { in: [...ids] } },
+                select: { environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            })) {
+                const list = linksByEnvironment.get(link.environmentId);
+                if (list) list.push(link);
+                else linksByEnvironment.set(link.environmentId, [link]);
+            }
+        }
+        const reads = admission.environments.flatMap(demand => {
+            const environment = environments.get(demand.environmentId)!;
+            const links = linksByEnvironment.get(environment.id) ?? [];
+            return [{ reference: environment, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, access: 'read' as const },
                 ...links.map(reference => ({ reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, access: 'read' as const }))];
-            const failures = await admitDeploymentStoredContentsInTx(tx, binding.accountId, source.owner, reads);
-            return failures.some(failure => failure !== null) ? null : reads.map(read => read.reference.contentArtifactId);
-        }));
-        return contents.some(content => content === null) ? null : { ok: true, artifactIds: contents.flatMap(content => content ?? []) };
+        });
+        const failures = await admitDeploymentStoredContentsInTx(tx, binding.accountId, source.owner, reads);
+        return failures.some(failure => failure !== null) ? null : { ok: true, artifactIds: reads.map(read => read.reference.contentArtifactId) };
     }
     const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId,
         admission.environmentId, authentication);
@@ -229,7 +261,7 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
     installedMachine?: Readonly<{ machineId: string; installationId: string }>,
     /** The restore mint admitted this installation as the person's own copy restore recipient: it opens its own
      * copy seal of the source backup credential, so it need not be a source member. */
-    copySealRecipient?: true,
+    copySealRecipient?: true | (() => Promise<boolean>),
 ): Promise<DeploymentTargetAuthorization> {
     const scope = admission.actionId === ACTION_INVOKE_ACTION_ID_V1 ? createDeploymentReadScopeV1()
         : getActionSpec(admission.actionId).deploymentReadScope;
@@ -272,7 +304,7 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
     if (scope.target !== 'historical_receipt' && !copy) {
         const member = link.machines.find(member => member.machineId === admission.machineId && member.state === 'active');
         if (!member) {
-            if (!copySealRecipient) return null;
+            if (!(typeof copySealRecipient === 'function' ? await copySealRecipient() : copySealRecipient)) return null;
         } else if (member.installationId !== admission.installationId) {
             if (installedMachine?.machineId !== member.machineId || installedMachine.installationId !== admission.installationId) return null;
             return { ok: false, placement: projectDeploymentRuntimeInstallationReplacedFailure({ machineId: member.machineId, retiredInstallationId: member.installationId }) };

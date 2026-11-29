@@ -8,7 +8,7 @@ import { buildDeploymentReceiptCompletionWakeV1, type DeploymentReceiptCompletio
 import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
 
-function readDeploymentTelemetryMachineAudiencesInTx(tx: Tx, machineIds: readonly (string | null)[]) {
+export function readDeploymentTelemetryMachineAudiencesInTx(tx: Tx, machineIds: readonly (string | null)[]) {
     return readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds.filter((id): id is string => id !== null));
 }
 
@@ -53,6 +53,7 @@ export function readWorkersTelemetryCandidate(row: Readonly<{
 export async function stampDeploymentTelemetryAssignmentInTx(tx: Tx, environmentId: string,
     stamp: Readonly<{ machineId: string; tokenHash: string }>,
     workersCandidateLink?: Readonly<{ id: string; revision: number }>,
+    options?: Readonly<{ clearPending?: true }>,
 ): Promise<void> {
     // Environment locks do not serialize stamps from other Environments. Use the
     // collector's Machine row so the duplicate lookup and stamp commit together.
@@ -75,13 +76,15 @@ export async function stampDeploymentTelemetryAssignmentInTx(tx: Tx, environment
             telemetryPendingTokenHash: stamp.tokenHash,
             telemetryPendingTargetLinkId: workersCandidateLink.id,
             telemetryPendingTargetLinkRevision: workersCandidateLink.revision,
-        } : { telemetryTokenHash: stamp.tokenHash } });
+        } : { telemetryTokenHash: stamp.tokenHash, ...(options?.clearPending ? clearedDeploymentTelemetryPendingAssignment : {}) } });
     if (changed.count !== 1) throw new Error('Locked deployment telemetry collector changed during assignment write');
 }
 
 /** Assignment changes invalidate the existing Machine projection for every affected collector audience. */
-export async function publishDeploymentTelemetryMachinesInTx(tx: Tx, machineIds: readonly (string | null)[]): Promise<void> {
-    for (const [id, accountIds] of await readDeploymentTelemetryMachineAudiencesInTx(tx, machineIds)) {
+export async function publishDeploymentTelemetryMachinesInTx(tx: Tx, machineIds: readonly (string | null)[],
+    knownAudiences?: ReadonlyMap<string, readonly string[]>,
+): Promise<void> {
+    for (const [id, accountIds] of knownAudiences ?? await readDeploymentTelemetryMachineAudiencesInTx(tx, machineIds)) {
         await markAccountsChanged(tx, { accountIds, kind: 'machine', entityId: id });
     }
 }

@@ -19,7 +19,8 @@ export async function promoteDeploymentInTx(tx: Tx, actorAccountId: string, inpu
     if (!canDeployDeploymentEnvironment(source.admission, source.row)) {
         return deploymentFailure('deployment_access_denied');
     }
-    const destination = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
+    const destination = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId,
+        authentication, undefined, { projectSourceId: source.row.projectSourceId, admission: source.admission });
     if (!destination.ok) return destination;
     if (!canPromoteToDeploymentEnvironment(source.row, destination.row, destination.admission)) {
         return deploymentFailure('deployment_access_denied');

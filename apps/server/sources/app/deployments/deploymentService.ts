@@ -11,7 +11,8 @@ import { canTransitionDeploymentV1, isDeploymentSettledV1, isDeploymentRollbackS
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
-import { readProjectSourceCustodyInTx } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourceCustodyInTx, resolveProjectSourceAudienceInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
@@ -30,7 +31,6 @@ import { readDeploymentTeardownSubjectsInTx } from './deploymentTeardownSubjects
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import { admitDeploymentTeardownEnvironmentRemovalInTx, removeAdmittedDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { projectDeploymentReceiptActivityV1 } from '@happier-dev/deployments/contracts/v1';
-import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { deploymentTeardownMembershipAdmissionSchema, haveDeploymentMembershipRoutesInTx } from './deploymentMembershipService';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
@@ -238,8 +238,10 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         if (!rollbackOfDeploymentId) return deploymentFailure('deployment_invalid');
         const source = await tx.deployment.findFirst({ where: { id: rollbackOfDeploymentId, environmentId: input.environmentId } });
         if (!source || !isDeploymentRollbackSourceEligibleV1(DeploymentStateV1Schema.parse(source.state))) return deploymentFailure('deployment_conflict');
+        const lineageRows = await tx.deploymentTargetLink.findMany({ where: { environmentId: input.environmentId },
+            select: { id: true, environmentId: true, predecessorTargetLinkId: true } });
         if (!getDeploymentTargetLinkLineageV1({ ...link, predecessorTargetLinkId: link.predecessorTargetLinkId ?? undefined },
-            await readDeploymentTargetsInTx(tx, input.environmentId)).has(source.targetLinkId)) {
+            lineageRows.map(target => ({ ...target, predecessorTargetLinkId: target.predecessorTargetLinkId ?? undefined }))).has(source.targetLinkId)) {
             return deploymentFailure('deployment_conflict');
         }
     }
@@ -335,14 +337,19 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
 ) {
     if (input.kind === 'cancel') return requestCancelDeploymentInTx(tx, actorAccountId, input, authentication, onStopAccepted);
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
-    const row = await tx.deployment.findFirst({ where: { id: input.deploymentId, environmentId: input.environmentId } });
+    const row = await tx.deployment.findFirst({
+        where: { id: input.deploymentId, environmentId: input.environmentId },
+        include: {
+            targetLink: { include: { machines: { orderBy: { position: 'asc' } } } },
+            environment: { include: { projectSource: true } },
+        },
+    });
     if (!row || row.actionOperationId !== input.actionOperationId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.transition.receipt', causeKind: row ? 'access_denied' : 'not_found' });
     const acceptedExecution = readDeploymentAcceptedExecution(row);
     if (!acceptedExecution) return deploymentFailure('deployment_access_denied');
     const removeEnvironment = row.operation === 'teardown' && DeploymentTeardownDispositionV1Schema.safeParse(row.teardownProof).success;
     const removedReplay = removeEnvironment && row.state === 'succeeded' && input.state === 'succeeded';
-    const link = await tx.deploymentTargetLink.findFirst({ where: { id: row.targetLinkId, environmentId: input.environmentId },
-        include: { machines: { orderBy: { position: 'asc' } } } });
+    const link = row.targetLink.environmentId === input.environmentId ? row.targetLink : null;
     if (!link) return deploymentFailure('deployment_conflict');
     const machine = await tx.machine.findUnique({ where: { id: input.machineId },
         select: { installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
@@ -365,9 +372,17 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
         publicKey: machine.installationPublicKey })) return deploymentFailure('deployment_access_denied');
     // The signed captured role owns this admitted receipt write. Grant withdrawal
     // takes effect at the next admission, without stranding its running receipt.
-    const loaded = await loadDeploymentEnvironmentCustodyInTx(tx, { serverId: input.serverId,
-        environmentId: input.environmentId, includeRemoved: row.operation === 'teardown' });
-    if (!loaded.ok) return loaded;
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) {
+        return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.custody.server', causeKind: 'server_mismatch' });
+    }
+    if (row.environment.deletedAt && row.operation !== 'teardown') {
+        return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.custody.load', causeKind: 'already_deleted' });
+    }
+    const parsedSource = sourceFromRow(row.environment.projectSource);
+    if (!parsedSource.success) {
+        return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.custody.source', causeKind: 'binding_missing' });
+    }
+    const loaded = { ok: true as const, row: row.environment, source: parsedSource.data, owner: sourceOwner(parsedSource.data) };
     if ((link.deletedAt || link.detachedAt) && !isRetainedTeardownTarget(row.operation, loaded.row, link)
         && !removedReplay) return deploymentFailure('deployment_conflict');
     if (row.operation !== 'teardown' && loaded.row.runtimeTargetLinkId !== link.id) return deploymentFailure('deployment_conflict');
@@ -538,10 +553,8 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
     } });
     if (changed.count !== 1) throw new Error('Locked deployment receipt changed during transition');
     if (deliveredTelemetry) {
-        await stampDeploymentTelemetryAssignmentInTx(tx, loaded.row.id, deliveredTelemetry);
-        if (pendingVercelTelemetry) {
-            await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: clearedDeploymentTelemetryPendingAssignment });
-        }
+        await stampDeploymentTelemetryAssignmentInTx(tx, loaded.row.id, deliveredTelemetry, undefined,
+            pendingVercelTelemetry ? { clearPending: true } : undefined);
         await publishDeploymentTelemetryMachinesInTx(tx, [deliveredTelemetry.machineId]);
     }
     if (input.expectedTargetLinkRevision !== undefined) {
