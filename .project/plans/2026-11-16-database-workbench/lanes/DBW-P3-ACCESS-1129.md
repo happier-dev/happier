@@ -1,5 +1,17 @@
 # Database Workbench P3 access closeout · 2026-11-29
 
+## R112 continuation
+
+R112 is VERIFIED. One mounted F5d replay on nl1 loaded Cut 62 (`58f3bad16830`, web entry `index-4411cb2a46d8e7bb6654fb033b98d961.js`) and passed all three checks below. The run used Team Muse and one disposable root. The owned Compose resources and fixture root retired, and Vitest exited zero with 1/1 passing. [Source tree](../../../tmp/DBW-P3-ACCESS-1129/r112-mounted-reader-cut62.log#L5) [Mounted web entry](../../../tmp/DBW-P3-ACCESS-1129/r112-mounted-reader-cut62.log#L1729) [Terminal result and retirement](../../../tmp/DBW-P3-ACCESS-1129/r112-mounted-reader-cut62.log#L2077)
+
+- The admitted Apply waited on the native row lock and committed after the owner's withdrawal. The next mounted `edits/apply` sent one authorization and one dispatch with ID `f640220b-5952-4e42-8d91-b321ce991e14`. The existing v2 response decoder authenticated the HTTP 200 result with that request ID and returned `database_not_an_editor`. The editor displayed the refusal and PostgreSQL retained the earlier committed value. The old trace read the outer encrypted envelope, which explains its missing error code. [Held Apply](../../../tmp/DBW-P3-ACCESS-1129/r112-mounted-reader-cut62.log#L1908) [Dispatch](../../../tmp/DBW-P3-ACCESS-1129/r112-mounted-reader-cut62.log#L1966) [Settlement](../../../tmp/DBW-P3-ACCESS-1129/r112-mounted-reader-cut62.log#L1987)
+- The already-open Access sheet showed the read-only reason for the removed editor. It sent zero selected access reads before Save and two after the withdrawal publication. [Access transition](../../../tmp/DBW-P3-ACCESS-1129/r112-mounted-reader-cut62.log#L1960)
+- The first continuation replay proved the typed refusal and sheet transition, then failed at reader setup because the fresh editor read left zero live backends. The passing replay opened the same deployment in the owner's mounted Workbench and read the committed row. At the existing `pg_stat_activity` boundary for `happier_ro` and `happier-database-workbench`, closing that tab released PID `334` and reduced the reader count from one to zero while the Home and daemon remained up. [Earlier failed setup](../../../tmp/DBW-P3-ACCESS-1129/r112-mounted-cut62.log#L2149) [Reader subscription and release](../../../tmp/DBW-P3-ACCESS-1129/r112-mounted-reader-cut62.log#L2071)
+
+No production changes were needed. R105 and R114 retain their prior VERIFIED status. The remaining named release checks are managed database tenants and physical-device acceptance.
+
+## Previous closeout `6177118a66e`
+
 R105 and R114 are VERIFIED. R112 is PARTIAL. Mounted Agent startup passed after restoring the CLI’s native custody preparation, and joined Plain and E2EE replays proved the Read-to-Off transition and exact backend release. F5d proved the held transaction commits across withdrawal. The next mounted Apply’s typed refusal, access publication and reader disposal remain open.
 
 ## Mounted spawn root cause and fixture fix
