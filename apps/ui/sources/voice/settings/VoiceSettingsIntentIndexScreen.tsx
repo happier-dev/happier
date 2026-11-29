@@ -10,7 +10,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { SetupBlockGrid } from '@/components/ui/setupBlocks/SetupBlockGrid';
+import { SetupBlockGrid, type SetupBlockItem } from '@/components/ui/setupBlocks/SetupBlockGrid';
 import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
 import { useVoicePresenceContainer } from '@/components/voice/presence/useVoicePresenceContainer';
 import {
@@ -19,7 +19,6 @@ import {
 } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
-import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import { useVoiceDictationReadinessModel } from '@/voice/dictation/DictationSettingsSection';
 import { useVoiceConversationsReadinessModel } from '@/voice/settings/panels/VoiceProviderSection';
 import { VoicePipelineCard } from '@/voice/settings/pipeline/VoicePipelineCard';
@@ -27,7 +26,8 @@ import { VoicePipelineView } from '@/voice/settings/pipeline/VoicePipelineView';
 import { buildVoiceConversationsPipeline, buildVoiceDictationPipeline } from '@/voice/settings/pipeline/voicePipelineSteps';
 import { useVoiceSettingsReadinessInputs } from '@/voice/settings/useVoiceSettingsReadinessInputs';
 import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
-import { useVoiceSetupBlock } from '@/voice/settings/setup/VoiceSetupItem';
+import { VoiceSetupBlockProjection } from '@/voice/settings/setup/VoiceSetupItem';
+import { useVoiceProviderDeclarationDemand } from '@/voice/registry/useVoiceProviderDeclarationDemand';
 import { useSetupDevice } from '@/components/hub/setup/useSetupDevice';
 import {
   resolveLegacyVoiceSettingsIntent,
@@ -65,11 +65,15 @@ export function VoiceSettingsIntentIndexScreen() {
   const legacyIntent = resolveLegacyVoiceSettingsIntent(routeParams.focus);
   const navigateWithFocusReturn = useNavigationFocusReturn();
   const [voice, setVoice] = useVoiceSettingsMutable();
-  const executionMachine = useVoiceExecutionMachinePresentation();
   const presence = useVoicePresenceContainer();
   // Lab SA: on a wide page the setup row reads in one line, its button at the end; a phone stacks it.
-  const voiceSetup = useVoiceSetupBlock({ layout: useSetupDevice().tileLayout === 'row' ? 'row' : 'wide', span: 'row' });
-  const inputs = useVoiceSettingsReadinessInputs(voice, { purpose: 'conversation', probeMachine: false });
+  const setupLayout = useSetupDevice().tileLayout === 'row' ? 'row' : 'wide';
+  const [voiceSetup, setVoiceSetup] = React.useState<SetupBlockItem | null>(null);
+  const [panelOpen, setPanelOpen] = React.useState(false);
+  const setupPresentation = React.useMemo(() => ({ panelOpen, setPanelOpen }), [panelOpen]);
+  useVoiceProviderDeclarationDemand(panelOpen);
+  const inputs = useVoiceSettingsReadinessInputs(voice, { purpose: 'conversation', probeMachine: panelOpen });
+  const executionMachine = inputs.executionMachine;
   const dictationInputs = useVoiceSettingsReadinessInputs(voice, { purpose: 'dictation', probeMachine: false });
   const conversations = useVoiceConversationsReadinessModel({
     voice,
@@ -79,6 +83,7 @@ export function VoiceSettingsIntentIndexScreen() {
     executionMachineId: executionMachine.machineId,
     executionMachineSelectedId: executionMachine.selectedMachineId,
     executionMachineSelectionKind: executionMachine.selectionKind,
+    autoCheckReadiness: panelOpen ? 'localAgent' : undefined,
   });
   const dictation = useVoiceDictationReadinessModel({
     voice,
@@ -126,6 +131,8 @@ export function VoiceSettingsIntentIndexScreen() {
 
   return (
     <ItemList testID="settings.voice.intents">
+      <VoiceSetupBlockProjection layout={setupLayout} span="row" publish={setVoiceSetup}
+        shared={{ inputs, readinessModel: conversations }} presentation={setupPresentation} />
       <SettingsPageHeader
         description={t('settingsVoice.pages.hub.description')}
         leading={(

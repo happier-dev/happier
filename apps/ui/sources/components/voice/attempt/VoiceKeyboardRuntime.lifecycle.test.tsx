@@ -75,6 +75,26 @@ let assembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>> | nu
 let locks: ReturnType<typeof installWebLockManagerMock> | null = null;
 
 describe('Voice default-target lifecycle', () => {
+    it('mounts no attempt control while Voice is disabled and disconnected, then retains control of an admitted attempt', async () => {
+        const attempts = await import('./useVoiceAttemptControl');
+        const calls = vi.spyOn(attempts, 'useVoiceAttemptControl');
+        const { VoiceKeyboardRuntime } = await import('./VoiceKeyboardRuntime');
+        const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
+        const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        getStorage().setState(state => ({ settings: { ...state.settings,
+            featureToggles: { ...state.settings.featureToggles, voice: false } } }));
+        const screen = await renderScreen(<VoiceKeyboardRuntime />);
+        try {
+            for (let index = 0; index < 10; index += 1) {
+                await act(async () => { getStorage().setState(state => ({ settings: { ...state.settings,
+                    alwaysShowContextSize: !state.settings.alwaysShowContextSize } })); });
+            }
+            expect(calls).toHaveBeenCalledTimes(0);
+            await act(async () => { setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'admitted',
+                status: 'connected', mode: 'listening', canStop: true }); });
+            expect(calls.mock.calls.length).toBeGreaterThan(0);
+        } finally { await screen.unmount(); calls.mockRestore(); }
+    });
     beforeEach(async () => {
         await loadSyncSingletonForTests();
         locks = installWebLockManagerMock();

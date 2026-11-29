@@ -23,6 +23,7 @@ import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organ
 import { buildVoiceTranscriptHistorySessionMetadata } from '@/voice/persistence/voiceTranscriptHistorySession';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -40,6 +41,116 @@ describe.each([true, false])('Voice conversation History discovery (filtered lis
         await sync.refreshSessions();
     });
     afterEach(async () => { setScreenSharingPrivacyActive(false); await account?.dispose(); installDisconnectedServerSocketBoundary(); });
+    it('keeps 500 ordinary sessions out of history renders and projects only the changed one of 20 voice transcripts', async () => {
+        const serverId = account.scope.serverId;
+        const ordinarySessions = Array.from({ length: 500 }, (_, index) => createSessionFixture({
+            id: `ordinary-${index}`, serverId, active: false,
+        }));
+        const { name: _fixtureName, ...voiceMetadata } = createSessionFixture().metadata!;
+        const voiceSessions = Array.from({ length: 20 }, (_, index) => createSessionFixture({
+            id: `voice-${index}`, serverId, active: false,
+            metadata: { ...voiceMetadata, ...(index === 0 ? {} : { name: `Voice ${index}` }),
+                ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }) },
+        }));
+        const listRows = await Promise.all([...ordinarySessions, ...voiceSessions]
+            .map(session => createVoiceHistoryListRowFixture(session, { credentials: account.credentials })));
+        const request = account.request.getMockImplementation()!;
+        account.request.mockImplementation(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v2/sessions/query' || path === '/v2/sessions' || path === '/v2/sessions/archived') {
+                const archived = path === '/v2/sessions/query'
+                    ? SessionListQueryV1Schema.parse(JSON.parse(String(init?.body))).storage === 'archived'
+                    : path.endsWith('/archived');
+                return Response.json({ sessions: archived ? [] : listRows, nextCursor: null, hasNext: false,
+                    attentionNextCursor: null, attentionHasNext: false });
+            }
+            return request(input, init);
+        });
+        const projected = new Set<string>();
+        const transcript = (id: string, text: string, version: number) => createSessionMessagesFixture({
+            isLoaded: true, messagesVersion: version, messageIdsOldestFirst: [id],
+            messagesById: { [id]: { id, localId: null, kind: 'user-text', createdAt: 1,
+                get text() { projected.add(id); return text; } } },
+        });
+        const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+        const previousAct = environment.IS_REACT_ACT_ENVIRONMENT;
+        environment.IS_REACT_ACT_ENVIRONMENT = true;
+        const previousLanguage = getPreferredLanguage();
+        await preloadTranslationsForSettings('en');
+        await preloadTranslationsForSettings('es');
+        setPreferredLanguageFromSettings('en');
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        let renders = 0;
+        const state: { current: ReturnType<typeof useVoiceConversationHistory> | null } = { current: null };
+        function Host() { renders += 1; state.current = useVoiceConversationHistory(); return null; }
+        try {
+            await act(async () => root.render(<Host />));
+            await waitForHomeGovernance(async () => { await act(async () => {});
+                expect(state.current?.coverageComplete).toBe(true);
+                expect(state.current?.conversations).toHaveLength(20);
+            });
+            await act(async () => storage.getState().applySessions([...ordinarySessions, ...voiceSessions]));
+            await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages,
+                ...Object.fromEntries(voiceSessions.map(session => [session.id, transcript(session.id, 'Original turn', 1)])),
+            } })));
+            expect(projected.size).toBe(20);
+            const settledRenders = renders;
+            projected.clear();
+            for (let index = 0; index < 10; index++) {
+                await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
+                    sessionId: `ordinary-${index}`, patch: { pendingCount: index + 1 },
+                }]));
+            }
+            expect.soft(renders - settledRenders, 'unrelated ordinary Session arrivals render no history').toBe(0);
+            expect.soft(projected.size, 'unrelated arrivals project no voice transcripts').toBe(0);
+
+            const before = state.current!.conversations;
+            projected.clear();
+            await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages,
+                'voice-7': transcript('voice-7', 'Changed turn', 2),
+            } })));
+            expect.soft([...projected], 'one transcript change projects one conversation').toEqual(['voice-7']);
+            expect(state.current?.conversations.find(row => row.address.sessionId === 'voice-7'))
+                .toMatchObject({ lastLine: 'Changed turn', loadedMessageCount: 1 });
+            expect.soft(state.current!.conversations.filter(row => before.includes(row)), 'unchanged conversation identities survive').toHaveLength(19);
+
+            const beforeMetadataUpdate = state.current!.conversations;
+            projected.clear();
+            await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
+                sessionId: 'voice-7', patch: { pendingCount: 1, pendingBlockedCount: 1 },
+            }]));
+            expect(state.current?.conversations.find(row => row.address.sessionId === 'voice-7')?.hasBlockedInputs).toBe(true);
+            expect(projected.size, 'metadata changes reuse the retained transcripts').toBe(0);
+            expect(state.current!.conversations.filter(row => beforeMetadataUpdate.includes(row))).toHaveLength(19);
+
+            const beforeLanguageUpdate = state.current!.conversations;
+            const englishTitle = t('settingsVoice.history.conversationUntitled');
+            expect(beforeLanguageUpdate.find(row => row.address.sessionId === 'voice-0')?.title).toBe(englishTitle);
+            projected.clear();
+            await act(async () => setPreferredLanguageFromSettings('es'));
+            const spanishTitle = t('settingsVoice.history.conversationUntitled');
+            expect(spanishTitle).not.toBe(englishTitle);
+            expect.soft(state.current?.conversations.find(row => row.address.sessionId === 'voice-0')?.title,
+                'mounted History receives the localized owner title without a Session write').toBe(spanishTitle);
+            expect.soft(state.current!.conversations.filter(row => beforeLanguageUpdate.includes(row)),
+                'only the localized fallback conversation changes identity').toHaveLength(19);
+            expect(projected.size, 'a language change reuses all transcript content').toBe(0);
+
+            await act(async () => storage.getState().applyServerScopedSessionListRowPatches(serverId, [{
+                sessionId: 'voice-7', patch: { pendingCount: 0, pendingBlockedCount: 0 },
+            }]));
+            expect(state.current?.conversations.find(row => row.address.sessionId === 'voice-0')?.title,
+                'summary reuse preserves the complete owner projection after another conversation updates').toBe(spanishTitle);
+        } finally {
+            await act(async () => root.unmount());
+            setPreferredLanguageFromSettings(previousLanguage);
+            container.remove();
+            environment.IS_REACT_ACT_ENVIRONMENT = previousAct;
+            account.request.mockImplementation(request);
+        }
+    });
     it('pages active and archived custody on demand without transcript reads or unrelated arrival work', async () => {
         const serverId = account.scope.serverId;
         const requests: string[] = [];

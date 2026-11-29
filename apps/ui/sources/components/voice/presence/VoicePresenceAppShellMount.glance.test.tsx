@@ -99,8 +99,8 @@ describe('the open glance and its container', () => {
       vi.spyOn(chromeRegistry, 'useSessionCockpitActionRailRect'),
       vi.spyOn(keyboard, 'useKeyboardHeight'),
       vi.spyOn(native, 'useWindowDimensions'),
-      vi.spyOn(pet, 'useSelectedPetPackage'),
     ];
+    const petReader = vi.spyOn(pet, 'useSelectedPetPackage');
     const localSettings = vi.spyOn(storageHooks, 'useLocalSetting');
     screen = await renderScreen(<SessionCockpitChromeRegistryProvider><VoicePresenceAppShellMount /></SessionCockpitChromeRegistryProvider>);
     for (let index = 0; index < 20; index++) {
@@ -109,10 +109,13 @@ describe('the open glance and its container', () => {
     expect(screen.findByTestId('voice-presence-app-shell-root')).toBeNull();
     for (const reader of readers) expect(reader).toHaveBeenCalledTimes(0);
     expect(localSettings.mock.calls.filter(([key]) => key === 'petsCompanionSizeScale')).toHaveLength(0);
+    expect(petReader).toHaveBeenCalledTimes(0);
     await act(async () => { setVoiceSessionSnapshot({ ...idleSnapshot, sessionId: 'voice-shell', status: 'connected', mode: 'listening', canStop: true }); });
     expect(screen.findByTestId('voice-presence-app-shell-root')).not.toBeNull();
     for (const reader of readers) expect(reader.mock.calls.length).toBeGreaterThan(0);
-    expect(localSettings.mock.calls.some(([key]) => key === 'petsCompanionSizeScale')).toBe(true);
+    // VU-08: an iOS Island never consumes the desktop companion's pet band.
+    expect(localSettings.mock.calls.filter(([key]) => key === 'petsCompanionSizeScale')).toHaveLength(0);
+    expect(petReader).toHaveBeenCalledTimes(0);
     await act(async () => { resetVoiceSessionStoreForTests(); });
     for (const reader of readers) reader.mockClear();
     localSettings.mockClear();

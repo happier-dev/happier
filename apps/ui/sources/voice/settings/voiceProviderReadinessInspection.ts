@@ -233,71 +233,78 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const projection = entry ? projectVoiceProviderSettings(entry, voice.providers[entry.providerId] ?? null) : null;
     const execution = entry?.kind === 'voice.conversation-provider.v1' && entry.declaration?.kind === 'conversation' ? entry.declaration.execution ?? null : null;
     const config = entry ? readVoiceProviderSettingsConfig(voice, entry.providerId) ?? entry.providerSettings?.defaultConfig ?? null : null;
-    const inspection = await inspectVoiceProviderReadiness({ machineId: machine.machineId,
+    const inspectionPromise = inspectVoiceProviderReadiness({ machineId: machine.machineId,
         passiveSetup: projectVoiceProviderAgentRealtimePassiveSetup(execution),
         connectedServices: readVoiceProviderConnectedServicesBinding({ providerSettings: entry?.providerSettings ?? null, providerConfig: config }),
         rawTargets, signal: context.signal, isCurrent: input.isCurrent });
-    const needsAgent = voice.providerId === 'local_conversation' && localConfig.conversationMode === 'agent';
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    const agentLifetime = lifetime && areAccountSettingsScopesEqual(scope, lifetime.scope) ? lifetime : null;
-    const agentMachineId = needsAgent && voiceAgentAvailability === 'available' ? machine.machineId : null;
-    const catalog = getAcpCatalogSnapshot(scope);
-    const agentProjection = readReusableDaemonMergedProjectionCacheEntry({ machineId: machine.machineId, serverId,
-        sections: DAEMON_AGENT_CATALOG_SECTIONS });
-    let projectionInputs = agentProjection?.kind === 'ready' ? agentProjection.inputs : null;
-    const rememberedAgent = readLastUsedBackendSelection(scope);
-    const selectAgent = (resolvedConfiguredTarget?: ReturnType<typeof projectVoiceConversationAgentSelection>['configuredAgentTarget']) =>
-        projectVoiceConversationAgentSelection({ voice, presentation: 'inspection', localAdapter, backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
-            rememberedAgent, acpCatalogSnapshot: catalog?.catalog.status === 'ready' && !catalog.stale ? catalog.catalog : undefined,
-            daemonMergedProjectionInputs: projectionInputs, resolvedConfiguredTarget });
-    let agentSelection = selectAgent();
-    const agent = agentSelection.configuredAgent;
-    let agentTarget = agentSelection.configuredAgentTarget;
-    if (agent && !agentTarget?.ok && agentMachineId && agentLifetime && input.isCurrent()) {
-        // A configured ACP or contributed Agent may need its catalog before it can be addressed.
-        agentTarget = await resolveVoiceConfiguredAgentTarget({
-            selection: agent, machineId: agentMachineId, accountScope: agentLifetime.scope, signal: context.signal,
-        });
-        const admitted = readReusableDaemonMergedProjectionCacheEntry({ machineId: agentMachineId, serverId,
-            accountLifetime: agentLifetime, sections: DAEMON_AGENT_CATALOG_SECTIONS });
-        if (admitted?.kind === 'ready') projectionInputs = admitted.inputs;
-        agentSelection = selectAgent(agentTarget);
-    }
-    const { selectedAgent } = agentSelection;
-    if (selectedAgent && agentMachineId && agentLifetime && input.isCurrent()) {
-        await refreshMachineAgents({
-            serverId, machineId: agentMachineId, accountLifetime: agentLifetime, target: selectedAgent,
-            force: true, signal: context.signal,
-        });
-    }
-    const selectedModel = needsAgent && localConfig.agent.chatModelSource === 'custom' ? localConfig.agent.chatModelSelection : null;
-    let modelRoute: Parameters<typeof projectVoiceSelectedAgentReadiness>[2]['modelRoute'];
-    if (selectedModel && ('kind' in selectedModel || selectedModel.providerConnectionId)
-        && selectedAgent && agentMachineId && agentLifetime && input.isCurrent()) {
-        const agentTargetKey = buildBackendTargetKeyV2(selectedAgent);
-        const declarations = await loadDaemonMergedProjectionInputs({ machineId: agentMachineId, serverId,
-            accountLifetime: agentLifetime, signal: context.signal, sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
-        const declarationContext = providerDeclarationContext(agentMachineId, declarations?.pluginProjectionV2);
-        const teamCatalog = 'kind' in selectedModel ? await loadHomeTeamCredentialModelCatalog({
-            scope: agentLifetime.scope, agentTargetKey, machineId: agentMachineId, declarationContext, signal: context.signal,
-            assertCurrent: () => {
-                if (!input.isCurrent() || !agentLifetime.isCurrent()) {
-                    throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
-                }
-            },
-        }) : null;
-        const personalProvidersEnabled = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'providers', settings,
-            snapshot: featureSnapshot ?? { status: 'loading' }, scope: { scopeKind: 'spawn', serverId } })?.state === 'enabled';
-        const modelProjection = teamCatalog || personalProvidersEnabled ? await describeProviderModels({ machineId: agentMachineId, serverId, agentTargetKey,
-            mode: 'picker',
-            ...('providerConnectionId' in selectedModel ? { currentSelection: selectedModel } : {}),
-            ...(teamCatalog ? { teamCredentialResources: [...teamCatalog.resources] } : {}),
-        }) : null;
-        modelRoute = { selection: selectedModel, agentTargetKey, declarationContext,
-            providerSources: personalProvidersEnabled && modelProjection?.status === 'success' ? modelProjection.groups : [],
-            teamCredentialResources: modelProjection?.status === 'success' ? modelProjection.teamCredentialResources : [],
-            teamCredentialResourceStatusByKey: teamCatalog?.resourceStatusByKey };
-    }
+    const agentReadinessPromise = (async () => {
+        const needsAgent = voice.providerId === 'local_conversation' && localConfig.conversationMode === 'agent';
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const agentLifetime = lifetime && areAccountSettingsScopesEqual(scope, lifetime.scope) ? lifetime : null;
+        const agentMachineId = needsAgent && voiceAgentAvailability === 'available' ? machine.machineId : null;
+        const catalog = getAcpCatalogSnapshot(scope);
+        const agentProjection = readReusableDaemonMergedProjectionCacheEntry({ machineId: machine.machineId, serverId,
+            sections: DAEMON_AGENT_CATALOG_SECTIONS });
+        let projectionInputs = agentProjection?.kind === 'ready' ? agentProjection.inputs : null;
+        const rememberedAgent = readLastUsedBackendSelection(scope);
+        const selectAgent = (resolvedConfiguredTarget?: ReturnType<typeof projectVoiceConversationAgentSelection>['configuredAgentTarget']) =>
+            projectVoiceConversationAgentSelection({ voice, presentation: 'inspection', localAdapter, backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
+                rememberedAgent, acpCatalogSnapshot: catalog?.catalog.status === 'ready' && !catalog.stale ? catalog.catalog : undefined,
+                daemonMergedProjectionInputs: projectionInputs, resolvedConfiguredTarget });
+        let agentSelection = selectAgent();
+        const agent = agentSelection.configuredAgent;
+        let agentTarget = agentSelection.configuredAgentTarget;
+        if (agent && !agentTarget?.ok && agentMachineId && agentLifetime && input.isCurrent()) {
+            // A configured ACP or contributed Agent may need its catalog before it can be addressed.
+            agentTarget = await resolveVoiceConfiguredAgentTarget({
+                selection: agent, machineId: agentMachineId, accountScope: agentLifetime.scope, signal: context.signal,
+            });
+            const admitted = readReusableDaemonMergedProjectionCacheEntry({ machineId: agentMachineId, serverId,
+                accountLifetime: agentLifetime, sections: DAEMON_AGENT_CATALOG_SECTIONS });
+            if (admitted?.kind === 'ready') projectionInputs = admitted.inputs;
+            agentSelection = selectAgent(agentTarget);
+        }
+        const { selectedAgent } = agentSelection;
+        const refreshPromise = selectedAgent && agentMachineId && agentLifetime && input.isCurrent()
+            ? refreshMachineAgents({
+                serverId, machineId: agentMachineId, accountLifetime: agentLifetime, target: selectedAgent,
+                force: true, signal: context.signal,
+            }) : Promise.resolve();
+        const selectedModel = needsAgent && localConfig.agent.chatModelSource === 'custom' ? localConfig.agent.chatModelSelection : null;
+        const modelRoutePromise = (async (): Promise<Parameters<typeof projectVoiceSelectedAgentReadiness>[2]['modelRoute']> => {
+            if (selectedModel && ('kind' in selectedModel || selectedModel.providerConnectionId)
+                && selectedAgent && agentMachineId && agentLifetime && input.isCurrent()) {
+                const agentTargetKey = buildBackendTargetKeyV2(selectedAgent);
+                const declarations = await loadDaemonMergedProjectionInputs({ machineId: agentMachineId, serverId,
+                    accountLifetime: agentLifetime, signal: context.signal, sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
+                const declarationContext = providerDeclarationContext(agentMachineId, declarations?.pluginProjectionV2);
+                const teamCatalog = 'kind' in selectedModel ? await loadHomeTeamCredentialModelCatalog({
+                    scope: agentLifetime.scope, agentTargetKey, machineId: agentMachineId, declarationContext, signal: context.signal,
+                    assertCurrent: () => {
+                        if (!input.isCurrent() || !agentLifetime.isCurrent()) {
+                            throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+                        }
+                    },
+                }) : null;
+                const personalProvidersEnabled = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'providers', settings,
+                    snapshot: featureSnapshot ?? { status: 'loading' }, scope: { scopeKind: 'spawn', serverId } })?.state === 'enabled';
+                const modelProjection = teamCatalog || personalProvidersEnabled ? await describeProviderModels({ machineId: agentMachineId, serverId, agentTargetKey,
+                    mode: 'picker',
+                    ...('providerConnectionId' in selectedModel ? { currentSelection: selectedModel } : {}),
+                    ...(teamCatalog ? { teamCredentialResources: [...teamCatalog.resources] } : {}),
+                }) : null;
+                return { selection: selectedModel, agentTargetKey, declarationContext,
+                    providerSources: personalProvidersEnabled && modelProjection?.status === 'success' ? modelProjection.groups : [],
+                    teamCredentialResources: modelProjection?.status === 'success' ? modelProjection.teamCredentialResources : [],
+                    teamCredentialResourceStatusByKey: teamCatalog?.resourceStatusByKey };
+            }
+        })();
+        const [, modelRoute] = await Promise.all([refreshPromise, modelRoutePromise]);
+        return { agentMachineId, agentLifetime, agentSelection, modelRoute };
+    })();
+    const [inspection, { agentMachineId, agentLifetime, agentSelection, modelRoute }] = await Promise.all([
+        inspectionPromise, agentReadinessPromise,
+    ]);
     const observedAgents = agentMachineId && agentLifetime
         ? readMachineAgentsForScope(agentLifetime, agentMachineId) : EMPTY_MACHINE_AGENTS;
     const projected = projectVoiceConversationReadiness({ registry, presentation: 'inspection', settings, connectedPurposes, platform,

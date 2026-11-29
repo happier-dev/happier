@@ -5,7 +5,12 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createSessionFixture, createSessionMessagesFixture, renderScreen } from '@/dev/testkit';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
+import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { VoiceEnergyProvider } from '@/components/voice/light/useVoiceEnergy';
 import { VoiceComposerPlanetMount } from '@/components/voice/composer/VoiceComposerPlanetMount';
 import { VoiceTopBarPresence } from '@/components/voice/presence/VoiceTopBarPresence';
@@ -85,6 +90,71 @@ afterEach(() => {
 });
 
 describe('one Voice announcer for the whole app shell', () => {
+    it('keeps retained global conversation messages unprojected while disconnected and follows them after connect', async () => {
+        const owner = await import('@/voice/transcript/voiceTranscriptSelectors');
+        const project = vi.spyOn(owner, 'selectVoiceTranscriptEntriesForConversationSession');
+        const bindings = voiceSessionBindingStore.getState();
+        const providerId = 'happier.voice.elevenlabs/realtime-elevenlabs';
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({
+            features: { voice: { enabled: true } }, capabilities: {},
+        }) } });
+        getStorage().setState(state => ({ settings: { ...state.settings, experiments: true,
+            featureToggles: { ...state.settings.featureToggles, voice: true },
+            voice: voiceSettingsParse({ providerId, ui: { activityFeedEnabled: true } }),
+        }, sessions: { ...state.sessions, 'retained-announcer': createSessionFixture({ id: 'retained-announcer', serverId: 'server-active' }) },
+        sessionMessages: { ...state.sessionMessages, 'retained-announcer': createSessionMessagesFixture({
+            messageIdsOldestFirst: ['hello'], messagesById: { hello: {
+                kind: 'user-text', id: 'hello', localId: null, createdAt: 1, text: 'Retained transcript',
+            } },
+        }) } }));
+        voiceSessionBindingStore.getState().bind({ adapterId: providerId, controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            conversationSessionId: 'retained-announcer', conversationSessionAddress: { serverId: 'server-active', sessionId: 'retained-announcer' },
+            transcriptMode: 'synthetic', targetSessionAddress: null, updatedAt: 1 });
+        setVoiceSessionSnapshot({ adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
+        const screen = await renderScreen(<VoiceAnnouncer />);
+        try {
+            expect(project).toHaveBeenCalledTimes(0);
+            for (let index = 0; index < 10; index += 1) {
+                await act(async () => { getStorage().setState(state => {
+                    const slice = state.sessionMessages['retained-announcer']!;
+                    const message = { kind: 'user-text' as const, id: `idle-${index}`, localId: null,
+                        createdAt: index + 2, text: `Idle turn ${index}` };
+                    return { sessionMessages: { ...state.sessionMessages, 'retained-announcer': createSessionMessagesFixture({
+                        messageIdsOldestFirst: [...slice.messageIdsOldestFirst, message.id],
+                        messagesById: { ...slice.messagesById, [message.id]: message },
+                    }) } };
+                }); });
+            }
+            expect(project).toHaveBeenCalledTimes(0);
+            await act(async () => { setVoiceSessionSnapshot({ adapterId: providerId, sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+                status: 'connected', mode: 'listening', canStop: true }); });
+            expect(project.mock.calls.length).toBeGreaterThan(0);
+            expect(screen.root.findAll(node => Array.isArray(node.props.transcriptEntries))
+                .some(node => node.props.transcriptEntries.at(-1)?.text === 'Idle turn 9')).toBe(true);
+        } finally {
+            await screen.unmount(); project.mockRestore(); voiceSessionBindingStore.setState(bindings, true);
+            resetServerFeaturesClientForTests();
+        }
+    });
+    it('mounts no attempt control while disabled and disconnected and still announces an admitted attempt', async () => {
+        const attempts = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const calls = vi.spyOn(attempts, 'useVoiceAttemptControl');
+        setVoiceSessionSnapshot({ adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
+        getStorage().setState(state => ({ settings: { ...state.settings,
+            featureToggles: { ...state.settings.featureToggles, voice: false } } }));
+        const screen = await renderScreen(<VoiceAnnouncer />);
+        try {
+            for (let index = 0; index < 10; index += 1) {
+                await act(async () => { getStorage().setState(state => ({ settings: { ...state.settings,
+                    alwaysShowContextSize: !state.settings.alwaysShowContextSize } })); });
+            }
+            expect(calls).toHaveBeenCalledTimes(0);
+            await act(async () => { setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'admitted',
+                status: 'connected', mode: 'listening', canStop: true }); });
+            expect(calls.mock.calls.length).toBeGreaterThan(0);
+            expect(screen.findByTestId(VOICE_ANNOUNCER_TEST_ID)).toBeTruthy();
+        } finally { await screen.unmount(); calls.mockRestore(); }
+    });
     it('publishes exactly one live region with the Voice section, the top-bar presence and the composer all mounted', async () => {
         const screen = await renderScreen(
             <VoiceEnergyProvider

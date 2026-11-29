@@ -6,6 +6,7 @@ import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliary
 import { getDesktopHostWindowLabel, isDesktopHost } from '@/utils/platform/desktopHost';
 import { DESKTOP_VOICE_TOGGLE, emitDesktopWindowActionResult, executeDesktopWindowActionWithResult, listenDesktopWindowAction } from '@/utils/platform/desktopWindowActionBridge';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import {
     useVoiceAttemptControl,
     VOICE_ATTEMPT_IDLE_TARGET_DEFAULT,
@@ -18,6 +19,13 @@ export const VoiceKeyboardRuntime = React.memo(function VoiceKeyboardRuntime() {
 
 function PrimaryVoiceKeyboardRuntime() {
     const enabled = useFeatureEnabled('voice');
+    const snap = useVoiceSessionSnapshot();
+    // An admitted attempt keeps its End command after the feature preference changes.
+    if (!enabled && snap.status === 'disconnected') return null;
+    return <PrimaryVoiceKeyboardControls enabled={enabled} />;
+}
+
+function PrimaryVoiceKeyboardControls({ enabled }: Readonly<{ enabled: boolean }>) {
     const control = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_DEFAULT);
     const current = React.useRef({ enabled, control });
     current.current = { enabled, control };

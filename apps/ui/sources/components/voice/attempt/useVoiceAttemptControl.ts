@@ -73,6 +73,7 @@ import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { resolveVoiceMachineErrorKind } from '@/voice/runtime/machine/voiceMachineError';
 import type { VoiceAttemptPresentation } from '@happier-dev/protocol/voice/attemptPresentation';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
+import type { ConnectedAccountCatalogValueSnapshot } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { useSavedSecretReferenceResolver } from '@/components/secrets/useSavedSecretCatalog';
 
 import {
@@ -90,6 +91,7 @@ import {
 type OpenConversationTarget = Readonly<{ address: SessionAddress | null; requestAddress: SessionAddress | null }>;
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
+const selectPurposeValue = (snapshot: ConnectedAccountCatalogValueSnapshot<'purposes'>) => snapshot.value;
 
 /**
  * The conversation a surface creates when **nothing is running** (§2.5).
@@ -254,7 +256,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const credentialEntry = voiceProviderRegistry.get(providerId);
     const hasCredentialSlot = credentialEntry?.kind === 'voice.conversation-provider.v1' && Boolean(credentialEntry.declaration?.credentials);
     const connectedPurposes = useConnectedAccountCatalog('purposes', currentAccountScope,
-        { enabled: hasCredentialSlot }, snapshot => snapshot.value);
+        { enabled: hasCredentialSlot }, selectPurposeValue);
     const savedSecretReferences = useSavedSecretReferenceResolver({
         scope: hasCredentialSlot ? currentAccountScope : null, includeMaterial: false,
     });

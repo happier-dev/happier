@@ -11,6 +11,7 @@ import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/acc
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 
 export type VoiceExecutionMachinePresentation = Readonly<{
   selectedMachineId: string | null;
@@ -69,6 +70,7 @@ export function resolveVoiceExecutionMachinePresentationFromState(state: ReturnT
  * Credential settings use this for both display and request invalidation.
  */
 function useVoiceExecutionMachineState<Value>(select: (state: ReturnType<typeof storage.getState>) => Value): Value {
+  useSetting('voice');
   const scope = useAccountSettingsScope();
   useMachinePresenceMembership(scope?.serverId ?? null);
   useVoiceTargetStore((state) => scope
@@ -77,7 +79,9 @@ function useVoiceExecutionMachineState<Value>(select: (state: ReturnType<typeof 
   // Cache selection by the stable storage snapshot: presence can expire
   // between React's reads without the storage object changing.
   // A fresh selector on render also observes local auto-target and scope wakes.
-  return storage(useShallow(select));
+  // The settings owner wakes selection only for Voice; machine and scope reads
+  // are still tracked by the storage selector, without broad settings demand.
+  return storage(useShallow(select), { settings: [] });
 }
 
 /** Execution consumers subscribe to selection, without machine label presentation. */

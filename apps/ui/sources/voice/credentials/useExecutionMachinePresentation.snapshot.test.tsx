@@ -5,6 +5,7 @@ import { act, createMachineFixture, createSessionFixture, createRenderCommitCoun
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { observeStorageSubscriptionDeliveries } from '@/dev/testkit/performance/storageSubscriptionCensus';
 
 installDisconnectedServerSocketBoundary();
 const { activateStorageAccountScope } = await import('@/dev/testkit/mocks/storage');
@@ -49,6 +50,15 @@ it('resolves only the displayed name after real naming changes, across 150 Machi
     useRenderCommitCounter(counter);
     return useVoiceExecutionMachinePresentation();
   });
+  const delivery = observeStorageSubscriptionDeliveries();
+  const quietSelection = await renderHook(() => useVoiceExecutionMachineSelection());
+  delivery.reset();
+  for (let index = 0; index < 5; index += 1) {
+    await act(async () => { storage.setState(state => ({ settings: { ...state.settings, experiments: !state.settings.experiments } })); });
+  }
+  expect(delivery.count).toBe(0);
+  await quietSelection.unmount();
+  delivery.restore();
   expect(hook.getCurrent().machineLabel).toBe('Machine 0');
   // React may render more than once while mounting. Each demanded label must
   // qualify one row, independently of that mount lifecycle; the settled change

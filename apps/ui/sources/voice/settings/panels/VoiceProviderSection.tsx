@@ -6,6 +6,8 @@ import { useProviderModelProjection } from '@/providers/hooks/useProviderModelPr
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { useLastUsedBackendSelectionForScope } from '@/sync/domains/state/newSessionTargetUiState';
 import * as React from 'react';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { type VoiceExecutionMachineSelection } from '@/voice/settings/executionMachine';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -61,7 +63,7 @@ import {
   writeVoiceProviderSettingsConfig,
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
-import { t, tLoose } from '@/text';
+import { t, tLoose, usePreferredLanguage } from '@/text';
 import { VoiceServiceGallery, VoiceServiceMark, type VoiceServiceTile } from '@/voice/settings/panels/VoiceServiceGallery';
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
@@ -348,11 +350,12 @@ export function useVoiceConversationsReadinessModel(props: {
   selectedLocalSpeechReadiness: ReturnType<typeof projectLocalConversationReadinessFacts>['speechReadiness'] | null;
   selectedReadAloudReadiness: ReturnType<typeof projectLocalConversationReadinessFacts>['readAloudReadiness'];
 } {
-  React.useSyncExternalStore(
+  const registryRevision = React.useSyncExternalStore(
     registry.subscribe ?? (() => () => {}),
     registry.getRevision ?? (() => 0),
     registry.getRevision ?? (() => 0),
   );
+  const language = usePreferredLanguage();
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const voiceSettingsV1 = useSetting('voiceSettingsV1');
   const secrets = useSetting('secrets');
@@ -379,11 +382,11 @@ export function useVoiceConversationsReadinessModel(props: {
   React.useEffect(() => () => {
     checkedReadinessRevision.current += 1;
   }, []);
-  const select = (next: VoiceSettings) => {
+  const select = useEventCallback((next: VoiceSettings) => {
     checkedReadinessRevision.current += 1;
     setCheckedReadiness(null);
     props.setVoice(next);
-  };
+  });
 
   // Account settings already materialize this typed projection. Re-parsing here
   // replaces unchanged provider inputs on every unrelated presentation update.
@@ -398,7 +401,7 @@ export function useVoiceConversationsReadinessModel(props: {
   const executionMachineSelectedId = props.executionMachineSelectedId
     ?? props.executionMachineId
     ?? null;
-  const localAdapterSettings = resolveLocalVoiceAdapterSettingsFromVoice(voice);
+  const localAdapterSettings = React.useMemo(() => resolveLocalVoiceAdapterSettingsFromVoice(voice), [voice]);
   const usesLocalAgent = localAdapterSettings.adapterId === 'local_conversation'
     && localAdapterSettings.config.conversationMode === 'agent';
   const checksLocalAgent = voice.providerId === 'local_conversation' && usesLocalAgent && voiceAgentAvailability === 'available';
@@ -444,8 +447,9 @@ export function useVoiceConversationsReadinessModel(props: {
     parseLocalVoiceTtsSettings(localAdapterSettings.config.tts).provider,
   ];
   const selectedRawSpeechTargets = projectVoiceRawSpeechReadinessTargets({ ...accountSettings, voice }, registry, props.executionMachineId ?? null, 'conversation', connectedPurposes);
-  const rowRegistry = props.rowScope === 'selected' ? selectedVoiceProviderRegistryView(voice.providerId) : registry;
-  const selectionRows = projectVoiceProviderSelectionRows(voice, rowRegistry);
+  const selectionRows = React.useMemo(() => projectVoiceProviderSelectionRows(voice,
+    props.rowScope === 'selected' ? selectedVoiceProviderRegistryView(voice.providerId) : registry),
+  [voice, props.rowScope, registryRevision]);
   const selectedProviderDescriptor = selectionRows.find((row) => row.selected) ?? null;
   const unavailableDescriptor = projectSelectedUnavailableVoiceProvider(voice, registry);
   const selectedAgentRealtimeExecution = selectedProviderDescriptor?.entry.kind === 'voice.conversation-provider.v1'
@@ -518,7 +522,12 @@ export function useVoiceConversationsReadinessModel(props: {
   const passiveRealtimeSetupResult = checkedReadinessIsCurrent
     ? readVoiceProviderPassiveRealtimeSetupResult(checkedReadiness.passiveRealtimeSetupResult)
     : null;
-  const readinessProjection = projectVoiceConversationReadiness({ registry, presentation: 'gallery',
+  const resolveConnectedAccountEligibility = React.useCallback<NonNullable<Parameters<typeof projectVoiceConversationReadiness>[0]['resolveConnectedAccountEligibility']>>(
+    (selection, declaredServices) => resolveVoiceConnectedAccountTargetEligibility({
+      target: selection.target, declaredServices, accounts: accountProfile.connectedAccountsV4 ?? [],
+      groups: accountProfile.connectedAccountGroupsV4 ?? [], resolveAuthentication: getConnectedAccountAuthentication,
+    }), [accountProfile.connectedAccountsV4, accountProfile.connectedAccountGroupsV4]);
+  const nextReadinessInputs = { registry, presentation: 'gallery' as const,
     settings: { ...accountSettings, voice }, connectedPurposes, platform, availability,
     happierVoiceSupported: props.happierVoiceSupported, localInput: props.localAvailability,
     executionMachineId: props.executionMachineId, executionMachineSelectedId,
@@ -527,15 +536,17 @@ export function useVoiceConversationsReadinessModel(props: {
     agentSelection, observedAgents, agentContext,
     rawCredentialAuthorizationByContribution: checkedReadiness?.rawCredentialAuthorizationByContribution,
     resolveSavedSecret: savedSecretReferences.resolve,
-    resolveConnectedAccountEligibility: (selection, declaredServices) => resolveVoiceConnectedAccountTargetEligibility({
-      target: selection.target, declaredServices, accounts: accountProfile.connectedAccountsV4 ?? [],
-      groups: accountProfile.connectedAccountGroupsV4 ?? [], resolveAuthentication: getConnectedAccountAuthentication,
-    }),
+    resolveConnectedAccountEligibility,
     connectedServices: { accountProfileConnectedServicesV2: accountProfile.connectedServicesV2 ?? [], labelsByKey, accountGroupsEnabled },
-    runtimeCapabilityResult, passiveRealtimeSetupResult, selectionRows });
+    runtimeCapabilityResult, passiveRealtimeSetupResult, selectionRows };
+  // Reconcile the model's structural facts once, before projecting all provider rows.
+  // Registry entries and credential resolver functions remain identity-bound inputs.
+  const previousReadinessInputs = React.useRef<typeof nextReadinessInputs | undefined>(undefined);
+  const readinessInputs = previousReadinessInputs.current = retainDeep(previousReadinessInputs.current, nextReadinessInputs);
+  const readinessProjection = React.useMemo(() => projectVoiceConversationReadiness(readinessInputs), [readinessInputs, registryRevision]);
   const { localFacts: localConversationReadinessFacts, selectedUnavailableProvider,
     selectedUnavailableReadiness, checkedProviderReadiness, selectedProviderReadiness } = readinessProjection;
-  const rows = readinessProjection.rows.map(({ selection: row, ...projected }) => {
+  const rows = React.useMemo(() => readinessProjection.rows.map(({ selection: row, ...projected }) => {
     const { sourceSelection, projectedCredential, accountCredentialReference, credentialResolving, credentialSourceKind, readiness, readinessFacts } = projected;
     const credentialDeclaration = row.entry.kind === 'voice.conversation-provider.v1'
       ? row.entry.declaration?.credentials ?? null : null;
@@ -598,7 +609,7 @@ export function useVoiceConversationsReadinessModel(props: {
       credentialSourceKind,
       credentialResolving,
     };
-  });
+  }), [readinessProjection.rows, localizePluginText, language]);
   const selectedUnavailablePresentation = selectedUnavailableReadiness
     ? resolveVoiceProviderReadinessPresentation(selectedUnavailableReadiness, translateVoiceReadiness, selectedUnavailableProvider ? tLoose(selectedUnavailableProvider.titleKey) : undefined)
     : null;
@@ -641,9 +652,9 @@ export function useVoiceConversationsReadinessModel(props: {
     : props.onRecoveryAction ?? null;
   const showCheckedReadiness = checkedReadinessIsCurrent
     && checkedProviderResult !== null;
-  const visibleRows = selectedUnavailableProvider
+  const visibleRows = React.useMemo(() => selectedUnavailableProvider
     ? rows.filter((row) => row.providerId !== selectedUnavailableProvider.providerId)
-    : rows;
+    : rows, [rows, selectedUnavailableProvider]);
   const isOff = voice.providerId === null;
   const selectedExternalRow = rows.find((row) => (
     row.providerId === voice.providerId
@@ -883,12 +894,15 @@ export function useVoiceConversationsReadinessModel(props: {
 
   // One tile per service: a service whose options only change who pays (hosted or your own account)
   // is one tile, and its billing is chosen in the Account section beneath the gallery.
-  const serviceRowsById = new Map<string, typeof visibleRows[number][]>();
-  for (const row of visibleRows) {
-    const group = serviceRowsById.get(row.providerId);
-    if (group) group.push(row);
-    else serviceRowsById.set(row.providerId, [row]);
-  }
+  const serviceRowsById = React.useMemo(() => {
+    const grouped = new Map<string, typeof visibleRows[number][]>();
+    for (const row of visibleRows) {
+      const group = grouped.get(row.providerId);
+      if (group) group.push(row);
+      else grouped.set(row.providerId, [row]);
+    }
+    return grouped;
+  }, [visibleRows]);
   const resolveServiceTitle = (serviceRows: readonly typeof visibleRows[number][]): string =>
     resolveVoiceServiceTitle(serviceRows[0]!.entry, tLoose, localizePluginText);
   const effectiveSelectedProviderReadiness = showCheckedReadiness ? checkedProviderReadiness : selectedProviderReadiness;
@@ -899,24 +913,25 @@ export function useVoiceConversationsReadinessModel(props: {
     : selectedUnavailableProvider ? tLoose(selectedUnavailableProvider.titleKey) : null;
   // The selected Service, its card and the passive hub consume the same pipeline facts and
   // presenter. Configuration-only row readiness cannot establish that every role is ready.
-  const selectedPipeline = buildVoiceConversationsPipeline({
+  const selectedPipeline = React.useMemo(() => buildVoiceConversationsPipeline({
     credentialResolving: selectedProviderRow?.credentialResolving,
     voice, serviceTitle: selectedServiceTitle, readiness: effectiveSelectedProviderReadiness,
     localSpeechReadiness: selectedLocalSpeechReadiness,
     localThinkReadiness: localConversationReadinessFacts.thinkReadiness,
     machine: { machineId: executionMachineSelectedId, machineLabel: null },
-  });
-  const selectedPipelinePresentation = selectedPipeline
+  }), [selectedProviderRow?.credentialResolving, voice, selectedServiceTitle, effectiveSelectedProviderReadiness,
+    selectedLocalSpeechReadiness, localConversationReadinessFacts.thinkReadiness, executionMachineSelectedId, language, registryRevision]);
+  const selectedPipelinePresentation = React.useMemo(() => selectedPipeline
     ? presentVoicePipeline(selectedPipeline.pipeline, translateVoiceReadiness, selectedPipeline.cardReadiness,
         selectedServiceTitle ?? undefined)
-    : null;
-  const selectedServiceStatus: VoiceServiceTile['status'] = selectedPipelinePresentation ? {
+    : null, [selectedPipeline, selectedServiceTitle, language]);
+  const selectedServiceStatus = React.useMemo<VoiceServiceTile['status']>(() => selectedPipelinePresentation ? {
     tone: selectedPipelinePresentation.tone,
     text: selectedPipelinePresentation.statusWord,
     detail: selectedPipelinePresentation.card?.message
       ?? selectedPipelinePresentation.steps.find(step => step.readiness)?.readiness?.message,
-  } : null;
-  const serviceTiles: VoiceServiceTile[] = [
+  } : null, [selectedPipelinePresentation]);
+  const serviceTiles = React.useMemo<VoiceServiceTile[]>(() => [
     ...(selectedUnavailableProvider ? [{
       id: selectedUnavailableProvider.providerId,
       title: tLoose(selectedUnavailableProvider.titleKey),
@@ -951,20 +966,20 @@ export function useVoiceConversationsReadinessModel(props: {
         testID: `settings.voice.provider.${encodeURIComponent(shown.providerId)}.${encodeURIComponent(shown.optionId)}`,
       };
     }),
-  ];
+  ], [selectedUnavailableProvider, selectedUnavailableDetail, serviceRowsById, selectedServiceStatus, localizePluginText, language]);
   const selectedServiceBillingRows = isOff
     ? []
     : serviceRowsById.get(voice.providerId ?? '') ?? [];
 
   /** Choose a service from the gallery: its selected (or first selectable) option; never another service's setup. */
-  const selectService = (providerId: string) => {
+  const selectService = useEventCallback((providerId: string) => {
     const providerRows = visibleRows.filter((row) => row.providerId === providerId);
     const target = providerRows.find((row) => row.selected && row.selectable)
       ?? providerRows.find((row) => row.selectable);
     if (!target || target.selected) return;
     const next = selectVoiceProviderOption(voice, registry, target.providerId, target.optionId);
     if (next) select(next);
-  };
+  });
 
   return {
     serviceTiles, isOff, select, selectService, voice, visibleRows, selectedServiceBillingRows,

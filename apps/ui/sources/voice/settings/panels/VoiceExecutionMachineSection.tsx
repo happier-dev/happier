@@ -6,10 +6,7 @@ import { VoiceRuntimePlatformSchema } from '@happier-dev/protocol/voice/realtime
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
-import {
-  voiceSettingsParse,
-  type VoiceSettings,
-} from '@/sync/domains/settings/voiceSettings';
+import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useActiveMachineFacts } from '@/sync/store/hooks';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -33,7 +30,7 @@ import { VOICE_ADVANCED_SETTINGS, VOICE_CONVERSATIONS_SETTINGS, VOICE_DICTATION_
 
 const defaultRegistry = createDefaultVoiceProviderRegistry();
 
-export function VoiceExecutionMachineSection(props: Readonly<{
+type VoiceExecutionMachineSectionProps = Readonly<{
   voice: VoiceSettings;
   setVoice: (next: VoiceSettings) => void;
   popoverBoundaryRef?: React.RefObject<any> | null;
@@ -44,21 +41,19 @@ export function VoiceExecutionMachineSection(props: Readonly<{
   /** The chip's chooser, opened by the page when a card asks for a machine, so the page has one machine control. */
   chooserOpen?: boolean;
   onChooserOpenChange?: (open: boolean) => void;
-}>) {
-  const machines = useActiveMachineFacts();
+}>;
+
+export function VoiceExecutionMachineSection(props: VoiceExecutionMachineSectionProps) {
   const voiceSettingsV1 = useSetting('voiceSettingsV1');
   const secrets = useSetting('secrets');
   const accountSettings = React.useMemo(() => ({ voiceSettingsV1, secrets }), [voiceSettingsV1, secrets]);
   const settingsScope = useAccountSettingsScope();
   const purposes = useConnectedAccountCatalog('purposes', settingsScope);
-  // The one machine projection the runtime uses: Automatic names the machine it would use now,
-  // whether a conversation has already remembered it or it is the first online candidate.
-  const executionMachinePresentation = useVoiceExecutionMachinePresentation();
   const setting = props.intent === 'advanced'
     ? VOICE_ADVANCED_SETTINGS.settings.executionMachine : props.intent === 'dictation'
       ? VOICE_DICTATION_SETTINGS.settings.executionMachine : VOICE_CONVERSATIONS_SETTINGS.settings.executionMachine;
   const revealRequested = useSettingRevealRequested([setting]);
-  const voice = voiceSettingsParse(props.voice);
+  const voice = props.voice;
   const registry = props.registry ?? defaultRegistry;
   const providerId = resolveStoredVoiceProviderId(voice.providerId);
   const entry = providerId ? registry.get(providerId) : null;
@@ -116,6 +111,19 @@ export function VoiceExecutionMachineSection(props: Readonly<{
       : conversationRequiresExecutionMachine;
 
   if (!requiresExecutionMachine && !revealRequested) return null;
+  return <VoiceExecutionMachineControl {...props} setting={setting} />;
+}
+
+function VoiceExecutionMachineControl(props: VoiceExecutionMachineSectionProps & Readonly<{
+  setting: typeof VOICE_CONVERSATIONS_SETTINGS.settings.executionMachine
+    | typeof VOICE_DICTATION_SETTINGS.settings.executionMachine
+    | typeof VOICE_ADVANCED_SETTINGS.settings.executionMachine;
+}>) {
+  const { voice, setting } = props;
+  const machines = useActiveMachineFacts();
+  const settingsScope = useAccountSettingsScope();
+  // Only a presented Machine control subscribes to Machine inventory and naming.
+  const executionMachinePresentation = useVoiceExecutionMachinePresentation();
 
   const fixedMachineId = voice.executionMachine.mode === 'fixed'
     ? String(voice.executionMachine.machineId ?? '').trim()

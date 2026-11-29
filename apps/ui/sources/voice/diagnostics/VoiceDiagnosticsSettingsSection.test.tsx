@@ -112,7 +112,7 @@ installSessionActionRpcBoundary(async (request, context) => {
 const { storage } = await import('@/sync/domains/state/storage');
 const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
 const { useMachineCliDetectionTarget } = await import('@/sync/store/hooks');
-const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+const { getVoiceSessionSnapshot, setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
 const { VoiceDiagnosticsSettingsSection: SettingsSection } = await import('./VoiceDiagnosticsSettingsSection');
 const { ModalProvider } = await import('@/modal');
 const { WebAlertModal } = await import('@/modal/components/WebAlertModal');
@@ -336,14 +336,17 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
   });
 
   it('offers session opt-out in Voice Settings for the canonical active Voice attempt', async () => {
+    const attempts = await import('@/components/voice/attempt/useVoiceAttemptControl');
+    const controls = vi.spyOn(attempts, 'useVoiceAttemptControl');
     activeVoiceAttempt.sessionId = 'active-diagnostics-session';
     publishVoiceDiagnosticsRuntimeStatus({ machineId: 'm1', phase: 'active' });
+    let commits = 0;
     let tree!: renderer.ReactTestRenderer;
     await act(async () => {
-      tree = renderer.create(createSettingsSection( {
+      tree = renderer.create(<React.Profiler id="diagnostics-session-only" onRender={() => { commits += 1; }}>{createSettingsSection( {
         voice: voiceSettingsParse({ diagnostics }),
         setVoice: commitVoiceSettings,
-      })); registerStandardCleanupTarget(tree);
+      })}</React.Profiler>); registerStandardCleanupTarget(tree);
     });
     if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
 
@@ -352,6 +355,12 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     });
     expect(optOut.props.accessibilityRole).toBe('button');
     expect(optOut.props.disabled).toBe(false);
+    expect(controls).toHaveBeenCalledTimes(0);
+    commits = 0;
+    for (let index = 0; index < 5; index += 1) {
+      await act(async () => { setVoiceSessionSnapshot({ ...getVoiceSessionSnapshot(), mode: index % 2 === 0 ? 'speaking' : 'listening' }); });
+    }
+    expect(commits).toBe(0);
   });
 
   it('invalidates retained artifacts and reloads status from the newly selected machine', async () => {

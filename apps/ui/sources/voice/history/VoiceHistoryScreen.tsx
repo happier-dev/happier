@@ -15,7 +15,7 @@ import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { Modal } from '@/modal';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { getDefaultVoiceHistoryConsumer } from './defaultVoiceHistoryConsumer';
@@ -41,6 +41,10 @@ import {
 
 type VoiceHistoryConsumer = ReturnType<typeof getDefaultVoiceHistoryConsumer>;
 type TranscriptPageRow = VoiceHistoryPageRow;
+
+const historyRowKey = (row: TranscriptPageRow) => row.key;
+const historyRowType = (row: TranscriptPageRow) => row.type;
+const renderHistoryRow = ({ item }: Readonly<{ item: TranscriptPageRow }>) => item.render();
 
 type VoiceHistoryScreenProps = Readonly<{
   consumer?: VoiceHistoryConsumer;
@@ -72,6 +76,7 @@ const VoiceHistoryRowView = React.memo(function VoiceHistoryRowView(
   /** Set when this turn came through another service than the conversation row names. */
   props: Readonly<{ row: VoiceHistoryRow; showProvider: boolean }>,
 ) {
+  usePreferredLanguage();
   const roleLabel = props.row.role === 'user'
     ? t('settingsVoice.history.roleYou')
     : t('settingsVoice.history.roleAssistant');
@@ -129,6 +134,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
   props: VoiceHistoryScreenProps,
 ) {
   const { theme } = useUnistyles();
+  const language = usePreferredLanguage();
   const [consumer] = React.useState<VoiceHistoryConsumer>(
     () => props.consumer ?? getDefaultVoiceHistoryConsumer(),
   );
@@ -352,7 +358,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
    * failed state here, then its loaded turns. Arrival renders only the ordinary
    * conversation list; a duplicate aggregate must not fetch unopened bodies.
    */
-  const transcriptRows = ((): readonly TranscriptPageRow[] => {
+  const transcriptRows = React.useMemo((): readonly TranscriptPageRow[] => {
     const messageRow: TranscriptPageRow[] = actionMessage
       ? [{ key: 'transcripts:message', type: 'transcripts-message', render: () => <VoiceHistoryActionMessage message={actionMessage} /> }]
       : [];
@@ -459,9 +465,10 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
       render: () => <ItemGroup virtualizedSegment={{ first: false, last: true }}>{loadOlderRow}</ItemGroup>,
     }] : [];
     return [header, ...turns, ...older, ...messageRow];
-  })();
+  }, [actionMessage, appliedQuery, language, loadOlder, loadingOlder, loadState, open, operationInFlight,
+    snapshot, theme.colors.text.secondary, transcriptFolded, transcriptsTitle]);
   // Export and Clear act on the whole history, so they close the page; Clear is the last row.
-  const actionRows: readonly TranscriptPageRow[] = [{
+  const actionRows = React.useMemo((): readonly TranscriptPageRow[] => [{
     key: 'history:actions', type: 'history-actions',
     render: () => (
       <ItemGroup title={t('settingsVoice.history.actionsTitle')}>
@@ -499,8 +506,23 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         />
       </ItemGroup>
     ),
-  }];
-  const rows = [...conversationRows, ...transcriptRows, ...actionRows];
+  }], [actionsHeld, clear, clearing, exportAll, exporting, language]);
+  const rows = React.useMemo(() => [...conversationRows, ...transcriptRows, ...actionRows],
+    [conversationRows, transcriptRows, actionRows]);
+  const listHeader = React.useMemo(() => (
+    <>
+      <SettingsPageHeader description={t('settingsVoice.history.pageDescription')} />
+      <CompactSearchField
+        testID="voice-history-search"
+        placement="page"
+        value={query}
+        onChangeText={onSearchChange}
+        placeholder={t('settingsVoice.history.searchPlaceholder')}
+        accessibilityLabel={t('settingsVoice.history.searchAccessibilityLabel')}
+      />
+      <VoiceHistoryRecoveryGroup onOpen={openRecovery} />
+    </>
+  ), [language, onSearchChange, openRecovery, query]);
 
   return (
     <ListPresentationProvider value="page">
@@ -508,24 +530,11 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         <VirtualizedItemList
           testID="voice-history-list"
           data={rows}
-          keyExtractor={(row) => row.key}
-          getItemType={(row) => row.type}
-          renderItem={({ item }) => item.render()}
+          keyExtractor={historyRowKey}
+          getItemType={historyRowType}
+          renderItem={renderHistoryRow}
           estimatedItemSize={96}
-          ListHeaderComponent={(
-            <>
-              <SettingsPageHeader description={t('settingsVoice.history.pageDescription')} />
-              <CompactSearchField
-                testID="voice-history-search"
-                placement="page"
-                value={query}
-                onChangeText={onSearchChange}
-                placeholder={t('settingsVoice.history.searchPlaceholder')}
-                accessibilityLabel={t('settingsVoice.history.searchAccessibilityLabel')}
-              />
-              <VoiceHistoryRecoveryGroup onOpen={openRecovery} />
-            </>
-          )}
+          ListHeaderComponent={listHeader}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
         />

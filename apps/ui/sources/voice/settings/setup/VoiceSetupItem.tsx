@@ -20,12 +20,14 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { useIsTablet } from '@/utils/platform/responsive';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useHomeHubArtifactLayout } from '@/components/hub/layout/useHomeHubArtifactLayout';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import { useSessionPendingMessages } from '@/sync/store/hooks';
 import { stripMarkdown } from '@/utils/sessions/messageUtils';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import {
     checkMicrophonePermission,
     readMicrophonePermissionState,
@@ -44,9 +46,9 @@ import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProvi
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
 
-import { useVoiceSetupConversationMessages, useVoiceSetupItem, VOICE_SETUP_STEP_ID } from './useVoiceSetupItem';
+import { useVoiceSetupConversationMessages, useVoiceSetupDismissed, useVoiceSetupItem, VOICE_SETUP_STEP_ID } from './useVoiceSetupItem';
 import { VoiceSetupPanel, type VoiceSetupPanelActions, type VoiceSetupPanelModel } from './VoiceSetupPanel';
-import { readVoiceSetupTryTurn, type VoiceSetupFacts } from './voiceSetupFacts';
+import { hasRetainedVoiceInputAndReply, readVoiceSetupTryTurn, type VoiceSetupFacts } from './voiceSetupFacts';
 import { isVoiceSetupFailed, readVoiceSetupNextStep } from './voiceSetupPresentation';
 import { resolveVoiceSetupHeardPhrase } from './voiceSetupHeardPhrase';
 import { VoiceSetupTryPhrase } from './VoiceSetupTryPhrase';
@@ -61,19 +63,30 @@ const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
  * may refresh the selected service's machine facts. Null once Voice is set up (unless its panel is
  * open, so the person sees the done state) or when the person hid it.
  */
-export function useVoiceSetupBlock(input: Readonly<{
+type VoiceSetupBlockInput = Readonly<{
     layout: 'card' | 'row' | 'wide';
     span?: SetupBlockItem['span'];
     /** Unfolded over the work from the composer mark (lab T1): it answers setup open/close first. */
     inPlace?: boolean;
     /** What Try starts: the composer's own target when unfolded there (lab T1), otherwise Global Voice. */
     attemptTarget?: VoiceAttemptIdleTarget;
-}>): SetupBlockItem | null {
-    const router = useRouter();
-    const voiceEnabled = useFeatureEnabled('voice');
-    const accountScope = useActiveServerAccountScope();
-    const { executeValue } = useMountedActionExecution(accountScope);
+}>;
+type VoiceSetupSharedReadiness = Readonly<{
+    inputs: ReturnType<typeof useVoiceSettingsReadinessInputs>;
+    readinessModel: ReturnType<typeof useVoiceConversationsReadinessModel>;
+}>;
+type VoiceSetupPresentation = Readonly<{
+    panelOpen: boolean;
+    setPanelOpen: (open: boolean) => void;
+}>;
+
+export function useVoiceSetupBlock(input: VoiceSetupBlockInput): SetupBlockItem | null {
     const [panelOpen, setPanelOpen] = React.useState(false);
+    return useOwnedVoiceSetupBlock(input, { panelOpen, setPanelOpen });
+}
+
+function useOwnedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: VoiceSetupPresentation) {
+    const { panelOpen } = presentation;
     useVoiceProviderDeclarationDemand(panelOpen);
     const [voiceSettings, setVoiceSettings] = useVoiceSettingsMutable();
     const inputs = useVoiceSettingsReadinessInputs(voiceSettings, { purpose: 'conversation', probeMachine: panelOpen });
@@ -89,6 +102,18 @@ export function useVoiceSetupBlock(input: Readonly<{
         rowScope: panelOpen ? 'all' : 'selected',
         autoCheckReadiness: panelOpen ? 'localAgent' : undefined,
     });
+    return usePresentedVoiceSetupBlock(input, presentation, { inputs, readinessModel });
+}
+
+function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: VoiceSetupPresentation, shared: VoiceSetupSharedReadiness): SetupBlockItem | null {
+    const { panelOpen, setPanelOpen } = presentation;
+    const { inputs, readinessModel } = shared;
+    const voiceSettings = readinessModel.voice;
+    const language = usePreferredLanguage();
+    const router = useRouter();
+    const voiceEnabled = useFeatureEnabled('voice');
+    const accountScope = useActiveServerAccountScope();
+    const { executeValue } = useMountedActionExecution(accountScope);
     const readiness = readinessModel.selectedProviderReadiness ?? null;
     const microphone = useObservedMicrophonePermission(executeValue);
     const homeConversationSessionAddress = useVoiceHomeConversationAddress();
@@ -111,19 +136,18 @@ export function useVoiceSetupBlock(input: Readonly<{
         if (!readiness) return null;
         const presented = resolveVoiceProviderReadinessPresentation(readiness, translateVoiceReadiness, serviceTitle ?? undefined);
         return { reason: presented.reason, action: presented.action };
-    }, [readiness, serviceTitle]);
+    }, [readiness, serviceTitle, language]);
 
     const recoveryAction = readiness?.recoveryAction ?? 'open_provider_settings';
     const { dismiss } = setup;
     const { allow } = microphone;
     // Try only ever starts: a conversation already running (anywhere) is never ended from setup.
-    const { onToggle, live, canStart } = voice;
-    const tryIt = React.useCallback(() => {
-        if (!live && canStart) onToggle();
-    }, [canStart, live, onToggle]);
-    const closePanel = React.useCallback(() => {
+    const tryIt = useEventCallback(() => {
+        if (!voice.live && voice.canStart) voice.onToggle();
+    });
+    const closePanel = useEventCallback(() => {
         fireAndForget(executeValue('ui.voice_global.setup.close', {}), { tag: 'VoiceSetup.close' });
-    }, [executeValue]);
+    });
     const actions = React.useMemo((): VoiceSetupPanelActions => ({
         onSelectService: readinessModel.selectService,
         onRecover: () => recoverVoiceSettingsReadiness(recoveryAction, (action) => {
@@ -162,46 +186,76 @@ export function useVoiceSetupBlock(input: Readonly<{
         speechModelsMachine,
     }), [firstSuccess, phone, readinessModel.serviceTiles, readinessText, serviceTitle, setup.facts, shortcutLabel, speechModelsMachine, voice.live, voice.canStart, voice.startRefusal]);
 
-    if (!voiceEnabled || setup.hidden || (setup.facts.complete && !panelOpen)) return null;
-    return {
+    const registerPresentation = React.useCallback<NonNullable<SetupBlockItem['registerPresentation']>>(({ open, close }) => registerVoiceSetupPresentation((expanded) => {
+        if (!(expanded ? open() : close())) return false;
+        setPanelOpen(expanded);
+        return true;
+    }, { inPlace: input.inPlace }), [input.inPlace, setPanelOpen]);
+    const openPanel = useEventCallback(() => {
+        fireAndForget(executeValue('ui.voice_global.setup.open', {}), { tag: 'VoiceSetup.open' });
+    });
+    const renderTile = React.useCallback(() => (
+        <VoiceSetupTile layout={input.layout} facts={setup.facts} onOpen={openPanel} onDismiss={dismiss} />
+    ), [dismiss, input.layout, openPanel, setup.facts]);
+    const renderPanel = React.useCallback(() => (
+        <VoiceSetupPanel testID="hub-setup.voice:setup" model={model} actions={actions}
+            renderTry={<VoiceSetupTryReadout voice={voice} />} />
+    ), [actions, model, voice]);
+    return React.useMemo(() => !voiceEnabled || setup.hidden || (setup.facts.complete && !panelOpen) ? null : {
         id: VOICE_SETUP_STEP_ID,
         span: input.span,
         requestClose: closePanel,
-        registerPresentation: ({ open, close }) => registerVoiceSetupPresentation((expanded) => {
-            if (!(expanded ? open() : close())) return false;
-            setPanelOpen(expanded);
-            return true;
-        }, { inPlace: input.inPlace }),
-        renderTile: () => (
-            <VoiceSetupTile
-                layout={input.layout}
-                facts={setup.facts}
-                onOpen={() => {
-                    fireAndForget(executeValue('ui.voice_global.setup.open', {}), { tag: 'VoiceSetup.open' });
-                }}
-                onDismiss={dismiss}
-            />
-        ),
-        renderPanel: () => (
-            <VoiceSetupPanel
-                testID="hub-setup.voice:setup"
-                model={model}
-                actions={actions}
-                renderTry={<VoiceSetupTryReadout voice={voice} />}
-            />
-        ),
-    };
+        registerPresentation,
+        renderTile,
+        renderPanel,
+    }, [closePanel, input.span, panelOpen, registerPresentation, renderPanel, renderTile, setup.facts.complete, setup.hidden, voiceEnabled]);
 }
 
 export const VoiceSetupBlockProjection = React.memo(function VoiceSetupBlockProjection(props: Readonly<{
-    layout: Parameters<typeof useVoiceSetupBlock>[0]['layout'];
+    layout: VoiceSetupBlockInput['layout'];
+    span?: SetupBlockItem['span'];
+    shared?: VoiceSetupSharedReadiness;
+    presentation?: VoiceSetupPresentation;
     publish: (item: SetupBlockItem | null) => void;
 }>) {
-    const item = useVoiceSetupBlock({ layout: props.layout });
-    React.useLayoutEffect(() => { props.publish(item); }, [item, props.publish]);
+    const voiceEnabled = useFeatureEnabled('voice');
+    const dismissed = useVoiceSetupDismissed();
+    const homeLayout = useHomeHubArtifactLayout();
+    const conversation = useVoiceHomeConversationAddress();
+    const { messages } = useVoiceSetupConversationMessages(conversation);
+    const complete = React.useMemo(() => hasRetainedVoiceInputAndReply(messages), [messages]);
+    const [panelOpen, setPanelOpen] = React.useState(false);
+    const presentation = props.presentation ?? { panelOpen, setPanelOpen };
+    // Saved dismissals settle first; a failed Home read retains the owner's visible default layout.
+    const dismissalSettled = homeLayout.hasSnapshot || homeLayout.status !== 'loading';
+    const active = voiceEnabled && dismissalSettled && !dismissed && (!complete || presentation.panelOpen);
+    React.useLayoutEffect(() => { if (!active) props.publish(null); }, [active, props.publish]);
     React.useLayoutEffect(() => () => props.publish(null), [props.publish]);
-    return null;
+    if (!active) return null;
+    return props.shared
+        ? <VoiceSetupSharedProjection {...props} shared={props.shared} presentation={presentation} />
+        : <VoiceSetupOwnedProjection {...props} presentation={presentation} />;
 });
+
+type VoiceSetupProjectionProps = VoiceSetupBlockInput & Readonly<{
+    presentation: VoiceSetupPresentation;
+    publish: (item: SetupBlockItem | null) => void;
+}>;
+
+function VoiceSetupOwnedProjection(props: VoiceSetupProjectionProps) {
+    const item = useOwnedVoiceSetupBlock(props, props.presentation);
+    return <VoiceSetupItemPublication item={item} publish={props.publish} />;
+}
+
+function VoiceSetupSharedProjection(props: VoiceSetupProjectionProps & Readonly<{ shared: VoiceSetupSharedReadiness }>) {
+    const item = usePresentedVoiceSetupBlock(props, props.presentation, props.shared);
+    return <VoiceSetupItemPublication item={item} publish={props.publish} />;
+}
+
+function VoiceSetupItemPublication(props: Readonly<{ item: SetupBlockItem | null; publish: (item: SetupBlockItem | null) => void }>) {
+    React.useLayoutEffect(() => { props.publish(props.item); }, [props.item, props.publish]);
+    return null;
+}
 
 /**
  * The tile at rest: the Voice mark, what is done, and what comes next. At glyph size the readiness

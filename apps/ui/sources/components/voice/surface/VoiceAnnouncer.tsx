@@ -12,6 +12,7 @@ import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 
 import { useVoiceSurfaceConversationState } from './useVoiceSurfaceConversationState';
 import type { VoiceSurfaceTranscriptEntry } from './mergeVoiceSurfaceTranscriptEntries';
@@ -231,13 +232,19 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
  * Voice surface.
  */
 export const VoiceAnnouncer = React.memo(function VoiceAnnouncer(): React.ReactElement | null {
+    const enabled = useFeatureEnabled('voice');
+    const snap = useVoiceSessionSnapshot();
+    if (!enabled && snap.status === 'disconnected') return null;
+    return <VoiceAnnouncerRuntime snapshot={snap} />;
+});
+
+function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnType<typeof useVoiceSessionSnapshot> }>): React.ReactElement {
     // The announcer starts nothing, so the idle target is inert here: it reads the running
     // attempt's own facts. It states the app-level scope rather than a session it would have had
     // to infer from a route — which is the placement knowledge this surface must not carry.
     const control = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL);
     const voice = useSetting('voice');
     const canonicalVoice = React.useMemo(() => voiceSettingsParse(voice), [voice]);
-    const snap = useVoiceSessionSnapshot();
     const providerId = resolveVoicePresentedProviderId(snap, canonicalVoice, voiceProviderRegistry) ?? 'off';
     /*
      * Gated on the same setting the surfaces are (`useVoiceSurfaceModel.ts:153`).
@@ -251,7 +258,7 @@ export const VoiceAnnouncer = React.memo(function VoiceAnnouncer(): React.ReactE
         activeControlSessionId: control.sessionId,
         // Placement-free by construction: the announcer follows the attempt, not a route.
         surfaceSessionId: null,
-        transcriptEnabled: activityFeedEnabled,
+        transcriptEnabled: activityFeedEnabled && snap.status !== 'disconnected',
         voiceSettings: voice,
     });
     /*
@@ -305,4 +312,4 @@ export const VoiceAnnouncer = React.memo(function VoiceAnnouncer(): React.ReactE
             transcriptEntries={visibleTranscriptEntries}
         />
     );
-});
+}

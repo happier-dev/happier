@@ -10,6 +10,10 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { projectVoiceHistoryRows } from './voiceHistoryConsumer';
 import { selectVoiceConversationHistorySession } from './voiceConversationHistorySelection';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import type { SessionMessages } from '@/sync/store/domains/messages';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { usePreferredLanguage } from '@/text';
 
 const ACTIVE_QUERY: SessionListQueryV1 = {
     v: 1, storage: 'active', includeInactive: true, scope: 'my_work',
@@ -17,8 +21,31 @@ const ACTIVE_QUERY: SessionListQueryV1 = {
 };
 const ARCHIVED_QUERY: SessionListQueryV1 = { ...ACTIVE_QUERY, storage: 'archived' };
 
+function summarizeTranscript(transcript: SessionMessages | null) {
+    const spokenRows = projectVoiceHistoryRows(readStoredSessionMessagesFromStateLike(transcript), () => '');
+    const lastText = spokenRows.map(row => row.text.trim()).filter(Boolean).at(-1);
+    return {
+        lastLine: lastText?.split(/\r?\n/u).map(line => line.trim()).filter(Boolean).at(-1) ?? null,
+        loadedMessageCount: transcript?.isLoaded === true ? spokenRows.length : null,
+        transcriptSearchText: spokenRows.map(row => row.text).join('\n').toLocaleLowerCase(),
+    };
+}
+
+type Conversation = ReturnType<typeof readVoiceConversationHistory>['conversations'][number];
+type TranscriptSummary = ReturnType<typeof summarizeTranscript>;
+type ConversationSummary = Readonly<{
+    conversation: Conversation & Pick<TranscriptSummary, 'lastLine' | 'loadedMessageCount'>;
+    searchText: string;
+}>;
+type CachedSummary = Readonly<{
+    transcript: SessionMessages | null;
+    content: TranscriptSummary;
+    summary: ConversationSummary;
+}>;
+
 /** Demand-only secondary Session-list consumer. The incumbent page owners keep cursors and cancellation. */
 export function useVoiceConversationHistory(query = '') {
+    const language = usePreferredLanguage();
     const isSessionVisible = useSessionRecordingVisibility();
     const scope = useActiveServerAccountScope();
     const serverId = scope?.serverId ?? '';
@@ -31,7 +58,13 @@ export function useVoiceConversationHistory(query = '') {
     // Each source has one corpus per Home; combining them would deduplicate the archived corpus.
     const active = useSessionListQueryHomeStates({ enabled: Boolean(scope), homes: activeHomes });
     const archived = useSessionListQueryHomeStates({ enabled: Boolean(scope), homes: archivedHomes });
-    const rows = storage(React.useCallback(state => readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId), [serverId]));
+    const rows = storage(React.useCallback(state => {
+        const rows = readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId);
+        // Readable ordinary rows cannot contribute History. Keep unreadable rows so
+        // the projection still reports incomplete coverage until their display arrives.
+        return rows ? Object.fromEntries(Object.entries(rows).filter(([, row]) => row.metadata?.hiddenSystemSession === true
+            || row.metadata === null || row.metadataUnavailable === true)) : null;
+    }, [serverId]), undefined, shallow);
     const hiddenSessionIds = React.useMemo(() => Object.values(rows ?? {}).filter(row => row.metadata?.hiddenSystemSession === true)
         .map(row => row.id), [rows]);
     const hiddenSessions = storage(React.useCallback(state => hiddenSessionIds.map(id => state.sessions[id]), [hiddenSessionIds]),
@@ -40,20 +73,33 @@ export function useVoiceConversationHistory(query = '') {
     const projection = React.useMemo(() => readVoiceConversationHistory({ sessions,
         sessionListRowsByServerId: rows ? { [serverId]: rows } : {} }, {
         serverId, coverageComplete: active.coverageComplete && archived.coverageComplete, isSessionVisible,
-    }), [active.coverageComplete, archived.coverageComplete, rows, sessions, serverId, isSessionVisible]);
+    }), [active.coverageComplete, archived.coverageComplete, language, rows, sessions, serverId, isSessionVisible]);
     const sessionIds = React.useMemo(() => projection.conversations.map(row => row.address.sessionId), [projection.conversations]);
     const transcripts = storage(React.useCallback(state => projection.conversations.map(row =>
         readStoredSessionTranscriptForAddress(state, row.address)), [projection.conversations]),
         { sessions: sessionIds, sessionMessages: sessionIds }, shallow);
-    const summaries = React.useMemo(() => projection.conversations.map((conversation, index) => {
-            const transcript = transcripts[index];
-            const spokenRows = projectVoiceHistoryRows(readStoredSessionMessagesFromStateLike(transcript), () => '');
-            const lastText = spokenRows.map(row => row.text.trim()).filter(Boolean).at(-1);
-            const lastLine = lastText?.split(/\r?\n/u).map(line => line.trim()).filter(Boolean).at(-1) ?? null;
-            return { conversation: { ...conversation, lastLine,
-                loadedMessageCount: transcript?.isLoaded === true ? spokenRows.length : null },
-                searchText: [conversation.title, ...spokenRows.map(row => row.text)].join('\n').toLocaleLowerCase() };
-    }), [projection.conversations, transcripts]);
+    const summaryCache = React.useRef(new Map<string, CachedSummary>());
+    const summaries = React.useMemo(() => {
+        const nextCache = new Map<string, CachedSummary>();
+        const summaries = projection.conversations.map((conversation, index) => {
+            const transcript = transcripts[index] ?? null;
+            const key = sessionAddressKey(conversation.address);
+            const previous = summaryCache.current.get(key);
+            const content = previous && previous.transcript === transcript ? previous.content : summarizeTranscript(transcript);
+            const retainedConversation = retainDeep(previous?.summary.conversation, {
+                ...conversation, lastLine: content.lastLine, loadedMessageCount: content.loadedMessageCount,
+            });
+            const summary = previous && previous.summary.conversation === retainedConversation && previous.content === content ? previous.summary : {
+                conversation: retainedConversation,
+                searchText: `${conversation.title.toLocaleLowerCase()}\n${content.transcriptSearchText}`,
+            };
+            nextCache.set(key, { transcript, content, summary });
+            return summary;
+        });
+        // Removed conversations and superseded transcript slices leave with this projection.
+        summaryCache.current = nextCache;
+        return summaries;
+    }, [projection.conversations, transcripts]);
     const conversations = React.useMemo(() => {
         const normalizedQuery = query.trim().toLocaleLowerCase();
         return summaries.filter(row => !normalizedQuery || row.searchText.includes(normalizedQuery)).map(row => row.conversation);

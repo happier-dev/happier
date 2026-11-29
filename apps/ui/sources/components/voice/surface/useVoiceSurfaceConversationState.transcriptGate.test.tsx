@@ -1,6 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { UserTextMessage } from '@happier-dev/session-core/messages';
+import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 
 import { createSessionFixture, createSessionMessagesFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -8,7 +8,10 @@ import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindi
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { registerVoiceAdapters } from '@/voice/session/voiceAdapterRegistry';
 import type { VoiceAdapterController } from '@/voice/session/types';
-import { useVoiceSurfaceConversationState } from './useVoiceSurfaceConversationState';
+import { useVoiceSurfaceConversationState, useVoiceSurfaceLatestTranscriptText } from './useVoiceSurfaceConversationState';
+import { readVoiceSetupTryTurn } from '@/voice/settings/setup/voiceSetupFacts';
+import { beginCanonicalVoiceTranscriptAttempt, deriveCanonicalVoiceTranscriptEntryId,
+    projectCanonicalVoiceTranscriptEvent, releaseCanonicalVoiceTranscriptConversation } from '@/voice/transcript/voiceConversationTranscript';
 import { observeStorageSubscriptionDeliveries } from '@/dev/testkit/performance/storageSubscriptionCensus';
 
 const PROVIDER_ID = 'happier.voice.elevenlabs/realtime-elevenlabs';
@@ -72,6 +75,35 @@ describe('useVoiceSurfaceConversationState transcript gating (L10.T4)', () => {
         );
     });
 
+    it('projects only the compact text while retaining the unbounded setup turn', async () => {
+        let textReads = 0;
+        const entries = Array.from({ length: 500 }, (_, index): UserTextMessage | AgentTextMessage => ({
+            kind: index === 0 ? 'user-text' : 'agent-text', id: `cost-${index}`, localId: null,
+            createdAt: index + 1,
+            get text() { textReads += 1; return index === 0 ? 'First spoken input' : `Reply ${index}`; },
+        }));
+        const slice = createSessionMessagesFixture({
+            messageIdsOldestFirst: entries.map(entry => entry.id),
+            messagesById: Object.fromEntries(entries.map(entry => [entry.id, entry])),
+        });
+        getStorage().setState({ sessionMessages: { [CONVERSATION_ID]: slice } });
+        textReads = 0;
+        const params = { providerId: PROVIDER_ID, activeControlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            surfaceSessionId: null, transcriptEnabled: true, voiceSettings: {} };
+        const compact = await renderHook(() => useVoiceSurfaceLatestTranscriptText(params));
+        expect(compact.getCurrent()).toBe('Reply 499');
+        // The text owner reads a projected row twice (type check + normalization).
+        expect(textReads).toBe(2);
+        await compact.unmount();
+        textReads = 0;
+        const detail = await renderHook(() => useVoiceSurfaceConversationState(params));
+        expect(detail.getCurrent().visibleTranscriptEntries).toHaveLength(50);
+        expect(textReads).toBe(1000);
+        expect(detail.getCurrent().transcriptEntries).toHaveLength(500);
+        expect(readVoiceSetupTryTurn({ messages: [], pending: [], since: null,
+            transcriptEntries: detail.getCurrent().transcriptEntries })).toEqual({ said: 'First spoken input', reply: 'Reply 499' });
+    });
+
     it('does not project transcript entries when the activity feed is disabled', async () => {
         // A disabled feed must never read message contents; the binding remains
         // navigable independently. This fails if projection happens then is hidden.
@@ -85,6 +117,31 @@ describe('useVoiceSurfaceConversationState transcript gating (L10.T4)', () => {
         expect(hook.getCurrent().transcriptEntries).toHaveLength(0);
         expect(hook.getCurrent().visibleTranscriptEntries).toHaveLength(0);
         expect(hook.getCurrent().openConversationSessionId).toBe(CONVERSATION_ID);
+    });
+
+    it('keeps the persisted timestamp of an older canonical item when selecting the compact latest text', async () => {
+        const attempt = beginCanonicalVoiceTranscriptAttempt({ conversationSessionId: CONVERSATION_ID });
+        if (!attempt) throw new Error('Expected canonical attempt');
+        const anchorId = deriveCanonicalVoiceTranscriptEntryId({ attemptIdentity: attempt.attemptIdentity,
+            itemId: 'older', role: 'assistant' });
+        projectCanonicalVoiceTranscriptEvent({ conversationSessionId: CONVERSATION_ID, event: {
+            v: 1, type: 'voice.transcript.updated', epoch: attempt.epoch, sequence: 1, revision: 1,
+            eventId: 'older-partial', itemId: 'older', role: 'assistant', text: 'Older corrected text', provenance: 'live',
+        } });
+        const original = { kind: 'agent-text' as const, id: anchorId, localId: null, createdAt: 1,
+            text: 'Original old text', isThinking: false };
+        const latest: UserTextMessage = { kind: 'user-text', id: 'latest', localId: null, createdAt: 2, text: 'Newest persisted' };
+        getStorage().setState({ sessionMessages: { [CONVERSATION_ID]: createSessionMessagesFixture({
+            messageIdsOldestFirst: [anchorId, latest.id], messagesById: { [anchorId]: original, [latest.id]: latest },
+        }) } });
+        const params = { providerId: PROVIDER_ID, activeControlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            surfaceSessionId: null, transcriptEnabled: true, voiceSettings: {} };
+        const hook = await renderHook(() => useVoiceSurfaceLatestTranscriptText(params));
+        try { expect(hook.getCurrent()).toBe('Newest persisted'); }
+        finally {
+            await hook.unmount();
+            await releaseCanonicalVoiceTranscriptConversation({ conversationSessionId: CONVERSATION_ID, attemptIdentity: attempt.attemptIdentity });
+        }
     });
 
     it('projects transcript entries when the activity feed is enabled', async () => {

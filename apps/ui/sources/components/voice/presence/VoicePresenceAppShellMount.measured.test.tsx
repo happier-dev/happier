@@ -30,6 +30,7 @@ import { VoiceTopBarPresence } from './VoiceTopBarPresence';
 import { SessionCompanionContent } from '@/components/sessions/companion/SessionCompanionContent';
 import { useSessionCompanionController } from '@/components/sessions/companion/state/useSessionCompanionController';
 import { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL } from '../attempt/useVoiceAttemptControl';
+import { observeStorageSubscriptionDeliveries } from '@/dev/testkit/performance/storageSubscriptionCensus';
 
 const keyboard = vi.hoisted(() => ({ height: 0 }));
 const viewport = vi.hoisted(() => ({ width: 390, height: 844, scale: 1, fontScale: 1 }));
@@ -120,6 +121,23 @@ function orbX(screen: Awaited<ReturnType<typeof renderScreen>>): number {
 }
 
 describe('phone Island shell clearance', () => {
+    it.each(['island', 'orb'] as const)('does not subscribe to desktop pet preferences for a phone %s', async container => {
+        getStorage().setState(state => ({ localSettings: { ...state.localSettings, voicePresenceContainer: container } }));
+        const delivery = observeStorageSubscriptionDeliveries(paths => paths.some(path => (
+            (path[1] === 'settings' || path[1] === 'localSettings')
+            && (path.length === 2 || String(path[2]).startsWith('pets'))
+        )));
+        const screen = await renderScreen(<SessionCockpitChromeRegistryProvider><VoicePresenceAppShellMount /></SessionCockpitChromeRegistryProvider>);
+        try {
+            expect(screen.findByTestId('voice-presence-float-host')).toBeTruthy();
+            delivery.reset();
+            for (let index = 0; index < 5; index += 1) {
+                await act(async () => { getStorage().setState(state => ({ localSettings: { ...state.localSettings,
+                    petsCompanionSizeScale: index % 2 === 0 ? 1.2 : 1 } })); });
+            }
+            expect(delivery.count).toBe(0);
+        } finally { await screen.unmount(); delivery.restore(); }
+    });
     beforeEach(() => {
         keyboard.height = 0;
         installViewportBoundary();

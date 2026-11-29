@@ -12,10 +12,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { VOICE_PRIVACY_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { Switch } from '@/components/ui/forms/Switch';
-import {
-  useVoiceAttemptControl,
-  VOICE_ATTEMPT_IDLE_TARGET_GLOBAL,
-} from '@/components/voice/attempt/useVoiceAttemptControl';
+import { getVoiceSessionSnapshot, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { Modal } from '@/modal';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import {
@@ -39,6 +36,7 @@ import { applyVoiceDiagnosticsCaptureDirection } from './diagnosticsSettings';
 
 type DiagnosticsClient = ReturnType<typeof createVoiceDiagnosticsClientForMachine>;
 type DiagnosticsStatus = Awaited<ReturnType<DiagnosticsClient['status']>>;
+const readActiveVoiceSessionId = () => getVoiceSessionSnapshot().sessionId;
 
 function DiagnosticsExportRows(props: Readonly<{
   status: DiagnosticsStatus | null;
@@ -81,10 +79,8 @@ export function VoiceDiagnosticsSettingsSection(props: Readonly<{
   voice: VoiceSettings;
   setVoice: (next: VoiceSettings) => void;
 }>) {
-  // The app-level attempt projection is the single owner of the active Voice
-  // session. Settings reads it only to preserve the existing per-session
-  // diagnostics opt-out; it does not infer a route or own a second lifecycle.
-  const activeVoiceAttempt = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL);
+  // Diagnostics needs only the canonical active session for its per-session opt-out.
+  const activeVoiceSessionId = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readActiveVoiceSessionId, readActiveVoiceSessionId);
   // This Switch is a persistent, already meaningful Settings control. It is
   // the local focus return owner when an acknowledged diagnostics action
   // removes itself from the DOM.
@@ -350,7 +346,7 @@ export function VoiceDiagnosticsSettingsSection(props: Readonly<{
             wrapAction={(action, operation) => <SettingAnchor setting={operation === 'retry_shutdown'
               ? VOICE_PRIVACY_SETTINGS.settings.diagnosticsRetryShutdown
               : VOICE_PRIVACY_SETTINGS.settings.diagnosticsSessionOptOut}>{action}</SettingAnchor>}
-            sessionId={activeVoiceAttempt.sessionId}
+            sessionId={activeVoiceSessionId}
             focusFallbackRef={diagnosticsEnabledSwitchRef}
           />
     </ItemGroup>

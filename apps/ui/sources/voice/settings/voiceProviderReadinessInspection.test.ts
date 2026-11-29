@@ -8,6 +8,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { DaemonVoiceInferenceModelStatusSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { getDefaultModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SettingOperationContext } from '@/components/settings/catalog/settingDeclarations';
 
 vi.mock('socket.io-client', async importOriginal => (
@@ -15,14 +16,106 @@ vi.mock('socket.io-client', async importOriginal => (
 ).createSocketIoClientBoundary(importOriginal));
 let respond: Parameters<typeof installSessionActionRpcBoundary>[0];
 installSessionActionRpcBoundary((request, context) => respond(request, context));
-const { createVoiceSettingsAccountTestHarness } = await import('./panels/voiceSettingsAccountTestHarness');
+const { createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } = await import('./panels/voiceSettingsAccountTestHarness');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { inspectVoiceSettingsSemanticReadiness } = await import('./voiceProviderReadinessInspection');
+const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema }
+    = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
 
 afterEach(() => standardCleanup());
 
 describe('Voice semantic readiness independent reads', () => {
+    it.each(['agent', 'provider'] as const)('reads independent facts while the %s probe is still pending', async blockedProbe => {
+        const machineId = `readiness-${blockedProbe}-model-overlap`;
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ experiments: true,
+            featureToggles: { voice: true, 'voice.agent': true },
+            voice: { providerId: 'local_conversation', executionMachine: { mode: 'fixed', machineId },
+                providers: { local_conversation: { schemaVersion: 1, config: {
+                    conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'claude',
+                        chatModelSource: 'custom', chatModelSelection: {
+                            agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'unconfigured-provider', modelId: 'test-model',
+                        } }, stt: { provider: blockedProbe === 'provider' ? 'happier.voice.google/gemini-stt' : 'device' }, tts: { provider: 'device' },
+                } } } } }));
+        onTestFinished(account.dispose);
+        if (blockedProbe === 'provider') {
+            const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+            const entry = createDefaultVoiceProviderRegistry().get('happier.voice.google/gemini-stt');
+            if (!entry?.declaration?.credentials) throw new Error('Expected bundled speech credential declaration');
+            account.replaceSettings(await withVoiceSettingsCredentialResource(account, { settings: account.settings,
+                declaration: entry.declaration, pluginId: entry.pluginId, resourceId: 'readiness-speech-key', machineId }));
+        }
+        const request = account.request.getMockImplementation()!;
+        account.request.mockImplementation(async (input, init) => createPlainMachineReadHttpResponseFixture(
+            new URL(String(input)).pathname, init, account.scope.accountId) ?? request(input, init));
+        await publishMachineInventoryForTest(account.scope, [createMachineFixture({ id: machineId,
+            activeAt: Date.now(), storageMode: 'plain',
+            access: createPlainMachineRowFixture({ id: machineId, accountId: account.scope.accountId }).access })]);
+        const deferred = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: { v: 2, generation: 1,
+                installedPackagesById: {}, agentsById: { claude: { id: 'claude', title: 'Claude',
+                    identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                    capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } },
+                actionsById: {}, familiesById: { providers: { family: 'providers', entriesById: {} } },
+                resourcesById: {}, settingsById: {}, diagnostics: [],
+            },
+        }));
+        const capabilitiesRelease = createDeferred<void>();
+        let credentialInspections = 0;
+        let capabilities = 0;
+        let providerSections = 0;
+        let blockCapabilities = true;
+        const capabilityRequests: unknown[] = [];
+        respond = async ({ method, params }) => {
+            if (method.includes('contributionRegistryProjection.describe')) {
+                const read = params && typeof params === 'object' && 'sectionRead' in params
+                    ? params.sectionRead as { digest: string; offset: number; includeDigests?: readonly string[] } : null;
+                if (!read) return deferred.manifest;
+                const providerDigest = deferred.manifest.sections['familiesById.providers'];
+                if (read.digest === providerDigest || read.includeDigests?.includes(providerDigest)) providerSections++;
+                return deferred.read(read.digest, read.offset, read.includeDigests);
+            }
+            if (method.endsWith(RPC_METHODS.DAEMON_VOICE_CLIENT_RAW_CREDENTIAL_AUTHORIZATION_INSPECT)) {
+                credentialInspections++;
+                if (blockCapabilities && blockedProbe === 'provider') await capabilitiesRelease.promise;
+                return { ok: false, errorCode: 'unavailable' };
+            }
+            if (method.endsWith('capabilities.detect')) {
+                const requests = params && typeof params === 'object' && 'requests' in params && Array.isArray(params.requests)
+                    ? params.requests : [];
+                capabilityRequests.push(requests);
+                if (requests.some(request => request && typeof request === 'object' && 'id' in request
+                    && typeof request.id === 'string' && request.id.startsWith('cli.'))) {
+                    capabilities++;
+                    if (blockCapabilities && blockedProbe === 'agent') await capabilitiesRelease.promise;
+                }
+                return { protocolVersion: 1, results: {} };
+            }
+            return { jobs: [] };
+        };
+        const context: SettingOperationContext = { isCurrent: () => true,
+            isFeatureEnabled: async featureId => featureId === 'voice.agent',
+            readSettings: async () => account.settings, mutateSettings: async () => { throw new Error('Unexpected Settings write'); },
+            services: { readConnectedAccountPurposes: async () => account.purposes.value } };
+        const input = { settings: account.settings, purpose: 'conversation' as const, context,
+            machine: { selectedMachineId: machineId, machineId, machineLabel: machineId, selectionKind: 'resolved' as const },
+            isCurrent: () => true };
+        const pending = inspectVoiceSettingsSemanticReadiness(input);
+        let result: Awaited<typeof pending> | undefined;
+        try {
+            await vi.waitFor(() => {
+                if (blockedProbe === 'provider') expect(credentialInspections).toBeGreaterThan(0);
+                expect(capabilities, JSON.stringify(capabilityRequests)).toBeGreaterThan(0);
+                expect(providerSections).toBeGreaterThan(0);
+            });
+        } finally {
+            capabilitiesRelease.resolve();
+            result = await pending;
+        }
+        blockCapabilities = false;
+        expect(result).toEqual(await inspectVoiceSettingsSemanticReadiness(input));
+        expect(account.writes).toHaveLength(0);
+    });
     it.each(['web', 'ios'] as const)('starts applicable reads together and preserves the complete %s result', async platform => {
         const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { ...platformDescriptor, value: platform });

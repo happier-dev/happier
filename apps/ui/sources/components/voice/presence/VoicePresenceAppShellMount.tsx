@@ -96,14 +96,32 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
     return <VoiceVisibleFloatingPresence {...props} voice={voice} phone={phone} open={open} />;
 }
 
-/** Geometry and pet readers exist only for a presented float. */
-function VoiceVisibleFloatingPresence(props: Readonly<{
+type VoiceVisibleFloatingPresenceProps = Readonly<{
     container: 'island' | 'orb';
     readAloud: VoiceReadAloud;
     voice: ReturnType<typeof useVoiceAttemptControl>;
     phone: boolean;
     open: boolean;
-}>): React.ReactElement {
+}>;
+
+/** Only a desktop Orb shares the companion window's resting band. */
+function VoiceVisibleFloatingPresence(props: VoiceVisibleFloatingPresenceProps): React.ReactElement {
+    return props.container === 'orb' && isDesktopHost()
+        ? <VoiceDesktopPetFloatingPresence {...props} />
+        : <VoiceFloatingPresenceLayout {...props} petOffset={0} />;
+}
+
+function VoiceDesktopPetFloatingPresence(props: VoiceVisibleFloatingPresenceProps): React.ReactElement {
+    const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
+    const selectedPetPackage = useSelectedPetPackage();
+    const petOffset = selectedPetPackage.enabled
+        ? resolvePetCompanionOverlayMetrics(petsCompanionSizeScale).spriteHeight + VOICE_ORB_PET_GAP
+        : 0;
+    return <VoiceFloatingPresenceLayout {...props} petOffset={petOffset} />;
+}
+
+/** Geometry readers exist only for a presented float. */
+function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & Readonly<{ petOffset: number }>): React.ReactElement {
     const { voice, readAloud, phone, open } = props;
     const orb = props.container === 'orb';
     const insets = useChromeSafeAreaInsets();
@@ -122,8 +140,6 @@ function VoiceVisibleFloatingPresence(props: Readonly<{
         const rects = [petRect, actionRailRect].filter((rect): rect is NonNullable<typeof rect> => rect !== null);
         return rects.length > 0 ? rects : undefined;
     }, [actionRailRect, petRect]);
-    const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
-    const selectedPetPackage = useSelectedPetPackage();
     const anchorRef = React.useRef<View | null>(null);
     const close = React.useCallback(() => {
         fireAndForget(executePresentationAction('ui.voice_global.glance.close', {}), { tag: 'VoicePresence.glance.close' });
@@ -145,9 +161,6 @@ function VoiceVisibleFloatingPresence(props: Readonly<{
 
     // Desktop mascot windows retain their incumbent band. In-app pets publish their actual
     // moved rectangle instead of reserving a second, assumed corner alongside that measurement.
-    const petOffset = orb && isDesktopHost() && selectedPetPackage.enabled
-        ? resolvePetCompanionOverlayMetrics(petsCompanionSizeScale).spriteHeight + VOICE_ORB_PET_GAP
-        : 0;
     const restingChrome = {
         safeAreaBottom: insets.bottom,
         bottomChromeHeight,
@@ -155,7 +168,7 @@ function VoiceVisibleFloatingPresence(props: Readonly<{
         composerChromeHeight: reservesComposerSpace ? 0 : composerChromeHeight,
         composerTopFromBottom: reservesComposerSpace ? 0 : composerChromeTop,
         keyboardHeight,
-        petOffset,
+        petOffset: props.petOffset,
     };
     const restingBottomInset = resolveVoiceOrbRestingBottomInset(restingChrome);
     const width = orb

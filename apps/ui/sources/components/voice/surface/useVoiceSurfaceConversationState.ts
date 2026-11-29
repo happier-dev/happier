@@ -120,7 +120,10 @@ export function useVoiceSurfaceLatestTranscriptText(params: VoiceSurfaceConversa
             const slice = state.sessionMessages[openConversationSessionId];
             const canonical = readCanonicalVoiceTranscriptSnapshot(openConversationSessionId);
             if (cached && cached.slice === slice && cached.canonical === canonical) return cached.text;
-            const persisted = selectVoiceTranscriptEntriesForConversationSession(state, openConversationSessionId);
+            // Canonical overlays need every matching persisted timestamp to keep
+            // old live items from being re-dated after the latest stored row.
+            const persisted = selectVoiceTranscriptEntriesForConversationSession(state, openConversationSessionId,
+                canonical.length === 0 ? { limit: 1 } : undefined);
             const text = resolveVoiceSurfaceLatestTranscriptText(persisted, canonical);
             cached = { slice, canonical, text };
             return text;

@@ -36,10 +36,12 @@ import {
 } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
 import { planSessionTranscriptEviction } from '@/sync/engine/sessions/sessionTranscriptRetention';
 
-const { legendListMock } = await vi.hoisted(async () => {
+const { legendListMock, renderHistoryCell } = await vi.hoisted(async () => {
   const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+  const renderHistoryCell = vi.fn();
   return {
-    legendListMock: createCapturingLegendListMock({ renderItems: true }),
+    renderHistoryCell,
+    legendListMock: createCapturingLegendListMock({ renderItems: true, memoizeItems: true, onRenderItem: renderHistoryCell }),
   };
 });
 
@@ -182,6 +184,7 @@ describe('VoiceHistoryScreen', () => {
       React.createElement(React.Fragment, null, children) as unknown as React.ReactPortal);
     clearMountedSessionRealtimeTranscriptConsumers();
     legendListMock.state.reset();
+    renderHistoryCell.mockClear();
     const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
     const { settingsParse } = await import('@/sync/domains/settings/settings');
     const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
@@ -444,6 +447,32 @@ describe('VoiceHistoryScreen', () => {
     await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('voice-history-search')).not.toBeNull());
     expect(screen.findByTestId('voice-history-export')).not.toBeNull();
     expect(readMountedSessionRealtimeTranscriptConsumerSessionIds()).toEqual(['first-conversation', 'second-conversation']);
+  });
+
+  it('renders zero history cells while typed search awaits the applied query, then shows the admitted results', async () => {
+    const consumer = createVoiceHistoryConsumer(createDeps([
+      voiceMessage({ id: 'release', role: 'user', text: 'Release planned', createdAt: 1, source: OPENAI_SOURCE }),
+      voiceMessage({ id: 'other', role: 'assistant', text: 'Another topic', createdAt: 2, source: OPENAI_SOURCE }),
+    ]));
+    const { VoiceHistoryScreen } = await import('./VoiceHistoryScreen');
+    const screen = await renderRequestedHistory(<VoiceHistoryScreen consumer={consumer} saveExportArtifact={vi.fn()} />);
+    await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('voice-history-transcript')).not.toBeNull());
+    await screen.pressByTestIdAsync('voice-history-transcript');
+    expect(screen.findByTestId('voice-history-row-other')).not.toBeNull();
+    const before = legendListMock.state.props;
+    renderHistoryCell.mockClear();
+
+    act(() => { screen.findByTestId('voice-history-search')!.props.onChangeText('Release'); });
+
+    expect(screen.findByTestId('voice-history-search')!.props.value).toBe('Release');
+    expect(renderHistoryCell).toHaveBeenCalledTimes(0);
+    expect(legendListMock.state.props.data).toBe(before.data);
+    expect(legendListMock.state.props.keyExtractor).toBe(before.keyExtractor);
+    expect(legendListMock.state.props.getItemType).toBe(before.getItemType);
+    expect(legendListMock.state.props.renderItem).toBe(before.renderItem);
+    expect(screen.findByTestId('voice-history-row-other')).not.toBeNull();
+    await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('voice-history-row-other')).toBeNull());
+    expect(screen.findByTestId('voice-history-row-release')).not.toBeNull();
   });
 
   it('does not apply a search that the shared Action policy refuses', async () => {

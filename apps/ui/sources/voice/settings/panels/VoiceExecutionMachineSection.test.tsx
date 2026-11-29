@@ -215,6 +215,25 @@ function agentRealtimeRegistry(): VoiceProviderRegistry {
 }
 
 describe('VoiceExecutionMachineSection', () => {
+  it('does not render for Machine arrivals while no Machine control is needed, and mounts the control on demand', async () => {
+    const voice = { ...voiceSettingsDefaults, providerId: null };
+    const commits = vi.fn();
+    const view = await renderSettingsView(<React.Profiler id="execution-machine" onRender={commits}>
+      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} />
+    </React.Profiler>);
+    try {
+      commits.mockClear();
+      await act(async () => storage.getState().applyMachines([createMachineFixture({ metadata: {
+        displayName: 'Renamed machine', host: 'renamed-host', platform: 'darwin',
+        happyCliVersion: '1', happyHomeDir: '/h', homeDir: '/u',
+      } })], true, { sourceServerId: account.scope.serverId }));
+      expect(commits).toHaveBeenCalledTimes(0);
+      await act(async () => view.update(<React.Profiler id="execution-machine" onRender={commits}>
+        <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" />
+      </React.Profiler>));
+      expect(view.findAllByType(SessionMachineField)).toHaveLength(1);
+    } finally { await view.unmount(); }
+  });
   it('expires the mounted picker and selected target through the shared presence clock without a store write', async () => {
     const voice = localVoice('local_conversation');
     account.replaceVoice(voice);
