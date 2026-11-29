@@ -31,7 +31,7 @@ import { STORAGE_TREEMAP_MIN_NODE_PX } from '@happier-dev/protocol/storage/stora
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { ArtifactQuotaNotice } from '@/components/artifacts/ArtifactQuotaNotice';
-import { createArtifactActionsClient, createMountedArtifactActionExecute, useStorageInventoryRead, type ArtifactActionFailure } from '@/components/artifacts/artifactActionsClient';
+import { createArtifactActionsClient, createMountedArtifactActionExecute, useStorageInventoryRead, readArtifactActionFailure, type ArtifactActionFailure } from '@/components/artifacts/artifactActionsClient';
 import { presentArtifactActionFailure } from '@/components/artifacts/artifactActionFailure';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
