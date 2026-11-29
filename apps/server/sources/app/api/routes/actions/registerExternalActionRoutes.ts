@@ -771,6 +771,7 @@ export function registerExternalActionRoutes(
                 return sendExternalActionHttpError(reply, "request_too_large");
             }
             const homeId = await getOrCreateServerIdentityId();
+            let requesterMode: Readonly<{ accountId: string; mode: 'plain' | 'e2ee' }> | undefined;
             if ('authentication' in principal || actionId.data === 'session.pending.resetStart.set') {
                 const account = await db.account.findUnique({ where: { id: principal.accountId }, select: { encryptionMode: true } });
                 const mode = account ? resolveEffectiveAccountEncryptionModeFromAccountRow(account) : null;
@@ -778,6 +779,7 @@ export function registerExternalActionRoutes(
                     accountEncryptionMode: mode.mode, envelopeVersion: body.data.envelope.v })) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
+                requesterMode = { accountId: principal.accountId, mode: mode.mode };
             }
             if (body.data.sessionActionOrigin) {
                 const installedPrincipal = await readInstalledSessionRequestPrincipal(app, actionId.data, body.data, principal);
@@ -1012,6 +1014,9 @@ export function registerExternalActionRoutes(
                     ...('managedCreationRecovery' in admission && admission.managedCreationRecovery === true
                         ? { managedCreationRecovery: true } : {}),
                     managedMachineAdmission: admission,
+                    httpMintSelection: { actorAccountId: admission.actorAccountId, machineId: admission.machineId,
+                        installationId: admission.installationId, custodianAccountId: admission.custodianAccountId,
+                        ...(requesterMode?.accountId === principal.accountId ? { accountMode: requesterMode.mode } : {}) },
                     ...(usageCollectorParent ? { usageCollectorParent } : {}),
                     callerAuthority: principal.authority,
                     browserSessionId: body.data.envelope.v === 2 ? body.data.envelope.browserSessionId : undefined,

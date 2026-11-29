@@ -173,6 +173,7 @@ type SignedCredentialIdentity = Readonly<{
     tokenEpoch: number | undefined;
     signInId?: string;
     terminal?: { extras: unknown };
+    expectedAccountMode?: 'plain' | 'e2ee';
 }>;
 
 export class AccountSignInMissingError extends Error {}
@@ -436,6 +437,9 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
     managedCreationRecovery?: true;
     managedMachineAdmission?: import('@happier-dev/protocol/machines/machineAccessV1').SocketRpcMachineAdmissionContextV1
         & import('./externalActionExecutionAuthorization').ExternalActionExecutionMachineAdmissionFacts;
+    /** The exact installed carrier and requester mode selected by the Home route. */
+    httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
+        installationId: string; accountMode?: 'plain' | 'e2ee' }>;
     browserSessionId?: string;
     usageCollectorParent?: ExternalActionExecutionAuthorizationBindingV1;
     callerAuthority?: import('@happier-dev/protocol/actions/externalActionBindingAuthority').ExternalActionBindingAuthorityV1;
@@ -688,17 +692,24 @@ class AuthModule {
             throw new Error("Auth module not initialized");
         }
         const admitted = context.managedMachineAdmission;
-        // The requester read selects an installed carrier once, including the key returned to its caller.
-        const machine = input.requesterOperationRead && admitted?.requesterOperationReadPublicKey
-            ? { accountId: admitted.custodianAccountId, installationId: admitted.installationId }
+        const selection = context.httpMintSelection;
+        if (selection && (!admitted || selection.actorAccountId !== input.accountId || selection.machineId !== input.machineId
+            || selection.installationId !== admitted.installationId
+            || selection.custodianAccountId !== admitted.custodianAccountId)) {
+            throw refuse('machine_installation', 'target_unavailable');
+        }
+        const carrier = selection ?? (input.requesterOperationRead && admitted?.requesterOperationReadPublicKey ? admitted : undefined);
+        const machine = carrier ? { accountId: carrier.custodianAccountId, installationId: carrier.installationId }
             : await db.machine.findUnique({ where: { id: input.machineId }, select: { accountId: true, installationId: true } });
         if (!machine?.installationId) throw refuse('machine_installation', 'target_unavailable');
-        const accountMode = await db.account.findUnique({ where: { id: input.accountId }, select: { encryptionMode: true } });
-        if (!accountMode) {
-            throw refuse('account', 'invalid_token');
-        }
-        const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId,
-            accountEncryptionMode: accountMode.encryptionMode };
+        // Assigned continuations retain their separate credential lifecycle. Ordinary
+        // signed mint validates the observed mode together with the late epoch check.
+        const expectedAccountMode = 'authentication' in input && !context.workflowAdmission && !context.managedCreationAdmission
+            ? selection?.accountMode : undefined;
+        const accountEncryptionMode = expectedAccountMode
+            ?? (await db.account.findUnique({ where: { id: input.accountId }, select: { encryptionMode: true } }))?.encryptionMode;
+        if (accountEncryptionMode === undefined) throw refuse('account', 'invalid_token');
+        const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode };
         const requesterBinding = input.requesterOperationRead
             ? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({ ...input, ...bindingIdentity }) : undefined;
         if (requesterBinding?.success === false) throw refuse('binding_shape', 'invalid_envelope', { cause: requesterBinding.error });
@@ -1055,7 +1066,8 @@ class AuthModule {
                 && !isOriginalTerminalExecutionAction(supplied.actionId, supplied) && !supplied.workflowActionOrigin) {
                 throw refuse('terminal_action');
             }
-            if (!context.workflowAdmission && !await this.isSignedCredentialCurrent(db, { accountId: supplied.accountId, tokenEpoch: supplied.authentication.tokenEpoch })) {
+            if (!context.workflowAdmission && !await this.isSignedCredentialCurrent(db, { accountId: supplied.accountId,
+                tokenEpoch: supplied.authentication.tokenEpoch, expectedAccountMode })) {
                 throw refuse('signed_credential_epoch', 'invalid_token');
             }
             if (!await hasCurrentOriginalSessionActionTargetInTx(db, supplied)) throw refuse('original_session_target', 'target_unavailable');
@@ -1872,13 +1884,14 @@ class AuthModule {
     /** One currentness owner for signed bearers and admitted epoch-only work. */
     async isSignedCredentialCurrent(
         reader: Pick<Tx, "account" | "$queryRaw" | "machine" | "deployment">,
-        { accountId, tokenEpoch, signInId, terminal }: SignedCredentialIdentity,
+        { accountId, tokenEpoch, signInId, terminal, expectedAccountMode }: SignedCredentialIdentity,
     ): Promise<SignedCredentialCurrentness | null> {
-        if (tokenEpoch === undefined) return null;
+        if (tokenEpoch === undefined || (signInId !== undefined && expectedAccountMode !== undefined)) return null;
         const joined = signInId === undefined ? null : await readSignedAccountSignIn(reader, accountId, signInId);
         if (signInId !== undefined && !joined) return null;
         const account = joined ? joined.account : await reader.account.findUnique({
-            where: { id: accountId }, select: { tokenEpoch: true, status: true },
+            where: { id: accountId, ...(expectedAccountMode ? { encryptionMode: expectedAccountMode } : {}) },
+            select: { tokenEpoch: true, status: true },
         });
         if (!this.isSignedCredentialAccountCurrent(account, tokenEpoch)) return null;
         const signIn = joined?.signIn;

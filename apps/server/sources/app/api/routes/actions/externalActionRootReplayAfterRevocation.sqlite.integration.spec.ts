@@ -27,6 +27,7 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
 // L12-AUTH-REPLAY-1111 L1: a person-presented retained root is new work at the
@@ -120,16 +121,47 @@ it("refuses a retained Bot-template root replayed after the presenter's Machine 
     },
   };
   try {
-    const issued = await app.inject({
+    const mintReads: string[] = [];
+    const stopObserving = observeSqliteRequests({ before: request => {
+      if (request.model !== 'Machine' && request.model !== 'Account') return;
+      if (typeof request.args !== 'object' || request.args === null || !('select' in request.args)) return;
+      const { select } = request.args;
+      if (typeof select !== 'object' || select === null) return;
+      const columns = Object.keys(select).sort().join(',');
+      if (columns === 'accountId,installationId' || columns === 'encryptionMode') {
+        mintReads.push(`${request.model}:${columns}`);
+      }
+    } });
+    const mint = () => app.inject({
       method: 'POST',
       url: `/v1/actions/${actionId}/execution-authorization`,
       headers: { authorization: `Bearer ${token}` },
       payload: { v: 1, machineId: machine.id, envelope },
     });
+    const issued = await mint().finally(stopObserving);
     expect(issued.statusCode, issued.body).toBe(200);
+    expect(mintReads).toEqual(['Account:encryptionMode']);
     const root = ExternalActionExecutionAuthorizationV1Schema.parse(
       issued.json(),
     );
+    let checkedMachine = false;
+    let switchedMode = false;
+    const stopModeRace = observeSqliteRequests({ before: async request => {
+      if (request.model === 'Machine' && request.action === 'findFirst') checkedMachine = true;
+      if (!checkedMachine || switchedMode || request.model !== 'Account' || request.action !== 'findUnique') return;
+      if (typeof request.args !== 'object' || request.args === null || !('select' in request.args)) return;
+      const { select } = request.args;
+      if (typeof select !== 'object' || select === null || !('tokenEpoch' in select) || !('status' in select)) return;
+      switchedMode = true;
+      await db.account.update({ where: { id: guest.id }, data: { encryptionMode: 'e2ee' } });
+    } });
+    const raced = await mint().finally(async () => {
+      stopModeRace();
+      if (switchedMode) await db.account.update({ where: { id: guest.id }, data: { encryptionMode: 'plain' } });
+    });
+    expect(switchedMode).toBe(true);
+    expect(raced.statusCode, raced.body).toBe(401);
+
     const execute = () =>
       app.inject({
         method: 'POST',
