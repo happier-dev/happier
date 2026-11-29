@@ -34,7 +34,7 @@ import { ListAccountSessionFollowsResponseV1Schema, SESSION_FOLLOW_HTTP_PATHS_V1
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
-import { buildWorkflowActionContext } from './workflowActionContext';
+import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 
 // Socket.IO is the Account currentness observation transport boundary.
@@ -455,4 +455,188 @@ describe('Workflow Run native Machine admission', () => {
       expect(unhandledHttp).toEqual([]);
     },
   );
+
+  it('reuses claim-scoped admission and materializer across leaves without repeated isCurrent() and invalidates immediately on AbortSignal', async () => {
+    const accountId = 'workflow-requester-claim';
+    const machineId = 'workflow-machine-claim';
+    const installationId = 'workflow-installation-claim';
+    const runId = '7c0f4f0e-6f5f-4c1a-9a35-1e1d3c1f2a11';
+    const home = 'http://127.0.0.1:43189';
+    const homeId = 'srv_workflow_claim_reuse';
+    const serverId = configuration.activeServerId;
+    releaseHome = publishServerHttpRuntimeOrigin(home, 'https');
+    const root = await createTempDir('workflow-claim-reuse-');
+    onTestFinished(async () => {
+      await removeTempDir(root);
+    });
+    await seedTestServerProfile({ id: serverId, serverUrl: home, homeId });
+    const credentials = {
+      token: `fixture.${Buffer.from(JSON.stringify({
+        sub: accountId,
+        tokenEpoch: 0,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+      })).toString('base64url')}.signature`,
+      encryption: null,
+      credentialProvenance: 'stored_session' as const,
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
+        features: {},
+        capabilities: { serverIdentity: { serverIdentityId: homeId } },
+      })), { status: 200 }),
+    );
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') {
+        return {
+          status: 200,
+          data: AccountEncryptionCurrentnessResponseSchema.parse({
+            mode: 'plain', version: 1, settingsVersion: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+          }),
+        };
+      }
+      if (path === '/v2/account/settings') {
+        return {
+          status: 200,
+          data: { content: { t: 'plain', v: AccountSettingsSchema.parse({}) }, version: 1 },
+        };
+      }
+      if (path === SESSION_FOLLOW_HTTP_PATHS_V1.otherSource) {
+        return { status: 200, data: ListAccountSessionFollowsResponseV1Schema.parse({ follows: [] }) };
+      }
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+        return { status: 200, data: { status: 'listed', rows: [] } };
+      }
+      throw new Error(`Unexpected HTTP read ${path}`);
+    });
+    bindApiSessionSocketMock(mocks.io, createApiSessionSocketStub());
+
+    const claimController = new AbortController();
+    let isCurrentCalls = 0;
+    let invokeCalls = 0;
+    let runActionOpCalls = 0;
+    const requesterWorkAttributionV1 = { serverId, accountId, machineId, installationId };
+    const workflowTransport = createWorkflowRunMachineTransport({
+      runId,
+      credentials,
+      requesterWorkAttributionV1,
+      signal: claimController.signal,
+      isCurrent: async () => {
+        isCurrentCalls++;
+        return !claimController.signal.aborted;
+      },
+      boundary: {
+        serverId,
+        serverHttpBaseUrl: home,
+        happyHomeDir: root,
+        getObservedServerIdentityId: () => homeId,
+      },
+      machineAdmission: {
+        actorAccountId: accountId,
+        custodianAccountId: accountId,
+        machineId,
+        installationId,
+        role: 'manage',
+        encryptionMode: 'plain',
+      },
+      transport: {
+        machineId,
+        invoke: async () => {
+          invokeCalls++;
+          return { ok: true };
+        },
+      },
+      runActionOperation: async (request) => {
+        runActionOpCalls++;
+        return await request.execute(request.context);
+      },
+    });
+    onTestFinished(async () => {
+      await workflowTransport.dispose();
+    });
+
+    // Claim initialization checks currentness once.
+    const secretContext = await workflowTransport.resolveSavedSecretOperationContext();
+    expect(secretContext).not.toBeNull();
+    const isCurrentAfterInit = isCurrentCalls;
+
+    const localActionContext = {
+      executionRunWorkflowRunId: runId,
+      requesterWorkAttributionV1,
+      authority: 'account_automation' as const,
+      actionRequestId: `${runId}/leaf`,
+    };
+    // Subsequent leaves, RPCs, and operations reuse the admitted claim bootstrap with 0 extra isCurrent() awaits.
+    for (let i = 0; i < 3; i++) {
+      expect(await workflowTransport.resolveActionRequesterContext()).not.toBeNull();
+      expect(await workflowTransport.transport.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, {}, { localActionContext }))
+        .toEqual({ ok: true });
+      expect(await workflowTransport.runActionOperation!({
+        actionId: 'session.title.set',
+        input: {},
+        context: localActionContext,
+        execute: async () => ({ ok: true as const, result: { updated: true } }),
+      })).toEqual({ ok: true, result: { updated: true } });
+    }
+    const isCurrentAfterLeaves = isCurrentCalls;
+    console.info('DP0_8_IS_CURRENT_COUNTS', { afterInit: isCurrentAfterInit, afterLeaves: isCurrentAfterLeaves });
+    expect(invokeCalls).toBe(3);
+    expect(runActionOpCalls).toBe(3);
+    expect(isCurrentAfterLeaves).toBe(isCurrentAfterInit);
+
+    // Materializer resolution is memoized per (runId, machineId, directory) for the active claim AbortSignal.
+    let materializeCalls = 0;
+    const resolveMaterializer = vi.fn(async (args: { machineId: string; directory: string; signal?: AbortSignal }) => {
+      args.signal?.throwIfAborted();
+      materializeCalls++;
+      return {
+        agentStartPolicySnapshot: {
+          policy: { kind: 'allow_all' },
+          workDepthLimit: 3,
+          allowLists: {},
+        },
+      };
+    }) as unknown as Parameters<typeof createWorkflowActionContextResolver>[0];
+    const resolveContext = createWorkflowActionContextResolver(
+      resolveMaterializer,
+      requesterWorkAttributionV1,
+      workflowTransport.resolveActionRequesterContext,
+    );
+    const leafExecution = (signal: AbortSignal) => ({
+      runId,
+      authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } },
+      workspace: { machineId, directory: root },
+      workDepth: 0,
+      signal,
+    });
+    for (let i = 0; i < 4; i++) {
+      const ctx = await resolveContext(leafExecution(claimController.signal));
+      expect(ctx.machineAdmission?.actorAccountId).toBe(accountId);
+    }
+    console.info('DP0_8_MATERIALIZER_CALLS', { leaves: 4, calls: materializeCalls });
+    expect(materializeCalls).toBe(1);
+    expect(isCurrentCalls).toBe(isCurrentAfterInit);
+
+    // Aborting the claim's AbortSignal immediately invalidates both transport admission and materializer cache.
+    claimController.abort(new Error('claim_revoked'));
+    expect(await workflowTransport.resolveActionRequesterContext()).toBeNull();
+    expect(await workflowTransport.transport.invoke(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, {}, { localActionContext }))
+      .toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
+    expect(await workflowTransport.runActionOperation!({
+      actionId: 'session.title.set',
+      input: {},
+      context: localActionContext,
+      execute: async () => ({ ok: true as const, result: { updated: true } }),
+    })).toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
+    expect(isCurrentCalls).toBe(isCurrentAfterInit);
+    await expect(resolveContext(leafExecution(claimController.signal))).rejects.toThrow('claim_revoked');
+
+    // A fresh claim signal resolves cleanly without reusing the evicted claim entry.
+    const nextClaimController = new AbortController();
+    await resolveContext(leafExecution(nextClaimController.signal));
+    expect(materializeCalls).toBe(2);
+  });
 });

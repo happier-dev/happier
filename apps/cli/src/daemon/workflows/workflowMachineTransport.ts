@@ -52,16 +52,22 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
   dispose(): Promise<void>;
 }> {
   const { machineAdmission } = input;
+  let disposed = false;
   let requester: ReturnType<typeof prepareRequesterSessionBootstrap> | undefined;
-  const prepare = async (local: Pick<RpcLocalActionContext, 'executionRunWorkflowRunId' | 'requesterWorkAttributionV1'>) => {
-    const expected = input.requesterWorkAttributionV1;
-    const stamp = local.requesterWorkAttributionV1;
-    if (!expected || local.executionRunWorkflowRunId !== input.runId
-      || stamp?.accountId !== expected.accountId || stamp.serverId !== input.boundary.serverId
-      || stamp.machineId !== input.transport.machineId || stamp.installationId !== expected.installationId
-      || machineAdmission && (machineAdmission.actorAccountId !== expected.accountId
-        || machineAdmission.machineId !== expected.machineId || machineAdmission.installationId !== expected.installationId)
-      || !await input.isCurrent()) return null;
+  let admittedBootstrap: Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>> | undefined;
+  let admitting: Promise<Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>>> | undefined;
+  const invalidate = () => {
+    admittedBootstrap = undefined;
+    admitting = undefined;
+  };
+  if (input.signal) {
+    if (input.signal.aborted) {
+      invalidate();
+    } else {
+      input.signal.addEventListener('abort', invalidate, { once: true });
+    }
+  }
+  const loadRequester = (expected: RequesterWorkAttributionV1) => {
     requester ??= readRequesterHomeWithinActionLifetime(async () => {
       const { prepareRequesterSessionBootstrap } = await import('../sessionEncryption/requesterSessionCredentials');
       // Null denotes an admitted assignment without a recorded role. The
@@ -73,7 +79,39 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
         ...(input.signal ? { signal: input.signal } : {}),
       });
     }, input.signal);
-    const prepared = await requester;
+    return requester;
+  };
+  const prepare = async (local: Pick<RpcLocalActionContext, 'executionRunWorkflowRunId' | 'requesterWorkAttributionV1'>) => {
+    const expected = input.requesterWorkAttributionV1;
+    const stamp = local.requesterWorkAttributionV1;
+    if (disposed || input.signal?.aborted
+      || !expected || local.executionRunWorkflowRunId !== input.runId
+      || stamp?.accountId !== expected.accountId || stamp.serverId !== input.boundary.serverId
+      || stamp.machineId !== input.transport.machineId || stamp.installationId !== expected.installationId
+      || machineAdmission && (machineAdmission.actorAccountId !== expected.accountId
+        || machineAdmission.machineId !== expected.machineId || machineAdmission.installationId !== expected.installationId)) {
+      return null;
+    }
+    // A signal-bound claim checks admission once at initialization and stops
+    // immediately on its AbortSignal (cancel/revoke) without per-call re-checks
+    // or TTL caching.
+    if (input.signal) {
+      if (admittedBootstrap) return admittedBootstrap;
+      admitting ??= (async () => {
+        if (!await input.isCurrent()) return null;
+        const prepared = await loadRequester(expected);
+        if (!prepared || disposed || input.signal?.aborted || !await prepared.admitted.isCurrent()) return null;
+        return prepared;
+      })().finally(() => {
+        admitting = undefined;
+      });
+      const prepared = await admitting;
+      if (!prepared || disposed || input.signal.aborted) return null;
+      admittedBootstrap = prepared;
+      return prepared;
+    }
+    if (!await input.isCurrent()) return null;
+    const prepared = await loadRequester(expected);
     return prepared && await prepared.admitted.isCurrent() ? prepared : null;
   };
   return {
@@ -150,6 +188,11 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
             machineAdmission, verifyMachineAdmissionCurrent: input.isCurrent } });
       },
     },
-    dispose: async () => { await (await requester)?.cleanupOnFailure(); },
+    dispose: async () => {
+      disposed = true;
+      invalidate();
+      input.signal?.removeEventListener('abort', invalidate);
+      await (await requester)?.cleanupOnFailure();
+    },
   };
 }

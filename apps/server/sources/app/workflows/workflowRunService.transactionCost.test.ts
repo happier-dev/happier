@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { WorkflowStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 
 const boundary = await vi.hoisted(async () => {
     const { createDbMaintenanceClient } = await import('@/storage/prisma');
@@ -23,7 +23,7 @@ vi.mock('@/storage/db', async original => ({
 vi.mock('@/storage/prisma', async original => ({
     ...await original<typeof import('@/storage/prisma')>(), withSqliteReadSnapshot: transactions.readSnapshot,
 }));
-import { commitWorkflowInvocationFact, getCurrentWorkflowRunInvocation, getWorkflowRun, getWorkflowRunControl, getWorkflowRunInvocation, listWorkflowRunInvocations } from './workflowRunService';
+import { admitWorkflowInvocations, commitWorkflowInvocationFact, getCurrentWorkflowRunInvocation, getWorkflowRun, getWorkflowRunControl, getWorkflowRunInvocation, listWorkflowRunInvocations, transitionWorkflowRun } from './workflowRunService';
 import { acquireWorkflowPublicationLocksInTx } from './acquireWorkflowPublicationLocksInTx';
 import { markAccountProjectionChanges } from '@/app/changes/markAccountChanged';
 import { inTx } from '@/storage/inTx';
@@ -508,4 +508,259 @@ it('filters listWorkflowRunInvocations by lifecycle without CAST(lifecycle AS TE
     expect(rawSqls.length).toBe(1);
     expect(rawSqls[0]).not.toMatch(/CAST\s*\(\s*"lifecycle"/i);
     expect(rawSqls[0]).toContain('"WorkflowInvocationLifecycle"[]');
+});
+
+it('admits a batch of Workflow invocations via single createMany without serial INSERTs or replacement contentEnvelope over-fetch', async () => {
+    vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPY_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', `srv_${'a'.repeat(32)}`);
+    const accountId = 'owner';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const parentRecordId = '33333333-3333-4333-8333-333333333333';
+    const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+        checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: parentRecordId, nextSequence: '6', frontier: { nextBlockOrdinal: 0, paused: false } },
+    }));
+    const invocations = Array.from({ length: 5 }, (_, index) => {
+        const id = `44444444-4444-4444-8444-44444444440${index}`;
+        const replaces = index < 2
+            ? { id: `55555555-5555-4555-8555-55555555550${index}`, attempt: 0n, contentRevision: 1n }
+            : undefined;
+        const attempt = replaces ? 1n : 0n;
+        const sequence = BigInt(index + 1);
+        const memberOrdinal = BigInt(index);
+        return {
+            id,
+            sequence,
+            parentRecordId,
+            memberOrdinal,
+            lifecycle: 'pending' as const,
+            ...(replaces ? { replaces } : {}),
+            contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain',
+                binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+                    recordId: id, sequence: sequence.toString(), parentRecordId,
+                    memberOrdinal: memberOrdinal.toString(), attempt: attempt.toString() },
+                progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: `step-${index}`, scope: [] },
+                    blockKind: 'step', attempt: attempt.toString(), logicalInvocationRecordId: replaces ? replaces.id : id,
+                    ...(replaces ? { previousAttemptRecordId: replaces.id } : {}) },
+            })),
+        };
+    });
+    const now = new Date();
+    const run = {
+        id: runId, accountId, originKind: 'direct', automationId: null, causeKind: null,
+        sourceArtifactId: null, visibleTeamId: null, originSessionId: null, producedSessionId: null,
+        managedCreationId: null, finishedAt: null, attentionSeenFailureAt: null,
+        account: { encryptionMode: 'plain' }, workflowCustodyState: 'pending',
+        state: 'running', revision: 2, attempt: 0, claimedByMachineId: 'm0', originDeliveryAckRevision: null,
+        workflowCheckpointEnvelope: checkpointEnvelope, workflowCheckpointEnvelopeBytes: null,
+        assignments: [{ machineId: 'm0' }],
+    };
+
+    let createCalls = 0;
+    let createManyCalls = 0;
+    let slotProbes = 0;
+    const replacementSelects: Array<Record<string, unknown>> = [];
+    boundary.tx = {
+        $queryRawUnsafe: async (query: string) => {
+            if (query.includes('FROM "ManagedMachine"')) return [];
+            if (query.includes('UPDATE "Account"')) return [{ accountId, cursor: 2 }];
+            if (query.includes('FROM "Account"')) return [{ id: accountId, seq: 2 }];
+            return [{ id: runId }];
+        },
+        $executeRawUnsafe: async () => 1,
+        account: {
+            findUnique: async () => ({ id: accountId, seq: 1, publicKey: 'ab'.repeat(32), encryptionMode: 'plain',
+                contentPublicKey: null, contentPublicKeySig: null, settings: null, settingsVersion: 0 }),
+            update: async () => ({ seq: 2 }),
+        },
+        accountChange: { upsert: async () => ({}), createMany: async () => ({ count: 1 }) },
+        automationRun: {
+            findMany: async () => [run],
+            findFirst: async () => run,
+            updateMany: async () => ({ count: 1 }),
+        },
+        automationTrigger: { findMany: async () => [] },
+        sessionFollowEdge: { findMany: async () => [] },
+        managedMachine: { findFirst: async () => null, findMany: async () => [] },
+        workflowRunInvocation: {
+            findMany: async ({ where, select }: { where?: { id?: { in?: string[] }; OR?: unknown[] }; select?: Record<string, unknown> }) => {
+                if (where?.id?.in) return [];
+                if (where?.OR) {
+                    if (select) replacementSelects.push(select);
+                    return [0, 1].map((index) => ({
+                        id: `55555555-5555-4555-8555-55555555550${index}`,
+                        runId,
+                        sequence: BigInt(index + 1),
+                        parentRecordId,
+                        memberOrdinal: BigInt(index),
+                        attempt: 0n,
+                        contentRevision: 1n,
+                        lifecycle: 'waiting_for_review',
+                        createdAt: now,
+                        updatedAt: now,
+                    }));
+                }
+                return [];
+            },
+            findFirst: async ({ where }: { where?: { OR?: unknown[]; attempt?: unknown } }) => {
+                if (where?.OR || (where?.attempt && typeof where.attempt === 'object')) slotProbes++;
+                return null;
+            },
+            count: async ({ where }: { where?: { id?: { in?: string[] } } }) => (where?.id?.in ? where.id.in.length : 0),
+            aggregate: async () => ({ _max: { sequence: 0n } }),
+            updateMany: async () => ({ count: 1 }),
+            create: async ({ data }: { data: Record<string, unknown> }) => {
+                createCalls++;
+                return { ...data, contentRevision: 0n, createdAt: now, updatedAt: now };
+            },
+            createMany: async ({ data }: { data: unknown[] }) => {
+                createManyCalls++;
+                return { count: data.length };
+            },
+        },
+    };
+
+    const result = await admitWorkflowInvocations({
+        accountId, runId, machineId: 'm0', parentAttempt: 0, expectedRevision: 2,
+        checkpointEnvelope, invocations,
+        accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+    });
+    console.info('DP1_4_ADMIT_COUNTS', { createCalls, createManyCalls, slotProbes });
+    expect(result.disposition).toBe('created');
+    expect(result.invocations).toHaveLength(5);
+    expect(createCalls).toBe(0);
+    expect(createManyCalls).toBe(1);
+    expect(slotProbes).toBe(1);
+    expect(replacementSelects.length).toBe(1);
+    expect(replacementSelects[0]).not.toHaveProperty('contentEnvelope');
+});
+
+it('parks a Workflow Run for Review and transitions invocations without contentEnvelope or Run blob over-fetch', async () => {
+    vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPY_DB_PROVIDER', 'postgres');
+    vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', `srv_${'a'.repeat(32)}`);
+    const accountId = 'owner';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const parentRecordId = '33333333-3333-4333-8333-333333333333';
+    const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+        checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: parentRecordId, nextSequence: '14', frontier: { nextBlockOrdinal: 0, paused: false } },
+    }));
+    const now = new Date();
+    const run = {
+        id: runId, accountId, originKind: 'direct', automationId: null, causeKind: null,
+        automationScopeCaptured: false, automationScopeSessionId: null,
+        sourceArtifactId: null, visibleTeamId: null, originSessionId: null, producedSessionId: null,
+        managedCreationId: null, finishedAt: null, attentionSeenFailureAt: null,
+        account: { encryptionMode: 'plain' }, workflowCustodyState: 'pending',
+        state: 'running', errorCode: null, revision: 5, attempt: 0, claimedByMachineId: 'm0',
+        originDeliveryAckRevision: null, createdAt: now, updatedAt: now,
+        workflowCheckpointEnvelope: checkpointEnvelope, workflowCheckpointEnvelopeBytes: null,
+        resultEnvelope: null, resultEnvelopeBytes: null,
+        assignments: [{ machineId: 'm0' }],
+        workflowInvocations: [{ id: parentRecordId }],
+        _count: { workflowInvocations: 1 },
+    };
+    const transitionIds = Array.from({ length: 4 }, (_, index) => `66666666-6666-4666-8666-66666666660${index}`);
+    const runSelects: Array<Record<string, unknown>> = [];
+    const parkableSelects: Array<Record<string, unknown>> = [];
+    const transitionSelects: Array<Record<string, unknown>> = [];
+    let currentSlotProbes = 0;
+
+    boundary.tx = {
+        $queryRawUnsafe: async (query: string) => {
+            if (query.includes('FROM "ManagedMachine"')) return [];
+            if (query.includes('UPDATE "Account"')) return [{ accountId, cursor: 2 }];
+            if (query.includes('FROM "Account"')) return [{ id: accountId, seq: 2 }];
+            return [{ id: runId }];
+        },
+        $executeRawUnsafe: async () => 1,
+        account: {
+            findUnique: async () => ({ id: accountId, seq: 1, publicKey: 'ab'.repeat(32), encryptionMode: 'plain',
+                contentPublicKey: null, contentPublicKeySig: null, settings: null, settingsVersion: 0 }),
+            update: async () => ({ seq: 2 }),
+        },
+        accountChange: { upsert: async () => ({}), createMany: async () => ({ count: 1 }) },
+        automationRun: {
+            findMany: async () => [run],
+            findFirst: async ({ select }: { select?: Record<string, unknown> }) => {
+                if (select) runSelects.push(select);
+                return run;
+            },
+            updateMany: async () => ({ count: 1 }),
+        },
+        automationTrigger: { findMany: async () => [] },
+        sessionFollowEdge: { findMany: async () => [] },
+        managedMachine: { findFirst: async () => null, findMany: async () => [] },
+        workflowRunInvocation: {
+            findMany: async ({ where, select }: { where?: { lifecycle?: { in?: string[] }; id?: { in?: string[] }; OR?: unknown[] }; select?: Record<string, unknown> }) => {
+                if (where?.lifecycle?.in) {
+                    if (select) parkableSelects.push(select);
+                    return [0, 1, 2].map((index) => ({
+                        id: `77777777-7777-4777-8777-77777777770${index}`,
+                        runId,
+                        sequence: BigInt(index + 1),
+                        parentRecordId,
+                        memberOrdinal: BigInt(index),
+                        attempt: 0n,
+                        contentRevision: 1n,
+                        lifecycle: 'waiting_for_review',
+                        createdAt: now,
+                        updatedAt: now,
+                    }));
+                }
+                if (where?.OR) {
+                    currentSlotProbes++;
+                    return [];
+                }
+                if (where?.id?.in) {
+                    if (select) transitionSelects.push(select);
+                    return transitionIds.map((id, index) => ({
+                        id,
+                        runId,
+                        sequence: BigInt(index + 10),
+                        parentRecordId,
+                        memberOrdinal: BigInt(index + 10),
+                        attempt: 0n,
+                        contentRevision: 2n,
+                        lifecycle: 'running',
+                        createdAt: now,
+                        updatedAt: now,
+                    }));
+                }
+                return [];
+            },
+            findFirst: async ({ where }: { where?: { OR?: unknown[]; attempt?: unknown } }) => {
+                if (where?.OR || (where?.attempt && typeof where.attempt === 'object')) currentSlotProbes++;
+                return null;
+            },
+            updateMany: async () => ({ count: 1 }),
+        },
+    };
+
+    const result = await transitionWorkflowRun({
+        accountId, runId, machineId: 'm0', parentAttempt: 0, expectedRevision: 5,
+        state: 'waiting_for_review',
+        checkpointEnvelope,
+        invocationTransitions: transitionIds.map((id) => ({
+            id, expectedLifecycle: 'running' as const, lifecycle: 'completed' as const, expectedContentRevision: 2n,
+        })),
+        accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+    });
+    console.info('DP1_4_SERVER3_PARK_TRANSITION', { currentSlotProbes, parkableSelects, transitionSelects });
+    expect(result.state).toBe('waiting_for_review');
+    expect(currentSlotProbes).toBe(2);
+    expect(parkableSelects.length).toBe(1);
+    expect(parkableSelects[0]).not.toHaveProperty('contentEnvelope');
+    expect(transitionSelects.length).toBe(1);
+    expect(transitionSelects[0]).not.toHaveProperty('contentEnvelope');
+    expect(runSelects.length).toBeGreaterThanOrEqual(1);
+    for (const select of runSelects) {
+        expect(select).not.toHaveProperty('workflowAcceptedSnapshotEnvelope');
+        expect(select).not.toHaveProperty('executionInputEnvelope');
+    }
 });

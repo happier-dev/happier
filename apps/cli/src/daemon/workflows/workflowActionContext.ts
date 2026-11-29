@@ -143,9 +143,42 @@ export function createWorkflowActionContextResolver(
   role?: import('@happier-dev/protocol').WorkflowMaterializedLeafV1['role'];
   signal?: AbortSignal;
 }>) => Promise<ActionExecutorContext> {
+  const materializerBySignal = new WeakMap<
+    AbortSignal,
+    Map<string, ReturnType<typeof resolveMaterializer>>
+  >();
   return async execution => {
-    const materialization = await resolveMaterializer({ machineId: execution.workspace.machineId,
-      directory: execution.workspace.directory, ...(execution.signal ? { signal: execution.signal } : {}) });
+    const signal = execution.signal;
+    let materializationPromise: ReturnType<typeof resolveMaterializer>;
+    if (signal && !signal.aborted) {
+      let byKey = materializerBySignal.get(signal);
+      if (!byKey) {
+        byKey = new Map();
+        materializerBySignal.set(signal, byKey);
+        signal.addEventListener('abort', () => {
+          materializerBySignal.delete(signal);
+        }, { once: true });
+      }
+      const key = `${execution.runId}\0${execution.workspace.machineId}\0${execution.workspace.directory}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        materializationPromise = existing;
+      } else {
+        const currentByKey = byKey;
+        const created = resolveMaterializer({ machineId: execution.workspace.machineId,
+          directory: execution.workspace.directory, signal });
+        currentByKey.set(key, created);
+        created.catch(() => {
+          if (currentByKey.get(key) === created) currentByKey.delete(key);
+        });
+        materializationPromise = created;
+      }
+    } else {
+      if (signal) materializerBySignal.delete(signal);
+      materializationPromise = resolveMaterializer({ machineId: execution.workspace.machineId,
+        directory: execution.workspace.directory, ...(signal ? { signal } : {}) });
+    }
+    const materialization = await materializationPromise;
     const current = materialization.agentStartPolicySnapshot;
     const context = buildWorkflowActionContext(execution, requesterWorkAttributionV1);
     const requester = await resolveRequesterContext?.();
