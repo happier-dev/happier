@@ -433,7 +433,7 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
-  it('names who an Activity session holds up in the row itself, not only on a phone’s second line', async () => {
+  it('labels the Activity waiter and identifies the blocking session in their rows', async () => {
     const activity = (): DatabaseStatsObservationV1 => ({
       v: 1, engineId: 'postgresql', observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
       scope: { database: 'billing_dev' }, intervalBasis: { ...basis, selectionKey: 'activity' },
@@ -491,6 +491,9 @@ describe('Database Insights surfaces', () => {
       // The table's one-line row carries the statement and the hold; a row named only "Idle in a transaction" hides both.
       const names = (await page.queryAllByRole('button')).map(target => target.name ?? '');
       expect(names.some(name => name.startsWith('Idle in a transaction, ') && name.includes('Blocking 1 other'))).toBe(true);
+      expect(names).toEqual(expect.arrayContaining([
+        expect.stringMatching(/^Waiting, .*UPDATE invoices SET paid_at/),
+      ]));
     } finally { await page.dispose(); }
   });
 

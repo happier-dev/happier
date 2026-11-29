@@ -78,7 +78,8 @@ export function projectActivity(
   );
 }
 
-function stateWord(session: Session, translate: PluginTranslate): string {
+function stateWord({ session, waiting }: SessionView, translate: PluginTranslate): string {
+  if (waiting) return translate('plugins.database.activity.waiting', 'Waiting');
   switch (session.state) {
     case 'active':
       return translate('plugins.database.activity.working', 'Working');
@@ -206,7 +207,7 @@ function Summary(props: Readonly<{ views: readonly SessionView[] }>) {
             'Longest running',
           )}
           value={formatElapsed(longest.runningMs)}
-          caption={stateWord(longest.session, translate)}
+          caption={stateWord(longest, translate)}
         />
       ) : null}
       <Metric
@@ -354,11 +355,11 @@ export function ActivityView(props: Readonly<{
     return {
       glyph: () => null,
       loadingGlyph: false,
-      title: (view) => stateWord(view.session, translate),
+      title: (view) => stateWord(view, translate),
       titleSuffix: line,
       byline: line,
       fields,
-      accessibilityLabel: (view) => [stateWord(view.session, translate), line(view)].filter(Boolean).join(', '),
+      accessibilityLabel: (view) => [stateWord(view, translate), line(view)].filter(Boolean).join(', '),
       columnTitles: {
         title: translate('plugins.database.activity.session', 'Session'),
       },
