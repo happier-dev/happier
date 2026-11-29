@@ -2,7 +2,7 @@ import { listJiraCreationPlaces } from './creationPlaces.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { activate as activateAccount } from '../accountRuntime.js';
 import { describe, expect, it, vi } from 'vitest';
-import type { PluginApi, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginApi, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
     TriageGetResultV1Schema, TriageListInstancesResultV1Schema, TriageScanResultV1Schema,
     TriageListScopeUnitsResultV1Schema,
@@ -74,6 +74,15 @@ export function host(respond: (url: URL, body: unknown) => { status?: number; bo
 }
 
 describe('Jira source through provider HTTP', () => {
+    it('reports empty discovery when Jira has no Connected Account binding', async () => {
+        const base = host(() => { throw new Error('Jira HTTP must not be used for an unbound purpose'); });
+        base.listAccounts.mockRejectedValue(new PluginError({ code: 'plugin_connected_account_binding_unavailable' }));
+        const context = { ...base.context, services: { ...base.context.services, connectedAccounts: {
+            ...base.context.services.connectedAccounts, getBinding: async () => null,
+        } } };
+        await expect(listJiraInstances({ v: 1 }, context)).resolves.toEqual({ kind: 'complete', candidates: [], failures: [] });
+    });
+
     it('lists issue subjects with the configured Jira site in the identity', async () => {
         const h = host((url) => {
             expect(url.origin).toBe(origin);
