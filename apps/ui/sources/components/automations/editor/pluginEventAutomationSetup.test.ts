@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
 import {
     DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema,
     type DaemonContributionRegistryProjectionAutomationEligibleEventV1,
@@ -7,6 +9,7 @@ import {
     PluginMachineMaterializationV1Schema} from '@happier-dev/protocol/plugins/availability/v1';
 import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 
 import type {
     PluginProjectionAction,
@@ -16,7 +19,14 @@ import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/dae
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import type { PluginContributedActionDispatch } from '@/components/plugins/actions/pluginContributedActionController';
 import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { upsertServerProfile, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
+import { buildDeploymentPushEventSeed } from '@/components/workflows/triggers/deploymentPushSetup';
 
 import {
     buildPluginEventAutomationTriggerInput,
@@ -51,9 +61,15 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             payload: Readonly<{ qualifiedActionId: string }>;
         }>) => {
             const action = eligibleEvent().setupAction;
+            const id = request.payload.qualifiedActionId;
+            if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_FORM_CONNECTED_ACCOUNT_OPTIONS_RESOLVE
+                && id === `${GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId}/${GITHUB_EVENT_SETUP_ACTIONS_V1.repository}`) {
+                return { ok: true, options: [{ value: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE,
+                    accountId: 'machine-owner-github' }, label: 'Machine owner' }] };
+            }
             return request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ
-                && request.payload.qualifiedActionId === action.id
-                ? { ok: true, inputSchema: setupSchemas.get(action.id) ?? action.inputSchema }
+                && (id === action.id || setupSchemas.has(id))
+                ? { ok: true, inputSchema: setupSchemas.get(id) ?? action.inputSchema }
                 : { ok: false, code: 'plugin_action_schemas_unavailable' };
         },
     };
@@ -240,8 +256,9 @@ function projectionAction(
 function projectionInputs(
     event: DaemonContributionRegistryProjectionAutomationEligibleEventV1,
 ): DaemonMergedProjectionInputs {
+    const pluginId = event.event.identity.pluginId;
     const plugin: PluginProjectionEntry = {
-        pluginId: PLUGIN_ID,
+        pluginId,
         title: 'Acme GitHub',
         description: null,
         version: '1.0.0',
@@ -259,16 +276,16 @@ function projectionInputs(
         mergedProviderProjectionById: {},
         mergedBackendProjectionById: {},
         discoveredBackendIds: [],
-        pluginProjectionById: { [PLUGIN_ID]: plugin },
+        pluginProjectionById: { [pluginId]: plugin },
         pluginProjectionV2: {
             v: 2,
             generation: GENERATION,
             installedPackagesById: {},
             agentsById: {},
             actionsById: {
-                [`${PLUGIN_ID}/${event.setupAction.identity.localId}`]: {
+                [`${pluginId}/${event.setupAction.identity.localId}`]: {
                     id: event.setupAction.identity.localId,
-                    pluginId: PLUGIN_ID,
+                    pluginId,
                     occurrenceId: event.setupAction.occurrenceId,
                     title: event.setupAction.title,
                     scopes: ['settings'],
@@ -423,6 +440,81 @@ function durablePushSetupParams(
 }
 
 describe('Plugin Event Automation setup orchestration', () => {
+    it.each([false, true])('opens repository-backed Deploy on push with the Manager’s GitHub choices (connected: %s)', async (connected) => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
+        const { pluginId, repository: localId } = GITHUB_EVENT_SETUP_ACTIONS_V1;
+        const eventRef = { pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 };
+        const actionId = `${pluginId}/${localId}`;
+        const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!admitted.ok) throw new Error('Invalid GitHub plugin manifest');
+        const manifest = admitted.manifest;
+        const declaration = manifest.contributes.actions.find(action => action.id === localId);
+        if (!declaration) throw new Error('Missing canonical GitHub repository setup Action');
+        onTestFinished(installBundledPluginUiDeclarationsForTests([{
+            pluginId, pluginVersion: manifest.version, packageName: '@happier-dev/plugins-scm-github',
+            displayName: manifest.displayName, normalizedManifest: manifest, artifactGraphs: [], entriesById: {},
+        }]));
+        const fixture = eligibleEvent();
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...fixture,
+            event: { ...fixture.event, id: `${pluginId}/${eventRef.localId}`, identity: eventRef,
+                automation: { ...fixture.event.automation, source: { ...fixture.event.automation.source,
+                    setupActionRef: { pluginId, localId } } } },
+            setupAction: { ...fixture.setupAction, id: actionId, identity: { pluginId, localId },
+                inputSchema: declaration.inputSchema, inputHints: declaration.inputHints },
+        });
+        setupSchemas.set(actionId, event.setupAction.inputSchema);
+        const accountId = 'team-environment-manager';
+        const profile = await upsertServerProfile({ serverUrl: 'https://deploy-push-manager.test' });
+        const serverId = resolveServerProfileScopeIdForIdentifier(profile.id);
+        const lifetime = { ...ACCOUNT_LIFETIME, scope: { serverId, accountId } };
+        const token = createAccountTokenForTests(accountId);
+        const credentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        const requesterRef = { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'manager-github' };
+        const requesterProfile = { ref: requesterRef, displayName: 'Manager GitHub', status: 'connected',
+            authenticationModeId: 'fine-grained-pat', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+            configurationReady: true, configurationRevision: null, scopes: [] };
+        const inventoryRequests: (string | null)[] = [];
+        setRuntimeFetch(async (url, init) => {
+            if (new URL(String(url)).pathname !== '/v4/connect/qualified/accounts') {
+                return Response.json({ error: 'unsupported' }, { status: 404 });
+            }
+            inventoryRequests.push(new Headers(init?.headers).get('Authorization'));
+            return Response.json({ service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accounts: connected ? [requesterProfile] : [] });
+        });
+        try {
+            const origin = executionOrigin(MATERIALIZATION_ID, pluginId);
+            let presented: Readonly<{ input: unknown; accountField: unknown }> | undefined;
+            const present = vi.fn<NonNullable<Parameters<typeof configurePluginEventAutomationSetup>[0]['present']>>(({ form }) => {
+                presented = { input: form.getInput(), accountField: form.getFields().find(candidate => candidate.title === 'GitHub account') };
+                form.cancel();
+            });
+            const result = await configurePluginEventAutomationSetup({
+                ...durablePushSetupParams(event),
+                accountLifetime: lifetime,
+                observationTransport: 'checkpointedPull',
+                resolveExecutionOrigin: () => ({ ...origin, machineTarget: { ...origin.machineTarget, serverId,
+                    profile: { ...origin.machineTarget.profile, id: profile.id, serverUrl: profile.serverUrl } } }),
+                resolveConnectedAccountOptions: undefined,
+                initialSetupSeed: buildDeploymentPushEventSeed({ environment: { serverId, projectSourceId: 'team-source', environmentId: 'team-env' },
+                    targetLinkId: 'runtime-target', project: { machineId: MACHINE_ID, directory: '~' }, protection: 'nonProduction',
+                    repository: 'acme/other-members-repo' }),
+                present,
+            });
+            expect(result.kind).toBe('cancelled');
+            expect(presented).toMatchObject({ input: { repository: 'acme/other-members-repo' },
+                accountField: connected ? { options: [{ value: requesterRef, label: 'Manager GitHub' }] }
+                    : { options: [], resolvedEmptyConnectedAccountOptions: true } });
+            if (connected) expect(presented?.accountField).not.toHaveProperty('resolvedEmptyConnectedAccountOptions');
+            expect(inventoryRequests).toEqual([`Bearer ${token}`]);
+        } finally {
+            resetRuntimeFetch();
+            clearPluginAccountAvailabilityProjection();
+            credentials.mockRestore();
+        }
+    });
     it('configures a complete prebound source through the Action form validator without asking for operands', async () => {
         const base = eligibleEvent();
         const inputSchema = { type: 'object', properties: { v: { const: 1 }, serverId: { type: 'string' } },

@@ -1,6 +1,7 @@
 import {
   GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1, readGithubRepositoryIdFromEventSourceV1,
 } from '@happier-dev/protocol/automations/event-setup-result';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
 import type { AutomationDeploymentTriggerV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { AutomationPluginEventDefinitionTrigger, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -25,6 +26,7 @@ export function buildDeploymentPushEventSeed(config: DeploymentPushSetupConfig):
     eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
     setupInput: config.repository ? { repository: config.repository } : {},
     heading: { title: t('workflows.examples.deployOnPush.title'), description: t('projects.deployments.pushSetupDescription') },
+    requesterConnectedAccountService: GITHUB_CONNECTED_ACCOUNT_SERVICE,
   };
 }
 

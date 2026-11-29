@@ -5,6 +5,7 @@ import { readUiAccountConnectedServiceDeclarations } from '@/sync/domains/connec
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { listQualifiedConnectedAccountsV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 /** The metadata adapter shared by selected forms and Account Action purposes. */
 export function createUiConnectedAccountMetadataSource(account: LazyActionAccountContext):
@@ -37,4 +38,17 @@ export async function readUiConnectedAccountActionFormOptions(account: LazyActio
     const options = await listConnectedAccountActionFormOptions(createUiConnectedAccountMetadataSource(account), { serviceRefs, signal });
     account.assertCurrent();
     return options;
+}
+
+/** Read options for a form that selects credentials from its requesting Account. */
+export async function readScopedConnectedAccountActionFormOptions(
+    lifetime: ActiveServerAccountScopeLifetime, service: ConnectedAccountRef['service'], signal: AbortSignal,
+) {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
+    try {
+        return await readUiConnectedAccountActionFormOptions(account, [service], signal);
+    } finally {
+        account.dispose();
+    }
 }

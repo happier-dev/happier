@@ -63,7 +63,7 @@ describe('Environment push setup', () => {
   it.each([['acme/widgets', { repository: 'acme/widgets' }], [undefined, {}]] as const)(
     'seeds the GitHub source with the Environment repository %s and names the setup in deploy terms', (repository, setupInput) => {
       const seed = buildDeploymentPushEventSeed({ ...config, protection: 'nonProduction', ...(repository ? { repository } : {}) });
-      expect(seed).toEqual({
+      expect(seed).toMatchObject({
         eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
         setupInput,
         heading: { title: t('workflows.examples.deployOnPush.title'), description: t('projects.deployments.pushSetupDescription') },

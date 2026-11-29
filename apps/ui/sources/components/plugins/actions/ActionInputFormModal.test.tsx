@@ -251,7 +251,7 @@ describe('ActionInputFormModal', () => {
         } finally { await act(async () => { form.retire(); }); }
     });
 
-    it('leads to connecting an account, and offers no submit, while the required account choice has none', async () => {
+    it('offers only the Connect primary action for a seeded repository when the required GitHub account is missing', async () => {
         const setChrome = vi.fn();
         const form = createActionInputForm({
             presentation: { title: 'Set up GitHub repository Event source', description: null, inputHints: { fields: [{
@@ -273,9 +273,8 @@ describe('ActionInputFormModal', () => {
             expect(screen.findAllByTestId('plugin-contributed-action-form-connected-accounts-empty')
                 .find(node => node.props.message !== undefined)?.props.message)
                 .toBe('connectedServicesSetup.accountNeededFirst');
-            // The empty choice is not drawn: the line above says what it needs. The prefilled repository stays.
             expect(screen.getTextContent()).not.toContain('GitHub account');
-            expect(screen.getTextContent()).toContain('Repository');
+            expect(screen.getTextContent()).not.toContain('Repository');
         } finally { await act(async () => { form.retire(); }); }
     });
 

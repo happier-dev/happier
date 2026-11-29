@@ -40,6 +40,7 @@ type AnyActionInputForm = ActionInputForm<
     string,
     string
 >;
+const NO_FIELDS = [] as const;
 
 const stylesheet = StyleSheet.create((theme) => ({
     // The card's band and footer own their inset; the fields stand on the same edge.
@@ -135,21 +136,20 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
 
     const input = props.form.getInput();
     const fields = props.form.getFields();
-    const validation = props.validateInput?.(input);
+    // A required account choice with no account cannot succeed: connect one before filling the form.
+    const missingAccountField = fields.find((field) => field.resolvedEmptyConnectedAccountOptions === true && field.required === true);
+    const shownFields = missingAccountField ? NO_FIELDS : fields;
+    const validation = missingAccountField ? undefined : props.validateInput?.(input);
     const fieldOptions = useInputFieldOptions({
         ...props.pickerContext,
-        requests: fields.map((field) => ({ field, actionId: props.actionId, draftInput: input })),
-        enabled: fields.some((field) => field.inputType !== undefined || field.optionsSourceId !== undefined),
+        requests: shownFields.map((field) => ({ field, actionId: props.actionId, draftInput: input })),
+        enabled: shownFields.some((field) => field.inputType !== undefined || field.optionsSourceId !== undefined),
     });
     const isSubmitting = props.form.isSubmitting();
     const pending = resolveHappierFormPending({ busy: isSubmitting });
     const title = props.heading?.title ?? props.form.presentation.inputHints.title ?? props.form.presentation.title;
     const description = props.heading ? props.heading.description
         : props.form.presentation.inputHints.description ?? props.form.presentation.description;
-    // A required account choice with no account cannot succeed: the form leads to connecting one instead of submitting.
-    const missingAccountField = fields.find((field) => field.resolvedEmptyConnectedAccountOptions === true && field.required === true);
-    const shownFields = React.useMemo(() => missingAccountField
-        ? fields.filter(field => field !== missingAccountField) : fields, [fields, missingAccountField]);
     // A message about one shown field stands under it; any other stands at the form's foot.
     const fieldIssuePath = validation?.message && shownFields.some(field => field.path === validation.path)
         ? validation.path : undefined;

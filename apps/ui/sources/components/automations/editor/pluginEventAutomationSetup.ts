@@ -11,6 +11,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MutableRefObject } from 'react';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
+import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import type {
     DaemonMergedProjectionInputs,
@@ -26,6 +27,7 @@ import { presentActionInputForm } from '@/components/plugins/actions/presentActi
 import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readScopedConnectedAccountActionFormOptions } from '@/sync/ops/connectedAccounts/connectedAccountFormOptions';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import {
     createPluginUiProjectedActionResolver,
@@ -252,7 +254,12 @@ function resolveCurrentSetupSnapshot(params: Readonly<{
  * collection, and the canonical surface dispatcher owns invocation.
  */
 /** Host-only facts beside the plugin request: the configured source's label and the host's name for the setup form. */
-export type PluginEventAutomationSetupSeed = PluginUiOpenAutomationEventRequestV1 & Readonly<{ sourceLabel?: string; heading?: SetupSurfaceHeading }>;
+export type PluginEventAutomationSetupSeed = PluginUiOpenAutomationEventRequestV1 & Readonly<{
+    sourceLabel?: string;
+    heading?: SetupSurfaceHeading;
+    /** Host-provided service when setup chooses from the requesting Account's connections. */
+    requesterConnectedAccountService?: ConnectedAccountRef['service'];
+}>;
 
 export async function configurePluginEventAutomationSetup(params: Readonly<{
     initialSetupSeed?: PluginEventAutomationSetupSeed;
@@ -354,12 +361,22 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         const customSetupSurface = initial.event.setupSurface?.selectedRenderer.availability.state === 'available';
         if ((params.requireNativeRenderer || params.savedSourceRendererInput) && !customSetupSurface) return { kind: 'unavailable' };
         actionSnapshotRef.current = initial.actionSnapshot;
+        const requesterService = explicitSeed?.requesterConnectedAccountService;
+        const resolveConnectedAccountOptions: PluginContributedActionConnectedAccountOptionsTransport | undefined =
+            params.resolveConnectedAccountOptions ?? (requesterService ? async () => {
+                try {
+                    const options = await readScopedConnectedAccountActionFormOptions(
+                        params.accountLifetime, requesterService, operationScope.signal,
+                    );
+                    return { supported: true, result: { ok: true, options: [...options] } };
+                } catch {
+                    return { supported: false, reason: 'error' };
+                }
+            } : undefined);
         const controller = createPluginContributedActionController({
             resolveCurrent: () => actionSnapshotRef.current,
             ...(params.dispatch ? { dispatch: params.dispatch } : {}),
-            ...(params.resolveConnectedAccountOptions
-                ? { resolveConnectedAccountOptions: params.resolveConnectedAccountOptions }
-                : {}),
+            resolveConnectedAccountOptions,
         });
         const selection = await controller.selectExactBoundActionInput({
             action: initial.event.setupAction.identity,
