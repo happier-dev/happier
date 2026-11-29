@@ -199,8 +199,7 @@ describe('session info lifecycle actions', () => {
             const stop = await renderStopItem();
             confirm.mockResolvedValue(true);
             await act(async () => {
-                stop.props.onMouseDownCapture({ ctrlKey: true, metaKey: true });
-                await stop.props.onPress();
+                await stop.props.onPress({ nativeEvent: { detail: 1, ctrlKey: true, metaKey: true } });
             });
             expect(confirm).toHaveBeenCalledWith(
                 'common.primaryModifierBypassWarning.title',
@@ -213,20 +212,21 @@ describe('session info lifecycle actions', () => {
 
             confirm.mockClear();
             await act(async () => {
-                stop.props.onMouseDownCapture({ ctrlKey: true, metaKey: true });
-                await stop.props.onPress();
+                await stop.props.onPress({ nativeEvent: { detail: 1, ctrlKey: true, metaKey: true } });
             });
             expect(confirm).not.toHaveBeenCalled();
         });
 
-        it('still confirms a keyboard activation after a cancelled modified pointer press', async () => {
+        it('confirms a keyboard activation even with Ctrl held', async () => {
             const stop = await renderStopItem();
             await act(async () => {
-                stop.props.onMouseDownCapture({ ctrlKey: true, metaKey: true });
-                stop.props.onKeyDown({ key: 'Enter' });
-                await stop.props.onPress();
+                await stop.props.onPress({ nativeEvent: { detail: 0, ctrlKey: true, metaKey: true } });
             });
-            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(confirm).toHaveBeenCalledWith(
+                'sessionInfo.stopSession',
+                'sessionInfo.stopSessionConfirm',
+                expect.anything(),
+            );
         });
     });
 });

@@ -60,17 +60,22 @@ test.describe('ui e2e: stop session modifier bypass', () => {
     await server?.stop().catch(() => {});
   });
 
-  test('warns before Ctrl-click stop, then bypasses without hiding the plain-click prompt', async ({ page }, testInfo) => {
+  test('keeps modifier bypass and ordinary prompts distinct on header, row and info controls', async ({ page }, testInfo) => {
     test.setTimeout(300_000);
     if (!server || !uiBaseUrl) throw new Error('missing server/ui fixtures');
     const diagnostics = collectBrowserDiagnostics({ page });
     const rpcTap = await attachRelayMachineRpcTap(page);
     const primaryModifier = process.platform === 'darwin' ? 'Meta' : 'Control';
     const modifierLabel = process.platform === 'darwin' ? 'CMD' : 'CTRL';
-    await page.route('**/*', async route => {
-      const host = new URL(route.request().url()).hostname;
-      return ['127.0.0.1', 'localhost'].includes(host) ? route.continue() : route.abort();
+    const nonLocalResponses: string[] = [];
+    const isLocal = (url: string) => ['127.0.0.1', 'localhost'].includes(new URL(url).hostname);
+    page.on('response', response => {
+      if (!isLocal(response.url())) nonLocalResponses.push(new URL(response.url()).origin);
     });
+    await page.routeWebSocket(url => !isLocal(url.toString()), route => route.close());
+    await page.route('**/*', route => (
+      isLocal(route.request().url()) ? route.continue() : route.abort()
+    ));
     try {
       await page.setViewportSize({ width: 1440, height: 900 });
       const testDir = resolve(join(suiteDir, 'stop-flow'));
@@ -136,6 +141,46 @@ test.describe('ui e2e: stop session modifier bypass', () => {
       await expect.poll(() => stopCalls().at(-1)?.ack !== null, { timeout: 60_000 }).toBe(true);
       expect(stopCalls().at(-1)?.ack?.ok).toBe(true);
       await page.screenshot({ path: testInfo.outputPath('primary-modifier-stop-complete.png') });
+
+      const rowSession = await spawnSessionFromDaemon({ daemon: daemon!, directory: repoDir });
+      await page.goto(`${uiBaseUrl}/session/${rowSession}?happier_hmr=0`, { waitUntil: 'domcontentloaded' });
+      const sessionRow = page.getByTestId(`session-list-item-${rowSession}`);
+      await expect(sessionRow).toBeVisible({ timeout: 120_000 });
+      await sessionRow.hover();
+      const rowMoreMenu = sessionRow.getByTestId('session-item-more-menu');
+      await expect(rowMoreMenu).toBeVisible({ timeout: 30_000 });
+      await rowMoreMenu.click();
+      await expect(stopItem).toBeVisible();
+      await stopItem.click();
+      await expect(page.getByText(ordinaryStopConfirm, { exact: true })).toBeVisible();
+      await page.getByTestId('web-modal-cancel').click();
+      expect(stopCalls()).toHaveLength(before + 2);
+      await sessionRow.hover();
+      await rowMoreMenu.click();
+      await stopItem.click({ modifiers: [primaryModifier] });
+      await expect(page.getByRole('heading', { name: 'Warning', exact: true })).toHaveCount(0);
+      await expect(page.getByText(ordinaryStopConfirm, { exact: true })).toHaveCount(0);
+      await expect.poll(() => stopCalls().length, { timeout: 60_000 }).toBe(before + 3);
+      await expect.poll(() => stopCalls().at(-1)?.ack?.ok, { timeout: 60_000 }).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath('primary-modifier-row-stop-complete.png') });
+
+      const infoSession = await spawnSessionFromDaemon({ daemon: daemon!, directory: repoDir });
+      await page.goto(`${uiBaseUrl}/session/${infoSession}?happier_hmr=0`, { waitUntil: 'domcontentloaded' });
+      await expect(page.getByTestId('session-header-info-button')).toBeVisible({ timeout: 120_000 });
+      await page.getByTestId('session-header-info-button').click();
+      await expect(page.getByTestId('session-info-screen')).toBeVisible();
+      const infoStop = page.getByTestId('sessionInfo.stopSession');
+      await expect(infoStop).toBeVisible({ timeout: 30_000 });
+      await infoStop.click();
+      await expect(page.getByText(ordinaryStopConfirm, { exact: true })).toBeVisible();
+      await page.getByTestId('web-modal-cancel').click();
+      expect(stopCalls()).toHaveLength(before + 3);
+      await infoStop.click({ modifiers: [primaryModifier] });
+      await expect(page.getByRole('heading', { name: 'Warning', exact: true })).toHaveCount(0);
+      await expect(page.getByText(ordinaryStopConfirm, { exact: true })).toHaveCount(0);
+      await expect.poll(() => stopCalls().length, { timeout: 60_000 }).toBe(before + 4);
+      await expect.poll(() => stopCalls().at(-1)?.ack?.ok, { timeout: 60_000 }).toBe(true);
+      expect(nonLocalResponses).toEqual([]);
     } catch (error) { throw appendBrowserDiagnostics(error, diagnostics()); }
   });
 });

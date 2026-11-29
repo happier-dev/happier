@@ -849,19 +849,11 @@ function SessionInfoContent({ session, sessionServerId, sourceMachineIdForHandof
     }, [handleExitAfterSessionMutation, hideInactiveSessions, sessionActionTarget]);
     const [stoppingSession, performStop] = useHappyAction(handleStopAndMaybeArchive);
 
-    // Item.onPress carries no event, so the web mouse-down that starts the click records the modifier.
-    // A pointer press cancelled outside the row leaves it set; any key press clears it, so keyboard
-    // activation always confirms.
-    const stopPressPrimaryModifierRef = React.useRef(false);
-    const handleStopSessionMouseDownCapture = useCallback((event: unknown) => {
-        stopPressPrimaryModifierRef.current = isPrimaryModifierPressEvent(event);
-    }, []);
-    const handleStopSessionKeyDown = useCallback(() => {
-        stopPressPrimaryModifierRef.current = false;
-    }, []);
-    const handleStopSession = useCallback(async () => {
-        const primaryModifier = stopPressPrimaryModifierRef.current;
-        stopPressPrimaryModifierRef.current = false;
+    // Item forwards the activating event; keyboard clicks have detail=0 and must still confirm.
+    const handleStopSession = useCallback(async (event?: unknown) => {
+        const click = event as { nativeEvent?: { detail?: number }; detail?: number } | null;
+        const detail = click?.nativeEvent?.detail ?? click?.detail;
+        const primaryModifier = typeof detail === 'number' && detail > 0 && isPrimaryModifierPressEvent(event);
         if (!await confirmSessionStop({ primaryModifier })) return;
         await performStop();
     }, [performStop]);
@@ -1190,8 +1182,6 @@ function SessionInfoContent({ session, sessionServerId, sourceMachineIdForHandof
                         <Item
                             {...stopInfoItemProps}
                             onPress={handleStopSession}
-                            onMouseDownCapture={handleStopSessionMouseDownCapture}
-                            onKeyDown={handleStopSessionKeyDown}
                             loading={stoppingSession}
                             disabled={archivePending}
                         />

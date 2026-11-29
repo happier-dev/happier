@@ -134,6 +134,17 @@ describe('Item (double press)', () => {
         expect(onPress).toHaveBeenCalledTimes(0);
     });
 
+    it('forwards the activating pointer event to onPress', async () => {
+        const onPress = vi.fn();
+        const { Item } = await import('./Item');
+        const screen = await renderScreen(<Item testID={ITEM_TEST_ID} title="Stop" onPress={onPress} />);
+        const event = { nativeEvent: { detail: 1, ctrlKey: true } };
+
+        await invokeItemHandler(getItemPressable(screen), 'onPress', event);
+
+        expect(onPress).toHaveBeenCalledWith(event);
+    });
+
     it('treats two quick presses as a double press on web', async () => {
         const onPress = vi.fn();
         const onDoublePress = vi.fn();
