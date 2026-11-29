@@ -359,7 +359,7 @@ test('declared surfaces require actual callable composition and receiver registr
         export function createVoiceToolHandlers() {
           const handlers = {};
           const actionExecute = createFrontDoorActionExecute();
-          const execute = (id, input) => executeSpokenAction(actionExecute, id, input);
+          const execute = (id, input, invocationExecute = actionExecute) => executeSpokenAction(invocationExecute, id, input);
           for (const [name, id] of Object.entries(VOICE_TOOL_ACTION_ID_BY_TOOL_NAME)) {
             handlers[name] = input => execute(id, input);
           }
@@ -406,7 +406,7 @@ test('declared surfaces require actual callable composition and receiver registr
       ? { ...file, content: file.content.replace('handlers[name] = input => execute(id, input);', 'void id;') } : file));
     assert.equal(disconnectedVoice.voiceDispatch, false);
     const disconnectedVoiceExecutor = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/voice/tools/handlers.ts')
-      ? { ...file, content: file.content.replace('executeSpokenAction(actionExecute, id, input)', 'executeSpokenAction(() => null, id, input)') } : file));
+      ? { ...file, content: file.content.replace('invocationExecute = actionExecute', 'invocationExecute = () => null') } : file));
     assert.equal(disconnectedVoiceExecutor.voiceDispatch, false);
     const disconnectedSpoken = readActionDispatchGraph(root, roleFiles.map(file => file.filePath.endsWith('/executeSpokenAction.ts')
       ? { ...file, content: file.content.replace('return execute(id, input);', 'return null;') } : file));

@@ -497,6 +497,13 @@ export function readActionDispatchGraph(root: string, sources: readonly Source[]
   const voiceHandlers = variable(voiceFactory, 'handlers');
   const voiceExecute = variable(voiceFactory, 'execute');
   const voiceActionExecute = variable(voiceFactory, 'actionExecute');
+  const isVoiceExecutor = (operand: ts.Expression): boolean => {
+    if (!voiceActionExecute || !ts.isIdentifier(operand)) return false;
+    return symbol(operand)?.declarations?.some(declaration => declaration === voiceActionExecute
+      || ts.isParameter(declaration) && declaration.parent === voiceExecute?.initializer
+        && declaration.initializer !== undefined && ts.isIdentifier(declaration.initializer)
+        && symbol(declaration.initializer)?.declarations?.includes(voiceActionExecute) === true) === true;
+  };
   const namedVoiceHandlers = some(voiceFactory, node => ts.isForOfStatement(node)
     && ts.isCallExpression(node.expression) && node.expression.arguments[0] !== undefined
     && ts.isIdentifier(node.expression.arguments[0]) && symbol(node.expression.arguments[0])?.declarations?.includes(voiceMap!) === true
@@ -520,7 +527,7 @@ export function readActionDispatchGraph(root: string, sources: readonly Source[]
       && symbol(node.expression)?.declarations?.includes(spokenFactory!.parameters[0]) === true)
     && some(voiceExecute?.initializer, node => ts.isCallExpression(node) && ts.isIdentifier(node.expression)
       && symbol(node.expression)?.name === 'executeSpokenAction' && node.arguments[0] !== undefined
-      && ts.isIdentifier(node.arguments[0]) && symbol(node.arguments[0])?.declarations?.includes(voiceActionExecute!) === true)
+      && isVoiceExecutor(node.arguments[0]))
     && callsOwned(frontDoorFactory, 'createDefaultActionExecutor', ui, appInstalled)
     && some(voiceFactory, node => ts.isReturnStatement(node) && node.expression !== undefined
       && some(node.expression, candidate => ts.isIdentifier(candidate) && symbol(candidate)?.declarations?.includes(voiceHandlers!) === true))) : false;
