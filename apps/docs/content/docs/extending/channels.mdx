@@ -179,7 +179,17 @@ picker; account-local editing offers Session target controls only.
   when it needs attention. Linking a new conversation can also start here,
   right after you connect a bot.
 - A session's **External conversations** tab lists the conversations that talk
-  to that session, read-only, with **Open in Channels** for each.
+  to that session. Open a row for **Pause**, **Resume**, **Open in Channels**
+  and **Unlink**. When the machine is unavailable, the tab remains read-only.
+
+In unreleased 0.3 development source, the Channels conversation list and a
+session's External conversations tab also offer **Pause selected**,
+**Resume selected**, and **Unlink selected**. Focus a row and press `x` or
+`Space` to select it; use `Shift` + arrow keys to extend the selection,
+`Cmd+A` / `Ctrl+A` to select all, and `Escape` to clear it. Touch users can
+choose **Select** from a row's menu. Unlink asks you to confirm the number of
+conversations. Each conversation keeps its own result: a failure names the
+conversation and offers **Refresh** without repeating the write.
 
 Messages from a linked conversation appear in the session's transcript, and the
 agent's replies go back to the conversation. Channels does not keep a separate

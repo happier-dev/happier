@@ -793,6 +793,19 @@ async function pressByTestId(testID: string): Promise<void> {
   await act(async () => { element?.click(); });
 }
 
+async function selectConversationRows(testID: string): Promise<void> {
+  await vi.waitFor(() => expect(document.querySelector(`[data-testid="${testID}"]`), document.body.textContent ?? '').not.toBeNull());
+  const row = document.querySelector<HTMLElement>(`[data-testid="${testID}"]`)!;
+  await act(async () => {
+    row.focus();
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+  });
+  await act(async () => {
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  await vi.waitFor(() => expect(document.body.textContent).toContain('2 selected'));
+}
+
 /** A delivery decision is folded under its custody row until the owner opens it. */
 async function openDeliveryDecision(custodyId: string): Promise<void> {
   const header = `channels-delivery-resolution-${custodyId}.header`;
@@ -9675,16 +9688,19 @@ describe('Channels Session destination', () => {
     openSurface?: (view: unknown) => Promise<void>,
     executeAction?: PluginUiHostApi['executeAction'],
     launchInput?: RenderContext['launchInput'],
+    presentActionFailure?: PluginUiHostApi['presentActionFailure'],
   ) {
     const surface = createSessionConversationsContext('session-under-test');
     const baseHostApi = createHostApiStub(surface);
     const hostApi = createHostApiStub(surface, {
       version: () => ({
         ...baseHostApi.version(),
-        methods: ['readResource', 'openSurface', ...(executeAction === undefined ? [] : ['executeAction' as const])],
+        methods: ['readResource', 'openSurface', ...(executeAction === undefined ? [] : ['executeAction' as const]),
+          ...(presentActionFailure === undefined ? [] : ['presentActionFailure' as const])],
       }),
       ...(openSurface === undefined ? {} : { openSurface: openSurface as never }),
       ...(executeAction === undefined ? {} : { executeAction }),
+      ...(presentActionFailure === undefined ? {} : { presentActionFailure }),
       readResource: async (resource) => {
         const localId = resourceFixtureLocalId(resource);
         if (localId === 'session-conversations-v1') {
@@ -9734,16 +9750,20 @@ describe('Channels Session destination', () => {
       Object.assign(new Error('denied'), { code: 'denied', diagnostics: ['plugin_action_scope_denied'] }),
     ];
     const executeAction = vi.fn(async () => { throw refusals.shift(); });
-    const mount = await mountSessionDestination(sessionConversationsResource, undefined, executeAction);
+    const presentActionFailure = vi.fn<NonNullable<PluginUiHostApi['presentActionFailure']>>(async () => ({
+      reason: 'Conversation access denied.', nextStep: null, technicalDetails: [],
+    }));
+    const mount = await mountSessionDestination(sessionConversationsResource, undefined, executeAction, undefined, presentActionFailure);
     try {
       await vi.waitFor(() => expect(mount.container.querySelector('[data-testid="channels-session-conversation:binding-session-1"]')).not.toBeNull());
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="channels-session-conversation:binding-session-1"]')?.click(); });
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="channels-session-conversation-unlink:binding-session-1"]')?.click(); });
       await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
-      expect(mount.container.textContent).not.toContain('That didn’t go through');
+      expect(presentActionFailure).not.toHaveBeenCalled();
       expect(mount.container.querySelector('[data-testid="channels-session-conversation:binding-session-1"]')).not.toBeNull();
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="channels-session-conversation-unlink:binding-session-1"]')?.click(); });
-      await vi.waitFor(() => expect(mount.container.textContent).toContain('That didn’t go through'));
+      await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({ errorCode: 'denied' }), expect.anything()));
+      expect(mount.container.textContent).toContain('Conversation access denied.');
     } finally { mount.unmount(); }
   });
 
@@ -10077,14 +10097,18 @@ describe('Channels Session tab (round 2)', () => {
     presentActionFailure?: NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>;
     opened?: (readonly [string, string])[];
     readConversations?: () => ResourceContent | Promise<ResourceContent>;
+    confirm?: NonNullable<PluginUiTestkitHostHandlers['confirm']>;
+    inInspector?: boolean;
   }>) {
     return await createPluginUiTestkit({
       identity: { instanceId: 'fixture-session-tab', mountNonce: 'fixture-session-tab' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: sessionTabSurface(),
+      ...(input.inInspector ? { launchInput: CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT } : {}),
       adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { paneHeader: true, overlays: true }),
       handlers: {
+        ...(input.confirm === undefined ? {} : { confirm: input.confirm }),
         ...(input.executeAction === undefined ? {} : { executeAction: input.executeAction }),
         ...(input.presentActionFailure === undefined ? {} : { presentActionFailure: input.presentActionFailure }),
         openSurface: ({ view, subPath }) => {
@@ -10099,6 +10123,64 @@ describe('Channels Session tab (round 2)', () => {
       },
     });
   }
+
+  it.each([false, true])('selects across Session groups and preserves a typed per-row pause failure (inspector=%s)', async (inInspector) => {
+    const conversations = jsonResource({ bindings: [
+      sessionBinding({ bindingId: 'binding-live', endpoint: { audience: 'shared', label: 'happier-dev' } }),
+      sessionBinding({ bindingId: 'binding-paused', enabled: false, endpoint: { audience: 'shared', label: 'Ops on-call' } }),
+    ] }, 'b');
+    const executeAction = vi.fn(async ({ input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (typeof input === 'object' && input !== null && 'bindingId' in input && input.bindingId === 'binding-paused') {
+        throw new PluginError({ code: 'channels_binding_set_enabled_conflict', details: { requestId: 'bulk-row-conflict', effectAttempted: false } });
+      }
+      return { kind: 'updated' };
+    });
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => ({
+      reason: 'This conversation changed.', nextStep: null, technicalDetails: [],
+    }));
+    const fixture = await mountSessionTab({ conversations, executeAction, presentActionFailure, inInspector });
+    try {
+      await selectConversationRows('channels-session-conversation:binding-live');
+      expect(document.querySelectorAll('[data-testid="channels-binding-selection-actions"]')).toHaveLength(1);
+      await fixture.press(await fixture.getByRole('button', { name: 'Pause selected' }));
+      await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(2));
+      expect(executeAction.mock.calls.map(([request]) => request.input)).toEqual([
+        { bindingId: 'binding-live', expectedRevision: 3, enabled: false },
+        { bindingId: 'binding-paused', expectedRevision: 3, enabled: false },
+      ]);
+      await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+        failure: expect.objectContaining({ errorCode: 'channels_binding_set_enabled_conflict', requestId: 'bulk-row-conflict', effectAttempted: false }),
+      })));
+      await expect(fixture.getByText('This conversation changed.')).resolves.toBeDefined();
+      expect(document.querySelector('[data-testid="channels-binding-selection-result-binding-paused"]')?.textContent).toContain('Ops on-call');
+      expect(document.body.textContent).toContain('1 completed');
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([
+    ['Resume selected', true], ['Unlink selected', true], ['Unlink selected', false],
+  ] as const)('runs the embedded %s selection with count confirmation=%s', async (verb, confirmed) => {
+    const conversations = jsonResource({ bindings: [
+      sessionBinding({ bindingId: 'binding-live', endpoint: { audience: 'shared', label: 'happier-dev' } }),
+      sessionBinding({ bindingId: 'binding-paused', enabled: false, endpoint: { audience: 'shared', label: 'Ops on-call' } }),
+    ] }, 'b');
+    const executeAction = vi.fn(async (_request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => ({ kind: 'updated' }));
+    const confirm = vi.fn<NonNullable<PluginUiTestkitHostHandlers['confirm']>>(async () => confirmed);
+    const fixture = await mountSessionTab({ conversations, executeAction, confirm });
+    try {
+      await selectConversationRows('channels-session-conversation:binding-live');
+      await fixture.press(await fixture.getByRole('button', { name: verb }));
+      if (verb === 'Unlink selected') await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('2') })));
+      if (!confirmed) { expect(executeAction).not.toHaveBeenCalled(); return; }
+      await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(2));
+      expect(executeAction.mock.calls.map(([request]) => ({ action: request.action, input: request.input }))).toEqual([
+        { action: verb === 'Unlink selected' ? CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete : CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled,
+          input: { bindingId: 'binding-live', expectedRevision: 3, ...(verb === 'Unlink selected' ? {} : { enabled: true }) } },
+        { action: verb === 'Unlink selected' ? CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete : CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled,
+          input: { bindingId: 'binding-paused', expectedRevision: 3, ...(verb === 'Unlink selected' ? {} : { enabled: true }) } },
+      ]);
+    } finally { await fixture.dispose(); }
+  });
 
   it('groups the conversations as Needs you, Live and Paused, each row naming its bot, and says the cause once', async () => {
     const fixture = await mountSessionTab({ conversations: threeConversations });
@@ -11183,6 +11265,8 @@ describe('Channels page (the one owner of linked conversations)', () => {
     readResource?: NonNullable<PluginUiTestkitHostHandlers['readResource']>;
     executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue>;
     surfaceContext?: ReturnType<typeof createChannelsSurfaceContext>;
+    confirm?: NonNullable<PluginUiTestkitHostHandlers['confirm']>;
+    presentActionFailure?: NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>;
   }>) {
     const openedSurfaces: (readonly [string, string])[] = [];
     const fixture = await createPluginUiTestkit({
@@ -11193,6 +11277,8 @@ describe('Channels page (the one owner of linked conversations)', () => {
       subPath: input.subPath,
       adapter: createChannelsSemanticAdapter(),
       handlers: {
+        ...(input.confirm === undefined ? {} : { confirm: input.confirm }),
+        ...(input.presentActionFailure === undefined ? {} : { presentActionFailure: input.presentActionFailure }),
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
         executeAction: input.executeAction ?? (async ({ action }) => {
           throw new Error(`Unexpected mounted Action: ${String(action)}`);
@@ -11210,6 +11296,93 @@ describe('Channels page (the one owner of linked conversations)', () => {
     });
     return { fixture, openedSurfaces };
   }
+
+  it.each(['Pause selected', 'Resume selected', 'Unlink selected'])('runs %s for the selected standalone conversations through existing Actions', async (verb) => {
+    const bindings = jsonResource({ bindings: ['Alpha', 'Beta', 'Retiring'].map((label, index) => ({
+      bindingId: `binding-${index + 1}`, revision: index + 3, connectionId: 'connection-1',
+      endpoint: { audience: 'shared', label }, target: { kind: 'session', summary: 'session-7' },
+      inputMode: 'addressedMessages', deliveryMode: 'repliesOnly', approval: { kind: 'off' },
+      enabled: index === 0, deletionState: index === 2 ? 'finalizingDelete' : 'none',
+    })) }, 'b');
+    const executeAction = vi.fn(async (_request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => ({ kind: 'updated' }));
+    const confirm = vi.fn<NonNullable<PluginUiTestkitHostHandlers['confirm']>>(async () => true);
+    const { fixture } = await mountPage({ subPath: '', bindings, executeAction, confirm,
+      surfaceContext: { ...createChannelsPageSurfaceContext(), page: { columnVisible: false } } });
+    try {
+      await selectConversationRows('channels-page-row-binding-1');
+      expect(document.querySelectorAll('[data-testid="channels-binding-selection-actions"]')).toHaveLength(1);
+      expect(executeAction).not.toHaveBeenCalled();
+      await fixture.press(await fixture.getByRole('button', { name: verb }));
+      await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(2));
+      for (const [index, request] of executeAction.mock.calls.entries()) {
+        expect(request[0]).toMatchObject({
+          action: verb === 'Unlink selected' ? CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete : CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled,
+          input: { bindingId: `binding-${index + 1}`, expectedRevision: index + 3,
+            ...(verb === 'Unlink selected' ? {} : { enabled: verb === 'Resume selected' }) },
+        });
+      }
+      if (verb === 'Unlink selected') expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('2') }));
+      else expect(confirm).not.toHaveBeenCalled();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('does not unlink any selected conversation when the count confirmation is declined', async () => {
+    const decoded = JSON.parse(new TextDecoder().decode(bindingsResource.bytes)) as { bindings: Record<string, unknown>[] };
+    const bindings = jsonResource({ bindings: [decoded.bindings[0], { ...decoded.bindings[0], bindingId: 'binding-2' }] }, 'd');
+    const executeAction = vi.fn(async (): Promise<JsonValue> => ({}));
+    const confirm = vi.fn<NonNullable<PluginUiTestkitHostHandlers['confirm']>>(async () => false);
+    const { fixture } = await mountPage({ subPath: '', bindings, executeAction, confirm,
+      surfaceContext: { ...createChannelsPageSurfaceContext(), page: { columnVisible: false } } });
+    try {
+      await selectConversationRows('channels-page-row-binding-1');
+      await fixture.press(await fixture.getByRole('button', { name: 'Unlink selected' }));
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+      expect(executeAction).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain('2 selected');
+    } finally { await fixture.dispose(); }
+  });
+
+  it('presents a typed count-confirmation failure without dispatching an unlink', async () => {
+    const decoded = JSON.parse(new TextDecoder().decode(bindingsResource.bytes)) as { bindings: Record<string, unknown>[] };
+    const bindings = jsonResource({ bindings: [decoded.bindings[0], { ...decoded.bindings[0], bindingId: 'binding-2' }] }, 'd');
+    const executeAction = vi.fn(async (): Promise<JsonValue> => ({}));
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => ({ reason: 'Confirmation is unavailable.', nextStep: null, technicalDetails: [] }));
+    const { fixture } = await mountPage({ subPath: '', bindings, executeAction, presentActionFailure,
+      confirm: async () => { throw new PluginError({ code: 'ui_host_unavailable' }); },
+      surfaceContext: { ...createChannelsPageSurfaceContext(), page: { columnVisible: false } } });
+    try {
+      await selectConversationRows('channels-page-row-binding-1');
+      await fixture.press(await fixture.getByRole('button', { name: 'Unlink selected' }));
+      await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'ui_host_unavailable' }) })));
+      expect(executeAction).not.toHaveBeenCalled();
+      await expect(fixture.getByText('Confirmation is unavailable.')).resolves.toBeDefined();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('keeps a standalone mixed unknown outcome on its named row until an explicit fresh read', async () => {
+    const decoded = JSON.parse(new TextDecoder().decode(bindingsResource.bytes)) as { bindings: Record<string, unknown>[] };
+    const bindings = jsonResource({ bindings: [decoded.bindings[0], { ...decoded.bindings[0], bindingId: 'binding-2', endpoint: { audience: 'shared', label: 'Ops on-call' } }] }, 'd');
+    const executeAction = vi.fn(async ({ input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (typeof input === 'object' && input !== null && 'bindingId' in input && input.bindingId === 'binding-2') {
+        throw new PluginError({ code: 'timeout', details: { requestId: 'bulk-unknown' } });
+      }
+      return { kind: 'updated' };
+    });
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => ({ reason: 'Check this conversation before changing it again.', nextStep: null, technicalDetails: [] }));
+    const { fixture } = await mountPage({ subPath: '', bindings, executeAction, presentActionFailure,
+      surfaceContext: { ...createChannelsPageSurfaceContext(), page: { columnVisible: false } } });
+    try {
+      await selectConversationRows('channels-page-row-binding-1');
+      await fixture.press(await fixture.getByRole('button', { name: 'Pause selected' }));
+      await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'timeout', requestId: 'bulk-unknown' }) })));
+      expect(document.querySelector('[data-testid="channels-binding-selection-result-binding-2"]')?.textContent).toContain('Ops on-call');
+      expect(document.querySelector('[data-testid="channels-binding-outcome-unknown"]')).toBeNull();
+      await expect(fixture.getByRole('button', { name: 'Resume selected', state: { disabled: true } })).resolves.toBeDefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
+      await vi.waitFor(async () => { expect((await fixture.getByRole('button', { name: 'Resume selected' })).state?.disabled).not.toBe(true); });
+      expect(executeAction).toHaveBeenCalledTimes(2);
+    } finally { await fixture.dispose(); }
+  });
 
   it('keeps bots and linking in Settings and sends every linked conversation to Channels', async () => {
     const { fixture, openedSurfaces } = await mountPage({ subPath: '', surfaceContext: createChannelsSurfaceContext() });

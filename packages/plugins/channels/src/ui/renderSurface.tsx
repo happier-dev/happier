@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
+import { BindingSelectionActions } from './bindingSelectionActions.js';
 import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
 import { useConversationProviderDisplayName, useConversationProviderDisplayNameResolver } from './providerDisplayName.js';
 import { useDiscussionCandidatePages, useSessionCandidatePages, type SessionCandidate as BindingCreateSessionCandidate } from './useSessionCandidatePages.js';
@@ -58,6 +59,7 @@ import {
   Stack,
   Status,
   Step,
+  type ListProps,
   type ListSectionData,
   Text,
   Tabs,
@@ -66,6 +68,7 @@ import {
   type PluginUiFocusTarget,
   isPluginActionConfirmationDeclined,
   useExecutePluginAction,
+  useListMultiSelectionController,
   useLivePluginResource,
   usePluginBrandDisplayNameResolver,
   usePluginHostApi,
@@ -3337,9 +3340,14 @@ function ConversationsIndexPage(props: Readonly<{
   onOpen: (bindingId: string) => void;
   onLink?: () => void;
   onOpenSettings: () => void;
+  operation: BindingEnablementOperation;
+  deleteOperation?: BindingDeleteOperation;
+  resource: ResourcePresentation;
+  onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement {
   const { onOpen, t } = props;
+  const selection = useListMultiSelectionController({ scopeKey: 'channels-conversations', rows: 'collection' });
   const resolveProviderName = useConversationProviderDisplayNameResolver();
   const providerName = React.useCallback(
     (providerPluginId: string) => resolveProviderName(providerPluginId)
@@ -3385,7 +3393,14 @@ function ConversationsIndexPage(props: Readonly<{
           ),
         })}
       />
-      <List sections={sections} keyForItem={conversationIndexRowKey} pageLayout={conversationIndexPageLayout} renderItem={renderRow} />
+      <List sections={sections} keyForItem={conversationIndexRowKey} pageLayout={conversationIndexPageLayout} renderItem={renderRow}
+        accessibilityLabel={t('plugins.channels.session.title', 'External conversations')} accessibilityPattern="grid"
+        selection={{ multiple: { store: selection, isItemSelectable: row => row.binding.deletionState === 'none' } }}
+        footer={<BindingSelectionActions bindings={bindings} setEnabled={props.operation.execute}
+          {...(props.deleteOperation === undefined ? {} : { unlink: props.deleteOperation.execute })}
+          resource={props.resource} onRefresh={props.onRefresh}
+          onReconciled={() => { props.operation.reset(); props.deleteOperation?.reset(); }} />}
+      />
       {/* Without the column (phones), its "Bots & connections" footer lives at the end of the list. */}
       <ItemGroup>
         <Item
@@ -8728,6 +8743,10 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
     return (
       <ConversationsIndexPage
         presentations={props.presentations}
+        operation={props.operation}
+        {...(props.deleteOperation === undefined ? {} : { deleteOperation: props.deleteOperation })}
+        resource={props.resource}
+        onRefresh={props.onRefresh}
         connections={props.connections}
         onOpen={navigation.openConversation}
         onOpenSettings={() => navigation.openSettings()}
@@ -8768,7 +8787,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
               testID="channels-binding-enable-error"
             />
           )}
-          {execution.status === 'outcomeUnknown' && !outcomeUnknownBindingIsVisible ? (
+          {execution.status === 'outcomeUnknown' && outcomeUnknownBindingId !== undefined && !outcomeUnknownBindingIsVisible ? (
             <Banner
               testID="channels-binding-outcome-unknown"
               tone="warning"
@@ -14617,6 +14636,19 @@ function SessionConversationsEmpty(props: Readonly<{
   );
 }
 
+function SessionBindingSelectionActions(props: Readonly<{
+  presentations: readonly BindingPresentation[];
+  resource: ResourcePresentation;
+  onRefresh: () => void;
+}>): React.ReactElement {
+  const enablement = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled);
+  const deletion = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingDelete);
+  const bindings = React.useMemo(() => props.presentations.map(({ binding }) => binding), [props.presentations]);
+  return <BindingSelectionActions bindings={bindings} setEnabled={enablement.execute} unlink={deletion.execute}
+    resource={props.resource} onRefresh={props.onRefresh}
+    onReconciled={() => { enablement.reset(); deletion.reset(); }} />;
+}
+
 /** The tab itself: one composition for the daemon read and the Account-local read. */
 function SessionConversationsTab(props: Readonly<{
   /** The Session this tab belongs to; linking from here keeps it. */
@@ -14634,6 +14666,7 @@ function SessionConversationsTab(props: Readonly<{
   const t = usePluginTranslation();
   const bodyHeight = useWidgetPresentation()?.geometry?.height;
   const { presentations, attentionByBindingId } = props;
+  const selection = useListMultiSelectionController({ scopeKey: props.sessionId, rows: 'collection', enabled: !props.offline });
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
   const onToggle = React.useCallback((bindingId: string) => {
     setExpandedId((current) => (current === bindingId ? null : bindingId));
@@ -14673,6 +14706,18 @@ function SessionConversationsTab(props: Readonly<{
     : null;
   const freshness = <SessionConversationsFreshness resource={props.resource} offline={props.offline} onRefresh={props.onRefresh} t={t} />;
   const listLabel = t('plugins.channels.session.title', 'External conversations');
+  const rowsProps = {
+    sections, keyForItem: sessionConversationRowKey, renderItem: renderRow,
+    accessibilityLabel: listLabel, testID: 'channels-session-conversations-list',
+  };
+  const listProps = (props.offline ? rowsProps : {
+    ...rowsProps,
+    selection: { multiple: { store: selection,
+      isItemSelectable: (row: SessionConversationRowModel) => row.presentation.binding.deletionState === 'none' } },
+    accessibilityPattern: 'grid' as const,
+    footer: <SessionBindingSelectionActions
+      presentations={presentations} resource={props.resource} onRefresh={props.onRefresh} />,
+  }) satisfies ListProps<SessionConversationRowModel>;
   if (props.inInspector) {
     return (
       <Stack gap="none" testID="channels-session-conversations">
@@ -14680,13 +14725,7 @@ function SessionConversationsTab(props: Readonly<{
         {empty ?? (
           <>
             {freshness}
-            <List accessibilityLabel={listLabel} testID="channels-session-conversations-list" density="flush">
-              {sections.map(section => (
-                <List.Section key={section.key} title={section.title}>
-                  {section.data.map(row => <React.Fragment key={sessionConversationRowKey(row)}>{renderRow(row)}</React.Fragment>)}
-                </List.Section>
-              ))}
-            </List>
+            <List {...listProps} density="flush" pageLayout={conversationIndexPageLayout} />
           </>
         )}
       </Stack>
@@ -14703,15 +14742,7 @@ function SessionConversationsTab(props: Readonly<{
   return (
     <Screen testID="channels-session-conversations" safeArea style={bodyHeight === undefined ? undefined : { height: bodyHeight }}>
       {header}
-      <List<SessionConversationRowModel>
-        sections={sections}
-        keyForItem={sessionConversationRowKey}
-        accessibilityLabel={listLabel}
-        testID="channels-session-conversations-list"
-        style={{ flex: 1 }}
-        header={freshness}
-        renderItem={renderRow}
-      />
+      <List {...listProps} style={{ flex: 1 }} header={freshness} />
     </Screen>
   );
 }
