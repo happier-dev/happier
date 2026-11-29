@@ -26,6 +26,7 @@ import {
   withExecutionRunStartFailureDetails,
   projectExecutionRunResolvedSelection,
 } from './index.js';
+import { ExecutionRunStartInputSchema } from '../../actions/specs/executionRuns.js';
 import { ReviewFindingSchema } from '../../reviews/ReviewFinding.js';
 import { ReviewFollowUpInputSchema } from '../../reviews/reviewFollowUp.js';
 import { ReviewFindingsV1Schema } from '../../messages/structured/reviewFindingsV1.js';
@@ -40,6 +41,29 @@ import type { ExecutionRunAgentIntentInputV1 } from '../../index.js';
 import { buildScmComparisonIdentity } from '../../scm/comparison.js';
 
 describe('executionRuns protocol', () => {
+  it.each([ExecutionRunStartInputSchema, ExecutionRunStartRequestSchema])(
+    'rejects a discarded start prompt and requires meaningful delegate and plan instructions',
+    schema => {
+      const start = {
+        intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      };
+      const wireResult = schema.safeParse({ ...start, prompt: 'Check the changes.' });
+      expect(wireResult.success ? 'prompt accepted' : wireResult.error.issues.map(issue => issue.path))
+        .toContainEqual(['prompt']);
+      for (const intent of ['delegate', 'plan']) {
+        for (const instructions of [undefined, '  ']) {
+          const result = schema.safeParse({ ...start, intent, instructions });
+          expect(result.success ? 'empty instructions accepted' : result.error.issues.map(issue => issue.path))
+            .toContainEqual(['instructions']);
+        }
+        expect(schema.safeParse({ ...start, intent, instructions: 'Check the changes.' })).toMatchObject({
+          success: true, data: { instructions: 'Check the changes.' },
+        });
+      }
+    },
+  );
+
   it('preserves an explicit native model reset instead of treating it as omitted child input', () => {
     expect(ExecutionRunStartRequestSchema.safeParse({
       intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },

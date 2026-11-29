@@ -539,6 +539,20 @@ export function refineExecutionRunStartRequest(
   value: ExecutionRunStartRequestRefinementValue,
   ctx: z.core.$RefinementCtx,
 ): void {
+  if (Object.prototype.hasOwnProperty.call(value, 'prompt')) {
+    ctx.addIssue({
+      code: "custom",
+      message: 'Use instructions to pass execution run start text',
+      path: ['prompt'],
+    });
+  }
+  if ((value.intent === 'delegate' || value.intent === 'plan') && !value.instructions?.trim()) {
+    ctx.addIssue({
+      code: "custom",
+      message: 'Delegate and plan runs require non-empty instructions',
+      path: ['instructions'],
+    });
+  }
   const modelTargetKey = buildBackendTargetKeyV2(value.runnerAgentTarget ?? value.backendTarget);
   if (value.resultContract && !value.localInputId) {
     ctx.addIssue({

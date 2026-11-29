@@ -52,11 +52,29 @@ export const ExecutionRunActionsMenu = React.memo((props: Readonly<{
     sendToSession?: Readonly<{ sessionTitle: string; onSend: (resultText: string) => void }> | null;
     deleteAction?: Readonly<{ pending: boolean; onDelete: () => void }> | null;
     facts: readonly ExecutionRunMenuFact[];
+    readProcessLine?: (signal: AbortSignal) => Promise<string | null>;
 }>) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const anchorRef = React.useRef<View>(null);
     const [open, setOpen] = React.useState(false);
+    const { readProcessLine } = props;
+    const [processDetails, setProcessDetails] = React.useState<{
+        read: typeof readProcessLine;
+        line: string | null;
+    } | null>(null);
+    const processLine = processDetails?.read === readProcessLine ? processDetails?.line : null;
+    React.useEffect(() => {
+        setProcessDetails(null);
+        if (!open || !readProcessLine) return;
+        const controller = new AbortController();
+        void readProcessLine(controller.signal).then(value => {
+            if (!controller.signal.aborted) setProcessDetails({ read: readProcessLine, line: value });
+        }).catch(() => {
+            // Process statistics are optional. Keep the authoritative Run details visible.
+        });
+        return () => controller.abort();
+    }, [open, readProcessLine]);
     const writeClipboard = useClipboardWrite(undefined, { enabled: open });
     const close = React.useCallback(() => setOpen(false), []);
     const iconColor = theme.colors.text.secondary;
@@ -167,12 +185,17 @@ export const ExecutionRunActionsMenu = React.memo((props: Readonly<{
         return items;
     }, [close, iconColor, lentRows, props.cancelResponse, props.cancelRun, props.copyResultText, props.deleteAction, props.onShowInTranscript, props.resultPending, props.sendToSession, writeClipboard]);
 
-    const factRows = React.useMemo<ActionListItem[]>(() => props.facts.map((fact) => ({
-        id: fact.id,
-        testID: `session-run-menu-fact-${fact.id}`,
-        label: fact.label,
-        right: <Text numberOfLines={1} selectable style={styles.factValue}>{fact.value}</Text>,
-    })), [props.facts, styles.factValue]);
+    const factRows = React.useMemo<ActionListItem[]>(() => {
+        const facts = props.facts.flatMap((fact): ExecutionRunMenuFact[] => fact.id === 'run' && processLine
+            ? [{ id: 'process', label: t('runPage.menu.process'), value: processLine }, fact]
+            : [fact]);
+        return facts.map((fact) => ({
+            id: fact.id,
+            testID: `session-run-menu-fact-${fact.id}`,
+            label: fact.label,
+            right: <Text numberOfLines={1} selectable style={styles.factValue}>{fact.value}</Text>,
+        }));
+    }, [processLine, props.facts, styles.factValue]);
 
     return (
         <View ref={anchorRef} collapsable={false} style={styles.anchor}>

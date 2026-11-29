@@ -121,6 +121,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
     acpCatalogSnapshot?: AcpCatalogSnapshotV1;
     hostSessionId?: string | null;
     daemonProcessLine?: string | null;
+    readProcessLine?: (signal: AbortSignal) => Promise<string | null>;
     /** The title of the conversation this Run was started from, when known. */
     originTitle?: string | null;
     /** The machine the Run works on, by name. A walkthrough conversation names it beside its model (lab WT3-D3). */
@@ -232,6 +233,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
                     sendToSession={props.sendToSession ?? null}
                     deleteAction={props.deleteAction}
                     facts={facts}
+                    readProcessLine={props.readProcessLine}
             />}
         />
     );

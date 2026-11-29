@@ -190,7 +190,7 @@ function liveRun(patch: Partial<ExecutionRunPublicState> = {}) {
 }
 function daemonRunListReply() {
     return DaemonExecutionRunListResponseSchema.parse({ runs: [{ ...runState,
-        happyHomeDir: '/tmp/happier', happySessionId: 's1', pid: 123,
+        happyHomeDir: '/tmp/happier', happySessionId: 's1', pid: 123, process: { pid: 123 },
         updatedAtMs: runState.finishedAtMs ?? runState.startedAtMs,
     }] });
 }
@@ -1193,6 +1193,10 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
     });
     it('applies only exact Run activity and preserves the loaded composer through live refresh and completion', async () => {
         runState = liveRun();
+        const original = boundary.call.getMockImplementation()!;
+        boundary.call.mockImplementation(async (method, input) => method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST
+            ? daemonRunListReply()
+            : original(method, input));
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(0);
         await mount(); await loaded();
         const mountedComposer = composer()[0]!;
@@ -1211,6 +1215,11 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         runState = liveRun({ status: 'succeeded' }); await refresh();
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(before + 2);
         expect(screen.findByTestId('session-run-details-loading')).toBeNull(); expect(composer()).toHaveLength(0);
+        expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toHaveLength(0);
+        await menu();
+        await vi.waitFor(() => expect(screen.findByTestId('session-run-menu-fact-process')).not.toBeNull());
+        expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toHaveLength(1);
+
         console.info('flows.F.G1 selected Run reads', { beforeOpen: 0, onOpen: before, unrelatedActivity: 1_000,
             unrelatedReads: 0, relevantActivityReads: calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length - before });
     });
@@ -1234,6 +1243,9 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                 return original(candidate, input);
             });
             try {
+                if (method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST) {
+                    getReply = async () => ({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' });
+                }
                 await mount();
                 await vi.waitFor(() => expect(calls(method).length).toBeGreaterThan(0));
                 const frame = boundary.frames.find(frame => frame.event === SOCKET_RPC_EVENTS.CALL

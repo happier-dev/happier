@@ -689,6 +689,8 @@ typed JSON error and candidate details rather than falling back to another
 Session or Home.
 
 Every `--intent` the `execution.run.start` Action accepts can be started this way.
+In 0.3 development builds, `delegate` and `plan` require non-empty initial
+instructions. Supply them with `--instructions`.
 Intents that carry typed input, such as `scm_commit_message` and
 `scm_diff_summary`, get their Run kind and run shape (retention, class and I/O
 mode) from the intent. Supply the typed input as `intentInput` through the

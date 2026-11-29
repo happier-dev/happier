@@ -71,13 +71,14 @@ function buildExecutionRunPublicStateFromDaemonEntry(params: Readonly<{
     };
 }
 
-export async function resolveDaemonExecutionRunFallback(params: Readonly<{
+type DaemonExecutionRunAddress = Readonly<{
     sessionId: string;
     serverId?: string | null;
     runId: string;
-    transcriptFallback?: ExecutionRunTranscriptFallback | null;
     signal?: AbortSignal;
-}>): Promise<ExecutionRunDaemonFallback | null> {
+}>;
+
+async function readDaemonExecutionRunEntry(params: DaemonExecutionRunAddress): Promise<DaemonExecutionRunEntry | null> {
     const normalizedSessionId = normalizeSessionId(params.sessionId);
     const explicitServerId = params.serverId?.trim() || null;
     if (!explicitServerId) return null;
@@ -97,7 +98,17 @@ export async function resolveDaemonExecutionRunFallback(params: Readonly<{
         ...(params.signal ? { signal: params.signal } : {}) });
     if (!listed || listed.ok !== true) return null;
 
-    const match = listed.runs.find((run) => String(run?.runId ?? '') === params.runId) ?? null;
+    return listed.runs.find((run) => run.runId === params.runId) ?? null;
+}
+
+export async function readDaemonExecutionRunProcessLine(params: DaemonExecutionRunAddress): Promise<string | null> {
+    return buildDaemonProcessLine(await readDaemonExecutionRunEntry(params));
+}
+
+export async function resolveDaemonExecutionRunFallback(params: DaemonExecutionRunAddress & Readonly<{
+    transcriptFallback?: ExecutionRunTranscriptFallback | null;
+}>): Promise<ExecutionRunDaemonFallback | null> {
+    const match = await readDaemonExecutionRunEntry(params);
     if (!match) return null;
 
     const run = buildExecutionRunPublicStateFromDaemonEntry({

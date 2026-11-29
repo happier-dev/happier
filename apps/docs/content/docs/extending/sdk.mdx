@@ -524,6 +524,7 @@ const started = await happier.actions.execution.run.start({
   backendTarget,
   permissionMode,
   intent: 'delegate',
+  instructions: 'Inspect the authentication failure.',
   runClass: 'long_lived',
   retentionPolicy: 'resumable',
   ioMode: 'streaming',
@@ -533,7 +534,6 @@ if (isHappierActionApprovalRequestCreated(started)) {
 }
 
 const run = happier.sessions.get(sessionId).runs.get(started.runId);
-await run.send('Inspect the authentication failure.');
 await run.sendAndWait('Fix it and summarize.', { localId: 'auth-followup-1' });
 const history = await run.history({ limit: 50 });
 await run.stop();

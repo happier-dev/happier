@@ -28,6 +28,7 @@ import { SessionRunWorkNotifications } from '@/components/sessions/work/RunWorkN
 import { renderExecutionRunStructuredMeta } from '@/components/sessions/runs/renderExecutionRunStructuredMeta';
 import { SessionExecutionRunInfoCard } from '@/components/sessions/runs/details/SessionExecutionRunInfoCard';
 import {
+    readDaemonExecutionRunProcessLine,
     resolveDaemonExecutionRunFallback,
     type ExecutionRunTranscriptFallback,
 } from '@/components/sessions/runs/details/resolveDaemonExecutionRunFallback';
@@ -249,6 +250,16 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const loadGenerationRef = React.useRef(0);
     const loadControllerRef = React.useRef<AbortController | null>(null);
 
+    const readProcessLine = React.useCallback((signal: AbortSignal) => {
+        if (!hasQualifiedSession || !explicitServerId || props.sessionId === null) return Promise.resolve(null);
+        return readDaemonExecutionRunProcessLine({
+            sessionId: props.sessionId,
+            serverId: explicitServerId,
+            runId: props.runId,
+            signal,
+        });
+    }, [explicitServerId, hasQualifiedSession, props.runId, props.sessionId]);
+
     const load = React.useCallback(async () => {
         loadControllerRef.current?.abort();
         const controller = new AbortController();
@@ -356,6 +367,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             return;
         }
         loadedRunAddressRef.current = runAddressKey;
+        setDaemonProcessLine(null);
         setState({
             status: 'loaded',
             run,
@@ -373,21 +385,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 else if (isCurrentRequest() && !completed.ok) setInteractionError(
                     typeof completed.error === 'string' && completed.error.trim() ? completed.error : t('runs.runDetails.failedToLoad'));
             }
-            return;
-        }
-        const daemonFallback = await resolveDaemonExecutionRunFallback({
-            sessionId: props.sessionId,
-            serverId: explicitServerId,
-            runId: props.runId,
-            signal: controller.signal,
-            transcriptFallback: transcriptFallback ?? {
-                run,
-                latestToolResult: result.latestToolResult,
-            },
-        }).catch(() => null);
-        if (!isCurrentRequest()) return;
-        if (daemonFallback?.daemonProcessLine) {
-            setDaemonProcessLine(daemonFallback.daemonProcessLine);
         }
     }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, sessionMessagesLoaded, source, transcriptFallback]);
 
@@ -931,7 +928,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         nativeModelCatalog={nativeModelCatalog}
                         sessionModels={sessionModels}
                         hostSessionId={props.sessionId}
-                        daemonProcessLine={daemonProcessLine}
+                        daemonProcessLine={state.source === 'daemon_fallback' ? daemonProcessLine : null}
+                        readProcessLine={state.source === 'session_rpc' && props.sessionId !== null ? readProcessLine : undefined}
                         originTitle={discussionOriginTitle}
                         machineName={machine.name}
                         machineReachable={machineReachable}
