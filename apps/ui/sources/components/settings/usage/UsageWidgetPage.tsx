@@ -84,7 +84,7 @@ import {
 } from './widgets/usageWidgetBatch';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsageScopeRefusalLine, UsageSessionPageHost, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePagePlanOwnershipNoticeContext, UsageScopeRefusalLine, UsageSessionPageHost, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
 import { readUsagePageWorkCauses, usageWorkCauseLabel } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
@@ -262,8 +262,37 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{ lay
   const { binding, page } = props;
   const layout = props.layout;
   const needsFilterFallback = !useUsageWidgetBatchInventorySelection(Boolean, Object.is);
+  const appsShown = readUsageAppCallsEnvironmentIds(page.scope.sources) !== null;
+  const ready = layout.state.status === 'ready' ? layout.state : null;
+  const items = ready?.items;
+  const rows = React.useMemo(() => items ? flattenWidgetLayoutWidgetsV1(items) : [], [items]);
+  const instances = React.useMemo(() => rows.map(row => row.instance), [rows]);
+  const [limitsSources, setLimitsSources] = React.useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
+  const registerLimits = React.useCallback((instanceId: string, sources: readonly string[]) => {
+    setLimitsSources(current => new Map(current).set(instanceId, sources));
+    return () => setLimitsSources(current => {
+      if (current.get(instanceId) !== sources) return current;
+      const next = new Map(current);
+      next.delete(instanceId);
+      return next;
+    });
+  }, []);
+  // Read layout order here so mount order and viewport changes cannot pick a different leader.
+  const leaderBySource = React.useMemo(() => {
+    const leaders = new Map<string, string>();
+    if (limitsSources.size > 0) {
+      for (const { id } of instances) {
+        for (const source of limitsSources.get(id) ?? []) {
+          if (!leaders.has(source)) leaders.set(source, id);
+        }
+      }
+    }
+    return leaders;
+  }, [instances, limitsSources]);
+  const planOwnershipNotice = React.useMemo(() => ({ registerLimits, leaderBySource }), [registerLimits, leaderBySource]);
   const selectPageFacts = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
-    readUsagePageFacts(slices, needsFilterFallback), [needsFilterFallback]);
+    readUsagePageFacts(slices, needsFilterFallback, leaderBySource, appsShown),
+  [needsFilterFallback, leaderBySource, appsShown]);
   const pageRead = useUsageWidgetBatchSelection(selectPageFacts, sameUsagePageFacts);
   const { facts, agentIds: resultAgents } = pageRead;
   const filterSlices = React.useMemo(() => pageRead.filterFallback ?? [], [pageRead.filterFallback]);
@@ -302,10 +331,6 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{ lay
   );
 
   // With no visit lens, the toolbar shows and edits the displayed placements' metrics.
-  const ready = layout.state.status === 'ready' ? layout.state : null;
-  const items = ready?.items;
-  const rows = React.useMemo(() => items ? flattenWidgetLayoutWidgetsV1(items) : [], [items]);
-  const instances = React.useMemo(() => rows.map(row => row.instance), [rows]);
   const projection = useAppShellPluginUiProjectionModel();
   const candidates = React.useMemo(() => instances.flatMap(instance => {
     const candidate = readWidgetDescriptor(projection, instance.definition);
@@ -506,7 +531,6 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{ lay
   />, [page.period, page.scope.costBasis, facts.coverageIncomplete, admittedFilters, selectPeriod, selectCostBasis, costBasisOptions,
     costBasisPending, metricOptions, metric, metricPending, changeMetric, props.sessionId]);
 
-  const appsShown = readUsageAppCallsEnvironmentIds(page.scope.sources) !== null;
   // Your apps recorded nothing in the period: the scene says it once, in the cards' place.
   const appsNothing = appsShown && facts.nothingRecorded;
   // The selected document and the named-view inventory settle independently.
@@ -550,39 +574,47 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{ lay
           page shows them again as soon as a call is recorded. Hidden, they say nothing to the eye or the reader. */}
       <View testID="usage-page.cards" style={appsNothing ? styles.cardsWithdrawn : undefined}
         accessibilityElementsHidden={appsNothing} importantForAccessibility={appsNothing ? 'no-hide-descendants' : 'auto'}>
-      <UsageDrillProvider value={drill}>
-      <WidgetArea
-        port={props.port}
-        context={props.context}
-        layout={layout}
-        bodyInputOverrides={visitMetricBindings}
-        geometry="grid"
-        title={selected?.name ?? t('usage.board.page.title')}
-        surfaceName={selected?.name ?? t('usage.board.page.title')}
-        dashboard={dashboard}
-        testID="usage-area"
-      />
-      </UsageDrillProvider>
+        <UsageDrillProvider value={drill}>
+          <UsagePagePlanOwnershipNoticeContext.Provider value={planOwnershipNotice}>
+            <WidgetArea
+              port={props.port}
+              context={props.context}
+              layout={layout}
+              bodyInputOverrides={visitMetricBindings}
+              geometry="grid"
+              title={selected?.name ?? t('usage.board.page.title')}
+              surfaceName={selected?.name ?? t('usage.board.page.title')}
+              dashboard={dashboard}
+              testID="usage-area"
+            />
+          </UsagePagePlanOwnershipNoticeContext.Provider>
+        </UsageDrillProvider>
       </View>
     </UsageAgentColorProvider>
   );
 }
 
 /** Select only facts rendered by page chrome; widget evidence stays with its body. */
-function readUsagePageFacts(slices: readonly UsageQueryResultSlice[], needsFilterFallback: boolean) {
+function readUsagePageFacts(
+  slices: readonly UsageQueryResultSlice[],
+  needsFilterFallback: boolean,
+  leaderBySource?: ReadonlyMap<string, string>,
+  appsShown = false,
+) {
   const accounting = slices.find(slice => slice.accounting)?.accounting;
   const freshness = accounting ? readUsagePageFreshness(slices) : null;
   const observedAt = freshness?.asOfMs ?? null;
   const olderReadAtMs = freshness?.retainedAccountingReadAtMs
     ?? (observedAt !== null && isUsageObservationFromEarlierDay(observedAt) ? observedAt : null);
   const olderSource = freshness?.olderSource ?? null;
+  const nothingRecorded = readUsagePageNothingRecorded(slices);
   return {
     // Until unfiltered inventory answers, keep the existing displayed-result choices.
     filterFallback: needsFilterFallback ? slices : null,
     agentIds: readUsageChartAgentIds(slices),
     facts: {
       pending: describeUsagePagePendingSources(slices),
-      failure: readUsagePageFailure(slices),
+      failure: readUsagePageFailure(slices, appsShown && nothingRecorded ? undefined : leaderBySource),
       newerServer: describeUsagePageNewerServerSources(slices),
       workOffline: readUsagePageWorkOffline(slices),
       workCauses: readUsagePageWorkCauses(slices),
@@ -594,7 +626,7 @@ function readUsagePageFacts(slices: readonly UsageQueryResultSlice[], needsFilte
       machines: accounting?.breakdowns?.machine?.length ?? null,
       agents: accounting?.breakdowns?.agent?.length ?? null,
       coverageIncomplete: slices.some(slice => readUsageCoverageGaps(slice, ['accounting']).length > 0),
-      nothingRecorded: readUsagePageNothingRecorded(slices),
+      nothingRecorded,
     },
   };
 }

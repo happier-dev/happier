@@ -1,3 +1,5 @@
+// Start the registry at its entry before the chart graph reads generated Agent descriptors.
+import '@/agents/registry/registryUiBehavior';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -52,6 +54,20 @@ describe('the page failure fact', () => {
     expect(failure).toMatchObject({ retryable: true, retainedQuotaAsOfMs: 100 });
     expect(failure?.reason).toContain(reason);
     expect(failure?.reason).toContain(t('usage.board.page.coverageFailed', { sources: usageSourceTitle('quota') }));
+  });
+  it('yields only the ownership causes Limits already presents', () => {
+    const shown = { source: 'quota:work', status: 'error', errorCode: 'ownership_unproven' } as const;
+    const other = { ...shown, source: 'quota:personal' };
+    const timeout = { ...shown, errorCode: 'provider_account_usage_read_failed' };
+    const limits = new Set([shown.source]);
+    const aggregate = { ...shown, source: 'quota' };
+    expect.soft(readUsagePageFailure([{ sources: [aggregate, shown] }, { sources: [shown] }], limits)).toBeNull();
+    expect.soft(readUsagePageFailure([{ sources: [aggregate] }], limits)?.retryable).toBe(true);
+    expect.soft(readUsagePageFailure([{ sources: [shown, other] }], limits)?.reason)
+      .toBe(t('connectedServices.errors.quotaOwnershipUnproven', {}));
+    expect.soft(readUsagePageFailure([{ sources: [timeout] }, { sources: [shown] }], limits)).toMatchObject({
+      reason: t('usage.board.page.coverageFailed', { sources: usageSourceTitle('quota') }), retryable: true,
+    });
   });
 });
 

@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { UsageExactHistoryDemandContext } from '../usageMountedControls';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -36,6 +39,7 @@ import {
   usagePartialHistoryLabel,
   usageSourceTitle,
   UsageBodyReading,
+  UsagePagePlanOwnershipNoticeContext,
 } from '../usageBodyKit';
 import { useUsageWidgetPageHasCoverageDetail } from '../usageWidgetBatch';
 import { useUsageDisclosureCommand, useUsageRetryCommand, type UsageRetryRead } from '../usageMountedControls';
@@ -45,6 +49,9 @@ import type { UsagePlanAccountName } from './useUsagePlans';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 type PlanAccountReadKind = 'failed' | 'pending' | 'partial';
+
+type HeldPlanAccount = Readonly<{ name: string; source: string; canRetry: boolean }>;
+const NO_HELD_ACCOUNTS: readonly HeldPlanAccount[] = [];
 
 function isOwnershipUnproven(account: UsagePlanAccount): boolean {
   return isUsageQuotaOwnershipUnproven(account.state);
@@ -77,27 +84,32 @@ export function readPendingPlanAccountCount(accounts: readonly UsagePlanAccount[
 export function readPlanAccountsStatement(
   accounts: readonly UsagePlanAccount[],
   nameOf: (account: UsagePlanAccount) => UsagePlanAccountName,
-): Readonly<{ kind: PlanAccountReadKind; reason: string; asOf: number | null; accounts: number; unreadCount: number; canRetry: boolean;
-  /** The accounts whose ownership is unconfirmed, and the statement's other causes without them. */
-  ownershipNames: readonly string[]; otherReason: string }> | null {
-  const ownershipNames: string[] = [];
+): Readonly<{
+  kind: PlanAccountReadKind;
+  asOf: number | null;
+  accounts: number;
+  unreadCount: number;
+  heldAccounts: readonly HeldPlanAccount[];
+  other: Readonly<{ kind: PlanAccountReadKind; reason: string; retryableFailure: boolean }> | null;
+}> | null {
+  const heldAccounts: HeldPlanAccount[] = [];
   let unreadCount = 0;
   const affected: { account: UsagePlanAccount; kind: PlanAccountReadKind }[] = [];
   for (const account of accounts) {
     if (isOwnershipUnproven(account)) {
-      ownershipNames.push(nameOf(account).title);
+      heldAccounts.push({ name: nameOf(account).title, source: account.state.source,
+        canRetry: canRetryUsageCoverageFailure(account.state) });
       continue;
     }
     if (isUsagePlanAccountSettledUnread(account)) unreadCount++;
     const kind = planAccountReadKind(account);
     if (kind) affected.push({ account, kind });
   }
-  if (affected.length === 0 && ownershipNames.length === 0) return null;
+  if (affected.length === 0 && heldAccounts.length === 0) return null;
 
   const kind: PlanAccountReadKind = affected.some((entry) => entry.kind === 'failed') ? 'failed'
     : affected.some((entry) => entry.kind === 'pending') ? 'pending' : 'partial';
-  const reasons: string[] = [];
-  const otherReasons: string[] = [];
+  let otherReason = '';
   if (affected.length > 0) {
     const sources = kind === 'pending' ? t('connectedServices.purposeTargets.poolAccounts', { count: readPendingPlanAccountCount(accounts) })
       : affected.length === accounts.length && accounts.length > 1
@@ -105,27 +117,20 @@ export function readPlanAccountsStatement(
       : affected.map((entry) => nameOf(entry.account).title).join(', ');
     // The head's time still describes its freshness. Retained coverage is a separate fact.
     const partialHistory = affected.some(({ account }) => !account.read?.current || hasPartialQuotaHistory(account));
-    if (kind !== 'partial') otherReasons.push(t(kind === 'failed' ? 'usage.board.page.coverageFailed' : 'usage.board.page.coveragePending', { sources }));
-    else if (partialHistory) otherReasons.push(usagePartialHistoryLabel());
+    if (kind !== 'partial') otherReason = t(kind === 'failed' ? 'usage.board.page.coverageFailed' : 'usage.board.page.coveragePending', { sources });
+    else if (partialHistory) otherReason = usagePartialHistoryLabel();
   }
-  if (ownershipNames.length > 0) {
-    reasons.push(t('connectedServices.errors.quotaOwnershipUnproven', { accounts: ownershipNames.join(', ') }));
-  }
-  reasons.push(...otherReasons);
   const times = affected
     .map((entry) => entry.account.read?.current ? entry.account.state.asOfMs ?? entry.account.observedAtMs : null)
     .filter((time): time is number => typeof time === 'number');
   return {
-    kind: ownershipNames.length > 0 ? 'failed' : kind,
-    reason: reasons.join(' · '),
+    kind: heldAccounts.length > 0 ? 'failed' : kind,
     asOf: times.length ? Math.min(...times) : null,
-    accounts: affected.length + ownershipNames.length,
+    accounts: affected.length + heldAccounts.length,
     unreadCount,
-    canRetry: ownershipNames.length > 0 || kind === 'failed'
-      ? accounts.some(({ state }) => canRetryUsageCoverageFailure(state))
-      : kind === 'partial',
-    ownershipNames,
-    otherReason: otherReasons.join(' · '),
+    heldAccounts,
+    other: affected.length ? { kind, reason: otherReason,
+      retryableFailure: kind === 'failed' && affected.some(({ account }) => canRetryUsageCoverageFailure(account.state)) } : null,
   };
 }
 
@@ -189,20 +194,43 @@ export function UsagePlanAccountStates(props: Readonly<{
    */
   leadsAccountStates?: boolean;
   /**
-   * A body derived from the allowances (Projections, Resets, Plan fit): when the sheet's header and Limits already say
-   * why nothing can be drawn, it says only what it will show, as {@link UsagePlansNothingRead} does (USAGE-DESIGN-PASS-57 #2).
+   * What an empty body will show when the page assigned its cause elsewhere (USAGE-DESIGN-PASS-57 #2).
    */
   promise?: string;
   showStandaloneUnreadCount?: boolean;
 }>) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const text = usePlanText();
-  const statement = readPlanAccountsStatement(props.accounts, props.nameOf);
-  const mode = statement ? planAccountStatesMode(statement.kind, pageHasDetail, props.replacesContent === true,
-    props.accounts.map(account => account.state)) : 'hidden';
-  const leadsReason = mode === 'reason' && props.leadsAccountStates === true;
-  const retry = useUsageRetryCommand(props.onRetry, (mode === 'line' || leadsReason) && statement?.canRetry === true);
-  if (statement?.kind === 'pending' && props.pendingInHeadline) {
+  const { accounts, nameOf } = props;
+  const statement = React.useMemo(() => readPlanAccountsStatement(accounts, nameOf), [accounts, nameOf]);
+  const ownershipNotice = React.useContext(UsagePagePlanOwnershipNoticeContext);
+  const instanceId = React.useContext(WidgetFrameInstanceIdContext);
+  const presented = useLayoutPresentationActive();
+  const states = React.useMemo(() => accounts.map(account => account.state), [accounts]);
+  const heldAccounts = statement?.heldAccounts ?? NO_HELD_ACCOUNTS;
+  // Register source identity independently of translated names or whether this card wins the assignment.
+  const ownershipSources = useShallow((held: readonly HeldPlanAccount[]) => held.map(account => account.source))(heldAccounts);
+  const registerLimits = ownershipNotice?.registerLimits;
+  const replacesContent = props.replacesContent === true;
+  const candidateMode = statement ? planAccountStatesMode(statement.kind, pageHasDetail, replacesContent, states) : 'hidden';
+  const eligible = presented && pageHasDetail && props.leadsAccountStates === true
+    && (candidateMode === 'line' || candidateMode === 'reason');
+  React.useLayoutEffect(() => {
+    if (eligible && instanceId !== null && ownershipSources.length > 0)
+      return registerLimits?.(instanceId, ownershipSources);
+  }, [eligible, instanceId, ownershipSources, registerLimits]);
+
+  const visibleHeld = ownershipNotice && pageHasDetail && heldAccounts.length
+    ? heldAccounts.filter(account => ownershipNotice.leaderBySource.get(account.source) === instanceId) : heldAccounts;
+  const other = statement?.other;
+  const kind = visibleHeld.length > 0 ? 'failed' : other?.kind;
+  const mode = kind === statement?.kind ? candidateMode
+    : kind ? planAccountStatesMode(kind, pageHasDetail, replacesContent, states) : 'hidden';
+  const showsLine = mode === 'line' || (mode === 'reason' && props.leadsAccountStates === true);
+  const canRetry = showsLine && (visibleHeld.some(account => account.canRetry)
+    || other?.retryableFailure === true || kind === 'partial');
+  const retry = useUsageRetryCommand(props.onRetry, canRetry);
+  if (kind === 'pending' && props.pendingInHeadline) {
     // Holds the room the settled coverage line takes. The Usage page names coverage once in its header and
     // draws no such line when settled, so it holds none (else the body would shrink by the line at settle).
     return pageHasDetail ? null : <View style={{ minHeight: HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx }} />;
@@ -211,33 +239,36 @@ export function UsagePlanAccountStates(props: Readonly<{
     return <UsageCoverageLine slice={props.slice} sources={['quota']} onRetry={props.onRetry} testID={`${props.testID}.coverage`} />;
   }
   if (mode === 'reading') return <UsageBodyReading testID={`${props.testID}.loading`} />;
-  if (mode === 'hidden') return props.replacesContent && props.promise && statement.unreadCount === props.accounts.length
+  if (mode === 'hidden') return replacesContent && props.promise
+    && (heldAccounts.length > visibleHeld.length || (!props.leadsAccountStates && statement.unreadCount === props.accounts.length))
     ? <UsagePlanPromiseLine testID={`${props.testID}.promise`} promise={props.promise} /> : null;
-  // One cause, said once: Limits keeps it; a derived body says only its promise.
-  if (mode === 'reason' && !props.leadsAccountStates)
+  // A body with no locally presented cause says what it will show.
+  if (!showsLine)
     return props.promise ? <UsagePlanPromiseLine testID={`${props.testID}.promise`} promise={props.promise} /> : null;
-  const held = statement.ownershipNames.length;
-  const reason = held === 0 ? statement.reason : [props.leadsAccountStates
+  const held = visibleHeld.length;
+  const ownershipReason = held > 0 ? props.leadsAccountStates
     ? t('connectedServices.errors.quotaOwnershipUnproven', { accounts: t('connectedServices.purposeTargets.poolAccounts', { count: held }) })
-    : t('usage.board.plans.heldBackOwnership'), statement.otherReason].filter(Boolean).join(' · ');
+    : t('usage.board.plans.heldBackOwnership') : null;
+  const reason = [ownershipReason, other?.reason].filter(Boolean).join(' · ');
   const names = held > 0 && props.leadsAccountStates ? (
     <UsagePlanDisclosure title={t('common.details')} testID={`${props.testID}.heldBack`}>
-      <Text style={[styles.identityQualifier, text.detail]}>{statement.ownershipNames.join(', ')}</Text>
+      <Text style={[styles.identityQualifier, text.detail]}>{visibleHeld.map(account => account.name).join(', ')}</Text>
     </UsagePlanDisclosure>
   ) : null;
-  const unread = !pageHasDetail && (props.showStandaloneUnreadCount || props.promise) && statement.unreadCount > 0
+  const unread = !pageHasDetail && !props.leadsAccountStates
+    && (props.showStandaloneUnreadCount || props.promise) && statement.unreadCount > 0
     ? t('usage.board.plans.capacityNotRead', { count: statement.unreadCount }) : null;
-  const lineReason = unread && statement.kind === 'partial' && statement.unreadCount === statement.accounts
+  const lineReason = unread && kind === 'partial' && statement.unreadCount === statement.accounts
     ? unread : [reason, unread].filter(Boolean).join(' · ');
-  const pending = statement.kind === 'pending';
+  const pending = kind === 'pending';
   // A denial or failed read keeps its text and glyph (DESIGN "failures and denials keep their text and glyph"), with the
   // Retry the statement exposes; never the empty state's scene (USAGE-DESIGN-PASS-57 #3).
   const line = mode === 'reason' ? <SurfaceStateCard testID={`${props.testID}.reason`} kind="unavailable" layout="inline"
       size="line" replacesContent title={reason}
-      {...(statement.canRetry ? { action: { label: t('common.retry'), onPress: retry } } : {})} />
+      {...(canRetry ? { action: { label: t('common.retry'), onPress: retry } } : {})} />
     : <SurfaceFreshnessLine testID={props.testID} asOf={statement.asOf} reason={lineReason} busy={pending}
-      tone={statement.kind === 'failed' ? 'warning' : 'neutral'}
-      {...(statement.canRetry ? { action: { label: t('common.retry'), onPress: retry } } : {})} />;
+      tone={kind === 'failed' ? 'warning' : 'neutral'}
+      {...(canRetry ? { action: { label: t('common.retry'), onPress: retry } } : {})} />;
   return names ? <View style={styles.heldBack}>{line}{names}</View> : line;
 }
 

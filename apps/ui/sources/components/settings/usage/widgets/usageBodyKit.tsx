@@ -1077,12 +1077,29 @@ export function describeUsagePageNewerServerSources(slices: readonly Pick<UsageQ
   return names.length ? t('usage.board.page.coverageNeedsNewerServer', { sources: names.join(', ') }) : null;
 }
 
+/** The page assigns each qualified ownership cause to one eligible Limits placement. */
+export const UsagePagePlanOwnershipNoticeContext = React.createContext<Readonly<{
+  registerLimits(instanceId: string, sources: readonly string[]): () => void;
+  leaderBySource: ReadonlyMap<string, string>;
+}> | null>(null);
+
 /**
  * One notice for failed reads owned by the page. The same typed failures decide its
  * wording, recovery, and the time of any retained quota reading.
  */
-export function readUsagePageFailure(slices: readonly Pick<UsageQueryResultSlice, 'sources' | 'howYouWork'>[]) {
-  const failures = readUsagePageFailures(slices);
+export function readUsagePageFailure(
+  slices: readonly Pick<UsageQueryResultSlice, 'sources' | 'howYouWork'>[],
+  ownershipShownInLimits?: Pick<ReadonlySet<string>, 'size' | 'has'>,
+) {
+  const failures = slices.flatMap(slice => {
+    const failed = readUsagePageFailures([slice]);
+    if (!ownershipShownInLimits?.size) return failed;
+    // The batch's quota summary echoes the error of a qualified source in this slice.
+    // When there are qualified ownership causes, they alone identify who is refused.
+    const hasQualifiedOwnership = failed.some(source => source.source !== 'quota' && isUsageQuotaOwnershipUnproven(source));
+    return failed.filter(source => !isUsageQuotaOwnershipUnproven(source)
+      || (source.source === 'quota' ? !hasQualifiedOwnership : !ownershipShownInLimits.has(source.source)));
+  });
   const scopeRefusal = readUsageScopeRefusal(failures);
   const eligible = failures.filter(canRetryUsageCoverageFailure);
   const retryable = eligible.filter(source => !isUsageQuotaOwnershipUnproven(source));

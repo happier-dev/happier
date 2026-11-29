@@ -50,6 +50,7 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { ItemRowActions, type ItemRowActionsProps } from '@/components/ui/lists/ItemRowActions';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { UsagePeriodSummaryWidget } from './widgets/UsagePeriodSummaryWidget';
@@ -57,7 +58,7 @@ import { UsageCoachWidget } from './widgets/UsageCoachWidget';
 import { UsageWidgetPage } from './UsageWidgetPage';
 import { buildUsageRouteParams, resolveUsagePageInitialFilters, type UsageRouteWritableParams } from './usageRouteParams';
 import { describeUsageWidgetSlotValue, type UsageWidgetPageScope } from './usageWidgetPageContext';
-import { USAGE_SESSION_WIDGET_PRESET_ID, USAGE_WIDGET_PRESET_IDS } from './usageWidgetPresets';
+import { createUsageWidgetPresets, USAGE_SESSION_WIDGET_PRESET_ID, USAGE_WIDGET_PRESET_IDS } from './usageWidgetPresets';
 import * as usageAnalytics from '@/sync/api/account/usageAnalytics';
 import * as usageWidgetResource from './useUsageWidgetResource';
 import { UsageCostFactsWidget } from './widgets/UsageCostFactsWidget';
@@ -115,17 +116,15 @@ let unregister: (() => void) | undefined;
 let socketBoundary: ReturnType<typeof installDisconnectedServerSocketBoundary> | undefined;
 
 // Existing filter journeys keep all cards in their measured viewport; viewport admission has its own journey below.
-const visibleContentGeometry = { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, 0, 1000, 300) };
-const visibleScrollGeometry = { getInnerViewRef: () => visibleContentGeometry };
-const visiblePageGeometry = {
-    createNodeMock: (node: Readonly<{ props: Record<string, unknown> }>) =>
-        node.props.testID === 'usage-page' ? visibleScrollGeometry : visibleContentGeometry,
-};
-
-async function renderMeasuredPage(element: React.ReactElement) {
-    const screen = await renderScreen(element, visiblePageGeometry);
+async function renderMeasuredPage(element: React.ReactElement, width = 1000) {
+    const contentGeometry = { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, 0, width, 300) };
+    const scrollGeometry = { getInnerViewRef: () => contentGeometry };
+    const screen = await renderScreen(element, {
+        createNodeMock: (node: Readonly<{ props: Record<string, unknown> }>) =>
+            node.props.testID === 'usage-page' ? scrollGeometry : contentGeometry,
+    });
     await act(async () => screen.findByTestId('usage-page')!.props.onLayout?.({
-        nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 900 } },
+        nativeEvent: { layout: { x: 0, y: 0, width, height: 900 } },
     }));
     return screen;
 }
@@ -1541,11 +1540,22 @@ describe('mounted Usage page scope commands', () => {
         }
     });
 
-    it.each(['quota', 'quota and accounting', 'ownership refusal', 'ownership refusal and saved Views failure'] as const)('owns the Plans read notice for %s', async (cause) => {
+    it.each([
+        { cause: 'quota', width: 1440 },
+        { cause: 'quota and accounting', width: 1440 },
+        { cause: 'ownership refusal', width: 1440 },
+        { cause: 'ownership refusal', width: 390 },
+        { cause: 'ownership refusal with two Limits', width: 1440 },
+        { cause: 'ownership refusal and saved Views failure', width: 1440 },
+    ] as const)('owns the Plans read notice for $cause at $width px', async ({ cause, width }) => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
         let failed = true;
         const accountingFails = cause === 'quota and accounting';
         const viewsFail = cause === 'ownership refusal and saved Views failure';
-        const ownershipRefused = cause === 'ownership refusal' || viewsFail;
+        const twoLimits = cause === 'ownership refusal with two Limits';
+        let ownershipRefused = cause === 'ownership refusal' || twoLimits || viewsFail;
+        let layoutArtifact: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
+        let ownershipReads = 0;
         let savedViewsFailed = viewsFail;
         let savedViewsReads = 0;
         const nowMs = Date.now();
@@ -1568,9 +1578,11 @@ describe('mounted Usage page scope commands', () => {
                     ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json(accounting);
                 if (request.path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || request.path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1)
                     return Response.json({ status: 'deleted', revision: 1 });
-                if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return ownershipRefused
-                    ? Response.json({ error: 'ownership_unproven' }, { status: 409 })
-                    : Response.json({ source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: 600_000 });
+                if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') {
+                    ownershipReads += 1;
+                    return ownershipRefused ? Response.json({ error: 'ownership_unproven' }, { status: 409 })
+                        : Response.json({ source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: 600_000 });
+                }
                 if (request.path === '/v4/connect/qualified/provider-account-usage/record') return failed
                     ? Response.json({ error: 'provider_account_usage_read_failed' }, { status: 503 })
                     : Response.json({ content: { t: 'plain', v: record }, metadata: { fetchedAt: nowMs, staleAfterMs: 600_000, status: 'ok' }, sources: [source] });
@@ -1590,51 +1602,95 @@ describe('mounted Usage page scope commands', () => {
                     savedViewsReads += 1;
                     if (savedViewsFailed) return Response.json({ error: 'database_transaction_timeout' }, { status: 503 });
                 }
+                if (layoutArtifact && request.path.startsWith('/v1/artifacts'))
+                    return layoutArtifact.request(request.url, { method: request.method, body: JSON.stringify(request.body) });
                 return artifacts.handle(request.url.toString(), { method: request.method })
                     ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
             } });
         const server = home.homes.a!;
         publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
         publishAppliedActiveServerRuntimeAvailability(true);
+        const firstLimits = 'limits-z';
+        const secondLimits = 'limits-a';
+        if (twoLimits) {
+            const surface: WidgetSurfaceRefV1 = { serverId: server.id, accountId: 'account-a',
+                owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'plans' } };
+            const group = createUsageWidgetPresets().find(preset => preset.id === 'plans')?.items[0];
+            if (group?.kind !== 'group') throw new Error('Expected the Plans preset group');
+            const limits = group.children[0]!;
+            const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface, items: [firstLimits, secondLimits]
+                .map(id => ({ ...limits, instance: { ...limits.instance, id } })) });
+            layoutArtifact = createLayoutArtifactHttpBoundary('account-a', { artifactId: buildWidgetSurfaceArtifactIdV1(surface),
+                kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
+                buildHeader: buildWidgetSurfaceArtifactHeaderV1 });
+            layoutArtifact.seed(layout);
+        }
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
         const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
             <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
                 <CurrentContextPort /><UsageWidgetPage initialFilters={{ layoutId: 'plans', period: '7days', metric: 'tokens', costMode: 'auto', focus: null }} />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
-        </InjectedAuthProvider>);
+        </InjectedAuthProvider>, width);
         const retryControls = () => screen.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === t('common.retry'));
         const retryIds = () => retryControls().map(node => node.props.testID);
-        const expectedRetries = ['usage-page.header.retry', 'usage-area.widget.plans:group:0:widget:0.body.state.reason-action'];
+        const limitsRetryId = (id: string) => `usage-area.widget.${id}.body.state.reason-action`;
+        let limitsRetry = limitsRetryId(twoLimits ? firstLimits : 'plans:group:0:widget:0');
         const noticeId = 'usage-page.header.failed';
-        if (viewsFail) {
-            // The page-wide Retry rereads the saved Views too (acceptance 11-22 #20).
+        const ownershipCauses = () => screen.getTextContent().match(/confirm (?:account )?ownership/gi) ?? [];
+        if (ownershipRefused) {
+            // Wait for the real source refusal to reach Limits before inspecting page chrome.
+            await waitForHomeGovernance(() => expect(retryIds()).toContain(limitsRetry));
+            if (viewsFail) {
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId('usage-page.header.viewsRetry')).not.toBeNull());
+                expect(screen.findHostByTestId('usage-page.header.viewsFailed-text')?.props.accessibilityLabel)
+                    .toContain(t('usage.board.page.viewsReadFailed'));
+                expect(retryIds()).toEqual(['usage-page.header.viewsRetry', limitsRetry]);
+                const readsBeforeRetry = savedViewsReads;
+                savedViewsFailed = false;
+                await screen.pressByTestIdAsync('usage-page.header.viewsRetry');
+                await waitForHomeGovernance(() => {
+                    expect(savedViewsReads).toBeGreaterThan(readsBeforeRetry);
+                    expect(screen.findHostByTestId('usage-page.header.viewsFailed')).toBeNull();
+                });
+            }
+            expect.soft(ownershipCauses()).toHaveLength(1);
+            expect.soft(screen.findHostByTestId(noticeId)).toBeNull();
+            expect(retryIds()).toEqual([limitsRetry]);
+
+            if (twoLimits) {
+                expect(screen.getTextContent()).toContain(t('usage.board.plans.capacityNoneConnectedPromise'));
+                const menu = screen.findAllByType(ItemRowActions)
+                    .find(node => node.props.overflowTriggerTestID === `usage-area.widget.${firstLimits}.menuTrigger`);
+                const actions: ItemRowActionsProps['actions'] | undefined = menu?.props.actions;
+                const removeLimits = actions?.find(action => action.id === 'remove')?.onPress;
+                if (!removeLimits) throw new Error('Expected a working Remove action on the leading Limits card');
+                await act(async () => { removeLimits(); });
+                limitsRetry = limitsRetryId(secondLimits);
+                await waitForHomeGovernance(() => {
+                    expect(screen.findHostByTestId(`usage-area.widget.${firstLimits}`)).toBeNull();
+                    expect(ownershipCauses()).toHaveLength(1);
+                    expect(retryIds()).toEqual([limitsRetry]);
+                });
+            }
+
+            const readsBeforeRetry = ownershipReads;
+            ownershipRefused = false;
+            failed = false;
+            await screen.pressByTestIdAsync(limitsRetry);
             await waitForHomeGovernance(() => {
-                expect(reader!.readCurrentUiContext()!.commands.map(command => command.title)).toContain(t('usage.board.page.retryRead'));
-                // Retry and each read's diagnosis can publish independently. The one notice must disclose both failures (J-B8).
-                const both = screen.findHostByTestId(`${noticeId}-text`)?.props.accessibilityLabel;
-                expect(both).toContain(t('connectedServices.errors.quotaOwnershipUnproven', {}));
-                expect(both).toContain(t('usage.board.page.viewsReadFailed'));
-                expect(retryIds()).toEqual(expectedRetries);
+                expect(ownershipReads).toBeGreaterThan(readsBeforeRetry);
+                expect(ownershipCauses()).toHaveLength(0);
+                expect(retryIds()).toHaveLength(0);
             });
-            const readsBeforeRetry = savedViewsReads;
-            savedViewsFailed = false;
-            await screen.pressByTestIdAsync('usage-page.header.retry');
-            await waitForHomeGovernance(() => {
-                expect(savedViewsReads).toBeGreaterThan(readsBeforeRetry);
-                expect(screen.findHostByTestId('usage-page.header.viewsFailed')).toBeNull();
-            });
+            return;
         }
         await waitForHomeGovernance(() => {
-            const notice = screen.findHostByTestId(noticeId);
-            expect(notice).not.toBeNull();
             const diagnosis = screen.findHostByTestId(`${noticeId}-text`)?.props.accessibilityLabel;
-            expect(diagnosis).toContain(ownershipRefused ? t('connectedServices.errors.quotaOwnershipUnproven', {}) : usageSourceTitle('quota'));
+            expect(diagnosis).toContain(usageSourceTitle('quota'));
             if (accountingFails) expect(diagnosis).toContain(usageSourceTitle('accounting'));
-            if (viewsFail) expect(diagnosis).not.toContain(t('usage.board.page.viewsReadFailed'));
-            expect(retryIds()).toEqual(expectedRetries);
+            expect(retryIds()).toEqual(['usage-page.header.retry', limitsRetry]);
         });
-        if (ownershipRefused) return;
         failed = false;
         await screen.pressByTestIdAsync('usage-page.header.retry');
         await waitForHomeGovernance(() => {

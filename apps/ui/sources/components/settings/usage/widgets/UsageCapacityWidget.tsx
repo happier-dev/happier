@@ -550,6 +550,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         pendingInHeadline={reading || provisionalReading}
         replacesContent={drawn.length === 0}
         leadsAccountStates
+        promise={t('usage.board.plans.capacityNoneConnectedPromise')}
       />
     </View>
   );

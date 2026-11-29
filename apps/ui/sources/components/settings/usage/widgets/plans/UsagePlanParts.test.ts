@@ -1,3 +1,8 @@
+import * as React from 'react';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { collectNodeText, renderScreen, standardCleanup } from '@/dev/testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getPreferredLanguage,
@@ -16,15 +21,19 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
 
-import { planAccountStatesMode, readPlanAccountsStatement, planWindowStatement } from './UsagePlanParts';
+import { planAccountStatesMode, readPlanAccountsStatement, planWindowStatement, UsagePlanAccountStates } from './UsagePlanParts';
 import type { UsagePlanAccount, UsagePlanWindow } from './usagePlansModel';
+import type { UsagePlanAccountName } from './useUsagePlans';
 
 const previousLanguage = getPreferredLanguage();
 beforeEach(async () => {
   await preloadTranslationsForSettings('en');
   setPreferredLanguageFromSettings('en');
 });
-afterEach(() => setPreferredLanguageFromSettings(previousLanguage));
+afterEach(() => {
+  standardCleanup();
+  setPreferredLanguageFromSettings(previousLanguage);
+});
 
 const now = new Date(2026, 9, 10, 12).getTime();
 const date = (at: number, options: Intl.DateTimeFormatOptions) =>
@@ -48,21 +57,21 @@ describe('readPlanAccountsStatement', () => {
   const account = (id: string, status: UsagePlanAccount['state']['status'], current: boolean, asOfMs?: number) =>
     ({ key: id, accountId: id, state: { source: 'quota', status, ...(asOfMs ? { asOfMs } : {}) },
       read: current ? { current: {} } : null, observedAtMs: current ? now : null }) as unknown as UsagePlanAccount;
-  const nameOf = (entry: UsagePlanAccount) => ({ title: entry.accountId, qualifier: null }) as never;
+  const nameOf = (entry: UsagePlanAccount): UsagePlanAccountName => ({
+    title: entry.accountId, qualifier: '', serviceLabel: 'Claude', legacyServiceId: null,
+  });
 
   it('states one shared partial read once, for every account, with the oldest time', () => {
     const statement = readPlanAccountsStatement([
       account('a', 'stale', true, now - 2000), account('b', 'stale', true, now - 1000), account('c', 'partial', false),
     ], nameOf);
     expect(statement).toMatchObject({ kind: 'partial', asOf: now - 2000, accounts: 3 });
-    expect(statement?.reason).not.toMatch(/\ba\b.*\bb\b/);
-    // One quiet clause ("Partial history"), never a paragraph of sources.
-    expect(statement?.reason).toBe('Partial history');
+    expect(statement?.other?.reason).toBe('Partial history');
   });
 
   it('says an older reading by its time alone, never as partial history (acceptance 11-22 #24)', () => {
     const statement = readPlanAccountsStatement([account('a', 'stale', true, now - 2000), account('b', 'stale', true, now - 1000)], nameOf);
-    expect(statement).toMatchObject({ kind: 'partial', asOf: now - 2000, reason: '' });
+    expect(statement).toMatchObject({ kind: 'partial', asOf: now - 2000, other: { kind: 'partial', reason: '' } });
   });
 
   it('names only the affected accounts and lets a failure lead', () => {
@@ -70,28 +79,30 @@ describe('readPlanAccountsStatement', () => {
       account('fresh', 'available', true), account('lost', 'error', true), account('slow', 'pending', false),
     ], nameOf);
     expect(statement).toMatchObject({ kind: 'failed', accounts: 2 });
-    expect(statement?.reason).toContain('lost, slow');
-    expect(statement?.reason).not.toContain('fresh');
+    expect(statement?.other?.reason).toBe(t('usage.board.page.coverageFailed', { sources: 'lost, slow' }));
   });
 
-  it('keeps ownership unproven alongside other accounts still reading or failing', () => {
-    const accountWithRefusal = (id: string) => {
+  it.each(['pending', 'error'] as const)('renders the held accounts and the separate %s reason on the same line', async (status) => {
+    const accountWithRefusal = (id: string): UsagePlanAccount => {
       const entry = account(id, 'error', false);
-      return { ...entry, state: { ...entry.state, errorCode: 'ownership_unproven' } };
+      return { ...entry, state: { ...entry.state, source: `quota:${id}`, errorCode: 'ownership_unproven' } };
     };
-    const accounts = [accountWithRefusal('Work'), accountWithRefusal('Research')];
-    const ownershipReason = t('connectedServices.errors.quotaOwnershipUnproven', { accounts: 'Work, Research' });
-
-    const pending = readPlanAccountsStatement([...accounts, account('spare', 'pending', false)], nameOf);
-    expect(pending).toMatchObject({ kind: 'failed', accounts: 3 });
-    expect(pending?.reason).toContain(ownershipReason);
-    expect(pending?.reason).toContain(t('usage.board.page.coveragePending', {
-      sources: t('connectedServices.purposeTargets.poolAccounts', { count: 1 }),
+    const accounts = [accountWithRefusal('Work'), accountWithRefusal('Research'), account('spare', status, false)];
+    const slice = resolveUsagePageAggregation({ queries: [normalizeUsageQuery({})], nowMs: now },
+      bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await renderScreen(React.createElement(UsagePlanAccountStates, {
+      accounts, nameOf, slice, testID: 'plan-state', onRetry: () => {}, leadsAccountStates: true,
     }));
 
-    const failed = readPlanAccountsStatement([...accounts, account('spare', 'error', false)], nameOf);
-    expect(failed?.reason).toContain(ownershipReason);
-    expect(failed?.reason).toContain(t('usage.board.page.coverageFailed', { sources: 'spare' }));
+    const line = screen.findHostByTestId('plan-state-text');
+    expect(line).not.toBeNull();
+    const text = collectNodeText(line!).join('');
+    expect(text).toContain(t('connectedServices.errors.quotaOwnershipUnproven', {
+      accounts: t('connectedServices.purposeTargets.poolAccounts', { count: 2 }),
+    }));
+    expect(text).toContain(status === 'pending'
+      ? t('usage.board.page.coveragePending', { sources: t('connectedServices.purposeTargets.poolAccounts', { count: 1 }) })
+      : t('usage.board.page.coverageFailed', { sources: 'spare' }));
   });
 
   it('says nothing when every account read is current', () => {
@@ -102,14 +113,16 @@ describe('readPlanAccountsStatement', () => {
     const entry = account('a', status, true, now - 2000);
     const partial = { ...entry, read: { ...entry.read!, pageFacts: { historyStatus: 'partial' } } } as UsagePlanAccount;
     expect(readPlanAccountsStatement([partial], nameOf)).toMatchObject({
-      kind: 'partial', asOf: now - 2000, accounts: 1, reason: 'Partial history',
+      kind: 'partial', asOf: now - 2000, accounts: 1, other: { reason: 'Partial history' },
     });
   });
 
   it('counts outstanding accounts, clears settled reads and never calls an unissued read pending', () => {
     const accounts = [account('a', 'pending', true), account('b', 'pending', true), account('c', 'available', true)];
     expect(readPlanAccountsStatement(accounts, nameOf)).toMatchObject({ kind: 'pending', accounts: 2 });
-    expect(readPlanAccountsStatement(accounts, nameOf)?.reason).toContain('2 accounts');
+    expect(readPlanAccountsStatement(accounts, nameOf)?.other?.reason).toBe(t('usage.board.page.coveragePending', {
+      sources: t('connectedServices.purposeTargets.poolAccounts', { count: 2 }),
+    }));
     expect(readPlanAccountsStatement(accounts.map(entry => ({ ...entry, state: { ...entry.state, status: 'available' } })), nameOf)).toBeNull();
     expect(readPlanAccountsStatement([account('unissued', 'not_loaded', false)], nameOf)?.kind).toBe('partial');
   });
@@ -117,7 +130,9 @@ describe('readPlanAccountsStatement', () => {
   it('keeps first-read coverage pending when an unanswered account follows an unobserved answer', () => {
     const accounts = [account('observed', 'available', true), account('unobserved', 'partial', false), account('reading', 'pending', false)];
     expect(readPlanAccountsStatement(accounts, nameOf)).toMatchObject({ kind: 'pending' });
-    expect(readPlanAccountsStatement(accounts, nameOf)?.reason).toContain('1 account');
+    expect(readPlanAccountsStatement(accounts, nameOf)?.other?.reason).toBe(t('usage.board.page.coveragePending', {
+      sources: t('connectedServices.purposeTargets.poolAccounts', { count: 1 }),
+    }));
     expect(readPlanAccountsStatement(accounts.slice(0, 2), nameOf)?.kind).toBe('partial');
   });
 });
