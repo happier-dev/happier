@@ -3,6 +3,11 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { computeTeamCredentialSourceMemberKeyV1 } from "@happier-dev/protocol/teams";
 import { ProviderConnectionIdSchema } from "@happier-dev/protocol/providers";
+import {
+    PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1,
+    ProviderBrokerModelCatalogAuthorizationResponseV1Schema,
+} from "@happier-dev/protocol/providers/brokerRouteGrantV1";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -23,6 +28,7 @@ import {
 import { removeTeamMemberForActorInTx } from "../memberships/memberAdministration";
 import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
 import { resolveTeamCredentialBrokerPlacementFingerprint } from "./brokerPlacementResolver";
+import { registerTeamCredentialProviderBrokerRoutes } from "./providerBrokerRoutes";
 
 const TEST_AUTHENTICATION = {
     env: process.env,
@@ -191,6 +197,29 @@ describe("Team credential external API key owner", () => {
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(0);
         expect((await db.teamCredentialExternalApiKey.findUniqueOrThrow({ where: { id: created.key.keyId } })).lastUsedAt)
             .toEqual(new Date("2026-09-07T12:30:00.000Z"));
+        await withAuthenticatedTestApp(registerTeamCredentialProviderBrokerRoutes, async (app) => {
+            const authorize = () => app.inject({
+                method: "POST",
+                url: PROVIDER_BROKER_MODEL_CATALOG_AUTHORIZE_HTTP_PATH_V1,
+                headers: { "x-test-user-id": manager.id },
+                payload: modelAuthorization,
+            });
+            const control = await authorize();
+            expect(control.statusCode).toBe(200);
+            expect(ProviderBrokerModelCatalogAuthorizationResponseV1Schema.parse(control.json())).toEqual({ ok: true });
+
+            await db.machine.update({ where: { id: broker.id }, data: { operationProtocolCapabilitiesRevision: 0 } });
+            const refusal = await authorize();
+            expect(refusal.statusCode).toBe(200);
+            expect(ProviderBrokerModelCatalogAuthorizationResponseV1Schema.parse(refusal.json()))
+                .toEqual({ ok: false, reasonCode: "update_required" });
+            await db.machine.update({ where: { id: broker.id }, data: { operationProtocolCapabilitiesRevision: 1 } });
+        });
+        // The HTTP control uses the wall clock. Restore the fixture's timeline for the dated checks below.
+        await db.teamCredentialExternalApiKey.update({
+            where: { id: created.key.keyId },
+            data: { lastUsedAt: new Date("2026-09-07T12:30:00.000Z") },
+        });
         const qualifiedSource = await db.teamCredentialResource.update({ where: { id: resource.id }, data: {
             sourceBindingJson: JSON.stringify({ v: 1, kind: "connected_account", credentialIncarnation: "vercel-row",
                 target: { kind: "account", account: { service: { pluginId: "happier.machine.vercel", localId: "vercel-account" }, accountId: "vercel" } },

@@ -824,7 +824,9 @@ declaration read (`sourceStatus: 'loading'`) from a settled missing source
 (`unavailable`). The Machine declaration reader supplies that lifecycle fact;
 presentation adds no delay or fallback declaration authority. Account gateway
 descriptions use the shared managed-purpose binding resolver to retain
-`managed_purpose_bindings_missing` before a Machine is selected. Provider failure
+`managed_purpose_bindings_missing` before a Machine is selected. Machine enable
+and explicit local start preserve that same reason when a required Account or
+group binding is missing. Provider failure
 normalization consumes the shared Action failure carrier and keeps its typed
 cause and optional request ID. A daemon cause without a Provider recovery code
 remains in `failureCause`, including across a subsequent Action wrapper; raw
@@ -3348,7 +3350,9 @@ Resource access therefore has three distinct delivery/privacy contracts:
   In 0.3 development, the Home seals the exact Machine on the key before inference dispatch.
   Daemon custody cleanup retires that binding by matching its operation identity.
   Catalog reads before the first inference authorize a standalone disclosure and leave
-  custody unset. Later catalog and inference calls through a retained operation verify the
+  custody unset. The daemon-facing catalog authorization relays `update_required`
+  when the selected broker lacks a compatible ingress capability. Later catalog
+  and inference calls through a retained operation verify the
   key and exact operation. Inference reserves usage against that operation.
   The Home admits the current Account, Team resource, Session or execution run, policy
   and placement once per job, at broker open. Each later request reads only whether that job
@@ -3826,6 +3830,12 @@ normalization. A model switch does not make retained effort a fresh explicit
 choice; for example, Codex omits unsupported inherited effort at startup.
 
 ## Session lifecycle
+
+In 0.3 development, the public managed Provider startup coordinator retains its
+original failure code and any startup cause when launch rollback also fails.
+Managed Connected Account materialization likewise retains its original typed
+failure if rollback fails. The daemon file log records rollback failures
+separately using sanitized diagnostic fields.
 
 In 0.3 development, a model-scoped failure (`quotaScope: model`) stays a model
 problem, including model availability, plan restrictions and model usage limits.

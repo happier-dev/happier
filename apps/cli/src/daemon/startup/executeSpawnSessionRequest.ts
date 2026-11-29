@@ -4,6 +4,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { resolveSpawnTerminalPresentationHost } from '@/daemon/platform/windows/windowsSessionConsoleMode';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { NativeSessionDirectoryResultSchema } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
@@ -1311,8 +1312,10 @@ export async function executeSpawnSessionRequest(
                         purposes: [authorization.purpose],
                         bindings: [selection.binding],
                     };
-                } catch {
-                    return await refuseSpawn(projectSpawnValidationFailure('connected_account_session_binding_unavailable'));
+                } catch (error) {
+                    const failure = projectSpawnValidationFailure('connected_account_session_binding_unavailable');
+                    const failureCause = projectSessionRuntimeFailureCause(error, 'client_start', 'session.project_files.connected_account');
+                    return await refuseSpawn({ ...failure, errorDetail: { ...failure.errorDetail, failureCause } });
                 }
             }
             let sessionPurposeBindingSnapshot:

@@ -3163,7 +3163,7 @@ describe('executeSpawnSessionRequest', () => {
     }));
   });
 
-  it.each(['enrolled', 'managed', 'missing managed owner', 'foreign managed requester'] as const)('binds the Git account from the retained Session recipe for %s', async placement => {
+  it.each(['enrolled', 'enrolled without the selected account', 'managed', 'missing managed owner', 'foreign managed requester'] as const)('binds the Git account from the retained Session recipe for %s', async placement => {
     const hostingProvider = (GITHUB_PLUGIN_MANIFEST.contributes.scmHostingProviders ?? [])[0]!;
     const gitAccount = {
       service: {
@@ -3201,7 +3201,9 @@ describe('executeSpawnSessionRequest', () => {
       };
     });
     const resolveTarget: ConnectedAccountPurposeBindingOwnerDependencies['resolveTarget'] = vi.fn(async target =>
-      target.kind === 'account' ? { displayName: target.account.accountId, account: target.account } : null);
+      target.kind === 'account' && placement !== 'enrolled without the selected account'
+        ? { displayName: target.account.accountId, account: target.account }
+        : null);
     const purposeBindingOwner = createConnectedAccountPurposeBindingOwner({
       store: {
         read: async () => durableBindings,
@@ -3341,7 +3343,7 @@ describe('executeSpawnSessionRequest', () => {
       };
     });
 
-    const managed = placement !== 'enrolled';
+    const managed = placement !== 'enrolled' && placement !== 'enrolled without the selected account';
     const ownerAccountId = 'host-account';
     const hostToken = `header.${Buffer.from(JSON.stringify({ sub: ownerAccountId })).toString('base64url')}.signature`;
     // A new guest workspace needs a clone. Stop at the native clone-parent
@@ -3387,6 +3389,17 @@ describe('executeSpawnSessionRequest', () => {
       activateSessionPurposeBindings:
         purposeBindingOwner.activateSessionPurposeBindings,
     });
+    if (placement === 'enrolled without the selected account') {
+      expect(result).toMatchObject({
+        type: 'error',
+        errorDetail: {
+          kind: 'launch_error',
+          code: 'connected_account_session_binding_unavailable',
+          failureCause: { actionCause: { errorCode: 'plugin_host_access_resource_not_selected' } },
+        },
+      });
+      return;
+    }
     if (managed) {
       expect(result).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error',
         code: placement === 'managed' ? 'workspace_source_operation_unavailable'

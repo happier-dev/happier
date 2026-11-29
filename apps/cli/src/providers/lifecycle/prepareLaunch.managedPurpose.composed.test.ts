@@ -323,7 +323,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
   });
 });
 
-it('retains a real materialization transport cause through declared managed-purpose launch', async () => {
+it.each([false, true])('retains a managed-purpose materialization transport cause (placement cleanup fails: %s)', async (cleanupFails) => {
   await withConfiguredDaemonTestHome({ prefix: 'purpose-cause-' }, async ({ homeDir }) => {
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
       physicalGateway: true, materializationUrl: 'http://127.0.0.1:0',
@@ -341,7 +341,11 @@ it('retains a real materialization transport cause through declared managed-purp
       });
       expect(admitted).toMatchObject({ ok: true, kind: 'managedPurpose' });
       if (!admitted.ok || admitted.kind !== 'managedPurpose') throw new Error('Expected managed-purpose admission');
-      expect(await admitted.materialize({ kind: 'session', sessionId: 'cause-session' })).toMatchObject({ ok: false,
+      const exposeEndpoint = cleanupFails ? async ({ endpointUrl }: { endpointUrl: string }) => ({
+        endpointUrl,
+        async cleanup() { throw Object.assign(new Error('Placement endpoint release failed'), { code: 'EIO' }); },
+      }) : undefined;
+      expect(await admitted.materialize({ kind: 'session', sessionId: 'cause-session' }, exposeEndpoint)).toMatchObject({ ok: false,
         error: { code: 'provider_materialization_failed', failureCause: { errorClass: 'TypeError', errorCode: 'ECONNREFUSED' } } });
     } finally { await fixture.cleanup(); }
   });

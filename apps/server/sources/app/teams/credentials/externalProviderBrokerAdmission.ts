@@ -1,4 +1,5 @@
 import { TeamCredentialExternalProviderAdmissionV1Schema, TeamCredentialExternalProviderTerminalUsageV1Schema, TeamCredentialExternalProviderModelCatalogAuthorizationV1Schema, type TeamCredentialExternalProviderAdmissionV1, type TeamCredentialExternalProviderAdmissionResponseV1, type TeamCredentialExternalProviderTerminalUsageResponseV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
+import type { ProviderBrokerModelCatalogAuthorizationResponseV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 
 import type { Tx } from '@/storage/inTx';
@@ -68,14 +69,6 @@ async function authorizeExternalProviderKeyInTx(
         }
         return { ok: true as const, resource, externalApiKeyId: key.keyId, source: source.data };
     }
-    // A read-only catalog before the first inference has no retained job.
-    // Authorize that standalone disclosure without establishing custody.
-    const broker = await admitTeamCredentialBrokerMachineForResourceInTx(tx, {
-        resource,
-        brokerMachineId,
-        selection: 'established',
-    });
-    if (!broker.ok) return failure(broker.error === 'update_required' ? 'broker_unavailable' : broker.error);
     return { ok: true as const, resource, externalApiKeyId: key.keyId, source: null };
 }
 
@@ -88,7 +81,7 @@ export async function authorizeTeamCredentialExternalProviderModelCatalogInTx(
         request: unknown;
         observedAt: Date;
     }>,
-): Promise<Readonly<{ ok: true }> | ReturnType<typeof failure>> {
+): Promise<ProviderBrokerModelCatalogAuthorizationResponseV1> {
     const parsed = TeamCredentialExternalProviderModelCatalogAuthorizationV1Schema.safeParse(input.request);
     if (!parsed.success) return failure('invalid_request');
     const authorized = await authorizeExternalProviderKeyInTx(tx, {
@@ -99,6 +92,15 @@ export async function authorizeTeamCredentialExternalProviderModelCatalogInTx(
         observedAt: input.observedAt,
     });
     if (!authorized.ok) return authorized;
+    if (authorized.source === null) {
+        // Before the first inference, authorize this standalone disclosure without establishing custody.
+        const broker = await admitTeamCredentialBrokerMachineForResourceInTx(tx, {
+            resource: authorized.resource,
+            brokerMachineId: parsed.data.brokerMachineId,
+            selection: 'established',
+        });
+        if (!broker.ok) return { ok: false, reasonCode: broker.error };
+    }
     const updated = await tx.teamCredentialExternalApiKey.updateMany({
         where: {
             id: authorized.externalApiKeyId,

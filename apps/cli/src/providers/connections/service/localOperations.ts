@@ -325,9 +325,11 @@ export function createProviderLocalOperations(context: ProviderConnectionService
           // source, deployment, and purpose-binding intent.
           dnsEvidence: new Map(),
         });
+        if (connectionResolution.status !== 'resolved') {
+          return { status: 'refused' as const, error: errorForProviderResolution(connectionResolution, input.machineId) };
+        }
         if (
-          connectionResolution.status !== 'resolved'
-          || connectionResolution.record.deployment.kind !== 'managedLocal'
+          connectionResolution.record.deployment.kind !== 'managedLocal'
           || connectionResolution.record.source.kind !== 'contribution'
           || normalizeProviderContributionRegistryKey(
             connectionResolution.record.source.contributionKey,
@@ -380,6 +382,9 @@ export function createProviderLocalOperations(context: ProviderConnectionService
         contribution,
         managedRuntime,
       );
+      if (purposeBindingResolution.status === 'refused') {
+        return { status: 'error', error: purposeBindingResolution.error };
+      }
       if (purposeBindingResolution.status === 'missing_default') {
         return { status: 'error', error: createProviderErrorV1('provider_connection_not_found', {
           ...(input.connectionId ? { connectionId: input.connectionId } : {}),

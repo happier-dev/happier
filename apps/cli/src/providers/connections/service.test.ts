@@ -2688,7 +2688,10 @@ describe('provider connection service', () => {
         reason: 'managed_purpose_bindings_missing',
       } });
     await expect(h.service.startLocal({ action: 'startLocal', machineId: 'machine-a', contributionKey }))
-      .resolves.toMatchObject({ status: 'error' });
+      .resolves.toMatchObject({ status: 'error', error: {
+        code: 'provider_connection_invalid', retryable: false, action: 'review_connection',
+        reason: 'managed_purpose_bindings_missing',
+      } });
     expect(h.startManagedProviderRuntime).not.toHaveBeenCalled();
     const before = structuredClone(h.getRaw());
     await expect(h.service.update({

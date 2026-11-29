@@ -17,6 +17,7 @@ import {
 
 import type { ResolvedManagedProviderRuntime } from '@/plugins/projection/registry/types';
 import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
+import { logger } from '@/ui/logger';
 
 import { createProviderLaunchResourceScope } from './resourceScope';
 import { startPublicManagedProviderRuntime } from './publicManagedProviderRuntimeStart';
@@ -1283,11 +1284,9 @@ it.each([
   ['authorization', 'managed_provider_authorization_changed'],
   ['projection', 'managed_provider_endpoint_access_unavailable'],
   ['adoption', 'managed_provider_custody_adoption_failed'],
-  ['cleanup', 'managed_provider_cleanup_failed'],
 ] as const)('retains the sanitized %s failure in the managed startup result', async (phase, code) => {
   const failure = Object.assign(new TypeError('Authorization: Bearer private-fixture-value'), { code: 'ECONNREFUSED' });
   const scope = createProviderLaunchResourceScope();
-  if (phase === 'cleanup') scope.register(() => { throw failure; });
   const service = managedServiceHandle();
   const runtime = resolvedRuntime({ start: async () => ({ service,
     endpoints: [{ endpointTemplateId: 'responses', endpoint: { kind: 'servicePath', path: '/v1' } }] }) });
@@ -1297,7 +1296,7 @@ it.each([
     request: { reason: 'sessionDemand', connectionId: ProviderConnectionIdSchema.parse('connection-1'),
       connectionRevision: 1, endpointTemplateIds: ['responses'] },
     acquireRuntime: async () => { acquisitions++; if (phase === 'acquire' || phase === 'settle' && acquisitions === 2) throw failure;
-      return phase === 'cleanup' ? null : runtime; },
+      return runtime; },
     connectedAccounts: connectedAccounts(),
     custody: { managedServices: managedServices(),
       projectEndpointAccess: async () => { if (phase === 'projection') throw failure;
@@ -1309,5 +1308,34 @@ it.each([
   });
   expect(result).toMatchObject({ ok: false, code, startupFailure: {
     failureCause: { errorClass: 'TypeError', errorCode: 'ECONNREFUSED' } } });
+  expect(JSON.stringify(result)).not.toContain('private-fixture-value');
+});
+
+it('keeps the startup refusal when releasing launch resources also fails', async ({ onTestFinished }) => {
+  const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+  onTestFinished(() => warning.mockRestore());
+  const scope = createProviderLaunchResourceScope();
+  scope.register(() => {
+    throw Object.assign(new Error('Authorization: Bearer private-fixture-value'), { code: 'EIO' });
+  });
+  const result = await startPublicManagedProviderRuntime({
+    identity: { pluginId: 'cliproxyapi', localId: 'cliproxyapi' },
+    request: { reason: 'sessionDemand', connectionId: ProviderConnectionIdSchema.parse('connection-1'),
+      connectionRevision: 1, endpointTemplateIds: ['responses'] },
+    acquireRuntime: async () => {
+      throw Object.assign(new TypeError('Runtime acquisition failed'), { code: 'ECONNREFUSED' });
+    },
+    connectedAccounts: connectedAccounts(),
+    custody: { managedServices: managedServices(), projectEndpointAccess: async () => null },
+    isAuthorizationCurrent: () => true,
+    revalidateAuthorization: async () => true,
+    signal: new AbortController().signal,
+    launchResourceScope: scope,
+  });
+  expect(result).toMatchObject({ ok: false, code: 'managed_provider_runtime_unavailable',
+    startupFailure: { failureCause: { errorCode: 'ECONNREFUSED' } } });
+  expect(warning).toHaveBeenCalledWith(expect.any(String), {
+    startFailureCode: 'managed_provider_runtime_unavailable', errorClass: 'Error', errorCode: 'EIO',
+  });
   expect(JSON.stringify(result)).not.toContain('private-fixture-value');
 });

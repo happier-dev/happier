@@ -17,6 +17,7 @@ import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtim
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol';
 
 import type { ResolvedManagedProviderRuntime } from '@/plugins/projection/registry/types';
+import { logger } from '@/ui/logger';
 
 import type {
   ProviderLaunchCleanup,
@@ -32,8 +33,7 @@ export type PublicManagedProviderRuntimeStartFailureCode =
   | 'managed_provider_start_failed'
   | 'managed_provider_result_invalid'
   | 'managed_provider_endpoint_access_unavailable'
-  | 'managed_provider_custody_adoption_failed'
-  | 'managed_provider_cleanup_failed';
+  | 'managed_provider_custody_adoption_failed';
 
 export type PublicManagedProviderRuntimeStartFailure = Readonly<{
   ok: false;
@@ -420,14 +420,15 @@ export async function startPublicManagedProviderRuntime<TAccess>(input: Readonly
     retireInvocation?.();
     try {
       await input.launchResourceScope.release();
-      return Object.freeze({ ok: false, code, ...(startupFailure ? { startupFailure } : {}) });
     } catch (error) {
-      return Object.freeze({
-        ok: false,
-        code: 'managed_provider_cleanup_failed',
-        startupFailure: startupFailure ?? readStartupFailure(error),
-      });
+      const { errorClass, errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
+      try {
+        logger.warnLocalFile('[Provider] Managed runtime rollback failed', { startFailureCode: code, errorClass, errorCode });
+      } catch {
+        // The startup result survives a failure to write its diagnostics.
+      }
     }
+    return Object.freeze({ ok: false, code, ...(startupFailure ? { startupFailure } : {}) });
   };
 
   let request: ManagedProviderStartRequest | null = null;

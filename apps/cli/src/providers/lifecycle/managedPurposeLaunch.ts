@@ -2,6 +2,7 @@ import type { ConnectedAccountSessionModelRefV2, SessionModelSelection } from '@
 import { join } from 'node:path';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import type { ConnectedServiceBindingsV2, PluginExecutionScopeV1, SessionEnvOverlayV1 } from '@happier-dev/protocol';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -28,6 +29,7 @@ import type { ProviderSettingsV1 } from '@happier-dev/protocol';
 import { createProviderLaunchResourceScope } from './resourceScope';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import { createConnectedAccountModelObserver, type ObserveConnectedAccountSourceModels } from '@/providers/modelManagement/connectedAccountModelObservation';
+import { logger } from '@/ui/logger';
 
 export type ManagedPurposeLaunchContext = Readonly<{
   lease: PluginRuntimeRegistryLease;
@@ -232,6 +234,17 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   } catch (error) {
     const typed = ProviderErrorV1Schema.safeParse(error);
     return typed.success ? { ok: false, error: typed.data } : refuse('provider_materialization_failed', error);
-  } finally { await resources.release(); }
+  } finally {
+    try {
+      await resources.release();
+    } catch (error) {
+      const { errorClass, errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
+      try {
+        logger.warnLocalFile('[Provider] Managed purpose launch rollback failed', { errorClass, errorCode });
+      } catch {
+        // The materialization result survives a failure to write its diagnostics.
+      }
+    }
+  }
     } };
 }

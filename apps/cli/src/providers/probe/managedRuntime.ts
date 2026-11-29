@@ -59,7 +59,6 @@ function managedCatalogLaunchError(input: Readonly<{
     case 'managed_provider_result_invalid':
     case 'managed_provider_endpoint_access_unavailable':
     case 'managed_provider_custody_adoption_failed':
-    case 'managed_provider_cleanup_failed':
       return createProviderErrorV1('provider_endpoint_unavailable', context);
   }
 }
