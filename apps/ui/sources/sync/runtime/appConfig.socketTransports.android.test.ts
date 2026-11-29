@@ -31,6 +31,9 @@ describe('loadAppConfig (socketForceWebsocketOnly Android default)', () => {
         globalWithDev.__DEV__ = false;
         manifestAppExtra.app = {};
         platform.OS = 'node';
+        // The suite asserts defaults, so a shell-provided override must not leak in; afterEach
+        // restores the original value.
+        delete process.env.EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET;
     });
 
     afterEach(() => {

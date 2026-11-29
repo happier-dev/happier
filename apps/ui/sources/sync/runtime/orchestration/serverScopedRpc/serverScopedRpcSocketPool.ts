@@ -1,4 +1,6 @@
 import { io } from 'socket.io-client';
+
+import { log } from '@/log';
 import { ConnectedServiceIdSchema, CONNECTED_SERVICE_READER_SUPPORT_SOCKET_AUTH_FIELD, LIVE_TRANSCRIPT_DISABLED_SOCKET_AUTH_FIELD } from '@happier-dev/protocol';
 
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -122,8 +124,8 @@ async function connectSocketWithTimeout(socket: SocketLike, timeoutMs: number, s
         const resetSocketForNextAttempt = () => {
             try {
                 socket.disconnect();
-            } catch {
-                // Best-effort reset; the next attempt re-runs connect() regardless.
+            } catch (error) {
+                log.log(`[serverScopedRpcSocketPool] Failed to reset socket after connect failure: ${error instanceof Error ? error.message : String(error)}`);
             }
         };
         const timeoutId = setTimeout(() => {
