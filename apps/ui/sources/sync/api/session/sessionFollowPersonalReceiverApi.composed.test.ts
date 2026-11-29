@@ -134,6 +134,40 @@ it('retires receiver evaluation when the installed Account credential becomes a 
     expect(homes.requests.filter(request => request.path === '/v2/account/session-follow-rules')).toHaveLength(privateReads);
 });
 
+it('observes independent followed sources concurrently while each source keeps its own order', async () => {
+    const fixture = await prepare();
+    const other = createSessionFixture({ ...fixture.source, id: 'foreign-source-2', seq: 1 });
+    const response = createPlainSessionByIdResponseFixture(other);
+    homes.answer(fixture.serverId, `/v2/sessions/${other.id}`, { body: { session: { ...response.session, ownerAccountId: 'bob' } } });
+    homes.answer(fixture.serverId, `/v1/sessions/${other.id}/messages`, { body: { messages: [SessionMessageV1Schema.parse({
+        id: 'other-original', localId: 'other-local', seq: 1, createdAt: 10, messageRole: 'agent',
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: 'Other text' } } } },
+    })], hasMore: false, nextAfterSeq: null } });
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const secondObserved = new Promise<void>(resolve => { releaseFirst = resolve; });
+    // The first observe to arrive is held until the other source's observe arrives (or 300 ms pass).
+    const answer = (sourceId: string) => homes.answer(fixture.serverId,
+        `POST /v2/sessions/${sourceId}/follows/occurrence-routes`, { select: async input => {
+            const occurrence = SessionFollowObserveSourceRoutesRequestV1Schema.parse(input);
+            events.push('request');
+            if (events.length === 1) await Promise.race([secondObserved, new Promise(resolve => setTimeout(resolve, 300))]);
+            else releaseFirst();
+            events.push('response');
+            return { body: { ok: true, v: 1, sourceSessionId: sourceId, routes: [],
+                originalCreatedAt: occurrence.sourceMessage ? occurrence.sourceMessage.seq + 9 : 10,
+                receiverEvaluation: { ownerAccountId: 'bob', production: 'source' } } };
+        } });
+    answer(fixture.source.id);
+    answer(other.id);
+    const visited: string[] = [];
+    await visitSessionFollowPersonalReceiverOriginals({ ...fixture, sourceSessionIds: [fixture.source.id, other.id],
+        onOccurrence: async value => { visited.push(value.sourceSessionId); return true; } });
+    // Both sources' observes are in flight together; sequential sources would answer the first before the second asks.
+    expect(events.slice(0, 2)).toEqual(['request', 'request']);
+    expect(visited.sort()).toEqual([fixture.source.id, other.id]);
+});
+
 it('stops a source prefix when its current original admission is refused', async () => {
     const fixture = await prepare();
     homes.answer(fixture.serverId, `POST /v2/sessions/${fixture.source.id}/follows/occurrence-routes`, {

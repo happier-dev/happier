@@ -105,17 +105,19 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
             || !areServerProfileIdentifiersEquivalent(state.profileScope.serverId, input.lifetime.scope.serverId)) unavailable('scope-retired');
         const workspaceRefs = readProjectAccountWorkspaceRefs(state);
         const sessionProjectKeyResolver = createSessionProjectKeyResolverV1(workspaceRefs, workspaceRefResolutionContextV1());
-        for (const sourceSessionId of sessionIds) {
+        // Sources are independent: the server observes and records progress per source. Each source
+        // keeps its own ordered prefix (an original is visited only after the ones before it).
+        const evaluateSource = async (sourceSessionId: string): Promise<void> => {
             const result = snapshots.get(sourceSessionId);
-            if (!result?.ok) continue;
+            if (!result?.ok) return;
             const { session } = result.snapshot;
             const ownerAccountId = session.ownerAccountId;
             // The source daemon owns this case. A missing publisher is not proof of recovery.
-            if (!ownerAccountId || ownerAccountId === input.lifetime.scope.accountId || session.access?.capabilities.readTranscript !== true) continue;
+            if (!ownerAccountId || ownerAccountId === input.lifetime.scope.accountId || session.access?.capabilities.readTranscript !== true) return;
             const encryption = authority.context.encryption?.getSessionEncryption(sourceSessionId) ?? null;
             const contentContext: SessionStoredContentContext | null = session.encryptionMode === 'plain' ? { mode: 'plain' }
                 : session.encryptionMode === 'e2ee' && encryption ? { mode: 'e2ee', encryption } : null;
-            if (!contentContext) continue;
+            if (!contentContext) return;
             const organizationKey = buildSessionOrganizationSessionKey(input.lifetime.scope.serverId, sourceSessionId);
             const folder = state.sessionOrganizationFolderAssignmentsBySessionKey[organizationKey];
             let sourceMessages: readonly Message[] = readStoredSessionMessages(state, sourceSessionId) ?? [];
@@ -247,7 +249,11 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
             if (sourceAvailable && afterSeq >= session.seq) for (const value of terminal.values()) {
                 if (!await visit(value.original, value.evidence, value.terminalSourceMessage)) break;
             }
-        }
+        };
+        // Every source settles before the traversal does; the first failure is still the caller's.
+        const failure = (await Promise.allSettled(sessionIds.map(evaluateSource)))
+            .find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+        if (failure) throw failure.reason;
     });
 }
 
