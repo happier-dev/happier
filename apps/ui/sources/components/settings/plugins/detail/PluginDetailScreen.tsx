@@ -312,7 +312,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     const host = usePluginsSurfaceHost();
     const { state } = props;
     const pageNoticeActive = usePageNoticeActive();
-    const accountAvailability = useActivePluginAccountAvailabilityReader();
+    const accountAvailability = useActivePluginAccountAvailabilityReader(props.pluginId);
     const installed = state.installedPlugins.find(entry => entry.pluginId === props.pluginId) ?? null;
     const projection = props.pluginId ? (state.pluginProjectionById[props.pluginId] ?? null) : null;
     const accountSettingsDeclaration = usePluginSetupSettingsDeclaration(props.pluginId, projection, accountAvailability);

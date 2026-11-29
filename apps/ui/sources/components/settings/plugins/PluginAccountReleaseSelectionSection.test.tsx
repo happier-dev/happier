@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
+import { createPluginAccountAvailabilityReader, createPluginAccountAvailabilityReaderStore } from '@/sync/domains/plugins/availability/reader';
 import { PluginAccountReleaseSelectionSection } from './PluginAccountReleaseSelectionSection';
 
 type RenderedScreen = Awaited<ReturnType<typeof renderScreen>>;
@@ -17,9 +17,9 @@ function rowByTestId(screen: RenderedScreen, testID: string) {
         .find((node) => node.type !== PluginAccountReleaseSelectionSection) ?? null;
 }
 
-function createHostedReader() {
+function hostedAvailability() {
     const pluginId = 'example.tasks';
-    return createPluginAccountAvailabilityReader({
+    return {
         scope: { serverId: 'server-a', accountId: 'account-a' },
         snapshot: {
             availabilityCursor: 4, materializations: [], snapshots: [],
@@ -36,7 +36,11 @@ function createHostedReader() {
                 }, uiArtifacts: [], packageAssets: [],
             } }],
         },
-    });
+    } satisfies Parameters<typeof createPluginAccountAvailabilityReader>[0];
+}
+
+function createHostedReader() {
+    return createPluginAccountAvailabilityReader(hostedAvailability());
 }
 
 const select = vi.hoisted(() => vi.fn(async () => Object.freeze({
@@ -100,6 +104,44 @@ afterEach(() => {
 });
 
 describe('PluginAccountReleaseSelectionSection', () => {
+    it('recomputes release rows only when that plugin changes', async () => {
+        const { scope, snapshot } = hostedAvailability();
+        const store = createPluginAccountAvailabilityReaderStore();
+        store.replace({ scope, snapshot });
+        const reader = store.bind(scope);
+        const readAdministration = vi.fn(reader.readCurrentHostedArtifactAdministration);
+        readHostedArtifactStatus.mockReturnValue('hosted');
+        const screen = await renderScreen(
+            <PluginAccountReleaseSelectionSection
+                pluginId="example.tasks"
+                version="2.0.0"
+                reader={{ ...reader, readCurrentHostedArtifactAdministration: readAdministration }}
+                projection={null}
+                daemon={{ serverId: null, serverIdentityId: null, machineId: null }}
+                testID="plugin.release"
+            />,
+        );
+        expect(rowByTestId(screen, 'plugin.release.clearCache')).not.toBeNull();
+        readAdministration.mockClear();
+
+        await act(async () => {
+            for (let cursor = 5; cursor <= 7; cursor++) {
+                store.replace({
+                    scope,
+                    snapshot: { availabilityCursor: cursor, materializations: [], snapshots: [], intentReads: [] },
+                    pluginIds: ['example.unrelated'],
+                    failedPluginIds: ['example.unrelated'],
+                });
+            }
+        });
+        expect(readAdministration).not.toHaveBeenCalled();
+        expect(rowByTestId(screen, 'plugin.release.clearCache')).not.toBeNull();
+
+        await act(async () => store.retire(['example.tasks']));
+        expect(readAdministration).toHaveBeenCalledTimes(1);
+        expect(rowByTestId(screen, 'plugin.release.clearCache')).toBeNull();
+    });
+
     it('keeps the Account-only action available without daemon execution or machine install authority', async () => {
         const { PluginAccountReleaseSelectionSection } = await import('./PluginAccountReleaseSelectionSection');
         const screen = await renderScreen(

@@ -138,7 +138,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
             setHasUiArtifactSlots(administration?.kind === 'available' && administration.release.uiSlots.length > 0);
         };
         update();
-        return props.reader?.subscribe(update);
+        return props.reader?.subscribe(update, props.pluginId);
     }, [props.pluginId, props.reader, props.version, props.daemon.serverIdentityId, props.daemon.machineId, props.installedDistribution]);
 
     React.useEffect(() => {
