@@ -10,7 +10,8 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { spawnTestProcess } from '@/testkit/process/spawn';
 import { resolveCliTsxTsconfigPath } from '@/utils/spawnHappyCLI';
 
-type Scenario = 'handled' | 'rejection' | 'strict_rejection' | 'exception' | 'exit' | 'signal';
+type Scenario = 'handled' | 'rejection' | 'known_rejection' | 'strict_rejection' | 'exception' | 'exit' | 'signal';
+const traceRequestId = '8b713760-65b7-4c63-af7c-13a36802548e';
 
 async function probe(scenario: Scenario, level = 'info') {
   return await withTempDir('happier-daemon-materialization-exit-', async tempDir => {
@@ -22,6 +23,7 @@ async function probe(scenario: Scenario, level = 'info') {
       'const { writeFile } = await import("node:fs/promises");',
       'const { join } = await import("node:path");',
       `const { createDaemonShutdownController } = await import(${JSON.stringify(sourceUrl('daemon/lifecycle/shutdown.ts'))});`,
+      `const { withWebLatencyTrace } = await import(${JSON.stringify(sourceUrl('daemon/externalActions/webLatencyTrace.ts'))});`,
       `const { ensurePrivateConnectedServiceMaterializedRoot } = await import(${JSON.stringify(sourceUrl('daemon/connectedServices/materialize/privateMaterializedRoot.ts'))});`,
       `const { observeConnectedServiceMaterializationPhase } = await import(${JSON.stringify(sourceUrl('daemon/connectedServices/materialize/materializationPhase.ts'))});`,
       'const controller = createDaemonShutdownController();',
@@ -38,7 +40,13 @@ async function probe(scenario: Scenario, level = 'info') {
             ? 'process.exit(7);'
             : scenario === 'signal'
               ? 'setInterval(() => {}, 1000); process.kill(process.pid, "SIGTERM");'
-              : 'void prepare();',
+              : scenario === 'known_rejection'
+                ? `withWebLatencyTrace(${JSON.stringify(traceRequestId)}, async () => {
+                    throw Object.assign(new TypeError("private-response-payload\\n    at /private-message-frame.js:4:5"), {
+                      code: "ERR_INVALID_ARG_VALUE", env: { fixture: "private-response-env" },
+                    });
+                  });`
+                : 'void prepare();',
       '})().catch(() => { process.exit(2); });',
     ].join('\n'));
     const preload = pathToFileURL(join(cliRoot, '..', '..', 'packages', 'cli-common', 'registerSourceRuntime.mjs')).href;
@@ -47,7 +55,7 @@ async function probe(scenario: Scenario, level = 'info') {
       '--import', preload, entry, 'daemon', 'start-sync',
     ], {
       cwd: cliRoot,
-      env: { ...process.env, HAPPIER_HOME_DIR: tempDir, HAPPIER_LOG_LEVEL: level,
+      env: { ...process.env, HAPPIER_HOME_DIR: tempDir, HAPPIER_LOG_LEVEL: level, HAPPIER_WEB_LATENCY_TRACE: '1',
         TSX_TSCONFIG_PATH: resolveCliTsxTsconfigPath(), DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: '' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -91,6 +99,21 @@ describe('daemon process termination during materialization', () => {
     expect(result.signal).toBeNull();
     expect(result.log.includes(reason), 'fatal reason must reach the real file before exit').toBe(true);
     expect(result.log.includes('blocked'), 'fatal diagnostics must omit materialization paths').toBe(false);
+  });
+
+  it('persists the escaped rejection class, code and producer frame without its private payload', async () => {
+    const result = await probe('known_rejection', 'silent');
+    expect(result.code).toBe(1);
+    expect(result.signal).toBeNull();
+    expect(result.log.includes('daemon_unhandled_rejection')).toBe(true);
+    expect(result.log.includes('TypeError'), 'original error class').toBe(true);
+    expect(result.log.includes('ERR_INVALID_ARG_VALUE'), 'original error code').toBe(true);
+    expect(/"stackFrames":\[\{"file":"[^"]*probe\.ts","line":\d+,"column":\d+\}/u.test(result.log),
+      'original producer source location').toBe(true);
+    expect(result.log.includes(traceRequestId), 'active request correlation').toBe(true);
+    expect(result.log.includes('private-response-payload')).toBe(false);
+    expect(result.log.includes('private-message-frame')).toBe(false);
+    expect(result.log.includes('private-response-env')).toBe(false);
   });
 
   it('records an explicit nonzero exit even with ordinary file logging disabled', async () => {

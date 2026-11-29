@@ -1,3 +1,6 @@
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+
+import { readWebLatencyTracePoint } from '@/daemon/externalActions/webLatencyTrace';
 import { logger } from '@/ui/logger';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -48,9 +51,13 @@ export function createDaemonShutdownController(): {
     requestShutdown('exception', 'daemon_uncaught_exception');
   });
 
-  process.on('unhandledRejection', () => {
-    logger.fatal(new Error('daemon_unhandled_rejection'));
-    requestShutdown('exception', 'daemon_unhandled_rejection');
+  process.on('unhandledRejection', (reason: unknown) => {
+    const code = 'daemon_unhandled_rejection';
+    // Project the reason before the fatal logger applies its file redaction.
+    // Error messages, arbitrary fields and the rejected promise can carry private data.
+    const { errorClass, errorCode, stackFrames } = readUnexpectedActionErrorDiagnosticV1(reason);
+    logger.fatal(JSON.stringify({ code, errorClass, errorCode, stackFrames, ...readWebLatencyTracePoint() }));
+    requestShutdown('exception', code);
   });
 
   process.on('exit', (code) => {
