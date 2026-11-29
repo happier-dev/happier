@@ -110,17 +110,27 @@ function readScopedRpcSocketIdleDisconnectMsFromEnv(): number {
     return parsed;
 }
 
-async function connectSocketWithTimeout(socket: SocketLike, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+async function connectSocketWithTimeout(
+    socket: SocketLike,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    options?: Readonly<{ resetOnTimeout?: boolean }>,
+): Promise<void> {
     if (signal?.aborted) throw new Error('Scoped RPC socket connection aborted');
     if (socket.connected) return;
+    // The background-task wrapper disconnects its socket in its own abort/failure handling,
+    // so it opts out of the timeout reset to avoid a second disconnect.
+    const resetOnTimeout = options?.resetOnTimeout !== false;
     await new Promise<void>((resolve, reject) => {
         let settled = false;
-        // A timed-out or aborted attempt can leave Socket.IO's Manager mid-handshake
-        // (engine readyState "opening") when the underlying request died without an error
-        // event - the Android background-freeze failure mode. Socket.connect() is a no-op
-        // while the Manager is "opening" or "open", so a reused pooled entry would wait for
-        // events that never arrive and time out on every later acquire. Force the Manager
-        // back to "closed" so the next connect() starts a fresh handshake.
+        // A timed-out attempt can leave Socket.IO's Manager mid-handshake (engine readyState
+        // "opening") when the underlying request died without an error event - the Android
+        // background-freeze failure mode. Socket.connect() is a no-op while the Manager is
+        // "opening" or "open", so a reused pooled entry would wait for events that never arrive
+        // and time out on every later acquire. Reset only when the caller does not own the
+        // socket's lifetime: pooled entries are reused and nothing else disconnects them on
+        // failure, while signal-carrying (background-task) callers disconnect in their own
+        // abort/failure handling - resetting there would double their disconnect.
         const resetSocketForNextAttempt = () => {
             try {
                 socket.disconnect();
@@ -132,7 +142,7 @@ async function connectSocketWithTimeout(socket: SocketLike, timeoutMs: number, s
             if (settled) return;
             settled = true;
             cleanup();
-            resetSocketForNextAttempt();
+            if (resetOnTimeout) resetSocketForNextAttempt();
             reject(new Error('Scoped RPC socket connection timeout'));
         }, Math.max(1, timeoutMs));
 
@@ -162,7 +172,8 @@ async function connectSocketWithTimeout(socket: SocketLike, timeoutMs: number, s
             if (settled) return;
             settled = true;
             cleanup();
-            resetSocketForNextAttempt();
+            // No reset here: a caller that passed an abort signal owns the socket's lifetime
+            // and disconnects it in its own abort/failure handling.
             reject(new Error('Scoped RPC socket connection aborted'));
         };
 
@@ -326,7 +337,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             // A stalled encryption await must not keep this socket alive.
             params.signal?.addEventListener('abort', disconnect, { once: true });
             try {
-                await connectSocketWithTimeout(socket, timeoutMs, params.signal);
+                await connectSocketWithTimeout(socket, timeoutMs, params.signal, { resetOnTimeout: false });
                 if (params.signal?.aborted) throw new Error('Scoped RPC socket connection aborted');
             } catch (error) {
                 disconnect();

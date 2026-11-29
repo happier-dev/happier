@@ -184,9 +184,7 @@ describe('serverScopedRpcSocketPool', () => {
         const assertion = expect(connection).rejects.toThrow('Scoped RPC socket connection timeout');
         await vi.advanceTimersByTimeAsync(1000);
         await assertion;
-        // The timeout reset and the wrapper's own cleanup may each disconnect (idempotent on
-        // Socket.IO); what matters is that the timed-out background socket was disposed.
-        expect(disconnectSpy).toHaveBeenCalled();
+        expect(disconnectSpy).toHaveBeenCalledTimes(1);
         expect(waitForReachable).not.toHaveBeenCalled();
         expect(startReachability).not.toHaveBeenCalled();
         await pool.stopAll();
