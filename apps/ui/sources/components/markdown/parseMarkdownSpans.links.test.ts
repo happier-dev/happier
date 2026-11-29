@@ -40,6 +40,14 @@ describe('parseMarkdownSpans (links inside bold)', () => {
     ]);
   });
 
+  it('keeps link syntax inside code literal while opening a neighboring bold link', () => {
+    const spans = plainSpanTexts(parseMarkdownSpans('**`[example](https://example.com)` [site](https://happier.dev)**', false));
+    expect(spans).toEqual([
+      { text: '`[example](https://example.com)` ', url: null, styles: ['bold'] },
+      { text: 'site', url: 'https://happier.dev', styles: ['bold'] },
+    ]);
+  });
+
   it('keeps plain bold text unchanged', () => {
     const spans = plainSpanTexts(parseMarkdownSpans('**plain**', false));
     expect(spans).toEqual([{ text: 'plain', url: null, styles: ['bold'] }]);
