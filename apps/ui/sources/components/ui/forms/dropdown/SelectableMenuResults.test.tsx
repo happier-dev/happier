@@ -177,7 +177,7 @@ describe('SelectableMenuResults', () => {
         await act(async () => {
             rows[0]!.props.onHover();
             rows[1]!.props.onHover();
-            rows[0]!.props.onPress();
+            rows[0]!.props.onPressWithEvent();
         });
         expect(onHoverItem.mock.calls.map(([item]) => item.id)).toEqual(['move', 'rename']);
         expect(onOpenSubmenu).toHaveBeenCalledWith('move', onHoverItem.mock.calls[0]![1]);

@@ -41,6 +41,8 @@ export type SelectableRowProps = Readonly<{
 
     variant?: SelectableRowVariant;
     onPress?: () => void;
+    /** Menu rows use this when pointer modifiers must survive the press. */
+    onPressWithEvent?: (event: unknown) => void;
     onHover?: () => void;
     onMouseDownCapture?: (event: unknown) => void;
 
@@ -198,9 +200,9 @@ export function SelectableRow(props: SelectableRowProps) {
     return (
         <Pressable
             testID={props.testID}
-            onPress={disabled ? undefined : props.onPress}
+            onPress={disabled ? undefined : props.onPressWithEvent ?? props.onPress}
             disabled={disabled}
-            accessibilityRole={props.onPress ? 'button' : undefined}
+            accessibilityRole={props.onPress || props.onPressWithEvent ? 'button' : undefined}
             style={({ pressed }) => ([
                 styles.row,
                 rowVariantStyle,
