@@ -510,13 +510,13 @@ export function classifyChangeForCheckpoint(
 
 /**
  * Hint keys that only row-level Session writes carry: transcript commits and edits,
- * shared metadata, read cursors, pending-queue and ready projections
- * metadata, agent-state and runtime-activity writes, and discussions.
+ * shared metadata, read cursors, pending-queue and ready projections,
+ * metadata, agent-state, runtime activity, discussions and archive transitions.
  *
  * AccountChange rows are coalesced per Session, so a hint describes only the latest
  * write. A hidden membership fact is still recovered: the exact row refresh re-reads
  * archive state, and a deleted or revoked Session fails that read and escalates to a
- * list refresh. Any hint outside this set (archive, deletion, responsibility, or a
+ * list refresh. Any hint outside this set (deletion, responsibility, or a
  * future producer) conservatively re-reads the list.
  */
 export function isRowLevelSessionChangeHint(hint: unknown): boolean {
@@ -1014,7 +1014,14 @@ export function plannedSessionListRowMembershipFacets(
     for (const change of planned.changes) {
         if (change.kind !== 'session' || !rowIds.has(change.entityId)) continue;
         // A hint-less row write names no input, so it may move any of them.
-        if (!isRecord(change.hint)) return { attention: true, metadata: true, activity: true };
+        if (!isRecord(change.hint)) {
+            metadata = true;
+            activity = true;
+            continue;
+        }
+        // Archive transitions move the storage membership of every selection.
+        // List controllers with enough viewer facts still place the exact row.
+        if (Object.hasOwn(change.hint, 'archivedAt')) return null;
         for (const key of Object.keys(change.hint)) {
             if (ROW_METADATA_HINT_KEYS.has(key)) metadata = true;
             else if (ROW_ACTIVITY_HINT_KEYS.has(key)) activity = true;

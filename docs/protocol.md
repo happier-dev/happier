@@ -229,7 +229,7 @@ storage, audience, attention and cursor predicates still apply.
 UI clients re-read a mounted Session list only for gaps, membership or
 organization changes, unknown kinds, or a selection the row cannot decide. A
 row-level Session write (transcript, Agent state, readiness, read cursor,
-metadata or activity hint) on the focused Home is batch-read through the exact
+metadata, activity or archive state) on the focused Home is batch-read through the exact
 row owner, whether or not the row is loaded, and then placed in place. The row's
 `viewer.relevance.relevant`, `viewer.attention.needsAttention` and owner-or-direct
 relevance reasons are the Home's own `my_work`, `needs_my_attention` and ordinary

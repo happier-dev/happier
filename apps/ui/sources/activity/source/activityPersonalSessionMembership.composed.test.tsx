@@ -15,6 +15,7 @@ import { SessionFollowPersonalProgressRequestV1Schema } from '@happier-dev/proto
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 
 import { act, createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -551,9 +552,15 @@ it('batches the cold Follow candidate census on a 665-Machine Home and stays qui
     const emptySessionPage = { sessions: [], hasNext: false, nextCursor: null };
     homes.answer(serverId, '/v2/sessions', { body: emptySessionPage });
     homes.answer(serverId, '/v2/sessions/active', { body: emptySessionPage });
+    homes.answer(serverId, '/v2/cursor', { body: { cursor: 0, changesFloor: 0 } });
+    let changePage: { changes: ChangeEntry[]; nextCursor: number } = { changes: [], nextCursor: 0 };
+    homes.answer(serverId, '/v2/changes', { select: (_input, request) => ({
+        body: Number(new URL(request.url).searchParams.get('after')) < changePage.nextCursor
+            ? changePage : { changes: [], nextCursor: changePage.nextCursor },
+    }) });
     homes.answer(serverId, '/v2/sessions/query', { select: input => {
         const query = SessionListQueryV1Schema.parse(input);
-        const corpus = query.scope === 'all_accessible' ? rows : [];
+        const corpus = query.scope === 'all_accessible' ? rows.filter(row => (row.archivedAt != null) === (query.storage === 'archived')) : [];
         const previousId = query.cursor ? decodeV2SessionListCursorV1(query.cursor) : null;
         const offset = previousId ? corpus.findIndex(row => row.id === previousId) + 1 : 0;
         const page = corpus.slice(offset, offset + (query.limit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT));
@@ -598,8 +605,11 @@ it('batches the cold Follow candidate census on a 665-Machine Home and stays qui
     expect.soft(coldReads).toBe(Math.ceil(sessions.length / SESSION_LIST_PAGE_MAX_LIMIT));
 
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
-    await flushHookEffects({ cycles: 1, advanceTimersMs: 60_000 });
-    expect(candidateReads()).toBe(coldReads);
+    const queriesBeforeIdle = homes.requests.filter(request => request.path === '/v2/sessions/query').length;
+    for (let minute = 0; minute < 3; minute++) {
+        await flushHookEffects({ cycles: 1, advanceTimersMs: 60_000 });
+        expect(homes.requests.filter(request => request.path === '/v2/sessions/query')).toHaveLength(queriesBeforeIdle);
+    }
     vi.useRealTimers();
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { readSessionListRowsForServerId } = await import('@/sync/domains/session/listing/sessionListRowStateLookup');
@@ -616,9 +626,42 @@ it('batches the cold Follow candidate census on a 665-Machine Home and stays qui
     console.info('Fleet Follow owned snapshot batch sizes', batchSizes);
     expect.soft(batchSizes.filter(size => size > 0)).toEqual([]);
 
+    const { sync } = await import('@/sync/syncEngine');
+    const runtime = sync as unknown as {
+        changesCursor: string | null;
+        handleUpdate(update: ApiUpdateContainer): Promise<void>;
+    };
+    const updated = { ...rows[0]!, metadataVersion: 2, updatedAt: rows[0]!.updatedAt + 1 };
+    homes.answer(serverId, `/v2/sessions/${updated.id}`, { body: { session: updated } });
+    changePage = { nextCursor: 1, changes: [{ kind: 'session', entityId: updated.id, cursor: 1, changedAt: updated.updatedAt,
+        hint: { metadataVersion: updated.metadataVersion, followSourceChanged: false, followReceiverAvailabilityChanged: false } }] };
+    batchSizes.length = 0;
+    const queriesBeforeRow = homes.requests.filter(request => request.path === '/v2/sessions/query').length;
+    await act(async () => runtime.handleUpdate({ id: 'one-fleet-row', seq: 1, createdAt: updated.updatedAt, body: { t: 'account-change' } }));
+    await vi.waitFor(() => expect(runtime.changesCursor).toBe('1'));
+    expect(batchSizes).toEqual([1]);
+    expect(homes.requests.filter(request => request.path === '/v2/sessions/query')).toHaveLength(queriesBeforeRow);
+    expect(new Set(candidateIds())).toEqual(new Set(sessions.map(session => session.id)));
+
+    const archivedAt = updated.updatedAt + 1;
+    const archived = { ...updated, archivedAt, updatedAt: archivedAt };
+    rows[0] = archived;
+    homes.answer(serverId, `/v2/sessions/${archived.id}`, { body: { session: archived } });
+    changePage = { nextCursor: 2, changes: [{ kind: 'session', entityId: archived.id, cursor: 2, changedAt: archivedAt,
+        hint: { archivedAt, followReceiverAvailabilityChanged: true, followReceiverAvailabilityChangedAtCursor: 2,
+            pendingExecutionRunIds: [] } }] };
+    batchSizes.length = 0;
+    await act(async () => runtime.handleUpdate({ id: 'archive-fleet-row', seq: 2, createdAt: archivedAt,
+        body: { t: 'account-change', changeKinds: ['session'], entityIds: [archived.id],
+            sessionSystemRecords: [{ sessionId: archived.id }] } }));
+    await vi.waitFor(() => expect(runtime.changesCursor).toBe('2'));
+    expect(batchSizes).toEqual([1]);
+    expect(homes.requests.filter(request => request.path === '/v2/sessions/query')).toHaveLength(queriesBeforeRow);
+    await vi.waitFor(() => expect(candidateIds()).not.toContain(archived.id));
+
     const removed = rows.pop()!;
     await act(async () => publishHomeAccountChange(serverId, [removed.id], { changeKinds: ['share'], sessionListQueryAffects: true }));
-    await vi.waitFor(() => expect(candidateIds()).toHaveLength(rows.length));
-    expect(candidateIds()).toEqual(rows.map(row => row.id));
+    await vi.waitFor(() => expect(candidateIds()).toHaveLength(rows.length - 1));
+    expect(candidateIds()).toEqual(rows.filter(row => row.archivedAt == null).map(row => row.id));
     expect(candidateReads() - coldReads).toBe(coldReads);
 });

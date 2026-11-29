@@ -89,6 +89,8 @@ export type PendingSessionRowChangeHintV1 = z.infer<typeof PendingSessionRowChan
 export const SESSION_ROW_ONLY_HINT_KEYS: ReadonlySet<string> = new Set([
   ...SessionRowOnlyHintSchema.def.options.flatMap((option) => Object.keys(option.def.shape)),
   ...Object.keys(pendingSessionRowHintFacts),
+  // The exact Session row carries storage membership even when record availability changes.
+  'archivedAt',
   // Version and Discussion keys previously accepted by the Session list planner.
   'v',
   'sessionDiscussions',

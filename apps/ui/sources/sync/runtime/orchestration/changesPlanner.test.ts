@@ -1085,8 +1085,18 @@ describe('planSyncActionsFromChanges', () => {
         expect(planned.sessionRowRefreshIds).toEqual(['listed-shared']);
     });
 
-    it('keeps one list refresh for changes that can alter which Sessions are listed', () => {
-        const listed = new Set(['listed-archived', 'listed-deleted', 'listed-shared', 'listed-responsible']);
+    it.each([10, null])('places a Session with an archive timestamp of %s through the exact row', (archivedAt) => {
+        const planned = planSyncActionsFromChanges([buildChange({ cursor: 2, kind: 'session', entityId: 'session-1',
+            hint: { archivedAt, followReceiverAvailabilityChanged: true, followReceiverAvailabilityChangedAtCursor: 2,
+                pendingExecutionRunIds: [] },
+        })], { isSessionListMember: () => true });
+        expect(planned.invalidate.sessions).toBe(false);
+        expect(planned.sessionRowRefreshIds).toEqual(['session-1']);
+        expect(plannedChangesAffectSessionListQuery(planned)).toBe('structural');
+    });
+
+    it('keeps one list refresh when exact Session rows cannot determine membership', () => {
+        const listed = new Set(['listed-deleted', 'listed-shared', 'listed-responsible']);
         // An unloaded row's transcript write is batch-read and placed in place by the
         // Home-published membership facts; it no longer refreshes every list.
         const unlisted = planSyncActionsFromChanges([buildChange({ cursor: 1, kind: 'session', entityId: 'unlisted',
@@ -1095,7 +1105,6 @@ describe('planSyncActionsFromChanges', () => {
         expect(unlisted.sessionRowRefreshIds).toEqual(['unlisted']);
         expect(plannedChangesAffectSessionListQuery(unlisted)).toBe('structural');
         const cases = [
-            buildChange({ cursor: 2, kind: 'session', entityId: 'listed-archived', hint: { archivedAt: 10 } }),
             buildChange({ cursor: 3, kind: 'session', entityId: 'listed-deleted', hint: { v: 1, lifecycle: 'deleted' } }),
             buildChange({ cursor: 4, kind: 'share', entityId: 'listed-shared' }),
             buildChange({ cursor: 5, kind: 'session', entityId: 'listed-responsible', hint: { responsibleAccountId: null, responsibleAccount: null } }),
