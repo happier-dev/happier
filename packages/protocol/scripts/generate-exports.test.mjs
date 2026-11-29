@@ -177,8 +177,7 @@ test('derives the Plugin UI host-provided subpaths from the React Native import 
       '@happier-dev/protocol/alias-name', '@happier-dev/protocol/browserMapped', '@happier-dev/protocol/safe',
     ]);
     const modules = await readFile(join(packageRoot, 'src/plugins/ui/hostProvidedProtocolModules.generated.ts'), 'utf8');
-    expect(modules).toContain("import * as m1 from '../../safe.js';");
-    expect(modules).toContain("'@happier-dev/protocol/alias-name': m1,");
+    expect(modules).toContain("'@happier-dev/protocol/alias-name': () => import('../../safe.js'),");
     await generateProtocolExports({ packageRoot, check: true });
 
     // New modules join (or not) automatically; neither case is an error. Until authoring

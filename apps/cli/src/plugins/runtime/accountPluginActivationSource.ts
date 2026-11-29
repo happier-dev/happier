@@ -346,7 +346,8 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                         throw new Error('plugin_account_execution_artifact_invalid');
                     }
                 }
-                const module = await loadPluginModule({ source: { kind: 'file_backed', entryPath, sourceAuthority }, cacheKey });
+                const module = await loadPluginModule({ source: { kind: 'file_backed', entryPath, sourceAuthority,
+                    portableHostModules: graph.executable.hostModules }, cacheKey });
                 return { module, normalizedModulePath: entryPath, loadMode: 'immutable-js' };
             } });
     }

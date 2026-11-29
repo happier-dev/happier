@@ -223,18 +223,16 @@ function renderSubpaths(provided) {
 }
 
 function renderModules(provided, candidates) {
-  const sources = [...new Set(provided.map(specifier => candidates.get(specifier)))].sort();
-  const local = new Map(sources.map((source, index) => [source, `m${index}`]));
   const fromModules = relative(dirname(HOST_PROVIDED_MODULES_FILE), 'src').replaceAll('\\', '/');
-  return `${header}\n${sources.map(source => `import * as ${local.get(source)} from '${fromModules}/${source}.js';\n`).join('')}
-export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULES: Readonly<Record<string, unknown>> = Object.freeze({\n${
-  provided.map(specifier => `    '${specifier}': ${local.get(candidates.get(specifier))},\n`).join('')}});\n`;
+  return `${header}
+export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<string, () => Promise<unknown>>> = Object.freeze({
+${
+  provided.map(specifier => `    '${specifier}': () => import('${fromModules}/${candidates.get(specifier)}.js'),\n`).join('')}});\n`;
 }
 
 /**
- * The same set for Metro and compiled CLI hosts. Literal requires keep each edge
- * visible to bundlers while deferring evaluation. The unbundled CLI ESM host
- * supplies its own synchronous resolver.
+ * Metro receives the same set. Literal requires keep each edge visible to its
+ * bundler while deferring evaluation.
  */
 function renderModuleLoaders(provided) {
   return `${header}

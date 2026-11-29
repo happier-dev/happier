@@ -4006,12 +4006,10 @@ derives the set from the real import graph. It uses React Native resolution
 whose graph reaches a Node built-in is not provided. The generator writes two
 files that nobody edits:
 `src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts` (the specifier list)
-and `hostProvidedProtocolModules.generated.ts` (static namespace imports). The
+and `hostProvidedProtocolModules.generated.ts` (CLI ESM importers). The
 compiler externalizes exactly `isPluginUiHostRuntimeExternalSpecifierV1`
-(`hostModuleAdmission.ts`). The app map and the CLI portable adapter spread the
-same generated module table, so desktop, web, iOS, Android and the CLI cannot
-drift. The table is static: the hosts already evaluate the Protocol root, which
-reaches about 2,800 of the roughly 3,000 modules.
+(`hostModuleAdmission.ts`). The app and CLI resolve from the same generated
+subpath inventory across desktop, web, iOS, Android and the CLI.
 
 A new RN-loadable module joins the set when authoring preparation regenerates it.
 A Node-only one stays bundled into artifacts that import it. Verification-only
@@ -4030,16 +4028,14 @@ The CLI refuses an unprovided Protocol specifier instead of resolving another
 copy beside the artifact. Artifacts built before the field existed omit it and
 externalize only the fixed list.
 
-The CLI supplies the portable SDK/Zod/Protocol subset through its existing plugin module
-loader's demand-loaded CommonJS adapter. Its static host bindings, including the
-generated Protocol namespace table, remain visible to native payload bundling, so
-an acquired artifact does not need adjacent SDK packages and shares the CLI's own
-module instances. The CLI does not use the Metro `require` loader table: a bundled
-`require` edge makes esbuild wrap every reached Protocol module in a lazy
-initializer, and SDK re-exports read at module evaluation then see uninitialized
-values. Other dependencies keep the native artifact-relative resolver and the
-incumbent module/generation cache; ordinary CLI startup does not initialize this
-portable executable graph.
+The CLI supplies the portable SDK/Zod/Protocol subset through its demand-loaded
+CommonJS adapter. Account activation forwards the admitted executable
+descriptor so the adapter initializes the declared Protocol modules before
+running the artifact and can satisfy synchronous `require()` calls from its
+callbacks. Artifacts without a dependency descriptor use the full host
+inventory. The generated ESM import edges remain visible to native payload
+bundlers and preserve host module identity. Other dependencies resolve relative
+to the artifact through the native module loader.
 
 In unreleased 0.3, the manifest accepts any number of unique environment keys
 matching the existing environment name grammar, and any number of declared

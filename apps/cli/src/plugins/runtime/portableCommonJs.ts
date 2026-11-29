@@ -29,7 +29,7 @@ import * as ZodMini from 'zod/mini';
 import * as ZodCore from 'zod/v4/core';
 import * as EnglishLocale from 'zod/v4/locales/en.js';
 import * as HappierProtocol from '@happier-dev/protocol';
-import { PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULES } from '@happier-dev/protocol/plugins/ui/hostProvidedProtocolModules.generated';
+import { PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS } from '@happier-dev/protocol/plugins/ui/hostProvidedProtocolModules.generated';
 import type { PluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/plugins/ui';
 
 import type { PluginModuleNamespace } from './loadPluginModule';
@@ -68,29 +68,54 @@ const hostNamespaces = {
     '@happier-dev/protocol': HappierProtocol,
 } satisfies Record<PortableHostSpecifier, unknown>;
 
-// The compiler emits ESM-to-CommonJS interop wrappers. Mark namespace values
-// as ESM so their existing default exports are not wrapped a second time.
-// Protocol subpaths are the same generated set every Plugin UI host provides;
-// the CLI already holds these module instances for its own Protocol imports.
-const hostModules: Readonly<Record<string, unknown>> = Object.fromEntries(
-    Object.entries({ ...PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULES, ...hostNamespaces })
-        .map(([specifier, namespace]) => [specifier, { __esModule: true, ...(namespace as object) }]));
+// CommonJS interop exposes the same host exports to every portable artifact.
+const sharedHostModules: Readonly<Record<string, unknown>> = Object.fromEntries(
+    Object.entries(hostNamespaces).map(([specifier, namespace]) => [specifier, { __esModule: true, ...namespace }]),
+);
+const protocolHostModules = new Map<string, object>();
+
+function unknownHostModule(specifier: string): Error {
+    return Object.assign(new Error(`Plugin artifact requires host module "${specifier}", which this host does not provide`),
+        { code: 'unknown_host_module', specifier });
+}
 
 function isProtocolSpecifier(specifier: string): boolean {
     return specifier === '@happier-dev/protocol' || specifier.startsWith('@happier-dev/protocol/');
 }
 
-export async function loadPortableCommonJsModule(entryPath: string): Promise<PluginModuleNamespace> {
+async function resolveProtocolHostModule(specifier: string): Promise<object> {
+    const importer = Object.hasOwn(PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS, specifier)
+        ? PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS[specifier]
+        : undefined;
+    if (!importer) throw unknownHostModule(specifier);
+    const held = protocolHostModules.get(specifier);
+    if (held) return held;
+    const namespace = await importer();
+    const shared = protocolHostModules.get(specifier) ?? { __esModule: true, ...(namespace as object) };
+    protocolHostModules.set(specifier, shared);
+    return shared;
+}
+
+export async function loadPortableCommonJsModule(entryPath: string, hostModules?: readonly string[]): Promise<PluginModuleNamespace> {
+    // CommonJS callbacks may require a host module long after evaluation.
+    // Preload only the admitted descriptor's dependencies before installing
+    // synchronous require. Older artifacts still receive the full ABI.
+    const protocolSpecifiers = hostModules === undefined ? Object.keys(PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS)
+        : hostModules.filter(specifier => specifier.startsWith('@happier-dev/protocol/'));
+    const selectedProtocolModules = new Map(await Promise.all(protocolSpecifiers.map(async specifier => (
+        [specifier, await resolveProtocolHostModule(specifier)] as const
+    ))));
     const nativeRequire = createRequire(entryPath);
     const pluginModule = new Module(entryPath);
     pluginModule.filename = entryPath;
     pluginModule.paths = nativeRequire.resolve.paths('@happier-dev/plugin-sdk') ?? [];
     const pluginRequire = Object.assign((specifier: string): unknown => {
-        if (Object.hasOwn(hostModules, specifier)) return hostModules[specifier];
+        if (Object.hasOwn(sharedHostModules, specifier)) return sharedHostModules[specifier];
+        const protocolModule = selectedProtocolModules.get(specifier);
+        if (protocolModule) return protocolModule;
         // Never fall through to another Protocol copy beside the artifact.
         if (isProtocolSpecifier(specifier)) {
-            throw Object.assign(new Error(`Plugin artifact requires host module "${specifier}", which this host does not provide`),
-                { code: 'unknown_host_module', specifier });
+            throw unknownHostModule(specifier);
         }
         return nativeRequire(specifier);
     }, nativeRequire);

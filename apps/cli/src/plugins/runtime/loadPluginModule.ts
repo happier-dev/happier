@@ -329,6 +329,7 @@ async function importFileBackedModule(params: Readonly<{
     cacheKey: string;
     useGenerationTypeScriptEvaluator: boolean;
     generationScope?: object;
+    portableHostModules?: readonly string[];
     nativeFileUrlMode: NativeFileUrlMode;
 }>): Promise<PluginModuleNamespace> {
     if (params.resolvedEntryPath.endsWith('.cjs.bundle')) {
@@ -336,7 +337,7 @@ async function importFileBackedModule(params: Readonly<{
         // shared SDK/Zod imports from this host, including native payloads that
         // have no artifact-adjacent node_modules. Keep this graph demand-loaded.
         const { loadPortableCommonJsModule } = await import('./portableCommonJs');
-        return loadPortableCommonJsModule(params.resolvedEntryPath);
+        return loadPortableCommonJsModule(params.resolvedEntryPath, params.portableHostModules);
     }
     if (params.useGenerationTypeScriptEvaluator) {
         const generationScope = params.generationScope;
@@ -379,6 +380,7 @@ export async function loadVerifiedPluginModule(params: Readonly<{
     loadMode: 'immutable-js' | 'source-ts';
     generationScope: object;
     cacheKey?: string;
+    portableHostModules?: readonly string[];
     nativeFileUrlMode?: NativeFileUrlMode;
     /** The caller has attested that the source belongs to the executing workspace. */
     useWorkspaceSourceLoader?: boolean;
@@ -449,6 +451,7 @@ export async function loadVerifiedPluginModule(params: Readonly<{
         cacheKey,
         useGenerationTypeScriptEvaluator,
         generationScope: params.generationScope,
+        portableHostModules: params.portableHostModules,
         nativeFileUrlMode,
     });
     loadCache.set(cacheEntryKey, modulePromise);
@@ -472,6 +475,7 @@ async function loadFileBackedModule(params: Readonly<{
     committedAuthorization?: CommittedPluginExecutionAuthorization;
     sourceAuthority?: PluginRuntimeSourceAuthority;
     generationScope?: object;
+    portableHostModules?: readonly string[];
     nativeFileUrlMode?: NativeFileUrlMode;
     cacheKey?: string;
 }>): Promise<PluginModuleNamespace> {
@@ -490,6 +494,7 @@ async function loadFileBackedModule(params: Readonly<{
         }),
         generationScope: params.generationScope ?? params.committedAuthorization ?? params.sourceAuthority!,
         cacheKey: params.cacheKey ?? params.committedAuthorization?.immutableGenerationId ?? JSON.stringify(params.sourceAuthority),
+        portableHostModules: params.portableHostModules,
         nativeFileUrlMode: params.nativeFileUrlMode,
     });
 }
@@ -544,6 +549,7 @@ export async function loadPluginModule<TModule extends PluginModuleNamespace>(pa
             committedAuthorization: params.source.committedAuthorization,
             sourceAuthority: params.source.sourceAuthority,
             generationScope: params.source.generationScope,
+            portableHostModules: params.source.portableHostModules,
             nativeFileUrlMode: params.nativeFileUrlMode,
             cacheKey: params.cacheKey,
         }) as TModule;

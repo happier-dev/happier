@@ -17,10 +17,13 @@ test('every host-provided Protocol module evaluates in a realm without Node glob
   });
   const realm = vm.createContext({ console, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask,
     TextEncoder, TextDecoder, URL, URLSearchParams, AbortController, atob, btoa });
-  vm.runInContext(`${bundled.outputFiles[0].text}\nglobalThis.table = hostProtocol.PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULES;`, realm);
+  vm.runInContext(`${bundled.outputFiles[0].text}\nglobalThis.table = hostProtocol.PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS;`, realm);
   const table = realm.table;
   expect(vm.runInContext('typeof process + typeof require + typeof Buffer', realm)).toBe('undefinedundefinedundefined');
   expect(Object.keys(table).length).toBeGreaterThan(0);
-  expect(Object.entries(table).filter(([, namespace]) => !namespace || typeof namespace !== 'object').map(([specifier]) => specifier))
-    .toEqual([]);
+  const invalid = (await Promise.all(Object.entries(table).map(async ([specifier, load]) => {
+    const namespace = await load();
+    return namespace && typeof namespace === 'object' ? [] : [specifier];
+  }))).flat();
+  expect(invalid).toEqual([]);
 }, 120_000);

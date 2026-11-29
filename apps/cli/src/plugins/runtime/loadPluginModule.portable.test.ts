@@ -21,8 +21,9 @@ import { loadPluginModule } from './loadPluginModule';
 import { describePluginModuleFailure, readPluginModuleFailureCause } from './moduleFailure';
 
 const execute = promisify(execFile);
-const bunCommand = process.env.HAPPIER_BUN_PATH || 'bun';
-const hasBun = spawnSync(bunCommand, ['--version'], { encoding: 'utf8' }).status === 0;
+const explicitBun = process.env.HAPPIER_TEST_BUN_EXECUTABLE?.trim();
+const bunCommand = explicitBun || 'bun';
+const hasBun = Boolean(explicitBun) || spawnSync(bunCommand, ['--version'], { encoding: 'utf8' }).status === 0;
 const jitiEntry = createRequire(import.meta.url).resolve('jiti');
 
 describe('portable CommonJS plugin host modules', () => {
@@ -58,6 +59,27 @@ describe('portable CommonJS plugin host modules', () => {
                 hosting: createHostingProviderOperationActions,
                 events: deploymentInProgressStates,
                 parsed: expect.objectContaining({ success: false }) });
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('uses the exact admitted dependency descriptor for a portable entry', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-portable-descriptor-'));
+        const entryPath = join(root, 'entry.cjs.bundle');
+        const specifier = '@happier-dev/protocol/usage/coach/buildUsageCoachRemedies';
+        const source = { kind: 'file_backed' as const, entryPath,
+            committedAuthorization: { pluginId: 'acme.portable-descriptor', immutableGenerationId: entryPath } };
+        try {
+            await writeFile(entryPath, `module.exports.read = require(${JSON.stringify(specifier)});`);
+            const exact = { ...source, portableHostModules: [specifier] };
+            const missing = { ...source, portableHostModules: [] };
+            await expect(loadPluginModule({ source: exact, cacheKey: 'exact' })).resolves
+                .toMatchObject({ read: expect.objectContaining({ buildUsageCoachRemedies: expect.any(Function) }) });
+            await expect(loadPluginModule({ source: missing, cacheKey: 'missing' })).rejects
+                .toMatchObject({ code: 'PLUGIN_DAEMON_MODULE_LOAD_FAILED', cause: { code: 'unknown_host_module', specifier } });
+            await expect(loadPluginModule({ source, cacheKey: 'legacy' })).resolves
+                .toMatchObject({ read: expect.objectContaining({ buildUsageCoachRemedies: expect.any(Function) }) });
         } finally {
             await rm(root, { recursive: true, force: true });
         }
@@ -166,7 +188,7 @@ describe('portable CommonJS plugin host modules', () => {
                 "import { PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';",
                 "import { z } from 'zod/mini';",
                 'const entryPath = process.argv[2];',
-                'const source = { kind: "file_backed", entryPath, committedAuthorization: { pluginId: "acme.portable-payload", immutableGenerationId: entryPath } };',
+                `const source = { kind: "file_backed", entryPath, committedAuthorization: { pluginId: "acme.portable-payload", immutableGenerationId: entryPath }, portableHostModules: ${JSON.stringify(compiled.externalSpecifiers)} };`,
                 'const first = await loadPluginModule({ source }); const second = await loadPluginModule({ source });',
                 'const late = first.readLate();',
                 'if (late !== first.readLate()) throw new Error("Late Protocol require did not reuse the host namespace");',
