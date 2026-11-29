@@ -829,6 +829,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
               arrive={false} onApproveKeepingUndo={() => { void decide('approve', { keepUndo: true }); }} testID="approvals.resource-proposal" />
           </ItemGroup> : null}
           fields={shownActionFields && !confidentialAction ? { presentation: shownActionFields, request: parsed.request,
+            homeAccountSubject: requestTitle.homeAccountSubject,
             anatomy: 'page', serverId: approvalServerId, homeIdentity: approvalHomeKnown ? undefined : approvalOriginHomeId || undefined,
             failureTechnicalDetails: failureCodeInDetails ? failureTechnicalDetails : undefined } : null}
         /> : shownActionFields && !confidentialAction ? <ActionApprovalFieldsCard presentation={shownActionFields} anatomy="page"

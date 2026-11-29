@@ -3914,6 +3914,30 @@ describe('ApprovalDetailScreen', () => {
     else expect(readRenderedText(screen)).toContain('approvals.unsafeDetailsTitle');
   });
 
+  it('reads the Home Account once for the approval title and facts', async () => {
+    const { accountDisplayProfileFixture, homeAccountDetailFixture } = await import('@/dev/testkit/fixtures/homeGovernanceFixtures');
+    const accountId = 'f20c797b-449f-4aa6-8b89-01fcfcaed022';
+    const name = 'Ada Lovelace';
+    const path = '/v1/home/accounts/get';
+    currentArtifact = await createBuiltInApprovalArtifact({
+      actionId: 'home.accounts.role.set',
+      actionArgs: { accountId, homeRole: 'admin' },
+      summary: 'Set Home role',
+    });
+    await prepareApprovalFixture();
+    homes.answer(account.serverId, `POST ${path}`, {
+      body: homeAccountDetailFixture(accountId, { profile: accountDisplayProfileFixture(name) }),
+    });
+
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    try {
+      await vi.waitFor(() => expect(readRenderedText(screen)).toContain(name));
+      expect(homes.requestsFor(path).map(request => request.input)).toEqual([{ accountId }]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('shows the exact Team and member targets before approving deferred governance', async () => {
     currentArtifact = await createBuiltInApprovalArtifact({
       actionId: 'teams.members.remove',

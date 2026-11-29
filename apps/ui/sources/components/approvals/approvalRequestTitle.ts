@@ -13,7 +13,7 @@ import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actio
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { readPluginInstallApprovalChange, readPluginInstallSourceName } from './pluginInstallApprovalFacts';
-import { useApprovalReferenceReading } from './approvalReferenceReading';
+import { useApprovalReferenceReading, type ApprovalReferenceReading } from './approvalReferenceReading';
 import { useIncomingDiscussionApprovalNames } from './useIncomingDiscussionApprovalNames';
 import type { ActionApprovalPresentationInput } from './actionApprovalPresentation';
 import { describeDeploymentReviewDecision, readDeploymentReviewApproval, useDeploymentEnvironmentDecision,
@@ -170,6 +170,12 @@ export function readApprovalActionTitle(
   }
 }
 
+export type ApprovalHomeAccountSubject = Readonly<{
+  serverId: string;
+  accountId: string;
+  reading: ApprovalReferenceReading;
+}>;
+
 /** Row and page resolve the same declared subject through the same scoped reference reader. */
 export function useApprovalRequestTitle(input: ApprovalRequestTitleInput, serverId: string | null) {
   usePreferredLanguage();
@@ -180,6 +186,9 @@ export function useApprovalRequestTitle(input: ApprovalRequestTitleInput, server
   const { name: triggerEnvironmentName } = useEnvironmentName(serverId, readPluginEventTriggerApprovalEnvironmentId(input));
   const environmentDecision = useDeploymentEnvironmentDecision(input, serverId)?.title ?? null;
   const removalProjectName = useDeploymentRemovalProjectName(input.preview, serverId);
-  return resolveApprovalRequestTitle({ ...input, incomingDiscussionNames, triggerEnvironmentName, environmentDecision, removalProjectName,
+  const title = resolveApprovalRequestTitle({ ...input, incomingDiscussionNames, triggerEnvironmentName, environmentDecision, removalProjectName,
       subject: reading.named && !reading.resolving ? reading.text : null });
+  const homeAccountSubject: ApprovalHomeAccountSubject | undefined = reference?.kind === 'homeAccount' && serverId
+    ? { serverId, accountId: reference.id, reading } : undefined;
+  return { ...title, homeAccountSubject };
 }

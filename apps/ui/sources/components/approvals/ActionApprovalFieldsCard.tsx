@@ -36,6 +36,7 @@ import {
 import { presentPluginInstallApprovalRows } from './pluginInstallApprovalFacts';
 import { useApprovalReferenceReading, type ApprovalReferenceReading } from './approvalReferenceReading';
 import { readActionApprovalSubject } from './actionApprovalPresentation';
+import type { ApprovalHomeAccountSubject } from './approvalRequestTitle';
 import { useAutomation } from '@/sync/store/hooks';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -167,6 +168,8 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     presentation: ApprovalFieldsPresentation;
     /** The incumbent name already opened by this native confirmation's Save admission. */
     presetSubject?: Readonly<{ reference: Extract<ApprovalReference, { kind: 'machinePreset' }>; name: string }>;
+    /** The retained page already reads this exact account for its title. */
+    homeAccountSubject?: ApprovalHomeAccountSubject;
     /** The original request supplies identity for domain-owned live review facts. */
     request?: ApprovalFieldsRequest;
     anatomy?: 'card' | 'page';
@@ -310,7 +313,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
                 description={fieldRows.length > 0 ? props.description : undefined} testID={props.testID}>
                 {fieldRows.map((row, index) => row.kind === 'value' ? (
                     <ApprovalValueItem key={row.key} row={row} columns={columns} extras={rows[index]!}
-                        presetSubject={props.presetSubject}
+                        presetSubject={props.presetSubject} homeAccountSubject={props.homeAccountSubject}
                         testID={props.testID ? `${props.testID}.rows.row:${row.key}` : undefined} />
                 ) : row.kind === 'entries' ? (
                     // A structured value is still one argument: the same row as its siblings, the
@@ -582,6 +585,7 @@ function ApprovalValueItem(props: Readonly<{
     columns: boolean;
     extras: ApprovalFieldRow;
     presetSubject?: React.ComponentProps<typeof ActionApprovalFieldsCard>['presetSubject'];
+    homeAccountSubject?: ApprovalHomeAccountSubject;
     testID?: string;
 }>) {
     const { row, columns, extras } = props;
@@ -591,9 +595,12 @@ function ApprovalValueItem(props: Readonly<{
     const admittedName = reference?.kind === 'machinePreset' && presetSubject
         && reference.id === presetSubject.reference.id && reference.homeId === presetSubject.reference.homeId
         ? presetSubject.name : undefined;
-    const resolved = useApprovalReferenceReading(admittedName === undefined ? reference : undefined,
+    const subject = props.homeAccountSubject;
+    const sharedReading = reference?.kind === 'homeAccount' && subject
+        && subject.serverId === source?.serverId && subject.accountId === reference.id ? subject.reading : undefined;
+    const resolved = useApprovalReferenceReading(admittedName === undefined && !sharedReading ? reference : undefined,
         row.value, source?.serverId ?? null, source?.exactRead ? EXACT_READ : undefined);
-    const reading = admittedName === undefined ? resolved : { text: admittedName, named: true, session: undefined };
+    const reading = admittedName === undefined ? sharedReading ?? resolved : { text: admittedName, named: true, session: undefined };
     const label = nameApprovalReferenceLabel(row.label, source?.reference);
     const unnamed = isUnnamedApprovalReference(source?.reference, reading);
     const note = unnamed ? [t('approvals.referenceNameUnavailable'), extras.note].filter(Boolean).join('\n') : extras.note;
