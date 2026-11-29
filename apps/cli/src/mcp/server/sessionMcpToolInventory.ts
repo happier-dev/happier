@@ -16,11 +16,102 @@ import { prepareHappierMcpToolInventory } from './registerHappierMcpBuiltInTools
 import { readCliFeatureBuildPolicyInputs } from '@/features/featureBuildPolicy';
 import { readCliLocalFeaturePolicySnapshot } from '@/features/featureLocalPolicy';
 import { resolveCliFeatureDecisionEnvironment } from '@/features/featureDecisionInputs';
+import { configuration } from '@/configuration';
 import { readDaemonPluginCatalog } from '@/daemon/controlClient';
 import { DaemonPluginToolCatalogUnavailableError } from '../pluginToolCatalogError';
 import { DaemonPluginCatalogProjectionSchema, type DaemonPluginCatalogProjection } from '@/plugins/daemon/catalogProjection';
 import { projectOccurrenceBoundExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+
+const MAX_SHARED_BUILT_IN_INVENTORIES = 32;
+// Share only immutable, context-independent first-party built-in presentation
+// metadata across Sessions. Never retains plugin tools, Account/Session secrets,
+// clients, or execution authority.
+const sharedBuiltInPreparedInventories = new Map<string, ReturnType<typeof prepareHappierMcpToolInventory>>();
+
+function buildSharedBuiltInInventoryKey(params: Readonly<{
+    surface: 'agent' | 'voice';
+    hasSessionId: boolean;
+    hasSessionMachineId: boolean;
+    hasSessionRootPath: boolean;
+    hasSessionWorkspace: boolean;
+    inventory: ReturnType<typeof createHappierToolInventory>;
+}>): string | null {
+    if (params.inventory.tools.some((tool) => Boolean(tool.toolId))) return null;
+    const contextMask = `${params.hasSessionId ? 1 : 0}${params.hasSessionMachineId ? 1 : 0}${params.hasSessionRootPath ? 1 : 0}${params.hasSessionWorkspace ? 1 : 0}`;
+    const toolKeys = params.inventory.tools
+        .map((tool) => `${tool.name}:${params.inventory.actionToolNameToId.get(tool.name) ?? ''}`)
+        .join(',');
+    return `${params.surface}|${contextMask}|${toolKeys}`;
+}
+
+function isSharedPreparedInventoryMatching(
+    cached: ReturnType<typeof prepareHappierMcpToolInventory>,
+    raw: ReturnType<typeof createHappierToolInventory>,
+): boolean {
+    if (cached.tools.length !== raw.tools.length) return false;
+    for (let index = 0; index < raw.tools.length; index += 1) {
+        const left = cached.tools[index];
+        const right = raw.tools[index];
+        if (
+            left.name !== right.name
+            || left.actionId !== right.actionId
+            || left.inputSchema !== right.inputSchema
+            || left.outputSchema !== right.outputSchema
+            || left.title !== right.title
+            || left.description !== right.description
+            || left.contextualDefaults !== right.contextualDefaults
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const BUILD_POLICY_ENV_KEYS = [
+    'HAPPIER_FEATURE_POLICY_ENV',
+    'HAPPIER_EMBEDDED_POLICY_ENV',
+    'HAPPIER_BUILD_FEATURES_ALLOW',
+    'HAPPIER_BUILD_FEATURES_DENY',
+] as const;
+
+const LOCAL_POLICY_ENV_KEYS = [
+    'HAPPIER_FEATURE_WORKFLOWS__ENABLED',
+    'HAPPIER_FEATURE_AUTOMATIONS__ENABLED',
+    'HAPPIER_FEATURE_BUG_REPORTS__ENABLED',
+    'HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED',
+    'HAPPIER_FEATURE_VOICE__ENABLED',
+    'HAPPIER_FEATURE_VOICE_AGENT__ENABLED',
+    'HAPPIER_FEATURE_VOICE_DAEMON_INFERENCE__ENABLED',
+    'HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED',
+    'HAPPIER_FEATURE_LOCAL_SERVICES__ENABLED',
+    'HAPPIER_FEATURE_LOCAL_SERVICES_INVENTORY__ENABLED',
+    'HAPPIER_FEATURE_LOCAL_SERVICES_MANAGED__ENABLED',
+] as const;
+
+function areStringArraysEqual(
+    left: readonly string[] | undefined,
+    right: readonly string[] | undefined,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right || left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+        if (left[index] !== right[index]) return false;
+    }
+    return true;
+}
+
+function areWorkspaceAddressesEqual(
+    left: ReturnType<typeof resolveSessionDefaultWorkspaceAddress>,
+    right: ReturnType<typeof resolveSessionDefaultWorkspaceAddress>,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return left.serverId === right.serverId
+        && left.workspaceId === right.workspaceId
+        && left.machineId === right.machineId
+        && left.rootPath === right.rootPath;
+}
 
 /** Retain the bridge's admitted inventory until its actual policy/catalog inputs change. */
 export function createSessionMcpToolInventory(params: Readonly<{
@@ -36,6 +127,45 @@ export function createSessionMcpToolInventory(params: Readonly<{
     lifetimeSignal?: AbortSignal;
 }>) {
     const env = resolveCliFeatureDecisionEnvironment();
+    // Compute env-derived policies once at construction; only re-evaluate if their
+    // underlying env keys (e.g. test `vi.stubEnv`) or organizationPolicy actually change.
+    let cachedBuildPolicyEnv = BUILD_POLICY_ENV_KEYS.map((key) => env[key]);
+    let cachedOrganizationPolicy = configuration.organizationPolicy;
+    let buildPolicy = readCliFeatureBuildPolicyInputs(env);
+    let cachedLocalPolicyEnv = LOCAL_POLICY_ENV_KEYS.map((key) => env[key]);
+    let localPolicy = readCliLocalFeaturePolicySnapshot(env);
+    const readBuildPolicy = () => {
+        const nextOrganizationPolicy = configuration.organizationPolicy;
+        let changed = nextOrganizationPolicy !== cachedOrganizationPolicy;
+        if (!changed) {
+            for (let index = 0; index < BUILD_POLICY_ENV_KEYS.length; index += 1) {
+                if (env[BUILD_POLICY_ENV_KEYS[index]] !== cachedBuildPolicyEnv[index]) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (changed) {
+            cachedOrganizationPolicy = nextOrganizationPolicy;
+            cachedBuildPolicyEnv = BUILD_POLICY_ENV_KEYS.map((key) => env[key]);
+            buildPolicy = readCliFeatureBuildPolicyInputs(env);
+        }
+        return buildPolicy;
+    };
+    const readLocalPolicy = () => {
+        let changed = false;
+        for (let index = 0; index < LOCAL_POLICY_ENV_KEYS.length; index += 1) {
+            if (env[LOCAL_POLICY_ENV_KEYS[index]] !== cachedLocalPolicyEnv[index]) {
+                changed = true;
+                break;
+            }
+        }
+        if (changed) {
+            cachedLocalPolicyEnv = LOCAL_POLICY_ENV_KEYS.map((key) => env[key]);
+            localPolicy = readCliLocalFeaturePolicySnapshot(env);
+        }
+        return localPolicy;
+    };
     const surface = params.client.getRunActionInvocation?.()?.surface === 'voice' ? 'voice' : 'agent';
     let latestProjection: DaemonPluginCatalogProjection | undefined;
     let catalog: Readonly<{ tools: readonly ProjectedPluginToolCatalogEntry[];
@@ -66,7 +196,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
     const isCatalogCurrent = () => catalog?.projection !== undefined && canRetainCatalog()
         && catalog.signalReady && params.client.isDaemonPluginCatalogSignalReady?.() === true
         && catalog.connectionEpoch === params.client.getEphemeralStreamConnectionEpoch?.()
-        && isDeepStrictEqual(catalog.projection, latestProjection);
+        && (catalog.projection === latestProjection || isDeepStrictEqual(catalog.projection, latestProjection));
     const awaitCatalogRead = (pending: Promise<void>, signal?: AbortSignal) => {
         if (!signal) return pending;
         return new Promise<void>((resolve, reject) => {
@@ -161,19 +291,73 @@ export function createSessionMcpToolInventory(params: Readonly<{
             sessionRootPath: location?.path ?? null,
             sessionWorkspace,
             requiredDirectActionIds,
-            buildPolicy: readCliFeatureBuildPolicyInputs(env),
-            localPolicy: readCliLocalFeaturePolicySnapshot(env),
+            buildPolicy: readBuildPolicy(),
+            localPolicy: readLocalPolicy(),
             pluginToolCatalog,
         };
     };
-    let previous: ReturnType<typeof readInputs> | undefined;
+    type InventoryInputs = ReturnType<typeof readInputs>;
+    let previous: InventoryInputs | undefined;
+    let previousRaw: Pick<InventoryInputs, 'actionsSettings' | 'serverFeatures' | 'buildPolicy' | 'localPolicy' | 'pluginToolCatalog'> | undefined;
     let inventory: ReturnType<typeof prepareHappierMcpToolInventory> | undefined;
+    const areInputsEqual = (inputs: InventoryInputs): boolean => {
+        if (!previous || !previousRaw) return false;
+        if (
+            previous.sessionMemoryEnabled !== inputs.sessionMemoryEnabled
+            || previous.happierToolsEnabled !== inputs.happierToolsEnabled
+            || previous.sessionToolsBootstrap !== inputs.sessionToolsBootstrap
+            || previous.sessionMachineId !== inputs.sessionMachineId
+            || previous.sessionRootPath !== inputs.sessionRootPath
+            || !areStringArraysEqual(previous.requiredDirectActionIds, inputs.requiredDirectActionIds)
+            || !areWorkspaceAddressesEqual(previous.sessionWorkspace, inputs.sessionWorkspace)
+        ) {
+            return false;
+        }
+        if (
+            previousRaw.buildPolicy !== inputs.buildPolicy
+            && !isDeepStrictEqual(previous.buildPolicy, inputs.buildPolicy)
+        ) {
+            return false;
+        }
+        if (
+            previousRaw.localPolicy !== inputs.localPolicy
+            && !isDeepStrictEqual(previous.localPolicy, inputs.localPolicy)
+        ) {
+            return false;
+        }
+        if (
+            previousRaw.actionsSettings !== inputs.actionsSettings
+            && !isDeepStrictEqual(previous.actionsSettings, inputs.actionsSettings)
+        ) {
+            return false;
+        }
+        if (
+            previousRaw.serverFeatures !== inputs.serverFeatures
+            && !isDeepStrictEqual(previous.serverFeatures, inputs.serverFeatures)
+        ) {
+            return false;
+        }
+        if (
+            previousRaw.pluginToolCatalog !== inputs.pluginToolCatalog
+            && !isDeepStrictEqual(previous.pluginToolCatalog, inputs.pluginToolCatalog)
+        ) {
+            return false;
+        }
+        previousRaw = {
+            actionsSettings: inputs.actionsSettings,
+            serverFeatures: inputs.serverFeatures,
+            buildPolicy: inputs.buildPolicy,
+            localPolicy: inputs.localPolicy,
+            pluginToolCatalog: inputs.pluginToolCatalog,
+        };
+        return true;
+    };
     const readInventory = (pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[]) => {
         const inputs = readInputs(pluginToolCatalog);
         // Daemon transport and scoped policy readers can return new objects for
-        // the same snapshot. Compare their actual facts, including occurrence
-        // fences; object identity alone would rebuild on every request.
-        if (!inventory || !isDeepStrictEqual(previous, inputs)) {
+        // the same snapshot. Short-circuit on reference equality first, then
+        // compare their actual facts (including occurrence fences) before rebuilding.
+        if (!inventory || !areInputsEqual(inputs)) {
             const snapshot = structuredClone(inputs);
             const isActionEnabled = createMcpActionEnablementWithServerFeatureAvailability({
                 actionSettingsProvider: { getActionsSettings: () => inputs.actionsSettings },
@@ -185,19 +369,55 @@ export function createSessionMcpToolInventory(params: Readonly<{
                 readServerFeaturesSnapshot: () => inputs.serverFeatures,
                 env,
             });
-            inventory = prepareHappierMcpToolInventory({
-                sessionId: params.client.sessionId,
-                sessionMachineId: inputs.sessionMachineId,
-                sessionRootPath: inputs.sessionRootPath,
-                sessionWorkspace: inputs.sessionWorkspace,
-                inventory: createHappierToolInventory({
-                    surface, isActionEnabled, actionsSettings: inputs.actionsSettings,
-                    sessionToolsBootstrap: inputs.sessionToolsBootstrap,
-                    happierToolsEnabled: inputs.happierToolsEnabled,
-                    pluginToolCatalog, requiredDirectActionIds: inputs.requiredDirectActionIds,
-                }),
+            const rawInventory = createHappierToolInventory({
+                surface, isActionEnabled, actionsSettings: inputs.actionsSettings,
+                sessionToolsBootstrap: inputs.sessionToolsBootstrap,
+                happierToolsEnabled: inputs.happierToolsEnabled,
+                pluginToolCatalog, requiredDirectActionIds: inputs.requiredDirectActionIds,
             });
+            const sharedKey = buildSharedBuiltInInventoryKey({
+                surface,
+                hasSessionId: params.client.sessionId.trim().length > 0,
+                hasSessionMachineId: typeof inputs.sessionMachineId === 'string' && inputs.sessionMachineId.trim().length > 0,
+                hasSessionRootPath: typeof inputs.sessionRootPath === 'string' && inputs.sessionRootPath.trim().length > 0,
+                hasSessionWorkspace: inputs.sessionWorkspace !== null,
+                inventory: rawInventory,
+            });
+            const shared = sharedKey ? sharedBuiltInPreparedInventories.get(sharedKey) : undefined;
+            if (shared && isSharedPreparedInventoryMatching(shared, rawInventory)) {
+                inventory = shared;
+            } else {
+                const prepared = prepareHappierMcpToolInventory({
+                    sessionId: params.client.sessionId,
+                    sessionMachineId: inputs.sessionMachineId,
+                    sessionRootPath: inputs.sessionRootPath,
+                    sessionWorkspace: inputs.sessionWorkspace,
+                    inventory: rawInventory,
+                });
+                if (sharedKey) {
+                    const immutablePrepared = Object.freeze({
+                        ...prepared,
+                        tools: Object.freeze([...prepared.tools]),
+                        registrations: Object.freeze([...prepared.registrations]),
+                    });
+                    if (sharedBuiltInPreparedInventories.size >= MAX_SHARED_BUILT_IN_INVENTORIES) {
+                        const oldestKey = sharedBuiltInPreparedInventories.keys().next().value;
+                        if (oldestKey !== undefined) sharedBuiltInPreparedInventories.delete(oldestKey);
+                    }
+                    sharedBuiltInPreparedInventories.set(sharedKey, immutablePrepared);
+                    inventory = immutablePrepared;
+                } else {
+                    inventory = prepared;
+                }
+            }
             previous = snapshot;
+            previousRaw = {
+                actionsSettings: inputs.actionsSettings,
+                serverFeatures: inputs.serverFeatures,
+                buildPolicy: inputs.buildPolicy,
+                localPolicy: inputs.localPolicy,
+                pluginToolCatalog: inputs.pluginToolCatalog,
+            };
         }
         return inventory;
     };

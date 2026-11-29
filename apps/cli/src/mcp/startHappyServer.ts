@@ -6,7 +6,7 @@ import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Socket } from 'node:net';
 import { logger } from "@/ui/logger";
-import { createHappierMcpServer } from "@/mcp/createHappierMcpServer";
+import { createHappierMcpServer, createHappierMcpToolExecutor } from "@/mcp/createHappierMcpServer";
 import { listHappierMcpToolNames } from "@/mcp/resources/registerHappierMcpResources";
 import {
     listAdmittedSessionRunReadActionIds,
@@ -224,6 +224,10 @@ export function registerHappierSessionAgentToolRpc(
         authorityScope: opts?.authorityScope, requiredDirectActionIds: opts?.requiredDirectActionIds,
         pluginRuntimeRegistryLease: opts?.pluginRuntimeRegistryLease,
     });
+    let cachedExecutor: Readonly<{
+        toolInventory: ReturnType<typeof readToolInventory>;
+        executor: ReturnType<typeof createHappierMcpToolExecutor>;
+    }> | undefined;
     client.rpcHandlerManager.registerHandler(
         SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1,
         async (raw, requestContext) => {
@@ -245,36 +249,38 @@ export function registerHappierSessionAgentToolRpc(
                 if (!(error instanceof DaemonPluginToolCatalogUnavailableError)) throw error;
                 return { ok: false as const, errorCode: error.code, error: error.message };
             }
-            const runtime = createHappierMcpServer(client, {
-                ...(opts?.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
-                mcpToolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
-                happierToolsEnabled: opts?.happierToolsEnabled,
-                sessionCredentials: opts?.sessionCredentials ?? opts?.credentials ?? null,
-                credentials: opts?.credentials ?? null,
-                isCredentialCurrent: opts?.isCredentialCurrent,
-                authorityScope: opts?.authorityScope ?? 'account',
-                ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
-                actionsSettingsProvider: actionSettingsProvider,
-                accountSettings: opts?.accountSettings ?? null,
-                getAccountSettings: opts?.getAccountSettings ?? null,
-                pluginToolCatalog,
-                ...(toolExecutionSignal ? { toolExecutionSignal } : {}),
-                toolInventory: readToolInventory(pluginToolCatalog),
-                ...(opts?.pluginRuntimeRegistryLease
-                    ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
-                    : {}),
-                requiredDirectActionIds: opts?.requiredDirectActionIds,
-                sessionInputVia: 'action',
-            });
-            try {
-                return await runtime.executeTool({
-                    toolName: parsed.data.toolName,
-                    args: parsed.data.args,
-                    ...(parsed.data.toolCallId ? { toolCallId: parsed.data.toolCallId } : {}),
-                });
-            } finally {
-                await Promise.resolve(runtime.mcp.close()).catch(() => {});
+            const toolInventory = readToolInventory(pluginToolCatalog);
+            if (!cachedExecutor || cachedExecutor.toolInventory !== toolInventory) {
+                cachedExecutor = {
+                    toolInventory,
+                    executor: createHappierMcpToolExecutor(client, {
+                        ...(opts?.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
+                        mcpToolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
+                        happierToolsEnabled: opts?.happierToolsEnabled,
+                        sessionCredentials: opts?.sessionCredentials ?? opts?.credentials ?? null,
+                        credentials: opts?.credentials ?? null,
+                        isCredentialCurrent: opts?.isCredentialCurrent,
+                        authorityScope: opts?.authorityScope ?? 'account',
+                        ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
+                        actionsSettingsProvider: actionSettingsProvider,
+                        accountSettings: opts?.accountSettings ?? null,
+                        getAccountSettings: opts?.getAccountSettings ?? null,
+                        pluginToolCatalog,
+                        toolInventory,
+                        ...(opts?.pluginRuntimeRegistryLease
+                            ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
+                            : {}),
+                        requiredDirectActionIds: opts?.requiredDirectActionIds,
+                        sessionInputVia: 'action',
+                    }),
+                };
             }
+            return await cachedExecutor.executor.executeTool({
+                toolName: parsed.data.toolName,
+                args: parsed.data.args,
+                ...(parsed.data.toolCallId ? { toolCallId: parsed.data.toolCallId } : {}),
+                ...(toolExecutionSignal ? { signal: toolExecutionSignal } : {}),
+            });
         },
     );
 }
@@ -360,6 +366,7 @@ export async function startHappyServer(
         pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
         toolExecutionSignal?: AbortSignal;
         toolInventory: ReturnType<typeof readToolInventory>;
+        listToolsOnly?: boolean;
     }>) => createHappierMcpServer(client, {
         ...(request.watchSession ? { watchSession: request.watchSession } : {}),
         ...(opts?.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
@@ -376,6 +383,7 @@ export async function startHappyServer(
         pluginToolCatalog: request.pluginToolCatalog,
         ...(request.toolExecutionSignal ? { toolExecutionSignal: request.toolExecutionSignal } : {}),
         toolInventory: request.toolInventory,
+        ...(request.listToolsOnly ? { listToolsOnly: true } : {}),
         ...(opts?.pluginRuntimeRegistryLease
             ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
             : {}),
@@ -438,6 +446,12 @@ export async function startHappyServer(
             message => message !== null && typeof message === 'object' && 'method' in message
                 && message.method === 'tools/call',
         );
+        const isListToolsOnly = req.method === 'POST'
+            && messages.length > 0
+            && messages.every(
+                message => message !== null && typeof message === 'object' && 'method' in message
+                    && message.method === 'tools/list',
+            );
         const toolExecutionSignal = isToolCall
             ? readMcpToolExecutionSignal(client, bridgeSignal)
             : bridgeSignal;
@@ -482,6 +496,7 @@ export async function startHappyServer(
             pluginToolCatalog,
             ...(toolExecutionSignal ? { toolExecutionSignal } : {}),
             toolInventory: req.method === 'GET' ? initialToolInventory : readToolInventory(pluginToolCatalog),
+            ...(isListToolsOnly ? { listToolsOnly: true } : {}),
         });
 
         const transport = new StreamableHTTPServerTransport({
