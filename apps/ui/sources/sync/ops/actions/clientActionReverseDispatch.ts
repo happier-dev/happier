@@ -9,6 +9,7 @@ import { projectKnownAccountAuthorityRetirementReceipt } from '@happier-dev/prot
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionConfirmationPresenter } from './actionConfirmationPresenter';
 import { createDefaultActionExecutor, withDefaultActionExecuteContext } from './defaultActionExecutor';
+import type { InboundMachineRpcContext } from '@/sync/api/session/apiSocket';
 
 /** The server authenticates the App or exact Machine continuing its admitted Action. */
 export function createUiClientActionReverseHandler(binding: Readonly<{
@@ -20,7 +21,7 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
     canExecute?(): boolean;
 }>) {
     const failure = (errorCode: string) => ({ v: 1 as const, execution: { ok: false as const, errorCode, error: errorCode } });
-    return async (raw: unknown, context?: Readonly<{ signal: AbortSignal }>) => {
+    return async (raw: unknown, context?: InboundMachineRpcContext) => {
         const request = UiActionDispatchRequestV1Schema.safeParse(raw);
         if (!request.success) return failure('invalid_action_input');
         if (!binding.isCurrent() || binding.canExecute?.() === false || !context || context.signal.aborted) return failure('target_unavailable');
@@ -28,7 +29,9 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
         const spec = getActionSpec(actionId);
         const readOnly = spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none';
         const parentRequestId = admitted.actionRequestId;
+        const accepted: { effect?: () => Promise<void> } = {};
         const executor = createDefaultActionExecutor({ admittedClientActionId: actionId,
+            ...(context.afterResponse ? { afterClientActionResponse: effect => { accepted.effect = effect; } } : {}),
             ...(binding.machineId && parentRequestId
                 ? { admittedClientActionParent: { machineId: binding.machineId, requestId: parentRequestId } } : {}) });
         try {
@@ -69,6 +72,7 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
                 safeExecution = receipt;
             }
             const result = parseClientActionDispatchResult(actionId, { v: 1, execution: safeExecution });
+            if (result?.ok && accepted.effect) context.afterResponse?.(accepted.effect);
             return result ? { v: 1 as const, execution: result } : failure('invalid_action_output');
         } catch (error) {
             // Preserve the known receipt classification, but don't erase the

@@ -7,13 +7,12 @@ import { useRouter, type Href } from '@/components/appShell/workspace/destinatio
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { homeAdministrationOverviewPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { HOME_OVERVIEW_SETTINGS } from '@/components/settings/home/governance/homeOverviewSettings';
-import { removeServerProfileUiAction } from '@/components/serverProfiles/removeServerProfileUiAction';
+import { confirmForgetServerProfile, removeServerProfileUiAction } from '@/components/serverProfiles/removeServerProfileUiAction';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { retargetPendingTerminalConnectToServerUrl } from '@/sync/domains/pending/retargetPendingTerminalConnectToServerUrl';
 
 import { readServerAuthStatus, type ServerAuthStatus } from './useServerAuthStatusByServerId';
 import type { ActiveServerSwitchResult } from '@/sync/domains/server/activeServerSwitch';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { offerThisComputerConnectionToHome } from '@/components/serverProfiles/offerThisComputerConnectionToHome';
 
 export function useServerSettingsServerProfileActions(params: Readonly<{
@@ -53,12 +52,7 @@ export function useServerSettingsServerProfileActions(params: Readonly<{
     }, [router]);
 
     const onRemoveServer = React.useCallback(async (profile: ServerProfile) => {
-        const confirmed = await Modal.confirm(
-            t('server.removeServer'),
-            t('server.removeServerConfirm', { name: resolveHomeDisplayLabel(profile, profile.id) }),
-            { confirmText: t('common.remove'), destructive: true }
-        );
-        if (!confirmed) return;
+        if (!await confirmForgetServerProfile(profile)) return;
         // The removal owner stops this computer serving the Home first (R15 c).
         try {
             await presentFirstKeyCredentialLifecycle({

@@ -1,4 +1,5 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { HOME_CONNECT_AND_FOCUS_ACTION_ID_V1, HOME_FORGET_ACTION_ID_V1, HOME_SWITCH_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
 import { MachineSecurityInspectInputV1Schema, MachineSecurityInspectResultV1Schema } from '../../machines/security/machineSecurityInspectV1.js';
 import { MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
@@ -132,13 +133,33 @@ export const HomeConnectInputSchema = lazyZodSchema(() => z.strictObject({
   acceptInsecureHttp: z._default(z.boolean(), false),
   acceptCanonicalUrl: z._default(z.boolean(), false),
 }));
-export const HomeConnectOutputSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('connected'), serverId: id, serverUrl: id, name: z.string() }),
+const homeConnectRefusals = () => [
   z.strictObject({ kind: z.literal('invalid_address') }),
   z.strictObject({ kind: z.literal('declined') }),
   z.strictObject({ kind: z.literal('mixed_content') }),
   z.strictObject({ kind: z.literal('unreachable') }),
+] as const;
+export const HomeConnectOutputSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('connected'), serverId: id, serverUrl: id, name: z.string() }),
+  ...homeConnectRefusals(),
 ]));
+const HomeClientScopeSchema = z.enum(['device', 'tab']);
+export const HomeSwitchOnClientInputSchema = lazyZodSchema(() => z.strictObject({
+  targetHomeId: id, scope: z.optional(HomeClientScopeSchema),
+}));
+export const HomeForgetOnClientInputSchema = lazyZodSchema(() => z.strictObject({ targetHomeId: id }));
+export const HomeConnectAndFocusInputSchema = lazyZodSchema(() => z.extend(HomeConnectInputSchema, {
+  scope: z.optional(HomeClientScopeSchema),
+}));
+export const HomeClientSelectionAcceptedSchema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('accepted'), serverId: id,
+}));
+export const HomeConnectAndFocusOutputSchema = lazyZodSchema(() =>
+  z.union([HomeClientSelectionAcceptedSchema, ...homeConnectRefusals()]));
+export type HomeClientSelectionRequest =
+  | { actionId: typeof HOME_SWITCH_ACTION_ID_V1; input: z.infer<typeof HomeSwitchOnClientInputSchema> }
+  | { actionId: typeof HOME_FORGET_ACTION_ID_V1; input: z.infer<typeof HomeForgetOnClientInputSchema> }
+  | { actionId: typeof HOME_CONNECT_AND_FOCUS_ACTION_ID_V1; input: z.infer<typeof HomeConnectAndFocusInputSchema> };
 export const MachineAddCommandInputSchema = lazyZodSchema(() => z.discriminatedUnion('method', [
   z.strictObject({ method: z.literal('another_computer'), serverId: id, os: z.enum(['macos', 'linux', 'windows']) }),
   z.strictObject({ method: z.literal('ssh'), serverId: id, os: z.enum(['macos', 'linux', 'windows']),
@@ -191,6 +212,11 @@ export const MACHINE_ADD_SSH_INPUT_SCHEMAS = {
 } as const;
 
 const clientSurfaces = { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false } as const;
+const namedHomeClientAction = {
+  safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', requiredAuthority: 'account_automation',
+  placements: [], surfaces: { ...clientSurfaces, ui: false }, cli: { commands: [] },
+  requireClientId: true, approval: { result: 'required' },
+} satisfies Partial<PreNormalizedActionSpec>;
 // SSH and setup-command Actions run in the client's SSH bridge / web command; the CLI adds Machines through its own native installer (58d §D3).
 const setupClientSurfaces = { ...clientSurfaces, cli: false } as const;
 function createMachineConnectionActionSpecs() {
@@ -412,6 +438,27 @@ function createMachineConnectionActionSpecs() {
       { path: 'displayName', title: 'Home name', widget: 'text' },
       { path: 'acceptInsecureHttp', title: 'Accept insecure HTTP', widget: 'boolean' },
       { path: 'acceptCanonicalUrl', title: 'Use the advertised canonical address', widget: 'boolean' }] },
+  },
+  {
+    ...namedHomeClientAction,
+    id: HOME_SWITCH_ACTION_ID_V1, title: 'Switch Home on a connected client',
+    description: 'Focus a saved Home on the named client. The client acknowledges acceptance before switching and shows the outcome on the device.',
+    bindings: { mcpToolName: 'homes_switch' }, inputSchema: HomeSwitchOnClientInputSchema, outputSchema: HomeClientSelectionAcceptedSchema,
+    inputHints: { fields: [{ path: 'targetHomeId', title: 'Saved Home ID', widget: 'text', required: true }] },
+  },
+  {
+    ...namedHomeClientAction,
+    id: HOME_FORGET_ACTION_ID_V1, title: 'Forget Home on a connected client',
+    description: 'Ask the named client to confirm forgetting a saved Home. Acceptance follows confirmation. The device shows the outcome.',
+    bindings: { mcpToolName: 'homes_forget' }, inputSchema: HomeForgetOnClientInputSchema, outputSchema: HomeClientSelectionAcceptedSchema,
+    inputHints: { fields: [{ path: 'targetHomeId', title: 'Saved Home ID', widget: 'text', required: true }] },
+  },
+  {
+    ...namedHomeClientAction,
+    id: HOME_CONNECT_AND_FOCUS_ACTION_ID_V1, title: 'Connect and focus a Home on a connected client',
+    description: 'Check and save a Home address on the named client, then acknowledge the focus request before switching.',
+    bindings: { mcpToolName: 'homes_connect_and_focus' }, inputSchema: HomeConnectAndFocusInputSchema, outputSchema: HomeConnectAndFocusOutputSchema,
+    inputHints: { fields: [{ path: 'address', title: 'Home address', widget: 'text', required: true }] },
   },
   {
     id: PERSONAL_HOME_CREATE_ACTION_ID_V1, title: 'Create a personal Home',

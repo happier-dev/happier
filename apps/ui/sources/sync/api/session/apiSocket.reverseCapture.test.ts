@@ -103,6 +103,32 @@ afterEach(() => {
 });
 
 describe('apiSocket inbound machine-scoped reverse RPC (RU2 G1)', () => {
+    it('sends the encoded reply before an accepted effect retires the receiving socket', async () => {
+        const { socket } = createSocketStub();
+        const machineEncryption = createMachineEncryption();
+        await bootApiSocket({ socket, getMachineEncryption: () => machineEncryption });
+        const method = `machine-1:${RPC_METHODS.UI_ACTION_EXECUTE}`;
+        const acceptance = { v: 1, execution: { ok: true, result: { status: 'accepted', serverId: 'next-home' } } };
+        const effects: string[] = [];
+        const dispose = apiSocket.registerMachineScopedRpcHandler('machine-1', RPC_METHODS.UI_ACTION_EXECUTE, async (_raw, context) => {
+            context?.afterResponse?.(async () => {
+                effects.push('changed-home');
+                apiSocket.disconnect();
+            });
+            return acceptance;
+        });
+        try {
+            const receive = getRegisteredHandler(socket, SOCKET_RPC_EVENTS.REQUEST)!;
+            const params = await socketRpcCodec.encodeParams(callerContent, {}, { method, callId });
+            const ack = await new Promise<unknown>(resolve => receive({ method, params }, (value: unknown) => {
+                expect(effects).toEqual([]);
+                resolve(value);
+            }));
+            expect(await machineDecryptAck(ack)).toEqual(acceptance);
+            expect(effects).toEqual(['changed-home']);
+        } finally { dispose(); }
+    });
+
     it.each(['plain', 'e2ee'] as const)('dispatches an addressed client Action through the existing %s Machine carrier with labelled candidates', async mode => {
         const { socket } = createSocketStub();
         const machineId = mode === 'plain' ? 'client-action-plain-machine' : 'machine-1';

@@ -1113,7 +1113,7 @@ function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): Normalize
   const routeSurface = <T extends { inputSchema?: z.ZodMiniType; bindInput?: ActionSurfaceBindingTransform }>(binding: T): T => {
     const bind = binding.bindInput;
     return { ...binding,
-      ...(binding.inputSchema ? { inputSchema: withClientActionInput(binding.inputSchema) } : {}),
+      ...(binding.inputSchema ? { inputSchema: withClientActionInput(binding.inputSchema, spec.requireClientId) } : {}),
       ...(bind ? { bindInput: async (input: unknown, context: ActionSurfaceBindingContext) =>
         retainClientActionInput(input, await bind(input, context)) } : {}),
     };
@@ -1138,13 +1138,13 @@ function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): Normalize
       approvalPresentation: { ...spec.approvalPresentation,
         technicalInputPaths: [...new Set([...(spec.approvalPresentation?.technicalInputPaths ?? []), 'clientId'])],
       },
-      inputSchema: withClientActionInput(spec.inputSchema),
+      inputSchema: withClientActionInput(spec.inputSchema, spec.requireClientId),
       clientActionDomainInputSchema: spec.inputSchema,
       ...(spec.surfaceBindings ? { surfaceBindings: { ...spec.surfaceBindings,
         ...(spec.surfaceBindings.api ? { api: routeSurface(spec.surfaceBindings.api) } : {}),
         ...(spec.surfaceBindings.plugin ? { plugin: routeSurface(spec.surfaceBindings.plugin) } : {}),
         ...(spec.surfaceBindings.rpc ? { rpc: { ...spec.surfaceBindings.rpc,
-          inputSchema: withClientActionInput(spec.surfaceBindings.rpc.inputSchema),
+          inputSchema: withClientActionInput(spec.surfaceBindings.rpc.inputSchema, spec.requireClientId),
           decodeInput: async (input, context) => retainClientActionInput(input,
             await spec.surfaceBindings!.rpc!.decodeInput(input, context)),
         } } : {}),
@@ -1152,7 +1152,7 @@ function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): Normalize
     } : {}),
     cli: canExposeCli && spec.cli ? { ...spec.cli,
       ...(clientRouted && spec.cli.inputSchema
-        ? { inputSchema: withClientActionInput(spec.cli.inputSchema) } : {}),
+        ? { inputSchema: withClientActionInput(spec.cli.inputSchema, spec.requireClientId) } : {}),
       ...(clientRouted && spec.cli.bindInput ? { bindInput: (input, context) =>
         retainClientActionInput(input, spec.cli!.bindInput!(input, context)) } : {}),
     } : undefined,
@@ -1918,7 +1918,9 @@ type ActionSchemaCarriersById<TSchemas> = Readonly<{
 
 /** Canonical type projection consumed by the public DTO generator as well as schema maps. */
 export type WithClientRoutingInput<Id extends ActionId, Input> = Id extends ClientRoutedActionId
-  ? Input & { clientId?: string }
+  ? CanonicalActionSpecById[Id] extends Readonly<{ requireClientId: true }>
+    ? Input & { clientId: string }
+    : Input & { clientId?: string }
   : Input;
 type WithClientRoutingSchema<Id extends ActionId, Schema extends z.ZodMiniType> =
   z.ZodMiniType<WithClientRoutingInput<Id, z.output<Schema>>, WithClientRoutingInput<Id, z.input<Schema>>>;

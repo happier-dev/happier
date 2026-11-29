@@ -10,14 +10,37 @@ import {
     getDeviceDefaultServerId,
     getServerProfileById,
     getTabActiveServerId,
+    resolveServerProfileScopeId,
 } from './serverProfiles';
 import type { ServerProfileSource } from './serverProfiles';
 import { canonicalizeServerUrl, createServerUrlComparableKey } from './url/serverUrlCanonical';
+import { buildServerSelectionActiveTargetForServer } from './selection/serverSelectionActiveTarget';
+import { updateEffectiveHomeViewState } from './selection/homeViewSelectionState';
 
 export { upsertAndActivateServer } from './serverRuntime';
 export { defaultHomeNameForAddress as defaultServerNameFromUrl } from './serverProfiles';
 
 export type ActiveServerSwitchResult = 'switched' | 'already_active' | 'blocked';
+
+export async function selectClientHome(params: Readonly<{
+    serverId: string;
+    scope: 'device' | 'tab';
+    refreshAuth?: () => Promise<void>;
+    preserveSelectionTarget?: boolean;
+}>): Promise<ActiveServerSwitchResult> {
+    const profile = getServerProfileById(params.serverId);
+    const serverId = profile ? resolveServerProfileScopeId(profile) : params.serverId;
+    const result = await setActiveServerAndSwitch({ ...params, serverId });
+    if (result !== 'blocked' && !params.preserveSelectionTarget) {
+        const target = buildServerSelectionActiveTargetForServer(serverId);
+        await updateEffectiveHomeViewState(current => ({
+            ...current,
+            activeTargetKind: target.serverSelectionActiveTargetKind,
+            activeTargetId: target.serverSelectionActiveTargetId,
+        }), { scope: params.scope });
+    }
+    return result;
+}
 
 let activeServerSwitchTail: Promise<void> = Promise.resolve();
 

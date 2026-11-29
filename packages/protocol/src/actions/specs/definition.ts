@@ -419,6 +419,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   executionPlacement: z.optional(ActionExecutionPlacementSchema),
   /** Mounted Session effects follow its presenting renderer; navigation remains client-owned. Never serialized. */
   clientPresenter: z.optional(z.literal('session')),
+  /** This effect requires an exact answering socket selected by the requester. */
+  requireClientId: z.optional(z.literal(true)),
   /** Host-only selector for an admitted input whose owner varies; never serialized as caller authority. */
   executionPlacementForInput: z.optional(z.custom<(input: unknown, caller: Readonly<{ kind: string }> | undefined, surface: keyof ActionSurfaces) => ActionExecutionPlacement>((value) => typeof value === 'function')),
   /** Original explicit execution demand, read once by child preparation; absent on passive reads. Never serialized. */
@@ -694,6 +696,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   requiredAuthority?: ParsedActionSpec['requiredAuthority'];
   executionPlacement?: ParsedActionSpec['executionPlacement'];
   clientPresenter?: ParsedActionSpec['clientPresenter'];
+  requireClientId?: ParsedActionSpec['requireClientId'];
   executionPlacementForInput?: ParsedActionSpec['executionPlacementForInput'];
   invocationServerIdForInput?: ParsedActionSpec['invocationServerIdForInput'];
   executionPlacements?: ParsedActionSpec['executionPlacements'];

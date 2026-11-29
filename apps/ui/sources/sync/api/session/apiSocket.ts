@@ -1,3 +1,4 @@
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import { resolveLocalDeviceLabel } from '@/utils/platform/resolveLocalDeviceLabel';
@@ -357,7 +358,12 @@ type SyncSocketMessageHandler = (data: any, context: SyncSocketMessageContext) =
  * Inbound machine-scoped reverse-RPC handler. Receives the already-decrypted request params and
  * returns the response payload that this socket will re-encrypt (machine-scoped e2ee) for the ack.
  */
-export type InboundMachineRpcHandler = (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => Promise<unknown> | unknown;
+export type InboundMachineRpcContext = Readonly<{
+    signal: AbortSignal;
+    /** The admitted effect may retire the socket only after sending its acceptance. */
+    afterResponse?: (effect: () => Promise<void>) => void;
+}>;
+export type InboundMachineRpcHandler = (params: unknown, context?: InboundMachineRpcContext) => Promise<unknown> | unknown;
 
 /** Sync's applied Machine content for one bound scoped RPC (see `captureBoundMachineRpcContent`). */
 export type BoundMachineRpcContent =
@@ -2031,7 +2037,17 @@ class ApiSocket {
                         method: typeof data.method === 'string' ? data.method : '',
                         ...(requestId.success ? { requestId: requestId.data } : {}),
                     });
-                    try { callback(await this.handleInboundMachineRpcRequest(data, { signal: controller.signal })); }
+                    try {
+                        const accepted: { effect?: () => Promise<void> } = {};
+                        const response = await this.handleInboundMachineRpcRequest(data, {
+                            signal: controller.signal,
+                            afterResponse: effect => { accepted.effect = effect; },
+                        });
+                        callback(response);
+                        if (this.socket === socket && !controller.signal.aborted && accepted.effect) {
+                            fireAndForget(accepted.effect(), { tag: 'apiSocket.afterInboundMachineRpcResponse' });
+                        }
+                    }
                     finally {
                         const request = this.activeInboundMachineRpcRequests.get(controller);
                         this.activeInboundMachineRpcRequests.delete(controller);
@@ -2099,7 +2115,7 @@ class ApiSocket {
      */
     private async handleInboundMachineRpcRequest(
         request: Readonly<{ method?: unknown; params?: unknown }>,
-        context?: Readonly<{ signal: AbortSignal }>,
+        context?: InboundMachineRpcContext,
     ): Promise<unknown> {
         const method = typeof request?.method === 'string' ? request.method : '';
         const separatorIndex = method.indexOf(':');
@@ -2157,8 +2173,13 @@ class ApiSocket {
             if (this.inboundMachineRpcHandlers.get(method) !== handler) {
                 return await respond({ error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
             }
-            const result = await handler(decryptedParams, context);
-            return await respond(result);
+            const accepted: { effect?: () => Promise<void> } = {};
+            const result = await handler(decryptedParams, context?.afterResponse
+                ? { signal: context.signal, afterResponse: effect => { accepted.effect = effect; } }
+                : context);
+            const response = await respond(result);
+            if (accepted.effect) context?.afterResponse?.(accepted.effect);
+            return response;
         } catch (error) {
             const forwardedCause = ActionFailureCauseV1Schema.safeParse(
                 error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined,

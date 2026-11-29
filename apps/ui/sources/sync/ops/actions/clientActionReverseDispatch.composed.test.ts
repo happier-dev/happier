@@ -49,6 +49,7 @@ import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/works
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), segments: [] as string[], sessionId: '' }));
 // The cross-package daemon dispatcher can import Socket before the UI installs
@@ -1827,6 +1828,87 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       .toMatchObject({ ok: false, errorCode: 'machine_transport_unavailable' });
     expect(homes.requests.some(request => request.path.startsWith('/v2/sessions/unbound-root'))).toBe(false);
   });
+
+  it.each(['homes.switch', 'homes.connect_and_focus', 'homes.forget'] as const)(
+    'settles %s on the named requester client before changing its device',
+    async (id) => {
+      const actionId = ActionIdSchema.parse(id);
+      const address = 'https://d26-target.test';
+      const target = await homes.addHome({ name: 'Target', serverUrl: address, accountId: null, active: false });
+      const profiles = await import('@/sync/domains/server/serverProfiles');
+      if (id === 'homes.connect_and_focus') await profiles.removeServerProfile(target);
+      const { selectRpcTarget } = await import('../../../../../server/sources/app/api/socket/rpc/rpcTargetSelection');
+      const { Modal } = await import('@/modal');
+      const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+      releases.push(() => confirm.mockRestore());
+      const signal = new AbortController().signal;
+      const requester = { id: 'requester-client', accountId: 'relay-account' };
+      const installed = { id: 'installed-account-client', accountId: 'installed-account' };
+      const receive = createUiClientActionReverseHandler({ serverId, accountId: requester.accountId, isCurrent: () => true });
+      const received: { afterReply?: () => Promise<void> } = {};
+      const deliveryContext = { signal, afterResponse: (effect: () => Promise<void>) => { received.afterReply = effect; } };
+      const dispatch = createClientActionReverseDispatcher(() => ({
+        hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+        callConnectedClientRpc: async (method, request, options) => {
+          expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+          expect(options.principalAccountId).toBe(requester.accountId);
+          // Socket.IO boundary: the server has already selected the authenticated Account's eligible sockets.
+          const eligible = [requester, installed].filter(client => client.accountId === options.principalAccountId);
+          const selection = selectRpcTarget({
+            targets: eligible.map(client => ({ id: client.id, timeout: () => ({
+              emitWithAck: async () => await receive(JSON.parse(JSON.stringify(request)), deliveryContext),
+            }) })),
+            answeringClient: options.answeringClient,
+          });
+          if (selection.type !== 'target') return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+          options.onIssued();
+          return { ok: true, result: await selection.target.timeout(0).emitWithAck(SOCKET_RPC_EVENTS.REQUEST, request) };
+        },
+      }));
+      const caller = createActionExecutor({ clientActionExecute: dispatch,
+        actionAutomations: createEmptyActionAutomationPortV1(requester.accountId) });
+      const invocation = {
+        surface: 'agent', authority: 'account_automation', runtimeAccountId: installed.accountId, serverId,
+        actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 }, defaultSessionId: 'requester-session',
+        actionRequestId: 'change-home',
+        externalActionExecutionAuthorization: {
+          v: 1, token: 'fixture-requester-authorization', binding: {
+            accountId: requester.accountId, custodianAccountId: installed.accountId,
+            authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: serverId,
+            machineId: 'shared-machine', installationId: 'shared-machine-installation', actionId,
+            requestId: 'change-home', requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine', machineId: 'shared-machine' },
+          },
+        },
+      } as const;
+      const input = id === 'homes.connect_and_focus' ? { address, scope: 'device' }
+        : id === 'homes.switch' ? { targetHomeId: target, scope: 'device' } : { targetHomeId: target };
+      expect(await caller.execute(actionId, input, invocation)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(await caller.execute(actionId, { ...input, clientId: installed.id }, invocation))
+        .toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      expect(await caller.execute(actionId, { ...input, clientId: 'disconnected-app' }, invocation))
+        .toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      expect(received.afterReply).toBeUndefined();
+      if (id !== 'homes.connect_and_focus') {
+        expect(await caller.execute(actionId, { ...input, clientId: requester.id, targetHomeId: 'missing-home' }, invocation))
+          .toMatchObject({ ok: false, errorCode: 'home_unknown' });
+      }
+      if (id === 'homes.forget') {
+        confirm.mockResolvedValueOnce(false);
+        expect(await caller.execute(actionId, { ...input, clientId: requester.id }, invocation))
+          .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expect(received.afterReply).toBeUndefined();
+      }
+      expect(await caller.execute(actionId, { ...input, clientId: requester.id }, invocation))
+        .toMatchObject({ ok: true, result: { status: 'accepted', serverId: target } });
+      expect(profiles.getActiveServerId()).toBe(serverId);
+      expect(profiles.getServerProfileById(target)).toBeTruthy();
+      expect(received.afterReply).toBeTypeOf('function');
+      await received.afterReply?.();
+      if (id === 'homes.forget') expect(profiles.getServerProfileById(target)).toBeNull();
+      else expect(profiles.getActiveServerId()).toBe(target);
+    },
+  );
 
   it('does not create a second approval at the trusted continuation', async () => {
     homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {

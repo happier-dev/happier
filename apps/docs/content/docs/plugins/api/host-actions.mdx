@@ -9480,6 +9480,40 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `acceptCanonicalUrl` (boolean): Use the advertised canonical address
 - `clientId` (text): Client id
 
+## `homes.connect_and_focus`
+
+**Connect and focus a Home on a connected client** — Check and save a Home address on the named client, then acknowledge the focus request before switching.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `address` (text, required): Home address
+- `displayName` (text): Display name
+- `acceptInsecureHttp` (boolean): Accept insecure http
+- `acceptCanonicalUrl` (boolean): Accept canonical url
+- `scope` (select): Scope
+- `clientId` (text, required): Client id
+
+## `homes.forget`
+
+**Forget Home on a connected client** — Ask the named client to confirm forgetting a saved Home. Acceptance follows confirmation. The device shows the outcome.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `targetHomeId` (text, required): Saved Home ID
+- `clientId` (text, required): Client id
+
 ## `homes.personal.create`
 
 **Create a personal Home** — Start Personal Home setup on the answering desktop or install it over SSH. Use a saved SSH host and its catalog revision, or enter an SSH alias or address and choose an authentication method. The desktop handles SSH trust and credential prompts.
@@ -9516,6 +9550,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `serverId` (text, required): Focused Home ID
 - `clientId` (text): Client id
+
+## `homes.switch`
+
+**Switch Home on a connected client** — Focus a saved Home on the named client. The client acknowledges acceptance before switching and shows the outcome on the device.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `targetHomeId` (text, required): Saved Home ID
+- `scope` (select): Scope
+- `clientId` (text, required): Client id
 
 ## `identity.githubApps.create`
 

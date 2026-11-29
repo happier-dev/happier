@@ -6,22 +6,23 @@ import { runInThisContext } from 'node:vm';
 import { build } from 'esbuild';
 import ts from 'typescript';
 
-test('every normalized plugin-visible client-capable Action exposes an optional string selector', async t => {
+test('every normalized plugin-visible client-capable Action exposes its declared string selector', async t => {
   const started = performance.now();
   const bundled = await build({
     stdin: { contents: `import { listActionSpecs, PLUGIN_ACTION_INPUT_SCHEMAS } from './packages/protocol/src/actions/actionSpecs.ts';
-      function hasSelector(schema) {
+      function hasSelector(schema, required) {
         const def = schema._zod.def;
-        if (def.type === 'union') return def.options.every(hasSelector);
-        if (def.type === 'intersection') return hasSelector(def.left) && hasSelector(def.right);
+        if (def.type === 'union') return def.options.every(option => hasSelector(option, required));
+        if (def.type === 'intersection') return hasSelector(def.left, required) && hasSelector(def.right, required);
         if (def.type !== 'object') return false;
         const selector = def.shape.clientId;
-        return Boolean(selector && selector.safeParse(undefined).success
+        return Boolean(selector && selector.safeParse(undefined).success === !required
           && selector.safeParse('exact-client').success && !selector.safeParse(1).success);
       }
-      export const ids = listActionSpecs().filter(spec => spec.surfaces.plugin && spec.outputSchema
-        && (spec.executionPlacement === 'client' || spec.executionPlacements?.includes('client'))).map(spec => spec.id);
-      export const runtimeMissing = ids.filter(id => !hasSelector(PLUGIN_ACTION_INPUT_SCHEMAS[id]));
+      export const actions = listActionSpecs().filter(spec => spec.surfaces.plugin && spec.outputSchema
+        && (spec.executionPlacement === 'client' || spec.executionPlacements?.includes('client')))
+        .map(spec => ({ id: spec.id, required: spec.requireClientId === true }));
+      export const runtimeMissing = actions.filter(({ id, required }) => !hasSelector(PLUGIN_ACTION_INPUT_SCHEMAS[id], required));
       // Dynamic invocation uses the neutral parser adapter, not a native object.
       const invoke = PLUGIN_ACTION_INPUT_SCHEMAS['action.invoke'];
       const request = { action: { pluginId: 'acme.plugin', localId: 'open-details' } };
@@ -35,8 +36,8 @@ test('every normalized plugin-visible client-capable Action exposes an optional 
   const runtime = { exports: {} };
   runInThisContext(`(function(module, exports, require) { ${bundled.outputFiles[0].text}\n})`,
     { filename: resolve('packages/protocol/src/actions/actionSpecs.ts') })(runtime, runtime.exports, createRequire(import.meta.url));
-  const { ids, runtimeMissing, outerSelectorValid } = runtime.exports;
-  assert.ok(ids.length > 0, 'the real normalized catalog must be loaded');
+  const { actions, runtimeMissing, outerSelectorValid } = runtime.exports;
+  assert.ok(actions.length > 0, 'the real normalized catalog must be loaded');
   assert.deepEqual(runtimeMissing, [], 'the normalized runtime schemas must admit the same selector');
   assert.equal(outerSelectorValid, true, 'outer action.invoke must admit and retain only an optional string selector');
   const path = resolve('packages/plugin-sdk/src/actions/actionTypeMap.generated.ts');
@@ -48,13 +49,13 @@ test('every normalized plugin-visible client-capable Action exposes an optional 
     .find(symbol => symbol.name === 'PluginActionInputById');
   const inputs = checker.getDeclaredTypeOfSymbol(symbol);
   const missing = [];
-  for (const id of [...ids, 'action.invoke']) {
+  for (const { id, required } of [...actions, { id: 'action.invoke', required: false }]) {
     const row = checker.getPropertyOfType(inputs, id);
     const input = row && checker.getTypeOfSymbolAtLocation(row, source);
     const selector = input && checker.getPropertyOfType(input, 'clientId');
-    if (!selector || !(selector.flags & ts.SymbolFlags.Optional)
-      || checker.typeToString(checker.getTypeOfSymbolAtLocation(selector, source)) !== 'string | undefined') missing.push(id);
+    if (!selector || Boolean(selector.flags & ts.SymbolFlags.Optional) === required
+      || checker.typeToString(checker.getTypeOfSymbolAtLocation(selector, source)) !== (required ? 'string' : 'string | undefined')) missing.push(id);
   }
-  t.diagnostic(JSON.stringify({ clientCapableActions: ids.length, missing, elapsedMs: Math.round(performance.now() - started) }));
+  t.diagnostic(JSON.stringify({ clientCapableActions: actions.length, missing, elapsedMs: Math.round(performance.now() - started) }));
   assert.deepEqual(missing, [], 'normalized client placement must not be erased by schema carriers');
 });

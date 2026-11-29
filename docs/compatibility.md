@@ -10945,6 +10945,12 @@ Exact socket addresses expire on reconnect,
 and a missing selected client refuses without replacement. No persisted format,
 Run-on writer or store is added.
 
+`homes.switch`, `homes.forget` and `homes.connect_and_focus` require an exact
+`clientId` in their Action input. Their successful focus or forget receipt is
+`{ status: 'accepted', serverId }` and uses the existing reply on that socket
+before the device changes Home. Clients lacking these declarations refuse the
+new Actions through the existing Action dispatch path.
+
 ### Spaces membership and saved lenses (0.3 development source)
 
 Session Spaces retain optional membership mode and historical Home/Account-

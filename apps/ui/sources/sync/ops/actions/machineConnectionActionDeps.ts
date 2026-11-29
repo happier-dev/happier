@@ -1,14 +1,20 @@
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { MACHINE_CAPABILITIES_DETECT_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_RUN_MARKERS_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
-import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import {
+    HOME_CONNECT_AND_FOCUS_ACTION_ID_V1,
+    HOME_FORGET_ACTION_ID_V1,
+    MACHINE_CAPABILITIES_DETECT_ACTION_ID,
+    MACHINE_DOCTOR_SNAPSHOT_ACTION_ID,
+    MACHINE_RUN_MARKERS_LIST_ACTION_ID,
+    MACHINE_SECURITY_INSPECT_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { startPairingForHome, type StartedHomePairing, type StartPairingForHomeResult } from '@/auth/pairing/startPairingForHome';
 import { buildMachineAddCommand, resolveWebDesktopSetupHandoffTarget } from '@/components/machines/add/machineAddCommand';
 import { readMachineAddHomeTargetForServerId } from '@/components/machines/add/machineAddHomeTarget';
 import { createDefaultSshCredentialsDraft } from '@/components/ssh/sshCredentialsDraft';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById, getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getActiveServerId, getActiveServerSnapshot, getServerProfileById, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { retryActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
 import { resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { connectHomeAtAddress, type ConnectHomeAtAddressInput, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
@@ -33,8 +39,14 @@ import { observeMachineToolItemUpdate } from '@/updates/machineUpdateRuns';
 import { machineStopDaemon, machineUpdateMetadata } from '@/sync/ops/machines';
 import { machineRevokeWithProviderCleanup, machineReplaceInAccount, machineClearReplacementFromAccount } from '@/sync/ops/machineAccount';
 import { storage } from '@/sync/domains/state/storage';
-import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { Platform } from 'react-native';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { Modal } from '@/modal';
+import { t } from '@/text';
+import { confirmForgetServerProfile, prepareServerProfileRemoval } from '@/components/serverProfiles/removeServerProfileUiAction';
+import { selectClientHome } from '@/sync/domains/server/activeServerSwitch';
+import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { createManagedMachineInstallationRespond } from './managedMachineInstallationAction';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -59,8 +71,68 @@ const livePairingCancels = new Map<string, Readonly<{
 
 export function createMachineConnectionActionDeps(options: Readonly<{ runner?: SystemTaskRunner; account?: LazyActionAccountContext;
     homePairingDelivery?: UiHomePairingDelivery; homeAddressDelivery?: UiHomeAddressDelivery;
-    personalHomeSshDraftSecrets?: PersonalHomeSshDraftSecrets }> = {}): Pick<ActionExecutorDeps, 'homeConnect' | 'homeReconnect' | 'personalHomeCreate' | 'localDaemonServiceAction' | 'machineAddCommand' | 'machinePairingCreate' | 'machinePairingCancel' | 'machineTerminalAction' | 'machineAddSshTaskAction' | 'machineAddLocalStart' | 'machineAddLocalCancel' | 'machinePageAction' | 'machineManagedInstallationRespond'> {
+    personalHomeSshDraftSecrets?: PersonalHomeSshDraftSecrets;
+    afterClientActionResponse?: (effect: () => Promise<void>) => void }> = {}): Pick<ActionExecutorDeps, 'homeConnect' | 'homeReconnect' | 'homeClientSelection' | 'personalHomeCreate' | 'localDaemonServiceAction' | 'machineAddCommand' | 'machinePairingCreate' | 'machinePairingCancel' | 'machineTerminalAction' | 'machineAddSshTaskAction' | 'machineAddLocalStart' | 'machineAddLocalCancel' | 'machinePageAction' | 'machineManagedInstallationRespond'> {
+    const homeConnect: NonNullable<ActionExecutorDeps['homeConnect']> = async (input, context) => {
+        const delivery = options.homeAddressDelivery;
+        const outcome = await connectHomeAtAddress({ serverUrl: input.address, displayName: input.displayName, source: delivery?.source,
+            signal: context.signal, confirmInsecureHttp: delivery?.confirmInsecureHttp ?? (async () => input.acceptInsecureHttp),
+            confirmCanonicalUrl: delivery?.confirmCanonicalUrl ?? (async (change) => change ? false : input.acceptCanonicalUrl),
+        });
+        delivery?.onResult(outcome);
+        if (outcome.kind === 'connected') return { kind: 'connected', serverId: outcome.profile.id,
+            serverUrl: outcome.profile.serverUrl, name: outcome.profile.name };
+        if (outcome.kind === 'identity_mismatch') return {
+            ok: false, errorCode: 'home_identity_mismatch', error: 'The address answered as a different Home.',
+        };
+        if (outcome.kind === 'unreachable') return { kind: 'unreachable' };
+        return outcome;
+    };
     return {
+        homeConnect,
+        homeClientSelection: async (request, context) => {
+            const afterResponse = options.afterClientActionResponse;
+            const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
+            if (!afterResponse) return failure('client_not_available');
+
+            let targetId: string;
+            if (request.actionId === HOME_CONNECT_AND_FOCUS_ACTION_ID_V1) {
+                const connected = await homeConnect(request.input, context);
+                if (!('kind' in connected) || connected.kind !== 'connected') return connected;
+                targetId = connected.serverId;
+            } else {
+                targetId = request.input.targetHomeId;
+            }
+            const profile = getServerProfileById(targetId);
+            if (!profile) return failure('home_unknown');
+            const serverId = resolveServerProfileScopeId(profile);
+
+            let apply: () => Promise<unknown>;
+            if (request.actionId === HOME_FORGET_ACTION_ID_V1) {
+                const confirmed = await confirmForgetServerProfile(profile);
+                if (context.signal?.aborted) return failure('cancelled');
+                if (!confirmed) return failure('approval_canceled');
+                const prepared = await prepareServerProfileRemoval({ profileId: profile.id, serverUrl: profile.serverUrl });
+                if (prepared.kind !== 'ready') return failure(prepared.kind);
+                apply = prepared.forget;
+            } else {
+                const scope = request.input.scope ?? resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost());
+                apply = async () => {
+                    if (await selectClientHome({ serverId, scope }) === 'blocked') {
+                        throw new Error(t('server.failedToConnectToServer'));
+                    }
+                };
+            }
+            if (context.signal?.aborted) return failure('cancelled');
+            afterResponse(async () => {
+                try {
+                    await apply();
+                } catch (error) {
+                    Modal.alert(t('common.error'), error instanceof Error ? error.message : String(error));
+                }
+            });
+            return { status: 'accepted', serverId };
+        },
         ...(options.account ? { personalHomeCreate: createPersonalHomeCreateAction(options.account, options.runner, options.personalHomeSshDraftSecrets) } : {}),
         machinePageAction: async ({ actionId, input, context }) => {
             const serverId = input.serverId ?? context.serverId ?? getActiveServerId();
@@ -158,21 +230,6 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
                 return { ok: false, errorCode: 'home_not_focused', error: 'home_not_focused' };
             }
             return { serverId: input.serverId };
-        },
-        homeConnect: async (input, context) => {
-            const delivery = options.homeAddressDelivery;
-            const outcome = await connectHomeAtAddress({ serverUrl: input.address, displayName: input.displayName, source: delivery?.source,
-                signal: context.signal, confirmInsecureHttp: delivery?.confirmInsecureHttp ?? (async () => input.acceptInsecureHttp),
-                confirmCanonicalUrl: delivery?.confirmCanonicalUrl ?? (async (change) => change ? false : input.acceptCanonicalUrl),
-            });
-            delivery?.onResult(outcome);
-            if (outcome.kind === 'connected') return { kind: 'connected', serverId: outcome.profile.id,
-                serverUrl: outcome.profile.serverUrl, name: outcome.profile.name };
-            if (outcome.kind === 'identity_mismatch') return {
-                ok: false, errorCode: 'home_identity_mismatch', error: 'The address answered as a different Home.',
-            };
-            if (outcome.kind === 'unreachable') return { kind: 'unreachable' };
-            return outcome;
         },
         machineAddCommand: async (input, context) => {
             const policy = resolveSetupSurfacePolicy().machine;

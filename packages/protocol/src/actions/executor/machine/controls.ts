@@ -26,6 +26,8 @@ import { MachinePoolRoutingViewV1Schema, MachinePoolViewV1Schema, type MachinePo
 import { LOCAL_DAEMON_SERVICE_ACTION_IDS, LOCAL_DAEMON_SERVICE_INPUT_SCHEMAS, type LocalDaemonServiceActionId } from '../../specs/localDaemonService.js';
 import { completeActionResult } from '../resultProjection.js';
 import { HomeConnectInputSchema, MachineAddCommandInputSchema, MACHINE_ADD_SSH_ACTION_IDS, MACHINE_ADD_SSH_INPUT_SCHEMAS, MACHINE_PAGE_ACTION_IDS, MACHINE_PAGE_ACTION_INPUT_SCHEMAS, type MachineAddSshActionId, type MachinePageActionId } from '../../specs/machineConnection.js';
+import { HomeConnectAndFocusInputSchema, HomeForgetOnClientInputSchema, HomeSwitchOnClientInputSchema } from '../../specs/machineConnection.js';
+import { HOME_CONNECT_AND_FOCUS_ACTION_ID_V1, HOME_FORGET_ACTION_ID_V1, isHomeClientSelectionActionId } from '../../specs/machineConnectionActionIdsV1.js';
 import { MachineManagedInstallationRespondInputSchema } from '../../specs/machineConnection.js';
 import type { PersonalHomeCreateInputSchema } from '../../specs/machineConnection.js';
 import { MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from '../../specs/machineConnectionActionIdsV1.js';
@@ -277,6 +279,15 @@ export async function dispatchMachineControls3(inv: Pick<CoreInvocation, 'action
       if (actionId === 'machines.managed.bootstrap.respond') {
         if (!deps.machineManagedInstallationRespond) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         return completeActionResult(await deps.machineManagedInstallationRespond(parsed.data as z.infer<typeof MachineManagedInstallationRespondInputSchema>, ctx));
+      }
+      if (isHomeClientSelectionActionId(actionId)) {
+        if (!deps.homeClientSelection) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        const request = actionId === HOME_CONNECT_AND_FOCUS_ACTION_ID_V1
+          ? { actionId, input: HomeConnectAndFocusInputSchema.parse(parsed.data) }
+          : actionId === HOME_FORGET_ACTION_ID_V1
+            ? { actionId, input: HomeForgetOnClientInputSchema.parse(parsed.data) }
+            : { actionId, input: HomeSwitchOnClientInputSchema.parse(parsed.data) };
+        return completeActionResult(await deps.homeClientSelection(request, ctx));
       }
       if (actionId === 'homes.connect') {
         if (!deps.homeConnect) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

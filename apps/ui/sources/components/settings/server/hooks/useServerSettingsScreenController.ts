@@ -8,12 +8,11 @@ import {
     getActiveServerSnapshot,
     getDeviceDefaultServerId,
     getResetToDefaultServerId,
-    getServerProfileById,
     listServerProfiles,
     resolveServerProfileScopeId,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
-import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { selectClientHome } from '@/sync/domains/server/activeServerSwitch';
 import {
     filterServerSelectionGroupsToAvailableServers,
     normalizeStoredServerSelectionGroups,
@@ -23,7 +22,6 @@ import {
     listServerProfileScopeIds,
     normalizeServerSelectionSettingsForProfileScopeIds,
 } from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
-import { buildServerSelectionActiveTargetForServer } from '@/sync/domains/server/selection/serverSelectionActiveTarget';
 import { isAllHomesSelectionTargetId } from '@/sync/domains/server/selection/allHomesSelectionTarget';
 import { resolveActiveServerSelectionFromRawSettings } from '@/sync/domains/server/selection/serverSelectionResolution';
 import type { ServerSelectionGroup } from '@/sync/domains/server/selection/serverSelectionTypes';
@@ -137,28 +135,19 @@ export function useServerSettingsScreenController(): ServerSettingsController {
         searchParams.url,
     ]);
     const switchServerById = React.useCallback(async (serverId: string, opts?: SwitchServerByIdOptions) => {
-        const targetProfile = getServerProfileById(serverId);
-        const targetServerId = targetProfile ? resolveServerProfileScopeId(targetProfile) : serverId;
-        const selectionScope = opts?.scope ?? routineSelectionScope;
-        const switched = await setActiveServerAndSwitch({
-            serverId: targetServerId,
-            scope: selectionScope,
+        const switched = await selectClientHome({
+            serverId,
+            scope: opts?.scope ?? routineSelectionScope,
             refreshAuth: auth.refreshFromActiveServer,
+            preserveSelectionTarget: opts?.preserveSelectionTarget,
         });
         if (switched === 'blocked') return switched;
-        if (opts?.preserveSelectionTarget !== true) {
-            const target = buildServerSelectionActiveTargetForServer(targetServerId);
-            await setHomeViewSelectionSettings(
-                (current) => ({ ...current, ...target }),
-                { targetScope: selectionScope },
-            );
-        }
         // Switching from a Home's page keeps that page open; only an explicit request returns to the Homes collection.
         if (opts?.normalizeRoute ?? false) {
             router.replace(SETTINGS_ROUTES.servers);
         }
         return switched;
-    }, [auth, router, routineSelectionScope, setHomeViewSelectionSettings]);
+    }, [auth, router, routineSelectionScope]);
 
     const servers = React.useMemo(() => {
         try {

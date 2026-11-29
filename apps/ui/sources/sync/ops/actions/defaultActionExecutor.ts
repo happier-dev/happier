@@ -806,6 +806,8 @@ type VoiceActionExecutorBinding = Readonly<{
   apiTokenAction?: ApiTokenActionTransport;
   /** Private Machine reverse-RPC continuation: admission/approval happened in the daemon. */
   admittedClientActionId?: ActionId;
+  /** Runs a client-local effect after the accepted result has been sent. */
+  afterClientActionResponse?: (effect: () => Promise<void>) => void;
   /** The daemon still awaiting that continuation; its Session caller's Workflow children return there. */
   admittedClientActionParent?: AdmittedClientActionParent;
   resolveServerIdForSessionId?: (sessionId: string) => string | null;
@@ -4014,7 +4016,7 @@ type VoiceActionExecutorBinding = Readonly<{
     } } satisfies Pick<ActionExecutorDeps, 'machineActivityList'> : {}),
     ...createMachineConnectionActionDeps({ ...(accountContext ? { account: accountContext } : {}), runner: opts?.homeRuntimeRunner,
       homePairingDelivery: opts?.homePairingDelivery, homeAddressDelivery: opts?.homeAddressDelivery,
-      personalHomeSshDraftSecrets: opts?.personalHomeSshDraftSecrets }),
+      personalHomeSshDraftSecrets: opts?.personalHomeSshDraftSecrets, afterClientActionResponse: opts?.afterClientActionResponse }),
     serversList: async ({ limit }) => await listServersForVoiceTool({ limit }),
     readAccountAcpCatalog,
     updateAccountAcpCatalogSettings: async (input) => {

@@ -3208,6 +3208,25 @@ policy. Automatic draft entry uses the ordinary approval path. Insecure HTTP and
 changes keep their existing local prompts. A confirmed signed-out draft uses the
 same address connection owner without Account admission.
 
+In 0.3 development source, an agent can select a connected App on its Account
+with an exact `clientId`. `homes.switch` focuses a saved `targetHomeId`.
+`homes.connect_and_focus` saves an `address` through the same connection flow
+as `homes.connect` and returns its refusal if the address cannot be saved.
+Both use the receiving client's usual tab or device scope unless the caller
+explicitly sets `scope` to `tab` or `device`.
+
+`homes.forget` asks for the same confirmation as Home Settings on the named
+client before forgetting `targetHomeId`. A declined prompt returns
+`approval_canceled`. Retained first-key custody returns
+`finish_encryption_setup` or `recovery_failed`. An unknown saved Home returns
+`home_unknown`. A client ID outside the eligible connected set returns
+`client_not_available`. Select the client's new ID if it reconnected.
+
+Once the named client accepts a switch, focus, or forget request, it returns
+`{ status: 'accepted', serverId }` with the target Home's ID. The client then
+performs the change and shows the outcome on the device, where the original
+Account connection may close as part of the change.
+
 `homes.reconnect` projects the focused Home's existing single-shot connection
 recovery. It requires that Home to match the Action scope, does not change
 device focus, and refuses a canceled request or a focus change during recovery.

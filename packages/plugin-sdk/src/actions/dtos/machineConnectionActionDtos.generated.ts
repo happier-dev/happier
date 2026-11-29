@@ -177,6 +177,26 @@ export type MachineConnectionActionInputById = {
     } & {
         clientId?: string | undefined;
     };
+    readonly "homes.switch": {
+        targetHomeId: string;
+        scope?: 'device' | 'tab' | undefined;
+    } & {
+        clientId: string;
+    };
+    readonly "homes.forget": {
+        targetHomeId: string;
+    } & {
+        clientId: string;
+    };
+    readonly "homes.connect_and_focus": {
+        address: string;
+        displayName?: string | undefined;
+        acceptInsecureHttp?: boolean | undefined;
+        acceptCanonicalUrl?: boolean | undefined;
+        scope?: 'device' | 'tab' | undefined;
+    } & {
+        clientId: string;
+    };
     readonly "homes.personal.create": ({
         method: 'ssh';
         host: string;
@@ -562,6 +582,26 @@ export type MachineConnectionActionResultById = {
         kind: 'mixed_content';
     } | {
         kind: 'unreachable';
+    };
+    readonly "homes.switch": {
+        status: 'accepted';
+        serverId: string;
+    };
+    readonly "homes.forget": {
+        status: 'accepted';
+        serverId: string;
+    };
+    readonly "homes.connect_and_focus": {
+        kind: 'declined';
+    } | {
+        kind: 'invalid_address';
+    } | {
+        kind: 'mixed_content';
+    } | {
+        kind: 'unreachable';
+    } | {
+        status: 'accepted';
+        serverId: string;
     };
     readonly "homes.personal.create": {
         status: 'created';
