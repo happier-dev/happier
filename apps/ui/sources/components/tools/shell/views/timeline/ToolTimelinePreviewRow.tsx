@@ -94,15 +94,10 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const { density, iconSize } = deriveToolTimelineDensity(collapsedDetailLevel);
     const icon = React.useMemo(() => {
         if (iconSize === 18) return model.icon;
-        return buildToolHeaderModel({
-            tool: props.toolMessage.tool,
-            metadata: props.metadata,
-            iconSize,
-            iconColorPrimary: theme.colors.text.primary,
-            iconColorSecondary: theme.colors.text.secondary,
-            historicalAgentId,
-        }).icon;
-    }, [historicalAgentId, iconSize, model.icon, props.metadata, props.toolMessage.tool, theme.colors.text.primary, theme.colors.text.secondary]);
+        return React.isValidElement<{ size?: number }>(model.icon)
+            ? React.cloneElement(model.icon, { size: iconSize })
+            : model.icon;
+    }, [iconSize, model.icon]);
 
     // Optional: a Run page renders tool previews without a transcript source.
     const transcriptSource = useOptionalSessionTranscriptSource();

@@ -431,6 +431,11 @@ it('mounts one Session owner for the chip and the apply line, and adds nothing u
   );
   expect(stop).not.toHaveBeenCalled();
 
+  // Seed initial hydrated MCP catalog baseline before mounting the open sheet so the revision 0 -> 1
+  // update below exercises a genuine change while open (cold null -> first-loaded is baseline establishment).
+  const emptyCatalog = McpServerCatalogV1Schema.parse({ v: 1, servers: [], bindings: [] });
+  await act(async () => applyMcpServerCatalogSnapshot(scope, { status: 'ready', revision: 0, catalog: emptyCatalog, authority: 'active', diagnostics: [] }, true));
+
   // Mount the production detail leaf, rather than projecting a model in the test.
   const content = hook.getCurrent().chip.collapsedContentPopover!.renderContent;
   if (typeof content !== 'function') throw new Error('Expected the production sheet binding');
@@ -570,5 +575,282 @@ it('does not call buildSessionCapabilitiesModel while the draft or session compo
     await sessionHook.unmount();
   } finally {
     buildSpy.mockRestore();
+  }
+});
+
+it('treats unloaded -> first-loaded hydration as baseline and only triggers onFactsChanged on genuine revision changes (CM2-U2)', async () => {
+  const scope = { serverId, accountId: 'owner' };
+  getStorage().setState({ settingsScope: scope, profileScope: scope });
+  const onFactsChanged = vi.fn();
+  const target = { sessionId: 'sess-cold', metadata: { path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex' } };
+  const modelInput = { view: null, selection: {}, state: 'resolving' as const, readOnly: false };
+
+  // Mount cold while skillRules === null and mcpCatalog === null.
+  resetMcpServerCatalogSnapshotsForTests();
+  const hook = await renderHook(() =>
+    useSessionCapabilitiesDetail(serverId, true, onFactsChanged, target, modelInput, 'MacBook'),
+  );
+  expect(onFactsChanged).toHaveBeenCalledTimes(0);
+
+  // Hydrate skillRules (null -> rev 1) and mcpCatalog (null -> rev 1): baseline establishment, 0 extra refresh triggers.
+  const skillRecord1 = PromptLibraryRecordV1Schema.parse({
+    key: 'skill-rules',
+    value: { v: 1, rules: [{ id: 'r1', skillId: 'review', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }] },
+  });
+  const { applyPromptLibraryCatalogAcknowledgedRecord } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+  await act(async () => applyPromptLibraryCatalogAcknowledgedRecord(scope, skillRecord1, 1, true));
+
+  const catalog1 = McpServerCatalogV1Schema.parse({
+    v: 1,
+    servers: [{ id: 'linear', name: 'linear', transport: 'stdio', stdio: { command: 'linear', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
+    bindings: [{ id: 'b1', serverId: 'linear', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }],
+  });
+  await act(async () => applyMcpServerCatalogSnapshot(scope, { status: 'ready', revision: 1, catalog: catalog1, authority: 'active', diagnostics: [] }, true));
+
+  expect(onFactsChanged).toHaveBeenCalledTimes(0);
+
+  // Real-change control: genuine revision advance after hydration MUST trigger onFactsChanged.
+  const catalog2 = McpServerCatalogV1Schema.parse({
+    v: 1,
+    servers: [{ id: 'linear', name: 'linear', transport: 'stdio', stdio: { command: 'linear', args: [] }, env: {}, createdAt: 1, updatedAt: 2 }],
+    bindings: [{ id: 'b1', serverId: 'linear', target: { t: 'allMachines' }, enabled: false, createdAt: 1, updatedAt: 2 }],
+  });
+  await act(async () => applyMcpServerCatalogSnapshot(scope, { status: 'ready', revision: 2, catalog: catalog2, authority: 'active', diagnostics: [] }, true));
+  expect(onFactsChanged).toHaveBeenCalledTimes(1);
+
+  const skillRecord2 = PromptLibraryRecordV1Schema.parse({
+    key: 'skill-rules',
+    value: { v: 1, rules: [{ id: 'r1', skillId: 'review', target: { t: 'allMachines' }, enabled: false, createdAt: 1, updatedAt: 2 }] },
+  });
+  await act(async () => applyPromptLibraryCatalogAcknowledgedRecord(scope, skillRecord2, 2, true));
+  expect(onFactsChanged).toHaveBeenCalledTimes(2);
+
+  await hook.unmount();
+});
+
+it('filters MCP sign-in grant diagnostics to view MCP servers and skips them on kind="skills" (CM2-U2)', async () => {
+  const { MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 } = await import('@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1');
+  const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
+  const { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } = await import('@happier-dev/protocol/connect/connectedAccountDaemonRpcV1');
+  const scope = { serverId, accountId: 'owner' };
+  const machine = createMachineFixture({
+    id: 'machine',
+    active: true,
+    activeAt: Date.now(),
+    access: { custodian: { accountId: scope.accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+  });
+  const savedGrant = (accountId: string, ch: string) => QualifiedConnectedAccountProfileV4Schema.parse({
+    ref: { service: MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1, accountId },
+    status: 'connected',
+    authenticationModeId: 'oauth',
+    configurationReady: true,
+    configurationRevision: 'configuration-1',
+    revisionSemantics: 'revisioned',
+    credentialRevision: `csr_${ch.repeat(22)}`,
+    scopes: ['read'],
+  });
+  getStorage().setState({
+    settingsScope: scope,
+    profileScope: scope,
+    settings: { ...getStorage().getState().settings, machineAdministrationTargetsLocalV1: {} },
+    profile: {
+      ...getStorage().getState().profile,
+      connectedAccountsV4: [savedGrant('linear', 'a'), savedGrant('unrelated-server', 'b')],
+    },
+  });
+  getStorage().getState().applyMachines([machine], true, {
+    sourceServerId: scope.serverId,
+    sourceAccountId: scope.accountId,
+  });
+  const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
+  observeMachinePresenceForTest(scope, [machine.id]);
+  const { resolveMcpServerAdministrationMachineId } = await import('@/sync/ops/actions/mcpServerAdministrationTarget');
+  expect(resolveMcpServerAdministrationMachineId(scope, { intent: 'retry' })).toBe('machine');
+  const view = SessionCapabilitiesGetOutputV1Schema.parse({
+    ok: true,
+    mcp: { items: [item('mcp_server', 'linear', true)] },
+    skills: { items: [item('skill', 'review', true)], plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] } },
+    pendingApply: { mcp: false, skills: false },
+    applyTiming: { mcp: { t: 'next_turn' }, skills: { t: 'applied_now' } },
+  });
+  if (!view.ok) throw new Error('Invalid view fixture');
+  const target = { sessionId: 'sess-grants', metadata: { path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex' } };
+  const modelInput = { view, selection: {}, state: 'ready' as const, readOnly: false };
+
+  const isGrantConfigCall = (arg: unknown) =>
+    arg !== null && typeof arg === 'object' && Reflect.get(arg, 'method') === CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD;
+
+  transport.mockClear();
+  const skillsHook = await renderHook(() =>
+    useSessionCapabilitiesDetail(scope.serverId, true, () => {}, target, modelInput, 'MacBook', undefined, undefined, 'skills'),
+  );
+  await act(async () => { await Promise.resolve(); });
+  expect(transport.mock.calls.filter(([arg]) => isGrantConfigCall(arg))).toHaveLength(0);
+  await skillsHook.unmount();
+
+  transport.mockClear();
+  const mcpHook = await renderHook(() =>
+    useSessionCapabilitiesDetail(scope.serverId, true, () => {}, target, modelInput, 'MacBook', undefined, undefined, 'mcp'),
+  );
+  await vi.waitFor(() => {
+    expect(transport.mock.calls.filter(([arg]) => isGrantConfigCall(arg)).length).toBeGreaterThanOrEqual(1);
+  });
+  const mcpConfigCalls = transport.mock.calls.filter(([arg]) => isGrantConfigCall(arg));
+  expect(mcpConfigCalls).toHaveLength(1);
+  expect(JSON.stringify(mcpConfigCalls[0])).toContain('linear');
+  expect(JSON.stringify(mcpConfigCalls[0])).not.toContain('unrelated-server');
+  await mcpHook.unmount();
+});
+
+it('builds SessionCapabilitiesModel once per render in SessionSkillsPane and avoids command effect churn on kind="mcp" (CM2-U5)', async () => {
+  const sessionId = 'c123456789012345678901299';
+  const scope = { serverId, accountId: 'owner' };
+  const owner = createSessionOwnerMetadataV1({
+    metadata: {
+      path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex',
+      startedBy: 'daemon', runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} },
+    },
+  });
+  if (!owner.ok) throw new Error('Invalid session owner fixture');
+  const row = SessionCurrentProjectionRecordV1Schema.parse({
+    id: sessionId, seq: 1, createdAt: 1, updatedAt: 1,
+    active: true, activeAt: 1, encryptionMode: 'plain', metadataLayoutVersion: 1,
+    metadata: JSON.stringify({ v: 1 }), metadataVersion: 1,
+    ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata), agentState: null, agentStateVersion: 1,
+    dataEncryptionKey: null, share: null, responsibleAccountId: null, responsibleAccount: null,
+    effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities },
+  });
+  for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET /v2/sessions/${sessionId}${suffix}`, { body: { session: row } });
+  homes.answer(serverId, 'POST /v1/artifacts/headers/read', { body: { artifacts: [] } });
+  homes.answer(serverId, 'GET /v1/artifacts', { body: [] });
+  getStorage().setState({
+    sessions: {
+      [sessionId]: createSessionFixture({
+        id: sessionId, serverId, active: true, metadataLayoutVersion: 1,
+        metadata: { path: '', host: '' },
+        ownerMetadataView: MetadataSchema.parse(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: owner.ownerMetadata })),
+      }),
+    },
+    sessionLocalStateScope: scope,
+    settingsScope: scope,
+    profileScope: scope,
+  });
+
+  const sessionCapabilitiesModelModule = await import('./sessionCapabilitiesModel');
+  const buildSpy = vi.spyOn(sessionCapabilitiesModelModule, 'buildSessionCapabilitiesModel');
+  const { SessionSkillsPane } = await import('./SessionSkillsPane');
+
+  try {
+    let paneRenders = 0;
+    function Harness(props: Readonly<{ tick: number; kind: 'skills' | 'mcp' }>) {
+      paneRenders += 1;
+      return <SessionSkillsPane sessionId={sessionId} serverId={serverId} kind={props.kind} />;
+    }
+    const screen = await renderScreen(<Harness tick={0} kind="mcp" />);
+    await vi.waitFor(() => expect(screen.findByType(SessionCapabilitiesContent)?.props.model.state).toBe('ready'));
+
+    // Every call to buildSessionCapabilitiesModel in SessionSkillsPane must come from the pane's own
+    // detail model (never from useExistingSessionCapabilitiesPopover with CLOSED_DETAIL).
+    expect(buildSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    const closedDetailCalls = buildSpy.mock.calls.filter(([arg]) => arg.mcpProjectScope === undefined);
+    expect(closedDetailCalls).toHaveLength(0);
+
+    buildSpy.mockClear();
+    const rendersBefore = paneRenders;
+    // Force a re-render of the MCP pane: SessionSkillsPane builds once (2 -> 1 vs before summaryOnly: true).
+    await screen.update(<Harness tick={1} kind="mcp" />);
+    expect(paneRenders - rendersBefore).toBe(1);
+    expect(buildSpy).toHaveBeenCalledTimes(1);
+    expect(buildSpy.mock.calls.filter(([arg]) => arg.mcpProjectScope === undefined)).toHaveLength(0);
+    await screen.unmount();
+
+    buildSpy.mockClear();
+    const skillsScreen = await renderScreen(<SessionSkillsPane sessionId={sessionId} serverId={serverId} kind="skills" />);
+    await vi.waitFor(() => expect(skillsScreen.findByType(SessionCapabilitiesContent)?.props.model.state).toBe('ready'));
+    // With summaryOnly: true, owner never calls buildSessionCapabilitiesModel (0 calls with CLOSED_DETAIL).
+    const skillsClosedDetailCalls = buildSpy.mock.calls.filter(([arg]) => arg.mcpProjectScope === undefined);
+    expect(skillsClosedDetailCalls).toHaveLength(0);
+    await skillsScreen.unmount();
+  } finally {
+    buildSpy.mockRestore();
+  }
+});
+
+it('avoids MetadataSchema.safeParse and preserves closed chip identity on unrelated metadata updates (CM2-U7)', async () => {
+  const sessionId = 'c123456789012345678901266';
+  const scope = { serverId, accountId: 'owner' };
+  const owner = createSessionOwnerMetadataV1({
+    metadata: {
+      path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex',
+      startedBy: 'daemon', runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} },
+    },
+  });
+  if (!owner.ok) throw new Error('Invalid session owner fixture');
+  const row = SessionCurrentProjectionRecordV1Schema.parse({
+    id: sessionId, seq: 1, createdAt: 1, updatedAt: 1,
+    active: true, activeAt: 1, encryptionMode: 'plain', metadataLayoutVersion: 1,
+    metadata: JSON.stringify({ v: 1 }), metadataVersion: 1,
+    ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata), agentState: null, agentStateVersion: 1,
+    dataEncryptionKey: null, share: null, responsibleAccountId: null, responsibleAccount: null,
+    effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities },
+  });
+  for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET /v2/sessions/${sessionId}${suffix}`, { body: { session: row } });
+  const baseOwnerView = MetadataSchema.parse(
+    projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: owner.ownerMetadata }),
+  );
+  getStorage().setState({
+    sessions: {
+      [sessionId]: createSessionFixture({
+        id: sessionId, serverId, active: true, metadataLayoutVersion: 1,
+        metadata: { path: '', host: '' },
+        ownerMetadataView: baseOwnerView,
+      }),
+    },
+    sessionLocalStateScope: scope,
+    settingsScope: scope,
+    profileScope: scope,
+  });
+
+  const safeParseSpy = vi.spyOn(MetadataSchema, 'safeParse');
+  try {
+    const hook = await renderHook(() =>
+      useExistingSessionCapabilitiesChip({
+        target: React.useMemo(() => ({ kind: 'session' as const, sessionId, serverId, readOnly: false }), []),
+        machineName: 'MacBook',
+        machineOnline: true,
+        turnSettled: true,
+        stop: async () => true,
+        resume: async () => true,
+      }),
+    );
+    const initialChip = hook.getCurrent().chip;
+    expect(safeParseSpy).toHaveBeenCalledTimes(0);
+
+    // Publish 3 unrelated metadata updates while the chip is closed.
+    for (let i = 1; i <= 3; i++) {
+      const nextOwnerView = { ...baseOwnerView, summary: { text: `summary-${i}`, updatedAt: i } };
+      await act(async () => {
+        getStorage().setState(current => ({
+          sessions: {
+            ...current.sessions,
+            [sessionId]: {
+              ...current.sessions[sessionId]!,
+              ownerMetadataView: nextOwnerView,
+            },
+          },
+        }));
+      });
+      expect(hook.getCurrent().chip).toBe(initialChip);
+    }
+    expect(safeParseSpy).toHaveBeenCalledTimes(0);
+
+    // Real-change control: demanding preview updates label -> chip updates.
+    await act(async () => { hook.getCurrent().chip.onIntent?.(); });
+    await vi.waitFor(() => expect(hook.getCurrent().chip.collapsedContentPopover?.label).toBe('1 skill · 1 MCP'));
+    expect(hook.getCurrent().chip).not.toBe(initialChip);
+
+    await hook.unmount();
+  } finally {
+    safeParseSpy.mockRestore();
   }
 });

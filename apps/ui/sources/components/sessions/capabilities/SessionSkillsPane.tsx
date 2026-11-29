@@ -28,6 +28,9 @@ import { CLOSED_DETAIL, useSessionCapabilitiesDetail } from './useSessionCapabil
 import { useExistingSessionCapabilitiesPopover } from './useSessionCapabilitiesPopover';
 import { useSessionCapabilityRestart } from './sessionCapabilityRestart';
 
+const EMPTY_SKILL_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_COMMANDS: readonly CurrentUiContextLocalCommand[] = Object.freeze([]);
+
 /** The Session destination borrows the composer's capability owner and its existing Actions. */
 export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?: string | null; kind?: 'skills' | 'mcp';
     /** `embedded`: hosted in Session Info's Skills row (the same component as the rail's panel). */
@@ -48,17 +51,19 @@ export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?
     const machineName = presence.sentenceName ?? presence.name ?? t('common.machine');
     const presentation = React.useMemo(() => ({ ...CLOSED_DETAIL, machineName, machineOnline, turnSettled }), [machineName, machineOnline, turnSettled]);
     const owner = useExistingSessionCapabilitiesPopover({ kind: 'session', sessionId: props.sessionId, serverId,
-        readOnly: session?.access?.capabilities.submitAgentInput !== true }, presentation);
+        readOnly: session?.access?.capabilities.submitAgentInput !== true }, presentation, { summaryOnly: true });
     const demand = React.useRef(owner.demandPreview);
     demand.current = owner.demandPreview;
     React.useEffect(() => { demand.current(); }, [props.sessionId, serverId]);
     const onRetry = React.useCallback((factsKey?: string) => { void owner.refresh(factsKey); }, [owner.refresh]);
     const target = React.useMemo(() => ({ sessionId: props.sessionId, metadata: owner.metadata }), [props.sessionId, owner.metadata]);
-    const skillIds = React.useMemo(() => owner.model.groups.flatMap(group => group.kind === 'skills'
-        ? group.rows.map(row => row.id) : []), [owner.model.groups]);
+    const skillIds = React.useMemo(
+        () => owner.modelInput.view?.skills.items.map(item => item.id) ?? EMPTY_SKILL_IDS,
+        [owner.modelInput.view?.skills.items],
+    );
     const selectedDemand = React.useMemo(() => ({ skillIds, enabled: kind === 'skills' && owner.modelInput.view !== null }), [kind, skillIds, owner.modelInput.view]);
     const { detail, library, renderMark } = useSessionCapabilitiesDetail(serverId, machineOnline, onRetry, target, owner.modelInput,
-        machineName, undefined, selectedDemand);
+        machineName, undefined, selectedDemand, kind);
     const makers = useSkillMakers(library.items, library.scope);
     const skills = React.useMemo(() => new Map(library.items.map(item => [item.skillId, item])), [library.items]);
     const destination = useSkillsDestination(library.scope);
@@ -123,7 +128,9 @@ export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?
         else if (destination.available) router.push(SETTINGS_ROUTES.skills as never);
     }, [router, destination.available, kind]);
     const [adding, setAdding] = React.useState(false);
-    const commands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => [
+    const commands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => {
+        if (kind !== 'skills') return EMPTY_COMMANDS;
+        return [
         { key: 'session.skills.add', title: t('capabilities.session.sheet.add'), invoke: () => setAdding(true) },
         ...(destination.available ? [{ key: 'session.skills.browse', title: t('capabilities.skills.pane.allSkills'), invoke: onOpen }] : []),
         { key: 'session.skills.retry', title: t('capabilities.status.fix.tryAgain'), invoke: () => onRetry() },
@@ -149,8 +156,9 @@ export function SessionSkillsPane(props: Readonly<{ sessionId: string; serverId?
                 invoke: async (_input, _context, invocation) => { await onChange({ kind: 'skill', id: row.id, state: removalState }, invocation); } }] satisfies CurrentUiContextLocalCommand[] : []),
             ];
         }) : []),
-    ], [onOpen, onRetry, undo, owner.undoLast, reportFailure, restart.badge, restart.restart, model.groups, skills, makers, openSkill, openMaker, onChange, destination.available]);
-    useCurrentUiContextLocalCommands(kind === 'skills' ? commands : []);
+        ];
+    }, [kind, onOpen, onRetry, undo, owner.undoLast, reportFailure, restart.badge, restart.restart, model.groups, skills, makers, openSkill, openMaker, onChange, destination.available]);
+    useCurrentUiContextLocalCommands(commands);
     const embedded = props.presentation === 'embedded' || props.presentation === 'connections';
     const testID = kind === 'mcp' ? 'session-mcp' : 'session-skills';
     return <View style={embedded ? undefined : { flex: 1, minHeight: 0 }}>

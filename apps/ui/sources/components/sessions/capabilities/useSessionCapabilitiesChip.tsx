@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useWindowDimensions } from 'react-native';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { MetadataSchema } from '@happier-dev/session-core/state';
+import type { Metadata } from '@happier-dev/session-core/state';
 
 import type { CapabilityCost } from '@/components/capabilities/facts/CapabilityFacts';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -47,48 +47,66 @@ type Base = Omit<
   keyof Detail | keyof ModelInput
 >;
 
+function asSessionMetadata(value: unknown): Metadata | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Metadata) : null;
+}
+
+type SheetPropsSnapshot = Readonly<{
+  serverId: string | null;
+  base: Base;
+  modelInput: ModelInput;
+  onChange: SessionCapabilitiesChange;
+  onRetry: (factsKey?: string) => void;
+  machineName: string;
+  target: SheetTarget;
+  undo?: SessionCapabilitiesUndo | null;
+  /** What the chip remembers of this Session's last sheet (read once, when the sheet opens). */
+  readKnown: () => SessionCapabilitiesLastKnown | null;
+  onKnown: (known: SessionCapabilitiesLastKnown) => void;
+}>;
+
+type SheetPropsStore = Readonly<{
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => SheetPropsSnapshot;
+}>;
+
 /** The open sheet: mounts the detail owners, projects the full model and renders the shared body. */
 function SessionCapabilitiesSheet(
   props: Readonly<{
-    serverId: string | null;
-    base: Base;
-    modelInput: ModelInput;
+    store: SheetPropsStore;
     onAttention: (attention: boolean) => void;
-    onChange: SessionCapabilitiesChange;
-    onRetry: (factsKey?: string) => void;
-    machineName: string;
     maxHeight: number;
-    target: SheetTarget;
-    undo?: SessionCapabilitiesUndo | null;
-    /** What the chip remembers of this Session's last sheet (read once, when the sheet opens). */
-    readKnown: () => SessionCapabilitiesLastKnown | null;
-    onKnown: (known: SessionCapabilitiesLastKnown) => void;
   }>,
 ) {
+  const sheetProps = React.useSyncExternalStore(
+    props.store.subscribe,
+    props.store.getSnapshot,
+    props.store.getSnapshot,
+  );
   const router = useRouter();
   const { height } = useWindowDimensions();
   const sheetMaxHeight = Math.min(
     props.maxHeight,
     Math.round(height * SESSION_CAPABILITIES_POPOVER_HEIGHT_RATIO),
   );
-  const [known] = React.useState(props.readKnown);
+  const [known] = React.useState(sheetProps.readKnown);
   const { detail, renderMark } = useSessionCapabilitiesDetail(
-    props.serverId,
-    props.base.machineOnline === undefined ? true : props.base.machineOnline,
-    props.onRetry,
-    props.target,
-    props.modelInput,
-    props.machineName,
+    sheetProps.serverId,
+    sheetProps.base.machineOnline === undefined ? true : sheetProps.base.machineOnline,
+    sheetProps.onRetry,
+    sheetProps.target,
+    sheetProps.modelInput,
+    sheetProps.machineName,
     known?.costs,
   );
   const model = React.useMemo(
     () =>
       buildSessionCapabilitiesModel({
-        ...props.base,
+        ...sheetProps.base,
         ...detail,
-        ...props.modelInput,
+        ...sheetProps.modelInput,
       }),
-    [props.base, detail, props.modelInput],
+    [sheetProps.base, detail, sheetProps.modelInput],
   );
   const { onAttention } = props;
   React.useLayoutEffect(
@@ -96,8 +114,8 @@ function SessionCapabilitiesSheet(
     [onAttention, model.attention],
   );
   // The chip keeps what this sheet now knows, so the next open holds its size and its cost facts.
-  const { onKnown } = props;
-  const { view } = props.modelInput;
+  const { onKnown } = sheetProps;
+  const { view } = sheetProps.modelInput;
   React.useEffect(() => {
     if (view === null) return;
     const costs = new Map<string, CapabilityCost>();
@@ -119,12 +137,12 @@ function SessionCapabilitiesSheet(
   return (
     <SessionCapabilitiesContent
       model={model}
-      onChange={props.onChange}
-      undo={props.undo}
-      onRetry={props.onRetry}
+      onChange={sheetProps.onChange}
+      undo={sheetProps.undo}
+      onRetry={sheetProps.onRetry}
       onOpen={onOpen}
       renderMark={renderMark}
-      machineName={props.machineName}
+      machineName={sheetProps.machineName}
       maxHeight={sheetMaxHeight}
       knownRows={known?.rows}
       testID="session-capabilities"
@@ -186,6 +204,63 @@ function useCapabilitiesChip(
     },
     [stabilityKey],
   );
+  const sheetStoreRef = React.useRef<{
+    current: SheetPropsSnapshot;
+    listeners: Set<() => void>;
+    store: SheetPropsStore;
+  } | null>(null);
+  const nextSheetProps: SheetPropsSnapshot = {
+    serverId,
+    base,
+    modelInput,
+    onChange,
+    onRetry,
+    machineName,
+    target,
+    undo,
+    readKnown,
+    onKnown,
+  };
+  if (sheetStoreRef.current === null) {
+    const listeners = new Set<() => void>();
+    sheetStoreRef.current = {
+      current: nextSheetProps,
+      listeners,
+      store: {
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+        getSnapshot: () => sheetStoreRef.current!.current,
+      },
+    };
+  }
+  const sheetStoreBox = sheetStoreRef.current;
+  const sheetPropsChanged =
+    sheetStoreBox.current.serverId !== nextSheetProps.serverId ||
+    sheetStoreBox.current.base !== nextSheetProps.base ||
+    sheetStoreBox.current.modelInput !== nextSheetProps.modelInput ||
+    sheetStoreBox.current.onChange !== nextSheetProps.onChange ||
+    sheetStoreBox.current.onRetry !== nextSheetProps.onRetry ||
+    sheetStoreBox.current.machineName !== nextSheetProps.machineName ||
+    sheetStoreBox.current.target !== nextSheetProps.target ||
+    sheetStoreBox.current.undo !== nextSheetProps.undo ||
+    sheetStoreBox.current.readKnown !== nextSheetProps.readKnown ||
+    sheetStoreBox.current.onKnown !== nextSheetProps.onKnown;
+  if (sheetPropsChanged) {
+    sheetStoreBox.current = nextSheetProps;
+  }
+  React.useLayoutEffect(() => {
+    if (sheetStoreBox.listeners.size === 0) return;
+    for (const listener of sheetStoreBox.listeners) listener();
+  }, [serverId, base, modelInput, onChange, onRetry, machineName, target, undo, readKnown, onKnown, sheetStoreBox]);
+  const demandPreviewRef = React.useRef(demandPreview);
+  demandPreviewRef.current = demandPreview;
+  const onIntent = React.useCallback(() => {
+    demandPreviewRef.current();
+  }, []);
   return React.useMemo(
     () =>
       createCapabilitiesActionChip({
@@ -194,41 +269,23 @@ function useCapabilitiesChip(
         label,
         attention,
         stabilityKey,
-        onIntent: demandPreview,
+        onIntent,
         openRequest,
         popoverContent: ({ maxHeight }) => (
           <SessionCapabilitiesSheet
-            serverId={serverId}
-            base={base}
-            modelInput={modelInput}
+            store={sheetStoreBox.store}
             onAttention={setSheetAttention}
-            onChange={onChange}
-            onRetry={onRetry}
-            machineName={machineName}
             maxHeight={maxHeight}
-            target={target}
-            undo={undo}
-            readKnown={readKnown}
-            onKnown={onKnown}
           />
         ),
       }),
     [
-      readKnown,
-      onKnown,
       label,
       attention,
-      modelInput,
-      base,
       stabilityKey,
-      serverId,
-      machineName,
-      onChange,
-      onRetry,
-      demandPreview,
+      onIntent,
       openRequest,
-      target,
-      undo,
+      sheetStoreBox,
       params.placementId,
       params.attachedSkills,
     ],
@@ -400,10 +457,7 @@ export function useExistingSessionCapabilitiesChip(
     stop: params.stop,
     resume: params.resume,
   });
-  const sessionMetadata = React.useMemo(() => {
-    const parsed = MetadataSchema.safeParse(popover.metadata);
-    return parsed.success ? parsed.data : null;
-  }, [popover.metadata]);
+  const sessionMetadata = asSessionMetadata(popover.metadata);
   const skillSource = useSkillComposerSource({ serverId: params.target.serverId,
     agentId: sessionMetadata ? resolveAgentIdFromSessionMetadata(sessionMetadata) : null,
     machineId: sessionMetadata?.machineId ?? null, machineName, owner: setItem,

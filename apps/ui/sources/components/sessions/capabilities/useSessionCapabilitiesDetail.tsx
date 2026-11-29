@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { getAgentCore, isBundledAgentId, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { MetadataSchema } from '@happier-dev/session-core/state';
+import type { Metadata } from '@happier-dev/session-core/state';
 import { SessionSkillCatalogListResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import {
   readSessionCapabilityNoticeV1,
@@ -42,7 +42,12 @@ export type Detail = Pick<SessionCapabilitiesModelInput, 'rules' | 'mcpProjectSc
 export type SheetTarget = Readonly<{ sessionId?: string; metadata?: unknown; draft?: Pick<NewSessionCapabilitiesDraft, 'machineId' | 'directory' | 'agentId' | 'projectKey'> }>;
 export type ModelInput = Pick<SessionCapabilitiesModelInput, 'view' | 'selection' | 'state' | 'readOnly' | 'change' | 'applyState' | 'bulk'>;
 const EMPTY_NOTICES: readonly SessionCapabilityNoticeV1[] = Object.freeze([]);
+const EMPTY_MACHINE_IDS: readonly string[] = Object.freeze([]);
 const GRANTS_STORAGE_SCOPE = Object.freeze({ profile: true as const, profileScope: true as const });
+
+function asSessionMetadata(value: unknown): Metadata | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Metadata) : null;
+}
 
 const NO_RULES: ReturnType<Detail['rules']> = [];
 const NO_STATUSES: ReturnType<Detail['mcpStatus']> = [];
@@ -78,6 +83,7 @@ export function useSessionCapabilitiesDetail(
   /** The cost facts the sheet last knew: shown while the Account rows they come from are read again. */
   lastKnownCosts?: SessionCapabilitiesLastKnown['costs'],
   demand?: Readonly<{ skillIds: readonly string[]; enabled: boolean }>,
+  kind?: 'skills' | 'mcp',
 ) {
   const router = useRouter();
   const active = useActiveServerSnapshot(!serverId);
@@ -87,7 +93,7 @@ export function useSessionCapabilitiesDetail(
   const scope = binding?.scope ?? null;
   const { rules, skillRules, skillRulesRevision, mcpCatalog, mcpCatalogRevision } = useReachRulesLookup(scope);
   const pluginAvailability = usePluginAccountAvailabilityReader(scope, undefined, {
-    enabled: modelInput.view?.mcp.items.some(item => item.source === 'plugin') === true,
+    enabled: kind !== 'skills' && modelInput.view?.mcp.items.some(item => item.source === 'plugin') === true,
   });
   const savedSecretCatalog = useSavedSecretCatalog({ scope });
   // The Account's sign-in grants (P7's one reading of a grant): a row says "Sign-in expired" or
@@ -97,13 +103,18 @@ export function useSessionCapabilitiesDetail(
     GRANTS_STORAGE_SCOPE,
   );
   const reach = useReachMachines();
-  const parsedMetadata = React.useMemo(() => MetadataSchema.safeParse(target.metadata), [target.metadata]);
-  const metadata = parsedMetadata.success ? parsedMetadata.data : null;
+  const metadata = asSessionMetadata(target.metadata);
   const nativeCatalogInput = metadata ? Reflect.get(metadata, 'sessionSkillCatalogV1') : undefined;
   const machineId = target.draft?.machineId ?? metadata?.machineId ?? null;
   const machine = areServerAccountScopesEqual(scope, reach.scope) ? reach.machines.find(row => row.machineId === machineId) : null;
   const agentId = target.draft?.agentId ?? (metadata ? resolveAgentIdFromSessionMetadata(metadata) : null);
-  const diagnostics = useMcpSignInGrantDiagnostics(grants, scope);
+  const diagnosticGrants = React.useMemo(() => {
+    if (kind === 'skills' || !grants || !modelInput.view?.mcp.items.length) return null;
+    const serverIds = new Set(modelInput.view.mcp.items.map(item => item.id));
+    const filtered = grants.filter(grant => serverIds.has(grant.ref.accountId));
+    return filtered.length > 0 ? filtered : null;
+  }, [kind, grants, modelInput.view?.mcp.items]);
+  const diagnostics = useMcpSignInGrantDiagnostics(diagnosticGrants, scope);
   const library = useSkillsLibrary(scope, demand);
   const libraryFactsKey = React.useMemo(
     () => (demand ? null : library.items.map(item => `${item.skillId}:${item.revision}`).join(',')),
@@ -113,47 +124,135 @@ export function useSessionCapabilitiesDetail(
     () => (target.draft ? null : JSON.stringify(modelInput.selection ?? null)),
     [target.draft, modelInput.selection],
   );
+  const scopeKey = scope ? `${scope.serverId}:${scope.accountId}` : null;
+  const skillRulesHydrated = skillRules !== null;
+  const mcpCatalogHydrated = mcpCatalog !== null;
+  const libraryHydrated = !demand && library.status === 'ready';
+  const baseFactsKey = React.useMemo(
+    () => JSON.stringify([
+      machineId,
+      agentId,
+      metadata?.path,
+      metadata?.workspaceId,
+      metadata?.projectId,
+      selectionFactsKey,
+    ]),
+    [machineId, agentId, metadata?.path, metadata?.workspaceId, metadata?.projectId, selectionFactsKey],
+  );
   // The open detail leaf observes the actual Account inputs by revision/identity (never serializing full catalogs).
   const factsKey = React.useMemo(
     () => JSON.stringify([
       scope?.serverId,
       scope?.accountId,
       skillRulesRevision,
-      skillRules !== null ? 1 : 0,
+      skillRulesHydrated ? 1 : 0,
       mcpCatalogRevision,
-      mcpCatalog !== null ? 1 : 0,
-      machineId,
-      agentId,
-      metadata?.path,
-      metadata?.workspaceId,
-      metadata?.projectId,
-      selectionFactsKey,
+      mcpCatalogHydrated ? 1 : 0,
+      baseFactsKey,
       libraryFactsKey,
     ]),
     [
       scope?.serverId,
       scope?.accountId,
       skillRulesRevision,
-      skillRules,
+      skillRulesHydrated,
       mcpCatalogRevision,
-      mcpCatalog,
-      machineId,
-      agentId,
-      metadata?.path,
-      metadata?.workspaceId,
-      metadata?.projectId,
-      selectionFactsKey,
+      mcpCatalogHydrated,
+      baseFactsKey,
       libraryFactsKey,
     ],
   );
-  const observedFacts = React.useRef(factsKey);
+  const observedFacts = React.useRef<{
+    scopeKey: string | null;
+    baseFactsKey: string;
+    skillRulesHydrated: boolean;
+    skillRulesRevision: typeof skillRulesRevision;
+    mcpCatalogHydrated: boolean;
+    mcpCatalogRevision: typeof mcpCatalogRevision;
+    libraryHydrated: boolean;
+    libraryFactsKey: string | null;
+  }>({
+    scopeKey,
+    baseFactsKey,
+    skillRulesHydrated,
+    skillRulesRevision,
+    mcpCatalogHydrated,
+    mcpCatalogRevision,
+    libraryHydrated,
+    libraryFactsKey,
+  });
   const factsChanged = React.useRef(onFactsChanged);
   factsChanged.current = onFactsChanged;
   React.useEffect(() => {
-    if (observedFacts.current === factsKey) return;
-    observedFacts.current = factsKey;
-    factsChanged.current(factsKey);
-  }, [factsKey]);
+    const prev = observedFacts.current;
+    let changed = false;
+
+    if (scopeKey !== null) {
+      if (prev.scopeKey === null) {
+        prev.scopeKey = scopeKey;
+      } else if (prev.scopeKey !== scopeKey) {
+        prev.scopeKey = scopeKey;
+        prev.baseFactsKey = baseFactsKey;
+        prev.skillRulesHydrated = skillRulesHydrated;
+        prev.skillRulesRevision = skillRulesRevision;
+        prev.mcpCatalogHydrated = mcpCatalogHydrated;
+        prev.mcpCatalogRevision = mcpCatalogRevision;
+        prev.libraryHydrated = libraryHydrated;
+        prev.libraryFactsKey = libraryFactsKey;
+        factsChanged.current(factsKey);
+        return;
+      }
+    }
+
+    if (prev.baseFactsKey !== baseFactsKey) {
+      prev.baseFactsKey = baseFactsKey;
+      changed = true;
+    }
+
+    if (skillRulesHydrated) {
+      if (!prev.skillRulesHydrated) {
+        prev.skillRulesHydrated = true;
+        prev.skillRulesRevision = skillRulesRevision;
+      } else if (prev.skillRulesRevision !== skillRulesRevision) {
+        prev.skillRulesRevision = skillRulesRevision;
+        changed = true;
+      }
+    }
+
+    if (mcpCatalogHydrated) {
+      if (!prev.mcpCatalogHydrated) {
+        prev.mcpCatalogHydrated = true;
+        prev.mcpCatalogRevision = mcpCatalogRevision;
+      } else if (prev.mcpCatalogRevision !== mcpCatalogRevision) {
+        prev.mcpCatalogRevision = mcpCatalogRevision;
+        changed = true;
+      }
+    }
+
+    if (libraryHydrated) {
+      if (!prev.libraryHydrated) {
+        prev.libraryHydrated = true;
+        prev.libraryFactsKey = libraryFactsKey;
+      } else if (prev.libraryFactsKey !== libraryFactsKey) {
+        prev.libraryFactsKey = libraryFactsKey;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      factsChanged.current(factsKey);
+    }
+  }, [
+    factsKey,
+    scopeKey,
+    baseFactsKey,
+    skillRulesHydrated,
+    skillRulesRevision,
+    mcpCatalogHydrated,
+    mcpCatalogRevision,
+    libraryHydrated,
+    libraryFactsKey,
+  ]);
   const { names, workspaceRefs } = useSkillPlaces(scope?.serverId ?? serverId);
   const context = React.useMemo(() => {
     if (!machineId || !scope) return undefined;
@@ -168,7 +267,10 @@ export function useSessionCapabilitiesDetail(
       directory: directory || null, projectKey, agentId };
   }, [machineId, target.draft?.directory, target.draft?.projectKey, metadata, scope, workspaceRefs, modelInput.view, machine?.platform, agentId]);
   const sharedNativeSource = modelInput.bulk?.sharedNativeSource !== false;
-  const ids = React.useMemo(() => machineId && sharedNativeSource ? [machineId] : [], [machineId, sharedNativeSource]);
+  const ids = React.useMemo(
+    () => kind !== 'mcp' && machineId && sharedNativeSource ? [machineId] : EMPTY_MACHINE_IDS,
+    [kind, machineId, sharedNativeSource],
+  );
   const found = useFoundSkillsCache(ids, scope);
   const nativeSkills = React.useMemo(() => {
     if (!machineId || !agentId || !sharedNativeSource) return undefined;

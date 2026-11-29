@@ -101,6 +101,7 @@ vi.mock('@/agents/catalog/catalog', () => ({
 
 const { ToolView } = await import('./ToolView');
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
+const { ToolTimelinePreviewRow } = await import('./timeline/ToolTimelinePreviewRow');
 
 const COMPACT_DISPLAY_SETTINGS = {
     toolViewDetailLevelDefault: 'compact' as const,
@@ -142,6 +143,28 @@ describe('ToolView & ToolTimelineRow header model build cost contract (CM-U1)', 
 
         const screen = await renderWithSessionTranscriptSource(
             React.createElement(ToolTimelineRow, { tool, metadata: null, messages: [], displaySettings: COMPACT_DISPLAY_SETTINGS }),
+        );
+
+        expect(buildToolHeaderModelSpy).toHaveBeenCalledTimes(1);
+        const icons = screen.findAllByType('ToolHeaderTestIcon' as any);
+        expect(icons).toHaveLength(1);
+        expect(icons[0]?.props.size).toBe(16);
+        expect(collectHostText(screen.tree).join(' ')).toContain('file.ts');
+    });
+
+    it('invokes buildToolHeaderModel once per render in ToolTimelinePreviewRow (compact density, iconSize 16) and preserves icon size', async () => {
+        const tool = makeToolCall({ name: 'edit', state: 'completed', input: {}, description: null, result: { ok: true } });
+        const toolMessage = {
+            kind: 'tool-call' as const,
+            id: 'preview-tool-1',
+            localId: null,
+            createdAt: tool.createdAt,
+            tool,
+            children: [],
+        };
+
+        const screen = await renderWithSessionTranscriptSource(
+            React.createElement(ToolTimelinePreviewRow, { toolMessage, metadata: null }),
         );
 
         expect(buildToolHeaderModelSpy).toHaveBeenCalledTimes(1);
