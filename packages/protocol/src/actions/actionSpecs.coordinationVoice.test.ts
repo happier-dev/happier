@@ -10,7 +10,7 @@ const personOnly = new Set([
 ]);
 // These entry contracts retain no Voice executor. Voice permission/approval
 // decisions instead use the trusted host delegation governed by voice.canApproveRequests.
-const nonVoice = new Set(['workflow.run.invocations.complete_review', 'artifact.export', 'inbox.notice.dismiss']);
+const nonVoice = new Set(['artifact.export', 'inbox.notice.dismiss']);
 
 describe('Coordination Voice parity', () => {
   it('demonstrates an inline ask and a typed pass through the actual Voice Action schemas', () => {
@@ -66,7 +66,51 @@ describe('Coordination Voice parity', () => {
     expect(getActionSpec('boards.apply').approval).toEqual({ result: 'required' });
     expect(getActionSpec('approval.request.create').approval).toEqual({ result: 'none' });
     expect(getActionSpec('workflow.run.pause').requiredAuthority).toBe('account_automation');
+    expect(getActionSpec('workflow.run.invocations.complete_review').surfaces.voice).toBe(true);
+    expect(getActionSpec('workflow.run.invocations.complete_review').bindings?.voiceClientToolName).toBe('workflow_run_invocations_complete_review');
+    expect(getActionSpec('workflow.run.invocations.complete_review').approvalPolicy).toMatchObject({ agentDefault: 'authority', requiredSurfaces: ['voice'] });
     expect(getActionSpec('session.permission.respond').requiredAuthority).toBe('account_automation');
     expect(getActionSpec('session.permission.respond').approvalPolicy).toMatchObject({ agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] });
+  });
+
+  it('exposes all 84 audited UI Actions across UI, Agent, MCP, CLI, and Voice', () => {
+    const auditedUiActionIds = [
+      'workflow.discussion.round.project', 'workflow.authoring.conversation.bind',
+      'workflow.authoring.draft.get', 'workflow.authoring.draft.edit', 'workflow.authoring.draft.undo',
+      'workflow.authoring.draft.redo', 'workflow.authoring.draft.save', 'workflow.authoring.draft.discard',
+      'workflow.run.review.draft.set', 'workflow.trigger.test', 'workflow.starters.list',
+      'workflow.starters.resolve', 'workflow.library.view.get', 'workflow.library.view.set',
+      'workflow.library.view.reset', 'workflow.run.view.get', 'workflow.run.view.set', 'workflow.run.view.reset',
+      'session.list.view.get', 'session.list.view.set', 'session.list.view.reset',
+      'actions.policy.get', 'actions.policy.set', 'actions.policy.reset',
+      'projects.sources.list', 'projects.sources.update',
+      'artifact.access.grants.list', 'artifact.access.grants.set', 'artifact.access.grants.remove',
+      'home.policy.set', 'teams.policy.set', 'launch_profiles.read', 'launch_profiles.search',
+      'deployments.environments.list', 'workflow.subjects.list', 'workflow.validate', 'workflow.run.start',
+      'workflow.activity.list', 'workflow.run.list', 'workflow.run.summaries', 'workflow.run.get',
+      'workflow.run.wait', 'workflow.run.read_state.set', 'workflow.run.pause', 'workflow.run.resume',
+      'workflow.run.cancel', 'workflow.run.invocations.list', 'workflow.run.invocations.get',
+      'workflow.run.invocations.retry', 'workflow.run.delete', 'workflow.run.invocations.publish_draft',
+      'workflow.run.invocations.complete_review', 'workflow.definition.list', 'workflow.definition.get',
+      'workflow.definition.create', 'workflow.definition.update', 'workflow.definition.edit',
+      'workflow.definition.delete', 'workflow.definition.import', 'workflow.definition.export',
+      'workflow.definition.capture', 'workflow.trigger.list', 'workflow.trigger.add',
+      'workflow.trigger.update', 'workflow.trigger.remove', 'workflow.trigger.run_now', 'workflow.events.list',
+      'action.spec.search', 'action.spec.get', 'action.options.resolve',
+      'projects.sessionDefaults.get', 'projects.organization.update', 'projects.list',
+      'machines.list', 'machines.agents.list', 'agents.models.list', 'session.approval_profile.set',
+      'session.list', 'ui.current_context.read', 'ui.current_context.command.invoke',
+      'approval.request.list', 'approval.request.get', 'approval.request.create', 'approval.request.decide',
+    ] as const;
+    expect(auditedUiActionIds).toHaveLength(84);
+    const voiceTools = new Set(listVoiceToolActionSpecs().map(spec => spec.id));
+    for (const id of auditedUiActionIds) {
+      const spec = getActionSpec(id);
+      for (const surface of ['ui', 'agent', 'mcp', 'cli', 'voice'] as const) {
+        expect(spec.surfaces[surface], `${id}:${surface}`).toBe(true);
+      }
+      expect(spec.bindings?.voiceClientToolName, id).toBeTruthy();
+      expect(voiceTools.has(id), id).toBe(true);
+    }
   });
 });

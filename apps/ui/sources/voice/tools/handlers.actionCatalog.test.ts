@@ -12,6 +12,14 @@ import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema 
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { SessionTargetPreviewV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import {
+  WorkflowDefinitionV1Schema,
+  WorkflowProgressEnvelopeV1Schema,
+  WorkflowRunInvocationIndexV1Schema,
+  sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  sealWorkflowProgressStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -837,15 +845,130 @@ describe('Voice Action reference catalog', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { run: { id: input.runId, revision: 4, state: 'paused' }, intent: 'paused' } });
     expect(WorkflowActionOutputSchemasV1['workflow.run.pause'].parse(result.result)).toEqual(result.result);
     expect(revision).toBe(4);
-    for (const parameters of [
-      { actionId: 'workflow.run.invocations.complete_review', input: {
-        runId: input.runId, invocation: { recordId: 'invocation-1' }, expectedContentRevision: '0', mode: 'use_result',
-      } },
-    ] as const) {
-      expect(getActionSpec(parameters.actionId)
-        .inputSchema.safeParse(parameters.input).success).toBe(true);
-      expect(resolveVoiceActionExecution(parameters)).toBeNull();
-    }
+    expect(resolveVoiceToolEffectClass('workflow_run_invocations_complete_review')).toBe('mutation');
+    expect(handlers.workflow_run_invocations_complete_review).toBeTypeOf('function');
+    const reviewParameters = { actionId: 'workflow.run.invocations.complete_review', input: {
+      runId: input.runId, invocation: { recordId: 'invocation-1' }, expectedContentRevision: '0', mode: 'use_result',
+    } } as const;
+    expect(getActionSpec(reviewParameters.actionId).inputSchema.safeParse(reviewParameters.input).success).toBe(true);
+    expect(resolveVoiceActionExecution(reviewParameters)).toMatchObject({
+      spec: { id: 'workflow.run.invocations.complete_review' },
+      toolName: 'workflow_run_invocations_complete_review',
+    });
+  });
+  it('routes workflow.run.invocations.complete_review on Voice through Ask, disabled policy, and explicit waiver', async () => {
+    const serverId = await home.addHome({ name: 'Workflow Review Voice Home', serverUrl: 'https://workflow-review-voice.test', accountId: 'alice', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse();
+    expect(tryWriteServerEnabledBitInPlace(features, 'workflows', true)).toBe(true);
+    expect(tryWriteServerEnabledBitInPlace(features, 'voice', true)).toBe(true);
+    home.answer(serverId, '/v1/features', { body: features });
+
+    const runId = 'run-voice-review';
+    const rootId = '00000000-0000-4000-8000-000000000000';
+    const invocationId = '11111111-1111-4111-8111-111111111111';
+    const timestamp = '2026-01-01T00:00:00.000Z';
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'step', id: 'draft', document: { text: 'Draft', references: [], attachments: [] }, input: [],
+        result: { kind: 'decision', decisions: ['continue', 'stop'] }, pauseForReview: true },
+    ] });
+    const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'alice', revision: 7, state: 'waiting_for_review' });
+    const rootRow = {
+      index: WorkflowRunInvocationIndexV1Schema.parse({
+        id: rootId, runId, sequence: '0', parentRecordId: null, memberOrdinal: '0',
+        attempt: '0', contentRevision: '0', lifecycle: 'running', createdAt: timestamp, updatedAt: timestamp,
+      }),
+      parentRevision: run.revision,
+      contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId: 'alice', runId, recordId: rootId,
+          sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+        progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+          invocationPath: { blockId: '$root', scope: [] }, blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId }),
+      })),
+    };
+    const invocationRow = {
+      index: WorkflowRunInvocationIndexV1Schema.parse({
+        id: invocationId, runId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0',
+        attempt: '0', contentRevision: '0', lifecycle: 'waiting_for_review', createdAt: timestamp, updatedAt: timestamp,
+      }),
+      parentRevision: run.revision,
+      contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId: 'alice', runId, recordId: invocationId,
+          sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' },
+        progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+          invocationPath: { blockId: 'draft', scope: [] }, blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocationId,
+          execution: { kind: 'session', sessionId: 'conversation', localInputId: 'initial-input' },
+          result: 'continue', review: { resultSource: { kind: 'execution_input' } } }),
+      })),
+    };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'alice', runId },
+      acceptedSnapshot: {
+        definition, authoredDefinition: definition, startedBy: 'user', workDepth: 0, metadata: null, frozenChildren: {},
+        materializedLeaves: [{ sourceKey: '$root', blockId: 'draft', kind: 'step', selection: {},
+          authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' } }],
+        source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { admittedPermissionCeiling: 'safe-yolo', principal: { kind: 'host' } },
+      },
+    }));
+    const recordedOperations: string[] = [];
+    home.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: rawOperation => {
+      const operation = rawOperation as Record<string, unknown>;
+      recordedOperations.push(String(operation.operation));
+      if (operation.operation === 'get') {
+        return { body: { run, keyCensus: { runId, ownerAccountId: 'alice', encryptionMode: 'plain', access: 'edit',
+          ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+          dataEncryptionKey: null, callerDataEncryptionKey: null, visibleTeamId: null, recipients: [] },
+          acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null } };
+      }
+      if (operation.operation === 'invocations.get') {
+        return { body: { invocation: operation.invocationId === rootId ? rootRow : invocationRow } };
+      }
+      if (operation.operation === 'invocations.complete_review') {
+        invocationRow.contentEnvelope = String(operation.contentEnvelope);
+        invocationRow.index = { ...invocationRow.index, contentRevision: '1', lifecycle: 'completed' };
+        run.revision += 1;
+        run.state = 'queued';
+        invocationRow.parentRevision = run.revision;
+        return { body: { run, invocation: invocationRow, disposition: 'completed' } };
+      }
+      throw new Error(`Unexpected workflow storage operation: ${String(operation.operation)}`);
+    } });
+
+    const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId });
+    const input = { runId, invocation: { recordId: invocationId }, expectedContentRevision: '0', mode: 'use_result', value: 'stop' };
+
+    // Default policy on Voice requires approval before mutating held review state.
+    const askOutcome = JSON.parse(await handlers.action_execute!(
+      { actionId: 'workflow.run.invocations.complete_review', input },
+      { serverId, effectId: 'voice-review-ask' },
+    ));
+    expect(askOutcome, JSON.stringify(askOutcome)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(recordedOperations).toEqual([]);
+    expect(ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(askOutcome.result.artifactId) ?? 'null')))
+      .toMatchObject({ status: 'open', actionId: 'workflow.run.invocations.complete_review', requestedSurface: 'voice' });
+
+    // Disabled policy refuses cleanly without touching approvals or workflow storage.
+    await home.setActionPolicy(serverId, 'workflow.run.invocations.complete_review', 'voice', 'off');
+    const disabledOutcome = JSON.parse(await handlers.workflow_run_invocations_complete_review!(input, {
+      serverId, effectId: 'voice-review-disabled',
+    }));
+    expect(disabledOutcome).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(home.artifacts(serverId).list()).toHaveLength(1);
+    expect(recordedOperations).toEqual([]);
+
+    // Explicit waiver permits Voice to complete the held review through the direct tool handler.
+    await home.setActionPolicy(serverId, 'workflow.run.invocations.complete_review', 'voice', 'allowed');
+    const allowedOutcome = JSON.parse(await handlers.workflow_run_invocations_complete_review!(input, {
+      serverId, effectId: 'voice-review-allowed',
+    }));
+    expect(allowedOutcome, JSON.stringify(allowedOutcome)).toMatchObject({
+      ok: true, disposition: 'completed', invocation: { id: invocationId, lifecycle: 'completed', contentRevision: '1' },
+    });
+    expect(recordedOperations).toContain('invocations.complete_review');
   });
   it('projects the safe target-preview and existing notice Artifact read/write Actions into Voice', () => {
     const handlers = createVoiceToolHandlers({ resolveSessionId: () => null });

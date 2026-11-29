@@ -108,8 +108,8 @@ function workflowApprovalReferenceForField(actionId: WorkflowActionIdV1) {
 }
 
 export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => WORKFLOW_ACTION_IDS_V1.map((actionId): PreNormalizedActionSpec => {
-  // Voice reaches the ordinary Action owner but cannot complete a person's review.
-  const voice = actionId !== 'workflow.run.invocations.complete_review';
+  // Voice reaches the canonical Workflow Action owner and uses the shared Ask policy.
+  const voice = true;
   const voiceArgsExample = WORKFLOW_TRIGGER_VOICE_ARGS_EXAMPLES[actionId];
   const sideEffectClass = WORKFLOW_DANGER_ACTION_IDS.has(actionId)
     ? 'danger' as const
@@ -143,7 +143,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     ...(actionId === 'workflow.run.start' ? { originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] as const } } : {}),
     approvalPolicy: {
       uiConfirmation: deletesRetainedContent ? 'policy' : 'direct',
-      ...(actionId === 'workflow.run.invocations.complete_review' ? { agentDefault: 'authority' as const } : {}),
+      ...(actionId === 'workflow.run.invocations.complete_review'
+        ? { agentDefault: 'authority' as const, requiredSurfaces: ['voice'] as const } : {}),
       // Removing a child leaves the Habit intact; deleting the whole set loses its saved recipe.
       ...(actionId === 'workflow.trigger.remove' ? {
         uiConfirmationForInput: removesWholeTriggerSet,

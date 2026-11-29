@@ -347,7 +347,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["workflow.run.invocations.retry",{"mcpToolName":"workflow_run_invocations_retry","rpcMethod":"workflow.run.invocations.retry","voiceClientToolName":"workflow_run_invocations_retry"}],
     ["workflow.run.delete",{"mcpToolName":"workflow_run_delete","rpcMethod":"workflow.run.delete","voiceClientToolName":"workflow_run_delete"}],
     ["workflow.run.invocations.publish_draft",{"mcpToolName":"workflow_run_invocations_publish_draft","rpcMethod":"workflow.run.invocations.publish_draft","voiceClientToolName":"workflow_run_invocations_publish_draft"}],
-    ["workflow.run.invocations.complete_review",{"mcpToolName":"workflow_run_invocations_complete_review","rpcMethod":"workflow.run.invocations.complete_review"}],
+    ["workflow.run.invocations.complete_review",{"mcpToolName":"workflow_run_invocations_complete_review","rpcMethod":"workflow.run.invocations.complete_review","voiceClientToolName":"workflow_run_invocations_complete_review"}],
     ["workflow.definition.list",{"mcpToolName":"workflow_definition_list","rpcMethod":"workflow.definition.list","voiceClientToolName":"workflow_definition_list"}],
     ["workflow.definition.get",{"mcpToolName":"workflow_definition_get","rpcMethod":"workflow.definition.get","voiceClientToolName":"workflow_definition_get"}],
     ["workflow.definition.create",{"mcpToolName":"workflow_definition_create","rpcMethod":"workflow.definition.create","voiceClientToolName":"workflow_definition_create"}],

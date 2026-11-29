@@ -237,6 +237,80 @@ describe('Account review Actions', () => {
     }
   });
 
+  it('routes Voice review completion through the shared Ask and waiver policy across authorities', async () => {
+    const unreachable = async (): Promise<never> => { throw new Error('unexpected_transport'); };
+    const unavailable = async () => ({ ok: false as const, errorCode: 'source_unavailable' as const, error: 'unused' });
+    const createExecutor = (
+      h: ReturnType<typeof harness>,
+      actionsSettings: ReturnType<typeof normalizeActionsSettingsV1>,
+      approvalsCreated: unknown[],
+    ) => createActionExecutor({
+      readActionsSettings: () => actionsSettings,
+      executionRunStart: unreachable, executionRunList: unreachable, executionRunGet: unreachable,
+      detachedExecutionRunSend: unreachable, executionRunStop: unreachable, executionRunAction: unreachable,
+      executionRunWait: unreachable, sessionOpen: unreachable, sessionFork: unreachable, sessionRollback: unreachable,
+      sessionSpawnNew: unreachable, pathsListRecent: unreachable, machinesList: unreachable, serversList: unreachable,
+      reviewEnginesList: unreachable, agentsBackendsList: unreachable, agentsModelsList: unreachable,
+      sessionSendMessage: unreachable, sessionModeSet: unreachable, sessionModesList: unreachable,
+      sessionList: unreachable, sessionActivityGet: unreachable, sessionRecentMessagesGet: unreachable,
+      daemonMemorySearch: unreachable, daemonMemoryGetWindow: unreachable, daemonMemoryEnsureUpToDate: unreachable,
+      resetGlobalVoiceAgent: unreachable,
+      workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: h.owner,
+        definitions: { list: unavailable, get: unavailable, create: unavailable, update: unavailable, edit: unavailable, delete: unavailable } }),
+      approvalsCreate: async args => {
+        approvalsCreated.push(args);
+        return { ok: true, artifactId: 'voice-review-ask-1' };
+      },
+    });
+    const input = { ...target, mode: 'use_result', value: 'stop' };
+    const baseContext = { surface: 'voice', authority: 'account_automation', serverId: 'home',
+      runtimeAccountId: 'account-1', actionRequestId: 'voice-review-attempt', actionCaller: { kind: 'host' },
+      callerPermissionMode: 'safe-yolo' } as const;
+
+    // Default Ask ON creates an approval request without mutating the held invocation.
+    const defaultHarness = harness({ callerAccountId: 'account-1' });
+    const defaultApprovals: unknown[] = [];
+    const defaultDecision = await createExecutor(defaultHarness, normalizeActionsSettingsV1({ v: 1 }), defaultApprovals)
+      .execute('workflow.run.invocations.complete_review', input, baseContext);
+    expect(defaultDecision).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'voice-review-ask-1' } });
+    expect(defaultApprovals).toHaveLength(1);
+    expect(defaultHarness.operations.some(operation => operation.operation === 'invocations.complete_review')).toBe(false);
+
+    // Disabled Voice refuses before creating an approval or touching storage.
+    const disabledHarness = harness({ callerAccountId: 'account-1' });
+    const disabledApprovals: unknown[] = [];
+    const disabledSettings = normalizeActionsSettingsV1({ v: 1, actions: {
+      'workflow.run.invocations.complete_review': { disabledSurfaces: ['voice'] },
+    } });
+    const disabledDecision = await createExecutor(disabledHarness, disabledSettings, disabledApprovals)
+      .execute('workflow.run.invocations.complete_review', input, baseContext);
+    expect(disabledDecision).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(disabledApprovals).toEqual([]);
+    expect(disabledHarness.operations).toEqual([]);
+
+    // Waived Voice completes review cleanly with authority-accurate provenance and rejects stale revisions.
+    for (const authority of ['account_automation', 'present_user'] as const) {
+      const h = harness({ callerAccountId: 'account-1' });
+      const approvalsCreated: unknown[] = [];
+      const waived = setActionApprovalOverride({ settings: normalizeActionsSettingsV1({ v: 1 }),
+        actionId: 'workflow.run.invocations.complete_review', surface: 'voice', approvalRequired: false });
+      const executor = createExecutor(h, waived, approvalsCreated);
+      const decision = await executor.execute('workflow.run.invocations.complete_review', input, { ...baseContext, authority });
+      expect(decision).toMatchObject({ ok: true, result: { disposition: 'completed' } });
+      expect(approvalsCreated).toEqual([]);
+      expect(h.progress()).toMatchObject({
+        result: 'stop',
+        review: {
+          resultSource: authority === 'present_user' ? { kind: 'human', accountId: 'account-1' } : { kind: 'published', by: 'agent' },
+          decision: { kind: 'use_result', requestedFromContentRevision: '4' },
+        },
+      });
+      await expect(executor.execute('workflow.run.invocations.complete_review',
+        { ...input, value: 'continue' }, { ...baseContext, authority }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+    }
+  });
+
   it.each(['history_not_readable', 'encryption_setup_required', 'waiting_for_keys'] as const)(
     'keeps %s visible at review ingress without mutating the held row', async unavailableKeyReason => {
       const h = harness({ e2ee: true, unavailableKeyReason });

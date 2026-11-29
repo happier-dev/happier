@@ -548,7 +548,7 @@ describe('ActionSpec-generated plugin action types', () => {
           : { result: 'optional', flow: 'deferred' },
         surfaces: {
           ui: true,
-          voice: actionId !== 'workflow.run.invocations.complete_review',
+          voice: true,
           agent: true,
           mcp: true,
           cli: true,

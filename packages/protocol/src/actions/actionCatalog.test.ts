@@ -690,7 +690,8 @@ describe('actionCatalog action-definition adapter', () => {
     ['home.policy.set', 'voice'],
     [TEAM_POLICY_SET_ACTION_ID_V1, 'voice'],
     ['session.approval_profile.set', 'voice'],
-  ] as const)('exposes approval-profile changes through %s on %s and retains Ask', (id, surface) => {
+    ['workflow.run.invocations.complete_review', 'voice'],
+  ] as const)('exposes approval-profile and review completion changes through %s on %s and retains Ask', (id, surface) => {
     const definition = getActionDefinitionForCatalogSurface({ surface, id });
     expect(definition?.id).toBe(id);
     if (surface === 'voice') expect(definition?.bindings?.voiceClientToolName).toBe(id.replaceAll('.', '_'));
