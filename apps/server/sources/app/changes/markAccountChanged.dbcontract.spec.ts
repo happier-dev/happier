@@ -117,6 +117,59 @@ describe("AccountChange coalescing database contract", () => {
         expect((await read()).hint).not.toHaveProperty('artifactKinds');
     });
 
+    it('publishes one Artifact audience write and retains unconsumed Review comments', async () => {
+        const accounts = await Promise.all(Array.from({ length: 3 }, () => db.account.create({
+            data: { publicKey: `${publicKeyPrefix}${randomUUID()}`, updatedAt: new Date(1_000) },
+            select: { id: true },
+        })));
+        const accountIds = accounts.map(account => account.id).sort();
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: accountIds[0],
+            kind: 'v1:other:review.v1', header: Buffer.from('header'), body: Buffer.from('body'), dataEncryptionKey: Buffer.from('key') } });
+        const hint = (...changes: { commentId: string; serverRevision: number; state: 'open' | 'resolved' }[]) => ({
+            reviewComments: { v: 1, changes },
+        });
+        const first = { commentId: 'a', serverRevision: 2, state: 'resolved' } as const;
+        const second = { commentId: 'b', serverRevision: 1, state: 'open' } as const;
+        const stale = { commentId: 'a', serverRevision: 1, state: 'open' } as const;
+        await inTx(tx => markAccountChanged(tx, { accountId: accountIds[0], kind: 'artifact', entityId: artifact.id, hint: hint(first) }));
+        const original = db.$transaction;
+        const statements: string[] = [];
+        if (provider === 'postgres') db.$transaction = new Proxy(original, { apply(target, receiver, args: unknown[]) {
+            const callback = args[0];
+            if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
+            return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, {
+                get(owner, property, proxyReceiver) {
+                    if (property !== '$queryRawUnsafe') return Reflect.get(owner, property, proxyReceiver);
+                    return (sql: string, ...values: unknown[]) => observeLazyPrismaQuery(owner.$queryRawUnsafe(sql, ...values), () => ({
+                        started: () => { if (sql.includes('INSERT INTO "AccountChange"')) statements.push(sql); },
+                        settled: () => {},
+                    }));
+                },
+            })), ...args.slice(1)]);
+        } });
+        try {
+            const receipts = await inTx(tx => markAccountsChanged(tx, { accountIds: [...accountIds, accountIds[0]],
+                kind: 'artifact', entityId: artifact.id, hint: hint(stale, second) }));
+            const readChanges = () => db.accountChange.findMany({ where: { kind: 'artifact', entityId: artifact.id },
+                select: { accountId: true, artifactId: true, cursor: true, hint: true } });
+            const changes = await readChanges();
+            expect(receipts.map(receipt => receipt.accountId)).toEqual(accountIds);
+            expect(changes).toHaveLength(accountIds.length);
+            expect(changes).toEqual(expect.arrayContaining(receipts.map(receipt => ({ accountId: receipt.accountId,
+                artifactId: artifact.id, cursor: receipt.resolveCursor(),
+                hint: { artifactKinds: [artifact.kind], reviewComments: { v: 1, changes:
+                    expect.arrayContaining(receipt.accountId === accountIds[0] ? [first, second] : [stale, second]) } },
+            }))));
+            if (provider === 'postgres') expect(statements).toHaveLength(1);
+
+            await inTx(tx => markAccountsChanged(tx, { accountIds, kind: 'artifact', entityId: artifact.id }));
+            const hints = (rows: typeof changes) => new Map(rows.map(row => [row.accountId, row.hint]));
+            expect(hints(await readChanges())).toEqual(hints(changes));
+        } finally {
+            db.$transaction = original;
+        }
+    });
+
     it(`retains receiver availability across point and batch coalescing only for unconsumed readers on ${provider}`, async () => {
         const account = await db.account.create({ data: { publicKey: `${publicKeyPrefix}${randomUUID()}` } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}' } });

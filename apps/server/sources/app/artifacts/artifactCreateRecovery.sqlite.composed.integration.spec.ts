@@ -5,9 +5,9 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
-import { TransactionConflictExhaustedError, TransactionDeadlineExceededError } from '@/storage/inTx';
+import { TransactionDeadlineExceededError } from '@/storage/inTx';
 
-const fault = vi.hoisted(() => ({ once: null as unknown, persistent: null as unknown, responseRead: null as unknown }));
+const fault = vi.hoisted(() => ({ once: null as unknown, persistent: null as unknown, reads: 0, failBlobCensus: false }));
 vi.mock('@/storage/db', async importOriginal => {
     const actual = await importOriginal<typeof import('@/storage/db')>();
     return { ...actual, db: new Proxy(actual.db, {
@@ -17,7 +17,21 @@ vi.mock('@/storage/db', async importOriginal => {
             return (...args: unknown[]) => {
                 const error = fault.once ?? fault.persistent;
                 fault.once = null;
-                return error ? Promise.reject(error) : Reflect.apply(value, target, args);
+                if (error) return Promise.reject(error);
+                const [work, options] = args;
+                if (!fault.failBlobCensus || typeof work !== 'function') return Reflect.apply(value, target, args);
+                return Reflect.apply(value, target, [(tx: object) => work(new Proxy(tx, {
+                    get(inner, property) {
+                        const delegate = Reflect.get(inner, property);
+                        if (property !== 'artifactBlob') return delegate;
+                        return new Proxy(delegate, {
+                            get(blob, operation) {
+                                if (operation === 'findMany') return async () => { throw new Error('Blob census failed'); };
+                                return Reflect.get(blob, operation);
+                            },
+                        });
+                    },
+                })), options]);
             };
         },
     }) };
@@ -25,7 +39,7 @@ vi.mock('@/storage/db', async importOriginal => {
 vi.mock('@/storage/prisma', async importOriginal => {
     const actual = await importOriginal<typeof import('@/storage/prisma')>();
     return { ...actual, withSqliteReadSnapshot: (...args: Parameters<typeof actual.withSqliteReadSnapshot>) => {
-        if (fault.responseRead) throw fault.responseRead;
+        fault.reads++;
         return actual.withSqliteReadSnapshot(...args);
     } };
 });
@@ -37,7 +51,7 @@ describe('Artifact creation storage recovery through real HTTP wiring', () => {
             env: { HAPPIER_DB_TX_MAX_RETRIES: '1', HAPPIER_DB_TX_RETRY_BASE_DELAY_MS: '0', HAPPIER_DB_TX_RETRY_MAX_DELAY_MS: '0' } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
-    afterEach(() => { fault.once = null; fault.persistent = null; fault.responseRead = null; });
+    afterEach(() => { fault.once = null; fault.persistent = null; fault.reads = 0; fault.failBlobCensus = false; });
 
     function payload(id: string) {
         return { id, header: encodePlainArtifactStoredContent({ title: 'Approval' }),
@@ -98,14 +112,45 @@ describe('Artifact creation storage recovery through real HTTP wiring', () => {
         });
     });
 
+    it('updates a blob-free Artifact without opening read snapshots', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = randomUUID();
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = { 'x-test-user-id': owner.id };
+            expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: payload(id) })).statusCode).toBe(200);
+            fault.reads = 0;
+            const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers,
+                payload: { body: encodePlainArtifactStoredContent({ body: 'changed' }), expectedBodyVersion: 1 } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ success: true, bodyVersion: 2 });
+            expect(fault.reads).toBe(0);
+        });
+    });
+
+    it('rolls back the write if the transaction cannot capture orphan custody', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = randomUUID();
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = { 'x-test-user-id': owner.id };
+            expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: payload(id) })).statusCode).toBe(200);
+            const request = { method: 'POST' as const, url: `/v1/artifacts/${id}`, headers,
+                payload: { body: encodePlainArtifactStoredContent({ body: 'changed' }), expectedBodyVersion: 1 } };
+            fault.failBlobCensus = true;
+            expect((await app.inject(request)).statusCode).toBe(500);
+            expect(await db.artifact.findUniqueOrThrow({ where: { id } })).toMatchObject({ bodyVersion: 1 });
+            expect(await db.artifactRevision.count({ where: { artifactId: id } })).toBe(0);
+            fault.failBlobCensus = false;
+            expect((await app.inject(request)).json()).toMatchObject({ success: true, bodyVersion: 2 });
+        });
+    });
+
     it('retains typed rollback exhaustion on revision update without changing content', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const id = randomUUID();
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const headers = { 'x-test-user-id': owner.id };
             expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: payload(id) })).statusCode).toBe(200);
-            // Access is captured normally; only the actual write's transaction
-            // acquisition fails. No internal admission or mutation is replaced.
+            // The actual write's transaction acquisition fails at the driver boundary.
             fault.persistent = Object.assign(new Error('private SQL contents'), { code: 'P2034' });
             const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers,
                 payload: { body: encodePlainArtifactStoredContent({ body: 'changed' }), expectedBodyVersion: 1 } });
@@ -115,7 +160,7 @@ describe('Artifact creation storage recovery through real HTTP wiring', () => {
         });
     });
 
-    it('carries real server refusal through the CLI store, then recovers the same create after a committed response-read failure', async () => {
+    it('carries the server refusal through the CLI store and acknowledges a create without another read snapshot', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const id = randomUUID();
         await withAuthenticatedTestApp(app => {
@@ -136,16 +181,14 @@ describe('Artifact creation storage recovery through real HTTP wiring', () => {
                 expect(refusal).toMatchObject({ code: 'database_transaction_conflict_exhausted', response: { status: 503 } });
                 expect(await db.artifact.count({ where: { id } })).toBe(0);
                 fault.persistent = null;
-                // The driver snapshot fails after the write commits. Even a
-                // confirmed rollback of this later read is not mutation rollback.
-                fault.responseRead = new TransactionConflictExhaustedError(new Error('private SQL contents'));
-                const failure: unknown = await store.create({ artifactId: id, header: {}, body: 'approval' }).catch((error: unknown) => error);
-                expect(failure).toMatchObject({ code: 'create_failed', response: { status: 500 } });
-                expect(JSON.stringify(failure)).not.toContain('private');
-                fault.responseRead = null;
+                fault.reads = 0;
+                const input = { artifactId: id, header: { title: 'Approval' }, body: 'approval', includeAcknowledgedContent: true };
+                const created = await store.create(input);
+                expect(created).toMatchObject({ artifactId: id, revision: { headerVersion: 1, bodyVersion: 1 },
+                    acknowledged: { access: 'owner', publicAudience: 'none', header: { title: 'Approval' }, body: 'approval' } });
+                expect(await store.create(input)).toEqual(created);
+                expect(fault.reads).toBe(0);
                 expect(await db.artifact.count({ where: { id } })).toBe(1);
-                expect(await store.create({ artifactId: id, header: {}, body: 'approval' })).toMatchObject({ artifactId: id,
-                    revision: { headerVersion: 1, bodyVersion: 1 } });
             });
         });
     });

@@ -29,7 +29,7 @@ function failureStatus(error: string) {
 /** Fresh acceptance publishes the incumbent Artifact update only after the service transaction commits. */
 function publishAcceptedArtifact(result: Extract<ArtifactEditProposalDecisionResult, { ok: true }>, artifactId: string | undefined) {
     const updated = result.artifactUpdate;
-    if (!updated?.body || !artifactId) return;
+    if (!updated?.body || !updated.legacySocketPublication || !artifactId) return;
     for (const recipient of updated.recipientUpdates) {
         eventRouter.emitUpdate({ userId: recipient.accountId,
             payload: buildUpdateArtifactUpdate(artifactId, recipient.cursor.resolveCursor(), randomKeyNaked(12), undefined,

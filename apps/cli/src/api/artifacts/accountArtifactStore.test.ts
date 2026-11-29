@@ -145,7 +145,9 @@ describe('createAccountArtifactStore', () => {
             : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
         }) }) };
     });
-    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
+    let currentMode: 'plain' | 'e2ee' = mode;
+    const getAccountEncryptionMode = vi.fn(async () => currentMode);
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode });
     const artifactAction = createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null });
     const executor = createActionExecutor({ artifactAction });
     const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
@@ -158,6 +160,13 @@ describe('createAccountArtifactStore', () => {
     expect(mockGet).not.toHaveBeenCalled();
     expect(await executor.execute('artifact.list', { artifactIds: [] }, context)).toMatchObject({ ok: true, result: { items: [] } });
     expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(getAccountEncryptionMode).toHaveBeenCalledTimes(1);
+    currentMode = mode === 'plain' ? 'e2ee' : 'plain';
+    await expect(store.readHeaders(['review-a', 'review-b'], { prepareRecipients: false })).resolves.toMatchObject([
+      { status: 'rejected', reason: { code: 'artifact_account_mode_mismatch' } },
+      { status: 'rejected', reason: { code: 'artifact_account_mode_mismatch' } },
+    ]);
+    expect(getAccountEncryptionMode).toHaveBeenCalledTimes(2);
     mockPost.mockResolvedValueOnce({ status: 409, data: { error: 'artifact_content_unavailable' } });
     const unavailable = await store.readHeaders(['review-a', 'review-b'], { prepareRecipients: false });
     expect(unavailable).toMatchObject([
@@ -1866,6 +1875,43 @@ describe('createAccountArtifactStore', () => {
       ok: false, errorCode: 'database_transaction_timeout', effectAttempted: false,
       failureCause: { phase: 'home.database.transaction', errorCode: 'database_transaction_timeout', httpStatus: 503 },
     });
+  });
+
+  it('starts shared audience projection while an encrypted Artifact recipient census is pending', async () => {
+    const viewerSecret = randomBytes(32);
+    const publicKey = x25519.getPublicKey(viewerSecret);
+    const dataKey = randomBytes(32);
+    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: publicKey, randomBytes }));
+    const store = createAccountArtifactStore({ credentials: { token: 'token',
+      encryption: { type: 'dataKey', publicKey, machineKey: viewerSecret } }, getAccountEncryptionMode: async () => 'e2ee' });
+    const id = '11111111-1111-4111-8111-111111111111';
+    const census = Promise.withResolvers<void>();
+    const censusStarted = Promise.withResolvers<void>();
+    const grantReads = vi.fn();
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/access/recipients')) {
+        censusStarted.resolve();
+        await census.promise;
+        return { status: 200, data: { artifactId: id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+          dataEncryptionKey: envelope, callerDataEncryptionKey: envelope, recipients: [] } };
+      }
+      if (url.endsWith('/access/grants')) {
+        grantReads();
+        return { status: 200, data: { artifactId: id, ownerAccountId: 'owner', access: 'owner', grants: [] } };
+      }
+      return { status: 200, data: { id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
+        header: encodeBase64(encryptWithDataKey({ kind: 'widget-area-layout.v1', v: 1, title: 'Dashboard' }, dataKey)),
+        body: encodeBase64(encryptWithDataKey({ body: '{}' }, dataKey)), dataEncryptionKey: envelope,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+    });
+    const result = store.read(id);
+    try {
+      await Promise.race([censusStarted.promise, result]);
+      await vi.waitFor(() => expect(grantReads).toHaveBeenCalledOnce());
+    } finally {
+      census.resolve();
+      await expect(result).resolves.toMatchObject({ artifactId: id, shared: false });
+    }
   });
 
   it.each(['widget-area-layout.v1', 'bot_template.v1'])('projects current %s sharing and header-only revision from the actual Artifact access boundary', async kind => {

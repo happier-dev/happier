@@ -20,7 +20,7 @@ import { isPrismaErrorCode } from '@/storage/prisma';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { tryDeriveArtifactStoredKindV1, ArtifactStoredKindV1Schema, decodeArtifactKindV1, getArtifactContentDeliveryPolicyV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { prepareArtifactBlobCandidate, storeArtifactBlobCandidate, prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite, type ArtifactBlobWriteInput } from './artifactBlobService';
+import { prepareArtifactBlobCandidate, storeArtifactBlobCandidate, prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite, type ArtifactBlobWriteInput } from './artifactBlobService';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged, markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { readArtifactKindsV1 } from '@happier-dev/protocol/changes';
 import {
@@ -62,9 +62,13 @@ import {
     applyArtifactRecipientKeyEnvelopesInTx,
     projectArtifactPublicAudience,
     type ArtifactMutationTransactionGuard,
+    type ArtifactForCaller,
 } from "./artifactAccessService";
 import { admitArtifactMemoryDecisionInTx, type ArtifactMemoryDecisionWriteContext, type MemoryDecisionAdmissionError } from './artifactMemoryDecisionAdmission';
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
+import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
+import { resourceGrantRelationsSelect, resolveResourceGrantTeamIdsFromFacts } from '@/app/teams/resourceGrantAccess';
+import { artifactAccessFactsSelect, artifactGrantFacts } from './artifactGrantStorageAdapter';
 import { artifactContextStorageAdapter, newArtifactContextStorageAdapter } from './artifactContextInjection';
 import { deriveApprovalArtifactQueryHintsV1, ApprovalArtifactQueryHintsV1Schema, type ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -780,7 +784,8 @@ type ArtifactRow = {
     provenanceDataEncryptionKey: Uint8Array | null;
     createdAt: Date;
     updatedAt: Date;
-};
+    publicAudience: 'retained' | 'none';
+} & Pick<ArtifactForCaller, 'kind' | 'kindHint' | 'ownerAccountId' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'encryptionMode'>;
 
 export async function createArtifact(params: {
     actorUserId: string;
@@ -889,7 +894,9 @@ type CreateArtifactTxParams = {
 } & Partial<ApprovalArtifactQueryHintsV1> & ArtifactMemoryDecisionWriteContext;
 
 /** Creation and a rolled-back concurrent insert use one idempotent projection. */
-async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParams): Promise<CreateArtifactResult | { mode: "plain" | "e2ee" }> {
+async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParams): Promise<CreateArtifactResult | {
+    mode: 'plain' | 'e2ee'; ownerDisplayName: string | null;
+}> {
     const account = await tx.account.findUnique({
         where: { id: params.actorUserId },
         select: {
@@ -897,19 +904,24 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
             publicKey: true,
             contentPublicKey: true,
             contentPublicKeySig: true,
+            name: true,
+            username: true,
         },
     });
     const currentness = account
         ? deriveAccountEncryptionCurrentnessFromRow(account)
         : null;
-    if (currentness?.status !== "ready") {
+    if (!account || currentness?.status !== "ready") {
         return { ok: false, error: "invalid-params" };
     }
+    const mode = currentness.currentness.encryptionMode;
+    const ownerDisplayName = resolveAccountDisplayLabelV1(account);
     const existing = await tx.artifact.findUnique({
         where: { id: params.artifactId },
         select: {
-            id: true,
-            accountId: true,
+            ...artifactAccessFactsSelect(params.actorUserId),
+            signedInLink: { select: { artifactId: true } },
+            publicShare: { select: { expiresAt: true } },
             header: true,
             headerVersion: true,
             body: true,
@@ -972,27 +984,41 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
             dataEncryptionKey: existing.dataEncryptionKey, provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey,
             content: existing.provenance }) : null;
         if (existing.provenance && !openedProvenance) return { ok: false, error: 'internal' };
-        const {
-            accountId: _accountId,
-            pluginUiArtifact: _pluginUiArtifact,
-            packageAssetRelease: _packageAssetRelease,
-            deletedAt: _deletedAt,
-            ...artifact
-        } = existing;
+        if (!artifactProvenanceMatchesAccountMode({ mode, artifactId: existing.id, bodyVersion: existing.bodyVersion,
+            provenance: null, provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey })) {
+            return { ok: false, error: 'internal' };
+        }
+        const kind = decodeArtifactKindV1(existing.kind);
         return {
             ok: true,
             didWrite: false,
             legacySocketPublication: false,
             artifact: {
-                ...artifact,
+                id: existing.id,
+                kind: kind.kind,
+                ...(kind.classified ? { kindHint: kind.kindHint } : {}),
+                ownerAccountId: params.actorUserId,
+                ownerDisplayName,
+                access: 'owner',
+                encryptionMode: mode,
+                sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(
+                    artifactGrantFacts({ ...existing, sourceReaderAccounts: [] }), params.actorUserId),
+                publicAudience: projectArtifactPublicAudience(existing.publicShare, existing.signedInLink !== null),
                 header: opened.header,
+                headerVersion: existing.headerVersion,
                 body: opened.body,
+                bodyVersion: existing.bodyVersion,
+                dataEncryptionKey: existing.dataEncryptionKey,
                 provenance: openedProvenance,
+                provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey,
+                seq: existing.seq,
+                createdAt: existing.createdAt,
+                updatedAt: existing.updatedAt,
             },
         };
     }
 
-    return { mode: currentness.currentness.encryptionMode };
+    return { mode, ownerDisplayName };
 }
 
 export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): Promise<CreateArtifactResult> {
@@ -1020,7 +1046,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     });
     const state = await readArtifactCreateStateInTx(tx, params);
     if ("ok" in state) return state;
-    const mode = state.mode;
+    const { mode, ownerDisplayName } = state;
     // Existing owner rows above retain exact-id retry semantics. Only new
     // creates enter the reserved namespace, including opaque/ordinary kinds.
     if (!artifactIdScopeMatchesAccountV1({ artifactId: params.artifactId,
@@ -1049,7 +1075,8 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     }
     if (!await admitSessionApprovalConsentWriteInTx(tx, { actorAccountId: params.actorUserId, ownerAccountId: params.actorUserId,
         writerAuthTokenKind: params.writerAuthTokenKind, current: null, next: kind })) return { ok: false, error: 'artifact_access_forbidden' };
-    const isReview = decodeArtifactKindV1(kind.kind).kindHint === REVIEW_ARTIFACT_KIND_V1;
+    const decodedKind = decodeArtifactKindV1(kind.kind);
+    const isReview = decodedKind.kindHint === REVIEW_ARTIFACT_KIND_V1;
     if (isReview !== (params.reviewMetadata !== undefined) || (params.reviewMetadata && params.reviewMetadata.state !== 'running')) return { ok: false, error: 'invalid-params' };
     if (params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
     if (!artifactProvenanceMatchesAccountMode({ mode,
@@ -1112,16 +1139,11 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         },
         select: {
             id: true,
-            header: true,
             headerVersion: true,
-            body: true,
             bodyVersion: true,
-            dataEncryptionKey: true,
             seq: true,
             createdAt: true,
             updatedAt: true,
-            provenance: true,
-            provenanceDataEncryptionKey: true,
         },
     }).catch((error: unknown) => {
         if (isPrismaErrorCode(error, "P2002")) throw new ArtifactCreateIdConflictError();
@@ -1154,16 +1176,32 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         kind: 'artifact', entityId: params.artifactId,
     });
     await markApprovalSessionsChangedInTx(tx, params.actorUserId, [kind.approvalSessionId]);
+    const teamFacts = publication?.publicationGrants.some(grant => grant.principal.kind === 'team')
+        ? await tx.artifact.findUniqueOrThrow({ where: { id: created.id }, select: {
+            id: true, kind: true, accountId: true, ...resourceGrantRelationsSelect(params.actorUserId),
+        } })
+        : undefined;
     return {
         ok: true,
         didWrite: true,
-        legacySocketPublication: getArtifactContentDeliveryPolicyV1(decodeArtifactKindV1(kind.kind).kindHint).legacySocketPublication,
+        legacySocketPublication: getArtifactContentDeliveryPolicyV1(decodedKind.kindHint).legacySocketPublication,
         cursor,
         artifact: {
             ...created,
+            kind: decodedKind.kind,
+            ...(decodedKind.classified ? { kindHint: decodedKind.kindHint } : {}),
+            ownerAccountId: params.actorUserId,
+            ownerDisplayName,
+            access: 'owner',
+            encryptionMode: mode,
+            sharedTeamIds: teamFacts ? resolveResourceGrantTeamIdsFromFacts(
+                artifactGrantFacts({ ...teamFacts, sourceReaderAccounts: [] }), params.actorUserId) : [],
+            publicAudience: 'none',
             header: params.header,
             body: params.body,
-            provenance: params.provenance ? Buffer.from(params.provenance) : null,
+            dataEncryptionKey: params.dataEncryptionKey,
+            provenance: params.provenance ?? null,
+            provenanceDataEncryptionKey: params.provenanceDataEncryptionKey ?? null,
         },
     };
 }
@@ -1243,50 +1281,54 @@ export async function updateArtifact(params: {
     let preparedBlob: PreparedArtifactBlobWrite | undefined;
     let admitted = false;
     try {
-        const access = await inReadSnapshot(tx => resolveArtifactAccessInTx(tx, { actorAccountId: actorUserId, artifactId }), {
-            transactionClass: "artifact-update-admission",
-        });
-        if (!access || access.level === 'view') return { ok: false, error: 'not-found' };
-        const accountId = access.ownerAccountId;
-        const content = params.blob?.content;
-        const candidate = content && params.blob
-            ? prepareArtifactBlobCandidate({ accountId, artifactId, blobId: params.blob.blobId, content })
-            : undefined;
-        // Shared or guarded writes must reach their commit-time authorization before exposing quota details.
-        if (candidate && content && body && access.level === 'owner' && !params.mutationGuard) {
-            const quota = await checkArtifactBlobUploadBudgetInSnapshot({ accountId, artifactId, header: header?.bytes, body: body.bytes,
-                provenance: params.provenance, plain: content.t === 'plain', candidateBlobBytes: candidate.stored.byteLength,
-                nextKind: header ? artifactWriteKind(header.bytes, content.t === 'plain', params.kind, params)?.kind
-                    : content.t === 'plain' ? undefined : params.kind,
-                update: { expectedHeaderVersion: header?.expectedVersion ?? params.expectedHeaderVersion,
-                    expectedBodyVersion: body.expectedVersion } });
-            if (quota) return { ok: false, ...quota };
-        }
-        if (header || body) await cleanupArtifactOrphanBlobs(artifactId);
         if (params.blob) {
+            const access = await inReadSnapshot(tx => resolveArtifactAccessInTx(tx, { actorAccountId: actorUserId, artifactId }), {
+                transactionClass: "artifact-update-admission",
+            });
+            if (!access || access.level === 'view') return { ok: false, error: 'not-found' };
+            const accountId = access.ownerAccountId;
+            const content = params.blob.content;
+            const candidate = content
+                ? prepareArtifactBlobCandidate({ accountId, artifactId, blobId: params.blob.blobId, content })
+                : undefined;
+            // Shared or guarded writes must reach their commit-time authorization before exposing quota details.
+            if (candidate && content && body && access.level === 'owner' && !params.mutationGuard) {
+                const quota = await checkArtifactBlobUploadBudgetInSnapshot({ accountId, artifactId, header: header?.bytes, body: body.bytes,
+                    provenance: params.provenance, plain: content.t === 'plain', candidateBlobBytes: candidate.stored.byteLength,
+                    nextKind: header ? artifactWriteKind(header.bytes, content.t === 'plain', params.kind, params)?.kind
+                        : content.t === 'plain' ? undefined : params.kind,
+                    update: { expectedHeaderVersion: header?.expectedVersion ?? params.expectedHeaderVersion,
+                        expectedBodyVersion: body.expectedVersion } });
+                if (quota) return { ok: false, ...quota };
+            }
+            if (candidate) await cleanupArtifactOrphanBlobs(artifactId);
             await cleanupRejectedArtifactBlobUploads(accountId);
             preparedBlob = candidate ? await storeArtifactBlobCandidate(candidate)
                 : await prepareArtifactBlobWrite({ accountId, artifactId, blob: params.blob }) ?? undefined;
         }
-        const result = await inTx(async (tx) => await updateArtifactTx(tx, {
-            updateOperationKey: params.updateOperationKey,
-            transcriptVisualPublication: params.transcriptVisualPublication,
-            actorUserId,
-            artifactId,
-            mutationGuard: params.mutationGuard,
-            kind: params.kind,
-            reviewMetadata: params.reviewMetadata,
-            approvalState: params.approvalState, approvalSessionId: params.approvalSessionId,
-            expectedHeaderVersion: params.expectedHeaderVersion,
-            header,
-            body,
-            provenance: params.provenance,
-            provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
-            memoryDecisionSource: params.memoryDecisionSource, authentication: params.authentication,
-            blob: params.blob, preparedBlob, writerAuthTokenKind: params.writerAuthTokenKind,
-        }), { transactionClass: "artifact-update" });
+        const { result, obsolete } = await inTx(async tx => {
+            const result = await updateArtifactTx(tx, {
+                updateOperationKey: params.updateOperationKey,
+                transcriptVisualPublication: params.transcriptVisualPublication,
+                actorUserId,
+                artifactId,
+                mutationGuard: params.mutationGuard,
+                kind: params.kind,
+                reviewMetadata: params.reviewMetadata,
+                approvalState: params.approvalState, approvalSessionId: params.approvalSessionId,
+                expectedHeaderVersion: params.expectedHeaderVersion,
+                header,
+                body,
+                provenance: params.provenance,
+                provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
+                memoryDecisionSource: params.memoryDecisionSource, authentication: params.authentication,
+                blob: params.blob, preparedBlob, writerAuthTokenKind: params.writerAuthTokenKind,
+            });
+            const obsolete = result.ok && (header || body) ? await captureArtifactOrphanBlobsInTx(tx, artifactId) : [];
+            return { result, obsolete };
+        }, { transactionClass: "artifact-update" });
         admitted = result.ok && result.didWrite;
-        if (result.ok && (header || body)) await cleanupArtifactOrphanBlobsAfterCommit(artifactId);
+        await cleanupArtifactOrphanBlobsAfterCommit(artifactId, obsolete);
         return result;
     } catch (error) {
         if (error instanceof InvalidApprovalTranscriptVisualPublicationError) return { ok: false, error: 'invalid-params' };
@@ -1677,13 +1719,13 @@ export async function updateArtifactTx(
         accountId: ownerAccountId, artifactId: params.artifactId, publication: params.transcriptVisualPublication,
     });
     // The access owner projects current recipient custody, never the writer's wrap.
-    const publications = await readArtifactRecipientPublicationsInTx(tx, { artifactId: params.artifactId,
-        accountIds: recipientCursors.map(cursor => cursor.accountId) });
-    if (!publications.has(ownerAccountId)) throw new Error("Artifact owner cannot read its committed update");
-    const recipientUpdates = recipientCursors.flatMap(cursor => {
+    const publications = legacySocketPublication ? await readArtifactRecipientPublicationsInTx(tx, { artifactId: params.artifactId,
+        accountIds: recipientCursors.map(cursor => cursor.accountId) }) : undefined;
+    if (publications && !publications.has(ownerAccountId)) throw new Error("Artifact owner cannot read its committed update");
+    const recipientUpdates = publications ? recipientCursors.flatMap(cursor => {
         const publication = publications.get(cursor.accountId);
         return publication ? [{ accountId: cursor.accountId, cursor, ...publication }] : [];
-    });
+    }) : [];
     const cursor = recipientCursors.find((recipient) => recipient.accountId === params.actorUserId);
     if (cursor === undefined) throw new Error("Artifact writer is missing from its authorized audience");
     const ownerCursor = recipientCursors.find((recipient) => recipient.accountId === ownerAccountId);

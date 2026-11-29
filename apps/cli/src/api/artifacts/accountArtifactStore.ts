@@ -583,7 +583,7 @@ export function createAccountArtifactStore(params: Readonly<{
     // recipients instead open the owner's content mode, which may differ from theirs.
     if (stored.access === 'owner') {
       const startedAt = performance.now();
-      const accountMode = await (options?.authorizationHeaders ? readAccountMode(options) : admittedMode ?? readAccountMode(options));
+      const accountMode = await (admittedMode ?? readAccountMode(options));
       if (timing) timing.accountModeMs += performance.now() - startedAt;
       if (accountMode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
       if (accountMode !== stored.encryptionMode) throw accountModeRefusal('artifact_account_mode_mismatch');
@@ -707,12 +707,14 @@ export function createAccountArtifactStore(params: Readonly<{
     }));
     if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
     requireBodyForArtifactKind(header as Readonly<Record<string, unknown>>, body);
-    if (options?.prepareRecipients !== false) await timeWebLatencyPhase('artifact.read.recipients', () =>
-      prepare(stored, codec, options?.signal, options?.authorizationHeaders, options));
+    const [, sharing] = await Promise.all([
+      options?.prepareRecipients === false ? undefined : timeWebLatencyPhase('artifact.read.recipients', () =>
+        prepare(stored, codec, options?.signal, options?.authorizationHeaders, options)),
+      options?.includeSharedAudience === false ? undefined
+        : sharedWriteContext(stored, header as Readonly<Record<string, unknown>>, header as Readonly<Record<string, unknown>>, options?.signal,
+          undefined, options?.authorizationHeaders),
+    ]);
     options?.signal?.throwIfAborted();
-    const sharing = options?.includeSharedAudience === false ? undefined
-      : await sharedWriteContext(stored, header as Readonly<Record<string, unknown>>, header as Readonly<Record<string, unknown>>, options?.signal,
-        undefined, options?.authorizationHeaders);
     return { artifactId: stored.id, header: header as Readonly<Record<string, unknown>>,
       ownerAccountId: stored.ownerAccountId, access: stored.access,
       ...(stored.ownerDisplayName === undefined ? {} : { ownerDisplayName: stored.ownerDisplayName }),
@@ -818,6 +820,7 @@ export function createAccountArtifactStore(params: Readonly<{
       if (!parsed.success || parsed.data.items.length !== artifactIds.length
         || parsed.data.items.some((item, index) => item.artifactId !== artifactIds[index]))
         throw Object.assign(new Error('artifact_read_invalid'), { code: 'artifact_read_invalid' });
+      let admittedMode: Promise<ConnectedServiceAccountEncryptionMode> | undefined;
       return await Promise.allSettled(parsed.data.items.map(async (item): Promise<AccountArtifactHeader | null> => {
         if (!item.ok) {
           if (item.error === 'artifact_not_found') return null;
@@ -826,14 +829,13 @@ export function createAccountArtifactStore(params: Readonly<{
         }
         const stored = parseStoredArtifactHeader(item.artifact);
         if (!stored) throw Object.assign(new Error('artifact_read_invalid'), { code: 'artifact_read_invalid' });
-        const codec = await openStored(stored, undefined, options);
+        if (stored.access === 'owner') admittedMode ??= readAccountMode(options);
+        const codec = await openStored(stored, undefined, options, admittedMode);
         const header = decode(codec, stored.header);
         if (!header || typeof header !== 'object' || Array.isArray(header) || Object.keys(header).length === 0) {
           throw new ArtifactEncryptionMaterialUnavailableError();
         }
         if (options?.prepareRecipients !== false) await prepare(stored, codec, options?.signal, options?.authorizationHeaders);
-        await assertOwnerAccountMode(stored, undefined, { signal: options?.signal,
-          authorizationHeaders: options?.authorizationHeaders });
         options?.signal?.throwIfAborted();
         const provenance = stored.bodyVersion === undefined ? undefined
           : readProvenance(await openProvenanceCodec(stored), stored.provenance, stored.id, stored.bodyVersion);

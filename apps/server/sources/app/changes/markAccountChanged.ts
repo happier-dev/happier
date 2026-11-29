@@ -334,6 +334,45 @@ function artifactPublicationKinds(hint: unknown, storedKind: unknown): readonly 
         ? readArtifactKindsChangeHintV1(hint) : readArtifactKindsV1([storedKind]);
 }
 
+function artifactIncomingHintSql(hint: string, storedKind: string): string {
+    return `(CASE WHEN jsonb_typeof(${hint}) = 'object' THEN ${hint} ELSE '{}'::jsonb END - 'artifactKinds')
+        || CASE
+            WHEN jsonb_typeof(${hint}) = 'object' AND ${hint} ? 'artifactKinds'
+            THEN CASE WHEN jsonb_typeof(${hint}->'artifactKinds') = 'array'
+                THEN jsonb_build_object('artifactKinds', ${hint}->'artifactKinds') ELSE '{}'::jsonb END
+            WHEN ${storedKind} IS NOT NULL
+            THEN jsonb_build_object('artifactKinds', jsonb_build_array(${storedKind}))
+            ELSE '{}'::jsonb
+        END`;
+}
+
+function artifactMergedHintSql(previous: string, next: string): string {
+    // Comment facts survive ordinary body writes and keep the latest revision.
+    // Incoming facts win an equal revision because appearance counts can advance.
+    const comments = (hint: string) => `CASE
+        WHEN ${hint}->'reviewComments'->'v' = '1'::jsonb
+            AND jsonb_typeof(${hint}->'reviewComments'->'changes') = 'array'
+        THEN ${hint}->'reviewComments'->'changes' END`;
+    return `((CASE WHEN
+            jsonb_array_length(CASE WHEN jsonb_typeof(${previous}->'artifactKinds') = 'array'
+                THEN ${previous}->'artifactKinds' ELSE '[]'::jsonb END) > 0
+            AND jsonb_array_length(CASE WHEN jsonb_typeof(${next}->'artifactKinds') = 'array'
+                THEN ${next}->'artifactKinds' ELSE '[]'::jsonb END) > 0
+        THEN jsonb_set(${next}, '{artifactKinds}', (
+            SELECT jsonb_agg(DISTINCT value) FROM jsonb_array_elements(
+                (${previous}->'artifactKinds') || (${next}->'artifactKinds')
+            )
+        ))
+        ELSE ${next} - 'artifactKinds' END) ||
+        COALESCE((SELECT jsonb_build_object('reviewComments', jsonb_build_object('v', 1, 'changes',
+            COALESCE(jsonb_agg(change ORDER BY change->>'commentId'), '[]'::jsonb)))
+            FROM (SELECT DISTINCT ON (change->>'commentId') change
+                FROM jsonb_array_elements(COALESCE(${comments(previous)}, '[]'::jsonb) ||
+                    COALESCE(${comments(next)}, '[]'::jsonb)) WITH ORDINALITY AS facts(change, position)
+                ORDER BY change->>'commentId', change->'serverRevision' DESC, position DESC) latest
+            HAVING ${comments(previous)} IS NOT NULL OR ${comments(next)} IS NOT NULL), '{}'::jsonb))`;
+}
+
 async function coalesceArtifactChangeHintInTx(
     tx: Tx, accountId: string, entityId: string, hint: unknown, kinds: readonly string[] | null,
 ): Promise<Record<string, unknown>> {
@@ -341,6 +380,11 @@ async function coalesceArtifactChangeHintInTx(
         where: { accountId_kind_entityId: { accountId, kind: 'artifact', entityId } },
         select: { hint: true },
     });
+    return mergeArtifactChangeHint(previous, hint, kinds);
+}
+
+function mergeArtifactChangeHint(previous: { hint: unknown } | null | undefined, hint: unknown,
+    kinds: readonly string[] | null): Record<string, unknown> {
     const retainedKinds = previous ? readArtifactKindsChangeHintV1(previous.hint) : [];
     const base = hint !== null && typeof hint === 'object' && !Array.isArray(hint)
         ? Object.fromEntries(Object.entries(hint).filter(([key]) => key !== 'artifactKinds')) : {};
@@ -388,6 +432,7 @@ export type AccountChangeCursor = Readonly<{ accountId: string; cursor: number }
 function scheduleAccountProjectionWakes(
     tx: Tx, kind: ChangeKind, requests: readonly { accountId: string; entityId: string }[],
     cursors: readonly AccountChangeCursor[], hint?: unknown,
+    storedArtifactKinds?: ReadonlyMap<string, unknown>,
 ): void {
     const entityIdsByAccountId = new Map<string, string[]>();
     for (const { accountId, entityId } of requests) {
@@ -401,7 +446,10 @@ function scheduleAccountProjectionWakes(
     for (const [index, row] of cursors.entries()) {
         firstCursor ??= row.cursor;
         if (cursors[index + 1]?.accountId === row.accountId) continue;
-        scheduleAccountChangeWake(tx, row.accountId, row.cursor, kind, entityIdsByAccountId.get(row.accountId)!, hint);
+        const entityIds = entityIdsByAccountId.get(row.accountId)!;
+        const kinds = storedArtifactKinds ? entityIds.map(id => artifactPublicationKinds(hint, storedArtifactKinds.get(id))) : [];
+        scheduleAccountChangeWake(tx, row.accountId, row.cursor, kind, entityIds, hint,
+            undefined, kinds.includes(null) ? null : kinds.flatMap(value => value ?? []));
         const wake = publicationPhase(tx).wakes!.get(row.accountId)!;
         wake.fromCursor = Math.min(wake.fromCursor, firstCursor);
         firstCursor = undefined;
@@ -437,10 +485,8 @@ export async function acquireAccountChangePublicationLocksInTx(
  * update is still the writer fence and all rows plus their content-free wakes
  * retain the surrounding transaction's commit boundary.
  *
- * Hint-bearing changes and other entity kinds take the ordered audience fence
- * before delegating to the point writer, which retains foreign-key and hint
- * coalescing ownership. Hint-free Session and Machine invalidation keep the
- * same foreign keys and provider-specific omitted-hint semantics as that writer.
+ * Artifact publications with one shared hint also batch their cursor and
+ * coalesced hint updates. Per-recipient publication options use the point writer.
  */
 export async function markAccountsChanged(
     tx: Tx,
@@ -465,6 +511,11 @@ export async function markAccountsChanged(
     const kind = params.kind ?? "account";
     if (!entityId) throw new Error("markAccountsChanged: entityId is required");
     if (accountIds.length === 0) return [];
+
+    if (kind === 'artifact' && accountIds.length > 1 && !params.hintForAccount && !params.wakeEntityId
+        && !params.wakeEntityIdForAccount && !params.currentViewForAccount && !params.rowFactsPushedForAccount) {
+        return markAccountProjectionChanges(tx, kind, new Map([[entityId, accountIds]]), params.hint);
+    }
 
     if (params.hint !== undefined || params.hintForAccount || params.wakeEntityId || params.wakeEntityIdForAccount || params.currentViewForAccount
         || (kind !== "account" && kind !== "savedSecretResource" && kind !== "session" && kind !== "machine")) {
@@ -497,11 +548,11 @@ export async function markSessionAccountsChanged(
 }
 
 /** Set-oriented projection publication with optional shared replacement hints.
- * Merge-sensitive and per-recipient hints remain point-writer-owned.
+ * Per-recipient hints remain point-writer-owned.
  */
 export async function markAccountProjectionChanges(
     tx: Tx,
-    kind: "account" | "savedSecretResource" | "session" | "machine",
+    kind: "account" | "savedSecretResource" | "session" | "machine" | "artifact",
     recipientsByEntity: ReadonlyMap<string, readonly string[]>,
     hint?: unknown,
 ): Promise<AccountChangePublication[]> {
@@ -530,7 +581,7 @@ export async function markAccountProjectionChanges(
 
 async function publishAccountProjectionChanges(
     tx: Tx,
-    kind: "account" | "savedSecretResource" | "session" | "machine",
+    kind: "account" | "savedSecretResource" | "session" | "machine" | "artifact",
     recipientsByEntity: ReadonlyMap<string, readonly string[]>,
     hint?: unknown,
 ): Promise<AccountChangeCursor[]> {
@@ -545,46 +596,57 @@ async function publishAccountProjectionChanges(
     if (dialect === "postgres") {
         // The terminal publication owner already holds the complete ordered
         // Account writer fence; allocation must not acquire it again.
-        // Existing Account batches advanced updatedAt through Prisma; Session
-        // and Machine invalidation retain the PostgreSQL point writer's seq-only mutation.
-        const rows = await tx.$queryRawUnsafe<Array<{ accountId: string; cursor: number | bigint; entityId: string; hint: unknown }>>(
+        // Artifact, Session and Machine invalidation retain the PostgreSQL
+        // point writer's seq-only mutation.
+        const rows = await tx.$queryRawUnsafe<Array<{ accountId: string; cursor: number | bigint; entityId: string; hint: unknown; artifactKind?: string | null }>>(
             `WITH requested AS (
                 SELECT * FROM jsonb_to_recordset($1::jsonb) AS r("accountId" text, "entityId" text)
             ), totals AS (
                 SELECT "accountId", count(*)::int AS total FROM requested GROUP BY "accountId"
             ), next AS (
                 UPDATE "Account" SET "seq" = "seq" + totals.total,
-                    "updatedAt" = CASE WHEN $2 IN ('session', 'machine') THEN "updatedAt" ELSE $3 END
+                    "updatedAt" = CASE WHEN $2 IN ('session', 'machine', 'artifact') THEN "updatedAt" ELSE $3 END
                 FROM totals WHERE "Account"."id" = totals."accountId"
                 RETURNING "Account"."id", "Account"."seq"
-            )
+            ), artifact_rows AS (
+                SELECT "id", "kind" FROM "Artifact" WHERE $2 = 'artifact'
+                    AND "id" IN (SELECT "entityId" FROM requested)
+            ), published AS (
             INSERT INTO "AccountChange" (
-                "accountId", "kind", "entityId", "cursor", "changedAt", "hint", "sessionId", "machineId"
+                "accountId", "kind", "entityId", "cursor", "changedAt", "hint", "sessionId", "machineId", "artifactId"
             )
             SELECT next."id", $2, requested."entityId",
                 next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId"),
-                $3, CASE WHEN $2 = 'session' THEN ${sessionCoalescedHintSql('NULL::jsonb', '$4::jsonb', 'next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId")')} ELSE $4::jsonb END,
+                $3, CASE WHEN $2 = 'session' THEN ${sessionCoalescedHintSql('NULL::jsonb', '$4::jsonb', 'next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId")')}
+                    WHEN $2 = 'artifact' THEN ${artifactIncomingHintSql('$4::jsonb', 'artifact_rows."kind"')}
+                    ELSE $4::jsonb END,
                 CASE WHEN $2 = 'session' AND EXISTS (
                     SELECT 1 FROM "Session" WHERE "id" = requested."entityId"
                 ) THEN requested."entityId" ELSE NULL END,
                 CASE WHEN $2 = 'machine' AND EXISTS (
                     SELECT 1 FROM "Machine" WHERE "id" = requested."entityId"
-                ) THEN requested."entityId" ELSE NULL END
+                ) THEN requested."entityId" ELSE NULL END,
+                artifact_rows."id"
             FROM requested JOIN next ON next."id" = requested."accountId"
                 JOIN totals ON totals."accountId" = next."id"
+                LEFT JOIN artifact_rows ON artifact_rows."id" = requested."entityId"
             ON CONFLICT ("accountId", "kind", "entityId") DO UPDATE SET
                 "cursor" = EXCLUDED."cursor",
                 "changedAt" = EXCLUDED."changedAt",
                 "hint" = CASE WHEN EXCLUDED."kind" = 'session' THEN
                     ${sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"')}
+                    WHEN EXCLUDED."kind" = 'artifact' THEN
+                        ${artifactMergedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
                     WHEN EXCLUDED."kind" = 'account' AND EXCLUDED."hint" ? 'workflowRun' THEN
                         jsonb_set(EXCLUDED."hint", '{workflowRun,previousCursor}', to_jsonb("AccountChange"."cursor"))
                     ELSE EXCLUDED."hint" END,
                 "sessionId" = EXCLUDED."sessionId",
                 "machineId" = EXCLUDED."machineId",
-                "artifactId" = NULL,
+                "artifactId" = EXCLUDED."artifactId",
                 "accountPetPackageId" = NULL
-            RETURNING "accountId", "cursor", "entityId", "hint"`,
+            RETURNING "accountId", "cursor", "entityId", "hint"
+            ) SELECT published.*, artifact_rows."kind" AS "artifactKind" FROM published
+            LEFT JOIN artifact_rows ON artifact_rows."id" = published."entityId"`,
             JSON.stringify(requests), kind, changedAt, kind === 'session' ? JSON.stringify(sessionChangeHint(hint))
                 : hint === undefined ? null : JSON.stringify(hint),
         );
@@ -599,7 +661,8 @@ async function publishAccountProjectionChanges(
             return { accountId: row.accountId, cursor };
         }).sort((left, right) => left.accountId < right.accountId ? -1
             : left.accountId > right.accountId ? 1 : left.cursor - right.cursor);
-        scheduleAccountProjectionWakes(tx, kind, requests, cursors, hint);
+        const storedArtifactKinds = kind === 'artifact' ? new Map(rows.map(row => [row.entityId, row.artifactKind])) : undefined;
+        scheduleAccountProjectionWakes(tx, kind, requests, cursors, hint, storedArtifactKinds);
         for (const row of rows) recordAccountChangeRows(tx, row.accountId, [{ cursor: Number(row.cursor), kind,
             entityId: row.entityId, changedAt, hint: row.hint ?? null }]);
         return cursors;
@@ -629,7 +692,7 @@ async function publishAccountProjectionChanges(
     // Preserve retained Session/Machine hints after taking the same Account fence.
     const identities = requests.map(({ accountId, entityId }) => ({ accountId, kind, entityId }));
     const workflowRunHint = kind === "account" ? readWorkflowRunChangeHintV1(hint) : null;
-    const retainedEntityHints = kind === "session" || (kind === "machine" && hint === undefined) || workflowRunHint !== null
+    const retainedEntityHints = kind === "artifact" || kind === "session" || (kind === "machine" && hint === undefined) || workflowRunHint !== null
         ? await tx.accountChange.findMany({
             where: { OR: identities },
             select: { accountId: true, entityId: true, hint: true, cursor: true },
@@ -646,6 +709,9 @@ async function publishAccountProjectionChanges(
     const retainedMachineIds = kind === "machine" ? new Set((await tx.machine.findMany({
         where: { id: { in: [...recipientsByEntity.keys()] } }, select: { id: true },
     })).map(row => row.id)) : new Set<string>();
+    const storedArtifactKinds = kind === 'artifact' ? new Map((await tx.artifact.findMany({
+        where: { id: { in: [...recipientsByEntity.keys()] } }, select: { id: true, kind: true },
+    })).map(row => [row.id, row.kind])) : undefined;
     const changes = requests.map(({ accountId, entityId }) => {
         const cursor = nextCursorByAccountId.get(accountId)! + 1;
         nextCursorByAccountId.set(accountId, cursor);
@@ -654,6 +720,10 @@ async function publishAccountProjectionChanges(
             hint: workflowRunHint === null ? hint : { workflowRun: { ...workflowRunHint, previousCursor: retained?.cursor ?? null } },
             ...(kind === "session" ? { sessionId: retainedSessionIds.has(entityId) ? entityId : null } : {}),
             ...(kind === "machine" ? { machineId: retainedMachineIds.has(entityId) ? entityId : null } : {}),
+            ...(storedArtifactKinds ? {
+                artifactId: storedArtifactKinds.has(entityId) ? entityId : null,
+                hint: mergeArtifactChangeHint(retained, hint, artifactPublicationKinds(hint, storedArtifactKinds.get(entityId))),
+            } : {}),
             ...(kind === "session" || kind === "machine" ? {
                 hint: kind === 'session'
                     ? mergeSessionCoalescedHint(retained?.hint,
@@ -670,7 +740,7 @@ async function publishAccountProjectionChanges(
     const cursors = changes.map(({ accountId, cursor }) => ({ accountId, cursor }))
         .sort((left, right) => left.accountId < right.accountId ? -1
             : left.accountId > right.accountId ? 1 : left.cursor - right.cursor);
-    scheduleAccountProjectionWakes(tx, kind, requests, cursors, hint);
+    scheduleAccountProjectionWakes(tx, kind, requests, cursors, hint, storedArtifactKinds);
     for (const change of changes) recordAccountChangeRows(tx, change.accountId, [{ cursor: change.cursor, kind,
         entityId: change.entityId, changedAt, hint: change.hint ?? null }]);
     return cursors;
@@ -815,15 +885,7 @@ async function publishAccountChanged(
                 CASE
                     WHEN $2 = 'session' THEN ${sessionCoalescedHintSql('NULL::jsonb', '$5::jsonb', 'next."seq"')}
                     WHEN $2 = 'artifact' THEN
-                        (CASE WHEN jsonb_typeof($5::jsonb) = 'object' THEN $5::jsonb ELSE '{}'::jsonb END - 'artifactKinds')
-                        || CASE
-                            WHEN jsonb_typeof($5::jsonb) = 'object' AND $5::jsonb ? 'artifactKinds'
-                            THEN CASE WHEN jsonb_typeof($5::jsonb->'artifactKinds') = 'array'
-                                THEN jsonb_build_object('artifactKinds', $5::jsonb->'artifactKinds') ELSE '{}'::jsonb END
-                            WHEN (SELECT "kind" FROM artifact_row) IS NOT NULL
-                            THEN jsonb_build_object('artifactKinds', jsonb_build_array((SELECT "kind" FROM artifact_row)))
-                            ELSE '{}'::jsonb
-                        END
+                        ${artifactIncomingHintSql('$5::jsonb', '(SELECT "kind" FROM artifact_row)')}
                     ELSE $5::jsonb
                 END,
                 CASE WHEN EXISTS (SELECT 1 FROM "Session" WHERE "id" = $6) THEN $6 ELSE NULL END,
@@ -839,17 +901,7 @@ async function publishAccountChanged(
                     WHEN EXCLUDED."kind" = 'session' THEN
                         ${sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"')}
                     WHEN EXCLUDED."kind" = 'artifact' THEN
-                        CASE WHEN
-                            jsonb_array_length(CASE WHEN jsonb_typeof("AccountChange"."hint"->'artifactKinds') = 'array'
-                                THEN "AccountChange"."hint"->'artifactKinds' ELSE '[]'::jsonb END) > 0
-                            AND jsonb_array_length(CASE WHEN jsonb_typeof(EXCLUDED."hint"->'artifactKinds') = 'array'
-                                THEN EXCLUDED."hint"->'artifactKinds' ELSE '[]'::jsonb END) > 0
-                        THEN jsonb_set(EXCLUDED."hint", '{artifactKinds}', (
-                            SELECT jsonb_agg(DISTINCT value) FROM jsonb_array_elements(
-                                ("AccountChange"."hint"->'artifactKinds') || (EXCLUDED."hint"->'artifactKinds')
-                            )
-                        ))
-                        ELSE EXCLUDED."hint" - 'artifactKinds' END
+                        ${artifactMergedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
                     WHEN EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'
                         AND jsonb_typeof(EXCLUDED."hint"->'indexChanges') = 'object'
                     THEN jsonb_set(EXCLUDED."hint", '{indexChanges,previousCursor}', to_jsonb("AccountChange"."cursor"))

@@ -4,8 +4,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectArtifactHttpRead } from './artifactHttpRead';
 import { eventRouter, buildNewArtifactUpdate, buildUpdateArtifactUpdate } from '@/app/events/eventRouter';
-import { inReadSnapshot } from '@/storage/inTx';
-import { readArtifactForCallerInTx, type ArtifactMutationTransactionGuard } from './artifactAccessService';
+import type { ArtifactMutationTransactionGuard } from './artifactAccessService';
 import { createArtifact, updateArtifact } from './artifactWriteService';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { log } from '@/utils/logging/log';
@@ -92,17 +91,12 @@ export async function createArtifactHttpMutation(userId: string, input: Artifact
                 log({ module: 'api', artifactId: id, userId }, 'Found existing artifact');
             }
 
-            const read = await inReadSnapshot(tx => readArtifactForCallerInTx(tx, { actorAccountId: userId, artifactId: id }), {
-                transactionClass: 'artifact-create-response-read',
-            });
-            if (!read.ok) return { statusCode: 500 as const, body: { error: 'Failed to create artifact' as const } };
-            return { statusCode: 200 as const, body: { ...projectArtifactHttpRead(read.artifact), created: result.didWrite } };
+            return { statusCode: 200 as const, body: { ...projectArtifactHttpRead(result.artifact), created: result.didWrite } };
         } catch (error) {
             const storageRefusal = readArtifactPrivateStorageHttpRefusal(error);
             if (storageRefusal) return storageRefusal;
             const databaseError = readDatabaseErrorCode(error);
-            // A failed response read cannot certify rollback of the preceding
-            // committed create. Keep that acknowledgement failure uncertain.
+            // A failure after the write is acknowledged cannot certify rollback.
             if (databaseError && !createSucceeded) return { statusCode: 503 as const, body: { error: databaseError, statusCode: 503 as const } };
             log({ module: 'api', level: 'error' }, `Failed to create artifact: ${error}`);
             return { statusCode: 500 as const, body: { error: 'Failed to create artifact' as const } };

@@ -8,7 +8,6 @@ import * as privacyKit from "privacy-kit";
 import { inTx, type Tx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createPrismaTransactionBoundary } from "@/app/api/testkit/txHarness";
-import { logger } from "@/utils/logging/log";
 import { updateArtifactHttpMutation } from "./artifactMutationHttpResponse";
 
 type ArtifactTxFixture = {
@@ -370,46 +369,6 @@ describe("artifactWriteService", () => {
     });
 
     describe("updateArtifact", () => {
-        it.each(["before", "after"] as const)("preserves the committed receipt when orphan census fails %s the write", async (phase) => {
-            let persisted = {
-                id: "a1", accountId: "u1", seq: 5,
-                header: artifactBytes(encodePlainArtifactStoredContent({ title: "current" })), headerVersion: 10,
-                body: artifactBytes(encodePlainArtifactStoredContent({ body: "current" })), bodyVersion: 20,
-                dataEncryptionKey: artifactBytes(ARTIFACT_PLAIN_DATA_KEY_MARKER),
-            };
-            let committed = false;
-            txFixture.artifact.findFirst.mockImplementation(async () => persisted);
-            txFixture.artifact.findUnique.mockImplementation(async () => persisted);
-            txFixture.artifact.updateMany.mockImplementation(async ({ data }: { data: Partial<typeof persisted> }) => {
-                persisted = { ...persisted, ...data };
-                committed = true;
-                return { count: 1 };
-            });
-            // Only the database boundary fails; admission, CAS, audience,
-            // content encoding and both cleanup calls use their real owners.
-            txFixture.artifactBlob.findMany.mockImplementation(async () => {
-                if (committed === (phase === "after")) throw new Error("orphan census unavailable");
-                return [];
-            });
-            const warning = vi.spyOn(logger, "warn").mockImplementation(() => {});
-            const header = artifactBytes(encodePlainArtifactStoredContent({ title: "updated" }));
-            const result = await updateArtifactHttpMutation("u1", "a1", {
-                header: privacyKit.encodeBase64(header), expectedHeaderVersion: 10,
-            });
-
-            expect(committed).toBe(phase === "after");
-            expect(persisted.headerVersion).toBe(phase === "after" ? 11 : 10);
-            if (phase === "before") {
-                expect(result.statusCode).toBe(500);
-                expect(warning).not.toHaveBeenCalled();
-            } else {
-                expect(result).toEqual({ statusCode: 200, body: { success: true, headerVersion: 11 } });
-                expect(Array.from(persisted.header)).toEqual(Array.from(header));
-                expect(warning).toHaveBeenCalledWith(expect.objectContaining({ module: "api", artifactId: "a1" }),
-                    "Artifact update committed but orphan blob cleanup failed");
-            }
-        });
-
         it("does not make a classified plugin UI archive mutable through the generic writer", async () => {
             txFixture.artifact.findFirst.mockImplementation(async (input: Readonly<{
                 where: Readonly<{

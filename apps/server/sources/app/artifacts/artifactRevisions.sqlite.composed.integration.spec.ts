@@ -610,7 +610,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         });
     });
 
-    it('admits same-size binary replacement at the retention-zero cap and retains failed cleanup bytes for a safe retry', async () => {
+    it('admits same-size binary replacement at the retention-zero cap and retries cleanup after the deleted file loses its acknowledgement', async () => {
         process.env.HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT = '0';
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const id = crypto.randomUUID();
@@ -630,7 +630,11 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             const usage = () => app.inject({ method: 'GET', url: '/v1/artifacts/storage/usage', headers: headers(owner.id) });
             const initialBytes = (await usage()).json().usedBytes;
             process.env.HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES = String(initialBytes);
-            const deletion = vi.spyOn(privateFiles, 'deletePrivateFile').mockRejectedValueOnce(new Error('Storage unavailable'));
+            const deletePrivateFile = privateFiles.deletePrivateFile;
+            const deletion = vi.spyOn(privateFiles, 'deletePrivateFile').mockImplementationOnce(async key => {
+                await deletePrivateFile(key);
+                throw new Error('Lost storage deletion acknowledgement');
+            });
             try {
                 // Admission must not demand steady-state old+new replacement headroom.
                 const replacement = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}/content/binary`, headers: headers(owner.id), payload: {
@@ -645,13 +649,17 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                 expect(await db.artifactBlob.findUnique({ where: { id: firstId } })).not.toBeNull();
                 expect((await usage()).json().usedBytes).toBe(initialBytes + Number(originalBlob.storedSizeBytes));
                 expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/blobs/${firstId}`, headers: headers(owner.id) })).statusCode).toBe(404);
-                // The next authorized mutation finishes existing cleanup before admission.
+                await expect(readPrivateFile(originalBlob.storageKey)).rejects.toThrow();
+                const retainedFile = () => app.inject({ method: 'GET', url: `/v1/artifacts/${id}/blobs/${nextId}`, headers: headers(owner.id) });
+                expect((await retainedFile()).json()).toEqual({ blobId: nextId, content: { t: 'plain', v: privacyKit.encodeBase64(bytes) } });
+                // The next authorized mutation reconciles the retained cleanup row.
                 expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(owner.id), payload: {
                     header, expectedHeaderVersion: initial.headerVersion,
                 } })).statusCode).toBe(200);
                 expect(await db.artifactBlob.findUnique({ where: { id: firstId } })).toBeNull();
                 await expect(readPrivateFile(originalBlob.storageKey)).rejects.toThrow();
                 expect((await usage()).json().usedBytes).toBe(initialBytes);
+                expect((await retainedFile()).json()).toEqual({ blobId: nextId, content: { t: 'plain', v: privacyKit.encodeBase64(bytes) } });
             } finally { deletion.mockRestore(); }
         });
     });

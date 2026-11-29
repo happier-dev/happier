@@ -140,14 +140,23 @@ export async function cleanupRejectedArtifactBlobUploads(accountId: string): Pro
     }
 }
 
+/** A blob can only re-enter the head from a retained revision or as a fresh candidate. */
+export async function captureArtifactOrphanBlobsInTx(tx: Tx, artifactId: string): Promise<ArtifactBlobRow[]> {
+    const blobs = await tx.artifactBlob.findMany({ where: { artifactId } });
+    if (blobs.length === 0) return [];
+    const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } });
+    const revisions = await tx.artifactRevision.findMany({ where: { artifactId }, select: { blobId: true } });
+    const retainedIds = new Set([head?.currentBlobId, ...revisions.map(row => row.blobId)]);
+    return blobs.filter(row => !retainedIds.has(row.id));
+}
+
 /** Unreferenced rows retain exact cleanup custody until idempotent storage deletion succeeds. */
 export async function cleanupArtifactOrphanBlobs(artifactId: string): Promise<bigint> {
-    const obsolete = await inTx(async tx => {
-        const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } });
-        const revisions = await tx.artifactRevision.findMany({ where: { artifactId }, select: { blobId: true } });
-        const retainedIds = new Set([head?.currentBlobId, ...revisions.map(row => row.blobId)].filter((id): id is string => Boolean(id)));
-        return (await tx.artifactBlob.findMany({ where: { artifactId } })).filter(row => !retainedIds.has(row.id));
-    }, { /* Head, retained revisions and orphan blobs must share one snapshot before private-file deletion. */ isolationLevel: "Serializable", readOnly: true });
+    const obsolete = await inTx(tx => captureArtifactOrphanBlobsInTx(tx, artifactId), { isolationLevel: "Serializable", readOnly: true });
+    return deleteArtifactOrphanBlobs(artifactId, obsolete);
+}
+
+async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly ArtifactBlobRow[]): Promise<bigint> {
     let freedBytes = 0n;
     for (const row of obsolete) {
         await deletePrivateFile(row.storageKey);
@@ -164,9 +173,10 @@ export async function cleanupArtifactOrphanBlobs(artifactId: string): Promise<bi
 }
 
 /** A committed update keeps its receipt while blob rows retain cleanup custody. */
-export async function cleanupArtifactOrphanBlobsAfterCommit(artifactId: string): Promise<void> {
+export async function cleanupArtifactOrphanBlobsAfterCommit(artifactId: string, obsolete?: readonly ArtifactBlobRow[]): Promise<void> {
     try {
-        await cleanupArtifactOrphanBlobs(artifactId);
+        if (obsolete === undefined) await cleanupArtifactOrphanBlobs(artifactId);
+        else await deleteArtifactOrphanBlobs(artifactId, obsolete);
     } catch {
         // The next operation or Account erasure can resume cleanup from the retained rows.
         log({ module: 'api', level: 'warn', artifactId }, 'Artifact update committed but orphan blob cleanup failed');
