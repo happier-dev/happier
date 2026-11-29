@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
@@ -8,6 +8,7 @@ import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { transferSupporterRecordInTx } from "@/app/billing/supporterRecords";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { logger } from "@/utils/logging/log";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 const START = "/v1/supporter/discord/start";
@@ -155,6 +156,35 @@ describe("Supporter Discord Linked Roles on SQLite", () => {
             expect(metadata.at(-1)).toMatchObject({ platform_username: "Supporter No. 44", metadata: { supporter: "1", contributor: "0" } });
             expect((await db.supporterRecord.findUniqueOrThrow({ where: { id: attached.id } })).discordUserId).toBe(linkedDiscordUserId);
         } finally {
+            await app.close();
+        }
+    });
+    it("logs which Discord step refused a link, without tokens or codes", async () => {
+        const record = await db.supporterRecord.create({
+            data: { code: randomBytes(16).toString("hex"), number: 77, kind: "supporter_once", grantedAt: new Date() },
+        });
+        const fetchImpl: typeof fetch = async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/api/v10/oauth2/token") return Response.json({ error: "invalid_grant" }, { status: 400 });
+            throw new Error(`Unexpected request to ${url.pathname}`);
+        };
+        const warn = vi.spyOn(logger, "warn");
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl });
+        try {
+            const start = await app.inject({ method: "POST", url: START, payload: { code: record.code } });
+            const state = new URL(start.json().url).searchParams.get("state")!;
+            const response = await app.inject({ url: `${CALLBACK}?code=secret-consent-code&state=${encodeURIComponent(state)}` });
+            expect(response.headers.location).toBe(RESULT + "error&via=discord");
+            const logged = JSON.stringify(warn.mock.calls);
+            expect(logged).toContain("token exchange");
+            expect(logged).toContain("400");
+            expect(logged).toContain("invalid_grant");
+            expect(logged).not.toContain("secret-consent-code");
+            expect(logged).not.toContain(env.DISCORD_CLIENT_SECRET);
+            expect(logged).not.toContain(record.code);
+        } finally {
+            warn.mockRestore();
             await app.close();
         }
     });
