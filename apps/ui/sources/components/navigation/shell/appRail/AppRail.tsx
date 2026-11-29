@@ -527,7 +527,7 @@ function AppRailFooterMenuRow(props: Readonly<{
         registerAction(id, activate);
         return () => registerAction(id, null);
     }, [activate, id, registerAction]);
-    return <WorkspaceDestinationRow href={destinationHref ?? null}>
+    return <WorkspaceDestinationRow href={destinationHref ?? null} style={{ alignSelf: 'stretch' }}>
         <SelectableRow testID={`app-rail-more:${id}`} title={props.item.title} variant="slim" presentation="menu"
             accessibilityLabel={props.item.title} onPress={activate} selected={props.trigger.open} right={props.trigger.right}
             left={<Icon name={props.item.icon} size={MENU_ROW_METRICS.iconGlyphSizePx} color={theme.colors.text.secondary} />} />

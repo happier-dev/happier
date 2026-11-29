@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useRouter } from 'expo-router';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -10,6 +10,7 @@ import { resolveCompactAppDestinations, useActivateAppDestination } from '@/comp
 
 import { AppRailSurface } from './AppRail';
 import { buildAppRailEntries } from './appRailModel';
+import { APP_RAIL_ITEM_SLOT_PX, APP_RAIL_WIDTH_PX } from './appRailMetrics';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -65,9 +66,17 @@ describe('AppRail Inbox', () => {
       <InboxSummaryProvider><Rail activeId={activeId} /></InboxSummaryProvider>
     </InjectedAuthProvider>);
 
-    expect(screen.findHostByTestId('app-rail:inbox')?.props).toMatchObject({
+    const inbox = screen.findHostByTestId('app-rail:inbox');
+    expect(inbox?.props).toMatchObject({
       role: 'link', accessibilityLabel: 'tabs.inbox',
     });
+    const ancestors = [];
+    for (let ancestor = inbox?.parent; ancestor; ancestor = ancestor.parent) {
+      ancestors.push(StyleSheet.flatten(ancestor.props.style));
+    }
+    expect(ancestors).toContainEqual(expect.objectContaining({
+      width: APP_RAIL_WIDTH_PX, height: APP_RAIL_ITEM_SLOT_PX, alignItems: 'center', justifyContent: 'center',
+    }));
     await screen.pressByTestIdAsync('app-rail:inbox');
     expect(router.navigate).toHaveBeenCalledExactlyOnceWith('/inbox');
     expect(screen.findByTestId('inbox.popover.open')).toBeNull();

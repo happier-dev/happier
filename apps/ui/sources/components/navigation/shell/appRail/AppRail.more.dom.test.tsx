@@ -85,7 +85,8 @@ describe('AppRail More activation through DropdownMenu', () => {
         const initialState = getStorage().getState();
         getStorage().getState().applyLocalSettings({
             navigationSurfacePlacementsV1: navigationPlacementPatch('appRail', {
-                orderedIds: ['app-rail-machines'], placements: { 'app-rail-machines': 'overflow' },
+                orderedIds: ['app-rail-machines', 'app-rail-usage'],
+                placements: { 'app-rail-machines': 'overflow', 'app-rail-usage': 'overflow' },
             }),
         }, { source: 'ui' });
         const router = useRouter();
@@ -104,6 +105,11 @@ describe('AppRail More activation through DropdownMenu', () => {
                 return found!;
             });
             expect(frame.querySelector('[aria-label="settings.machines"]')).not.toBeNull();
+            for (const id of ['app-rail-machines', 'app-rail-usage']) {
+                const row = document.querySelector<HTMLElement>(`[data-testid="app-rail-more:${id}"]`);
+                expect(row).not.toBeNull();
+                expect(getComputedStyle(row!.parentElement!).alignSelf).toBe('stretch');
+            }
             const key = (value: string) => frame.dispatchEvent(new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
             await act(async () => { key('Home'); });
             await act(async () => { key('Enter'); });
