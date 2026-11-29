@@ -180,7 +180,7 @@ export type InvokeContributedAction = (params: Readonly<{
     caller: Extract<PluginInvocationCaller, Readonly<{ kind: 'plugin' }>>;
     initiatingActionCaller?: ActionCaller;
     /** Host-private original source context; never authored by the nested plugin. */
-    approvalContext?: ActionExecutorContext;
+    approvalContext?: RpcActionExecutorContext;
     resolveAccountSourceMachine?: PluginInvocationServicesSeed['resolveAccountSourceMachine'];
     /** Account custody retained from the admitted containing Session. */
     requesterAccount?: PluginInvocationServicesSeed['requesterAccount'];

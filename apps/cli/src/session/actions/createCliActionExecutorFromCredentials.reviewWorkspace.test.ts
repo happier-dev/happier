@@ -9,7 +9,7 @@ import { ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-de
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { ActionOperationDeclarationV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import nacl from 'tweetnacl';
@@ -63,18 +63,23 @@ import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
+import { manifest as portableSourceManifest } from './accountSessionMachineSource.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 afterAll(() => pluginReloadController.shutdown());
 
 it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-approval-verify', 'account-agent-approval-verify',
   'plugin-approval-verify', 'unobserved-plugin-approval-verify', 'local-unobserved-plugin-approval-verify', 'workflow-unobserved-plugin-approval-verify', 'workflow-unobserved-plugin-approval-prepare', 'workflow-source-approval-prepare', 'workflow-source-meta-approval-prepare', 'account-approval-reject', 'account-approval-cancel', 'approval-reject', 'approval-cancel', 'owner-verify', 'owner-local-verify', 'owner-prepare', 'owner-foreign-use', 'owner-foreign-manage',
-  'owner-unadmitted', 'owner-retarget', 'owner-home', 'workflow-source-session-approval-status'] as const)('runs mounted source %s through its serving Machine SDK executor without minting an Account root', async shape => {
+  'owner-unadmitted', 'owner-retarget', 'owner-home', 'workflow-source-session-approval-status',
+  'workflow-source-session-approval-account'] as const)('runs mounted source %s through its serving Machine SDK executor without minting an Account root', async shape => {
   const approvalShape = shape.includes('approval-');
   const accountChild = shape.startsWith('account-');
   const workflowChild = shape.startsWith('workflow-');
   const workflowSourceApproval = shape.includes('source-');
+  const workflowAccountSource = shape === 'workflow-source-session-approval-account';
   const workflowSessionStatus = shape === 'workflow-source-session-approval-status';
+  const workflowSessionPrincipal = workflowSessionStatus || workflowAccountSource;
   const sourceSessionId = 'cmx0gyk0q00v9izmc4obotmp3';
   const unobservedPluginChild = workflowChild || shape === 'unobserved-plugin-approval-verify' || shape === 'local-unobserved-plugin-approval-verify';
   const localPluginChild = shape === 'plugin-approval-verify' || unobservedPluginChild;
@@ -84,6 +89,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
     env: { HAPPIER_SERVER_URL: 'https://review-home.test', HAPPIER_WEBAPP_URL: 'https://review-home.test' } }, async ({ homeDir }) => {
     const machineId = 'review-machine';
     const accountId = 'review-account';
+    const custodianAccountId = workflowAccountSource ? 'installed-account' : accountId;
     const serverId = configuration.activeServerId;
     await updateMachineRegistration(registration => ({
       ...registration,
@@ -101,7 +107,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0, storageMode: 'plain',
       dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
       installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
-      access: { custodian: { accountId, displayName: 'Reviewer' }, role: 'manage',
+      access: { custodian: { accountId: custodianAccountId, displayName: 'Machine owner' }, role: 'manage',
         resourceMode: 'plain', accessState: 'ready' } };
     let publishUnobservedApproval: ((artifactId: string) => void) | undefined;
     const approvalHome = approvalShape ? Fastify() : null;
@@ -118,6 +124,10 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       archiveDigestSha256: `sha256:${'a'.repeat(64)}` };
     let restoreHttp: (() => void) | undefined;
     if (approvalHome) {
+      if (workflowAccountSource) await registerAuthoredAccountActionRelease(approvalHome, accountId, { primary: {
+        manifest: portableSourceManifest, projectRoot: resolve(import.meta.dirname, '../../..'),
+        entryPath: resolve(import.meta.dirname, 'accountSessionMachineSource.testkit.ts'),
+      } });
       approvalHome.addHook('onRequest', async request => { approvalPaths.push(request.url); });
       approvalHome.addHook('onResponse', async request => {
         if (!unobservedPluginChild || request.method !== 'POST' || request.url !== '/v1/artifacts') return;
@@ -127,7 +137,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         }
       });
       const features = registerAccountHomeHttp(approvalHome, { accountId, serverId: 'srv_review_home' });
-      registerPlainArtifactRoutes(approvalHome, accountId);
+      if (!workflowAccountSource) registerPlainArtifactRoutes(approvalHome, accountId);
       if (workflowChild) approvalHome.post<{ Body: WorkflowRunStorageOperation }>(WORKFLOW_RUN_STORAGE_HTTP_PATH, async call => {
         workflowOperations.push(call.body.operation);
         return workflowStorage ? await workflowStorage.execute(call.body) : { runs: [] };
@@ -137,7 +147,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       approvalHome.get('/v1/machines', async () => [machine]);
       approvalHome.get('/v1/machines/:id', async () => ({ machine }));
       approvalHome.post('/v1/machines/:id/admission/verify', async () => ({ v: 1, ok: true }));
-      if (workflowSessionStatus) approvalHome.get(`/v2/sessions/${sourceSessionId}`, async () => ({
+      if (workflowSessionPrincipal) approvalHome.get(`/v2/sessions/${sourceSessionId}`, async () => ({
         session: createSessionRecordFixture({ id: sourceSessionId, machineId, encryptionMode: 'plain',
           metadata: JSON.stringify({ path: root, machineId }) }),
       }));
@@ -173,6 +183,9 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
+    const installedCredentials = workflowAccountSource ? { ...credentials,
+      token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`,
+    } : credentials;
     const input = { cwd: root, displayName: 'source', sourceTip: {
       repository: { kind: 'github' as const, deployment: 'github.com', repository: 'example/repository' },
       cloneUrl: sourceUrl, branch: 'source', sourceHeadSha, fetchRef: `refs/heads/${repository.branchName}`,
@@ -206,6 +219,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         inputSchema: { type: 'object', additionalProperties: approvalShape },
         run: async (_input, context) => {
           sourceEntered = true;
+          if (workflowAccountSource) return context.services.actions.execute({ pluginId: portableSourceManifest.id, localId: 'account-scope' }, {});
           if (workflowSessionStatus) return context.services.actions.execute('scm.status.snapshot', {
             sessionId: sourceSessionId, detail: 'facts',
           });
@@ -246,10 +260,11 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       plugins: [{ manifest: { ...source.manifest, contributes: { ...source.manifest.contributes,
         ui: { renderers: [{ id: 'panel', kind: 'declarative', root: { kind: 'text', text: 'Review' } }],
           views: [{ id: 'page', container: 'appPage', target: { kind: 'app' }, renderer: 'panel' }] } } }, files: { 'daemon.mjs': 'export function activate() {}' },
-        instantiateCommittedModule: () => ({ activate: source.activate }) }],
-      runtimeOptions: { pluginIds: [source.manifest.id, 'happier.scm.backend.git'],
+        instantiateCommittedModule: () => ({ activate: source.activate }) },
+        ...(workflowAccountSource ? [{ manifest: portableSourceManifest, files: { 'daemon.mjs': 'export function activate() {}' } }] : [])],
+      runtimeOptions: { pluginIds: [source.manifest.id, 'happier.scm.backend.git', ...(workflowAccountSource ? [portableSourceManifest.id] : [])],
         ...(workflowSessionStatus ? { machineActionDirectTargetTransport: { machineId, invoke: rpc.invokeLocal.bind(rpc) } } : {}),
-        scopedActionRuntime: { credentials,
+        scopedActionRuntime: { credentials: installedCredentials,
           // Approval persistence has its own composed tests. This Account has
           // deliberately waived the plugin child's confirmation, so this
           // fixture exercises Machine custody and real Git materialization.
@@ -271,7 +286,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
             // Observe the real mounted ingress before handing it unchanged to
             // the finite owner; no custody is supplied by the deciding caller.
             expect(request.rpcContext?.machineAdmission).toMatchObject({
-              actorAccountId: accountId, custodianAccountId: accountId, machineId, role: 'manage',
+              actorAccountId: accountId, custodianAccountId, machineId, role: 'manage',
             });
             expect(typeof request.rpcContext?.verifyMachineAdmissionCurrent).toBe('function');
             expect(request.rpcContext?.externalActionExecutionAuthorization).toBeUndefined();
@@ -294,7 +309,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       if (!structuredMessageRouting) throw new Error('Expected exact source Action routing');
       const packet = { method: `${machineId}:${RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE}`,
         params: request, callerAuthority: 'present_user' as const, machineAdmission: {
-          actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId: 'review-installation',
+          actorAccountId: accountId, custodianAccountId, machineId, installationId: 'review-installation',
           role: 'manage' as const, encryptionMode: 'plain' as const, structuredMessageRouting,
         } };
       const ownerHarness = createCliActionExecutorHarness({ token: credentials.token, credentials, actionsSettingsProvider,
@@ -397,7 +412,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
             callMachineAction: unavailable, readWorkflowDefinition: unavailable,
           }), attribution, transport.resolveActionRequesterContext);
           approvalContext = { ...await resolveContext({ runId, authorization: {
-            principal: workflowSessionStatus ? { kind: 'session', sessionId: sourceSessionId } : { kind: 'host' },
+            principal: workflowSessionPrincipal ? { kind: 'session', sessionId: sourceSessionId } : { kind: 'host' },
             admittedPermissionCeiling: 'default' }, workspace: { machineId, directory: root, checkoutRootPath: root }, workDepth: 0,
             origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'native-workflow-start',
               requester: { serverId: 'srv_review_home', accountId } } } }),
@@ -447,7 +462,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
                 action: { pluginId: source.manifest.id, localId: 'prepare' }, input: providerInput }, context);
               // Reconstruct a fresh replay after the original transport is gone.
               await transport.dispose();
-              sourceReplay = createDaemonExternalActionContributedApprovalReplay({ credentials,
+              sourceReplay = createDaemonExternalActionContributedApprovalReplay({ credentials: installedCredentials,
                 readInstallationIdentity: () => ({ version: 1, installationId: 'review-installation', createdAt: 1,
                   publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }),
                 acquireRuntimeRegistryLease: async () => lease, targetActionApprovals: store,
@@ -515,7 +530,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         const decision = shape.endsWith('reject') ? 'reject' : shape.endsWith('cancel') ? 'cancel' : 'approve';
         const workflowReplayStart = workflowOperations.length;
         const decided = await decider.executor.execute('approval.request.decide', { artifactId: receipt.artifactId, decision },
-          { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
+          { surface: workflowAccountSource ? 'ui' : 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
             serverId, serverIdentityId: 'srv_review_home', actionRequestId: 'approve-review-workspace' });
         expect(decided, JSON.stringify({ decided, sourceStaleReasons })).toMatchObject({ ok: true });
         if (workflowSourceApproval) {
@@ -550,6 +565,10 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
           result = settled;
           if (child) expect(await child).toMatchObject({ ok: true, result: { kind: 'verified' } });
         }
+      }
+      if (workflowAccountSource) {
+        expect(result).toMatchObject({ ok: true, result: { scope: { accountId, serverId: 'srv_review_home' } } });
+        return;
       }
       if (workflowSessionStatus) {
         expect(result).toMatchObject({ ok: true, result: { success: true, snapshot: { repo: { isRepo: true } } } });

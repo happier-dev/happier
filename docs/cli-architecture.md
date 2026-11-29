@@ -2487,6 +2487,10 @@ transport spends. Only a host-principal Run also carries the host Workflow
 requester marker; the receiving authorizer still selects and separates the
 requester from the installed Account.
 
+When a replayed Machine Action invokes an Account-targeted Action through the
+SDK, the runtime dispatcher uses that admitted requester's Account custody.
+The parent replay keeps the Machine and Session recorded on the approval.
+
 The existing Machine capability publication owner advertises enforcement/refusal
 only after its existing resolved Home snapshot accepts protocol v1. Older, malformed or
 unavailable Home facts omit only this leaf; native readiness is a separate fact.
