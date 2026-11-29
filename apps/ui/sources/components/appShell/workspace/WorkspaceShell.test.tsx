@@ -14,6 +14,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { CompactAppDestination, DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceState } from './workspaceState';
 import { registerWorkspaceRouteContext } from './workspaceRouteContext';
+import { WorkspaceKeyboardShortcuts } from './useWorkspaceKeyboardShortcuts';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 
 const route = vi.hoisted(() => ({ pathname: '/' }));
@@ -187,6 +188,7 @@ function Harness(props: Readonly<{ catalog: readonly CompactAppDestination[]; ho
     const [{ WorkspaceProvider }, { WorkspaceShell }, , , , { KeyboardShortcutProvider }] = production;
     const { SettingsSidebar } = production[10];
     return <KeyboardShortcutProvider handlers={{}}><WorkspaceProvider enabled catalog={props.catalog}>{navigation => <>
+        <WorkspaceKeyboardShortcuts />
         {React.createElement('WorkspaceStateProbe', { state: navigation.state, navigation })}
         <ShellColumnProbe />
         {props.sidebar ? <SettingsSidebar /> : null}

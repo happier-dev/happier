@@ -180,6 +180,7 @@ describe('AppRail measured room', () => {
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider><AppRailSurface entries={all} activeId={null} onOpen={() => {}}
             preferences={pinAll(all)} renderFooter={(item) => <View testID={item.id} />} /></InboxSummaryProvider></InjectedAuthProvider>);
         await act(async () => screen.findByTestId('app-rail')?.props.onLayout?.(layout(1200)));
+        const entryIds = new Set([...all.app, ...all.plugins].map(entry => entry.id));
         const order: string[] = [];
         const walk = (node: unknown) => {
             if (!node || typeof node !== 'object') return;
@@ -187,7 +188,7 @@ describe('AppRail measured room', () => {
             // Test-renderer instances: every element in render order, host and composite alike.
             const testID = json.props?.testID;
             if (testID === 'app-rail-band-separator') order.push('|');
-            else if (typeof testID === 'string' && testID.startsWith('app-rail:') && !/-(surface|icon|badge)$/.test(testID)
+            else if (typeof testID === 'string' && testID.startsWith('app-rail:') && entryIds.has(testID.slice('app-rail:'.length))
                 && order.at(-1) !== testID.slice('app-rail:'.length)) order.push(testID.slice('app-rail:'.length));
             for (const child of json.children ?? []) walk(child);
         };

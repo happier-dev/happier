@@ -1,6 +1,7 @@
 import { replacePersistentUiStateForTest, PersistedPaneScopesSchema } from '@/dev/testkit/harness/persistentUiState';
 /** @vitest-environment jsdom */
 import * as React from 'react';
+import { WorkspaceKeyboardShortcuts } from './useWorkspaceKeyboardShortcuts';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -732,7 +733,7 @@ describe('workspace tabs production composition', () => {
         const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><AppPaneProvider>
             <WorkspaceProvider enabled={!phone} phone={phone} catalog={catalog}>{owner => {
                 navigation = owner;
-                return phone ? <PhoneOpenTabsRail /> : <WorkspaceShell catalog={catalog} />;
+                return <><WorkspaceKeyboardShortcuts />{phone ? <PhoneOpenTabsRail /> : <WorkspaceShell catalog={catalog} />}</>;
             }}</WorkspaceProvider>
         </AppPaneProvider></KeyboardShortcutProvider>);
         const trigger = async () => {
@@ -933,6 +934,7 @@ describe('workspace tabs production composition', () => {
                 const detail = Object.values(owner.state.tabs).find(tab => tab.target.params.id === 'named' && tab.target.kind !== 'session');
                 const detailActive = detail?.id === owner.state.groups[owner.state.focusedGroupId]?.activeTabId;
                 return <geometryModule.WorkspaceBarGeometryContext.Provider value={geometry}>
+                    <WorkspaceKeyboardShortcuts />
                     <WorkspaceTitleBar catalog={catalog} clusterEndPx={200} stripHeightPx={40} />
                     <WorkspaceWindowTitle />
                     {detail ? <DestinationInstanceHost tabId={detail.id} ref={detail.target} pathname={route.pathname}
