@@ -1,5 +1,3 @@
-import { PrismaMariaDb } from "@prisma/adapter-mariadb";
-import { PrismaPg } from "@prisma/adapter-pg";
 import type {
     SqlDriverAdapter,
     SqlDriverAdapterFactory,
@@ -7,10 +5,9 @@ import type {
     SqlResultSet,
     Transaction,
 } from "@prisma/driver-adapter-utils";
-import * as mariadb from "mariadb";
 import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import pg from "pg";
+import type pg from "pg";
 
 import type { DbProvider } from "@/config/databaseProvider";
 import type { DatabasePoolStats } from "@/app/monitoring/metrics/databaseDriverMetrics";
@@ -123,8 +120,8 @@ export type DriverStatementObserver = (statement: DriverStatement) => void;
  * options: after `$disconnect()` the adapter builds its next pool from those options, so every
  * later pool keeps the observer (a listener on one pool instance would stop seeing statements).
  */
-function createObservedPostgresClient(onDriverStatement: DriverStatementObserver): typeof pg.Client {
-    return class ObservedPostgresClient extends pg.Client {
+function createObservedPostgresClient(Client: typeof pg.Client, onDriverStatement: DriverStatementObserver): typeof pg.Client {
+    return class ObservedPostgresClient extends Client {
         constructor(config?: string | pg.ClientConfig) {
             super(config);
             // Statement-cost contracts count what reaches PostgreSQL: adapter-pg sends BEGIN and
@@ -143,6 +140,33 @@ function createObservedPostgresClient(onDriverStatement: DriverStatementObserver
     };
 }
 
+/** Load the selected network driver at Prisma's first connection. */
+function deferNetworkDriver(
+    provider: SqlDriverAdapterFactory["provider"],
+    adapterName: SqlDriverAdapterFactory["adapterName"],
+    load: () => Promise<PrismaDriverAdapter>,
+): PrismaDriverAdapter {
+    let pending: Promise<PrismaDriverAdapter> | undefined;
+    let loaded: PrismaDriverAdapter | undefined;
+    return {
+        factory: {
+            provider,
+            adapterName,
+            async connect(): Promise<SqlDriverAdapter> {
+                pending ??= load().then(driver => {
+                    loaded = driver;
+                    return driver;
+                }, error => {
+                    pending = undefined;
+                    throw error;
+                });
+                return (await pending).factory.connect();
+            },
+        },
+        poolStats: () => loaded ? loaded.poolStats() : { open: 0, idle: 0, waiting: 0 },
+    };
+}
+
 function createPostgresAdapter(
     databaseUrl: string,
     { onDriverStatement, postgresApplicationName }: Pick<PrismaDriverAdapterOptions, "onDriverStatement" | "postgresApplicationName">,
@@ -154,19 +178,25 @@ function createPostgresAdapter(
     const ssl = resolvePostgresTls(url);
     const driverUrl = new URL(stripPrismaParameters(url));
     for (const name of ["sslmode", "sslcert"]) driverUrl.searchParams.delete(name);
-    const pool = new pg.Pool({
-        connectionString: driverUrl.toString(),
-        fallback_application_name: postgresApplicationName,
-        max: connectionLimit,
-        connectionTimeoutMillis: Math.round(poolTimeoutSeconds * 1000),
-        ...(ssl !== undefined ? { ssl } : {}),
-        ...(schema ? { options: `-c search_path=${quotePostgresIdentifier(schema)}` } : {}),
-        ...(onDriverStatement ? { Client: createObservedPostgresClient(onDriverStatement) } : {}),
+    return deferNetworkDriver("postgres", "@prisma/adapter-pg", async () => {
+        const [{ PrismaPg }, { default: pg }] = await Promise.all([
+            import("@prisma/adapter-pg"),
+            import("pg"),
+        ]);
+        const pool = new pg.Pool({
+            connectionString: driverUrl.toString(),
+            fallback_application_name: postgresApplicationName,
+            max: connectionLimit,
+            connectionTimeoutMillis: Math.round(poolTimeoutSeconds * 1000),
+            ...(ssl !== undefined ? { ssl } : {}),
+            ...(schema ? { options: `-c search_path=${quotePostgresIdentifier(schema)}` } : {}),
+            ...(onDriverStatement ? { Client: createObservedPostgresClient(pg.Client, onDriverStatement) } : {}),
+        });
+        return {
+            factory: new PrismaPg(pool, { ...(schema ? { schema } : {}), disposeExternalPool: true }),
+            poolStats: () => ({ open: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount }),
+        };
     });
-    return {
-        factory: new PrismaPg(pool, { ...(schema ? { schema } : {}), disposeExternalPool: true }),
-        poolStats: () => ({ open: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount }),
-    };
 }
 
 function createMysqlAdapter(databaseUrl: string): PrismaDriverAdapter {
@@ -181,15 +211,21 @@ function createMysqlAdapter(databaseUrl: string): PrismaDriverAdapter {
     driverUrl.searchParams.set("prepareCacheLength", "0");
     // The server-key exchange the Rust engine performed for caching_sha2_password accounts.
     if (!driverUrl.searchParams.has("allowPublicKeyRetrieval")) driverUrl.searchParams.set("allowPublicKeyRetrieval", "true");
-    const pool = mariadb.createPool(driverUrl.toString());
-    return {
-        factory: new PrismaMariaDb(pool, { disposeExternalPool: true }),
-        poolStats: () => ({
-            open: pool.totalConnections(),
-            idle: pool.idleConnections(),
-            waiting: pool.taskQueueSize(),
-        }),
-    };
+    return deferNetworkDriver("mysql", "@prisma/adapter-mariadb", async () => {
+        const [{ PrismaMariaDb }, { createPool }] = await Promise.all([
+            import("@prisma/adapter-mariadb"),
+            import("mariadb"),
+        ]);
+        const pool = createPool(driverUrl.toString());
+        return {
+            factory: new PrismaMariaDb(pool, { disposeExternalPool: true }),
+            poolStats: () => ({
+                open: pool.totalConnections(),
+                idle: pool.idleConnections(),
+                waiting: pool.taskQueueSize(),
+            }),
+        };
+    });
 }
 
 type PrismaDriverAdapterOptions = Readonly<{
