@@ -147,6 +147,13 @@ function preparePkgrollPackageManifest(value, outputDir) {
 
 function prepareRuntimeGenerationManifest(manifest, outputDir) {
   const prepared = preparePkgrollPackageManifest(manifest, outputDir);
+  // Only the build manifest externalizes the separately acquired memory runtime.
+  // The published manifest keeps it dev-only so npm never runs ONNX's installer.
+  const transformersVersion = prepared.devDependencies?.['@huggingface/transformers'];
+  if (transformersVersion) {
+    prepared.optionalDependencies = { ...prepared.optionalDependencies, '@huggingface/transformers': transformersVersion };
+    delete prepared.devDependencies['@huggingface/transformers'];
+  }
   // Bundled internals are inlined into the host, except the packages plugins
   // also import at runtime: those stay external so host and plugins share one
   // module instance from the packaged closure. Inline password sodium through
