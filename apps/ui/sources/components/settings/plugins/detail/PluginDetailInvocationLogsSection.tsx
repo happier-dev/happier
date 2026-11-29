@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import type { PluginInvocationLogRecordV1 } from '@happier-dev/protocol/daemon/plugin-invocation-logs';
 import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 
@@ -9,6 +11,7 @@ import {
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
+import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import {
     type PluginMachineExecutionOriginSelectionV1,
 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
@@ -316,6 +319,14 @@ export function PluginDetailInvocationLogsSection(props: Readonly<{
     pluginId: string;
     selection: PluginMachineExecutionOriginSelectionV1;
 }>) {
+    const tracker = useOptionalPluginUiScrollActivityTracker();
+    const sectionRef = React.useRef<View>(null);
+    const { near, measure } = useMeasuredNearViewport(tracker, sectionRef, true, props.pluginId);
+    const [viewedPluginId, setViewedPluginId] = React.useState<string>();
+    // Keep the controller enabled after the section was opened so Follow survives scrolling away.
+    React.useEffect(() => {
+        if (near) setViewedPluginId(props.pluginId);
+    }, [near, props.pluginId]);
     const selection = props.selection;
     const targetStatus = resolveTargetStatus(selection);
     const targetPresentation = React.useMemo(
@@ -338,19 +349,22 @@ export function PluginDetailInvocationLogsSection(props: Readonly<{
         resolveTarget,
         read: readPluginInvocationLogsOnMachine,
         subscribeToRecovery: subscribeMachineRpcRecovery,
+        autoLoad: near || viewedPluginId === props.pluginId,
     });
     return (
-        <PluginDetailInvocationLogsSectionView
-            pluginId={props.pluginId}
-            targetStatus={targetStatus}
-            targetPresentation={targetPresentation}
-            state={controller.state}
-            onEditCorrelationId={controller.setCorrelationId}
-            onRefresh={() => { void controller.refresh(); }}
-            onLoadMore={() => { void controller.loadMore(); }}
-            onStartFollowing={() => { void controller.startFollowing(); }}
-            onStopFollowing={controller.stopFollowing}
-        />
+        <View ref={sectionRef} onLayout={measure} collapsable={false}>
+            <PluginDetailInvocationLogsSectionView
+                pluginId={props.pluginId}
+                targetStatus={targetStatus}
+                targetPresentation={targetPresentation}
+                state={controller.state}
+                onEditCorrelationId={controller.setCorrelationId}
+                onRefresh={() => { void controller.refresh(); }}
+                onLoadMore={() => { void controller.loadMore(); }}
+                onStartFollowing={() => { void controller.startFollowing(); }}
+                onStopFollowing={controller.stopFollowing}
+            />
+        </View>
     );
 }
 

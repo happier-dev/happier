@@ -8,6 +8,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityIntentsListActionOutputV1Schema, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DaemonPluginInvocationLogReadRequestV1Schema, DaemonPluginInvocationLogReadResponseV1Schema } from '@happier-dev/protocol/daemon/plugin-invocation-logs';
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
@@ -267,6 +268,36 @@ describe('PluginDetailScreen execution-origin ownership', () => {
         for (const deliver of logDeliveries.splice(0)) deliver(availableLogResponse());
         await standardCleanup();
         await account.reset();
+    });
+
+    it('reads one page when the logs enter the viewport and none while they are offscreen', async () => {
+        const { PluginDetailScreen } = await import('./PluginDetailScreen');
+        let top = 0;
+        const listeners = new Set<() => void>();
+        const tracker: PluginUiScrollActivityTracker = {
+            onScroll: () => {}, onLayout: () => {}, onContentSizeChange: () => {},
+            subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+            getWindow: () => ({ top, bottom: top + 500 }),
+            measureSpan: async () => ({ top: 1500, height: 100 }),
+            invalidateLayout: () => {},
+            getLayoutRevision: () => 0,
+        };
+        const screen = await renderScreen(
+            <PluginUiScrollActivityProvider tracker={tracker}><PluginDetailScreen pluginId="acme.plugin" /></PluginUiScrollActivityProvider>,
+        );
+        const prefix = 'settings.plugins.detail.acme.plugin.invocationLogs';
+        await act(flushAsync);
+        expect(screen.findByTestId(`${prefix}.target`)?.props.title).toBe('machine-a');
+        expect(logRequests).toHaveLength(0);
+
+        await act(async () => {
+            top = 1300;
+            for (const notify of [...listeners]) notify();
+            await flushAsync();
+        });
+        expect(logRequests).toHaveLength(1);
+        expect(logRequests[0]).toMatchObject({ machineId: 'machine-a' });
+        expect(screen.findByTestId(`${prefix}.empty`)).not.toBeNull();
     });
 
     it('wires Follow through the real machine RPC with one parked cursor and one line delivery', async () => {
