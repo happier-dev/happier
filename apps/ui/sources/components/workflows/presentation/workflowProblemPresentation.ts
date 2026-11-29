@@ -112,6 +112,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     workflow_interaction_capacity_exceeded: { repair: 'retry', accessibilitySemantics: 'status' },
     workflow_conversation_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     continuation_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
+    review_reviewer_retry_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     workflow_workspace_restore_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     workflow_workspace_restore_failed: { repair: 'retry', accessibilitySemantics: 'alert' },
     workflow_step_preparation_failed: { repair: 'none', accessibilitySemantics: 'alert' },

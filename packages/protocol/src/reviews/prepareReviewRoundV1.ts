@@ -1,7 +1,7 @@
 import { ScmComparisonSourceSchema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
 import type { ScmComparisonCaptureInput } from '../scm/diffSummary.js';
 import { RpcError } from '../rpc/errors.js';
-import type { ReviewArtifactV1, ReviewRecordPortV1, ReviewRoundComparisonCaptureV1, ReviewRoundStartV1, ReviewSourceKindV1 } from './reviewArtifactV1.js';
+import type { ReviewArtifactV1, ReviewRecordPortV1, ReviewRecordStartResultV1, ReviewRoundComparisonCaptureV1, ReviewRoundStartV1, ReviewSourceKindV1 } from './reviewArtifactV1.js';
 import type { ReviewPrepareRoundInputV1, ReviewPreparedRoundV1 } from './reviewRoundActionsV1.js';
 import { reviewReviewerDisplayNamesForStartV1, reviewReviewerIdsForStartV1, type ReviewBase, type ReviewStartInput } from './reviewStart.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -38,7 +38,7 @@ export async function resolveReviewComparisonSourceV1(input: Pick<ReviewStartInp
 
 /** A person-only Review repeats its record and evidence without inventing execution. */
 export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: Readonly<{
-  reviewRecords: Pick<ReviewRecordPortV1, 'start' | 'settle'>;
+  reviewRecords: Pick<ReviewRecordPortV1, 'start'>;
   captureComparison: (input: ScmComparisonCaptureInput, target: ReviewRoundComparisonCaptureV1['target']) => Promise<ScmComparison>;
   startedAt: number;
   signal?: AbortSignal;
@@ -52,13 +52,11 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
     const { comparisonId: _priorId, ...input } = retained.input;
     comparison = await deps.captureComparison(input, retained.target);
   }
-  const reviewRound = await deps.reviewRecords.start({ reviewId: review.reviewId, title: review.title,
+  const { reviewRound } = await deps.reviewRecords.start({ reviewId: review.reviewId, title: review.title,
     subjectKind: comparison ? 'comparison' : 'repository', sourceKind: 'direct', reviewerIds: [],
     ...(comparison && retained ? { comparisonId: comparison.id, comparisonCapture: { ...retained,
       input: { ...retained.input, source: comparison.source, comparisonId: comparison.id } } } : {}),
-    startedAt: deps.startedAt, newRound: true, signal: deps.signal });
-  await deps.reviewRecords.settle({ ...reviewRound, outcome: 'completed', finishedAt: deps.startedAt,
-    runs: [], signal: deps.signal });
+    startedAt: deps.startedAt, initialState: 'completed', newRound: true, signal: deps.signal });
   return { reviewRound, ...(comparison ? { comparisonId: comparison.id, comparison } : {}) };
 }
 
@@ -128,7 +126,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   sourceKind?: ReviewSourceKindV1;
   startedAt: number;
   signal?: AbortSignal;
-}>): Promise<ReviewPreparedRoundV1> {
+}>): Promise<ReviewPreparedRoundV1 & Readonly<{ updateHandle?: ReviewRecordStartResultV1['updateHandle'] }>> {
   let comparison = input.comparison;
   let comparisonCapture = input.comparisonCapture;
   const isInitialAdmission = 'reviewStart' in input;
@@ -154,7 +152,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const roster = reviewReviewerIdsForStartV1(input.reviewInput);
   const retried = isNewRound ? readRetriedReviewerIds(input.previousRoundContext, roster) : undefined;
   const title = preparedReviewTitleV1(input.reviewInput, comparison, comparisonCapture?.source, comparisonCapture?.cwd ?? deps.cwd);
-  const reviewRound = 'reviewStart' in input ? await deps.reviewRecords.start({ ...input.reviewStart,
+  const started = 'reviewStart' in input ? await deps.reviewRecords.start({ ...input.reviewStart,
     title,
     startedAt: deps.startedAt, signal: deps.signal,
   }) : isNewRound ? await deps.reviewRecords.start({
@@ -168,9 +166,11 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
         cwd: comparisonCapture.cwd, source: comparison.source, comparisonId: comparison.id },
     } } : {}),
     startedAt: deps.startedAt, newRound: true, signal: deps.signal,
-  }) : input.reviewRound;
+  }) : { reviewRound: input.reviewRound, updateHandle: undefined };
+  const reviewRound = started.reviewRound;
   const skipped = retried ? roster.filter(id => !retried.includes(id)) : [];
-  return { reviewRound, ...(scmReviewScope ? { scmReviewScope } : {}), newRoundCostConsent: isNewRound ? readRecord(input.previousRoundContext).costConsent === true : null,
+  return { reviewRound, ...(isInitialAdmission ? { updateHandle: started.updateHandle } : {}),
+    ...(scmReviewScope ? { scmReviewScope } : {}), newRoundCostConsent: isNewRound ? readRecord(input.previousRoundContext).costConsent === true : null,
     ...(skipped.length ? { skippedReviewers: Object.fromEntries(skipped.map(id => [id, true as const])) } : {}),
     ...(comparison ? { comparisonId: comparison.id, comparison } : {}),
     ...(input.reviewInput.inlineThreshold === undefined ? {} : { inlineThreshold: input.reviewInput.inlineThreshold }) };

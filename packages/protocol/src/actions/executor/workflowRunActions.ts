@@ -32,7 +32,8 @@ import type { WorkflowAuthoredResultReference } from '../../workflows/workflowRe
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
 import { parseWorkflowDocumentJsonIngressV1 } from '../../workflows/workflowDocumentV1.js';
-import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
+import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
+import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
@@ -1273,6 +1274,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const replayRequest = input.source.kind === 'inline' ? input.source.replay : undefined;
     if (replayRequest?.runId === input.runId) throw workflowError('invalid_input');
     const replaySource = replayRequest ? await readAccepted(replayRequest.runId, args.context.signal) : undefined;
+    if (replaySource && replayRequest?.reviewerIds
+      && readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+      && !(await import('../../workflows/builtins/reviewAndConverge.js'))
+        .supportsReviewReviewerRetryV1(replaySource.accepted.authoredDefinition, replayRequest.reviewerIds)) {
+      throw workflowError('review_reviewer_retry_unavailable');
+    }
     let startInputs = input.inputs ?? replaySource?.accepted.inputs;
     if (replayRequest?.intent === 'another_round' && replaySource) {
       if (!['succeeded', 'failed', 'cancelled'].includes(replaySource.snapshot.run.state)
@@ -1284,15 +1291,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const previousInputs = replaySource.accepted.inputs;
       // Existing authorized invocation readers own paging, encryption and exact attempts.
       // Only committed results are included; private held drafts and execution credentials never become context.
-      const graph = await readInvocationGraph(replayRequest.runId, replaySource, args.context.signal);
-      const outcomes = [...graph.values()]
+      const graph = workflowReadsPreviousRoundOutcomes([replaySource.accepted.definition,
+        ...Object.values(replaySource.accepted.frozenChildren)])
+        ? await readInvocationGraph(replayRequest.runId, replaySource, args.context.signal) : undefined;
+      const outcomes = graph ? [...graph.values()]
         .filter(row => !isStructuralRecoveryFrame(row.progress.blockKind) && isCurrentInvocation(graph, row))
         .sort((a, b) => BigInt(a.index.sequence) < BigInt(b.index.sequence) ? -1 : BigInt(a.index.sequence) > BigInt(b.index.sequence) ? 1 : 0)
         .map(({ index, progress }) => ({ invocationRecordId: index.id, attempt: index.attempt,
           blockId: progress.invocationPath.blockId, lifecycle: index.lifecycle,
           ...(progress.result === undefined ? {} : { result: progress.result }),
           ...(progress.reason === undefined ? {} : { reason: progress.reason }),
-        }));
+        })) : [];
       startInputs = { ...previousInputs,
         [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: StrictJsonValueSchema.parse({ runId: replayRequest.runId,
           state: replaySource.snapshot.run.state, outcomes, costConsent: replayRequest.costConsent === true,
@@ -1777,11 +1786,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!('origin' in accepted)) throw workflowError('invalid_input');
       if (!assertNonEscalatingPermissionMode({ requestedMode: accepted.authorization.admittedPermissionCeiling,
         callerMode: controller.effectivePermissionMode }).ok) throw workflowError('run_access_denied');
-      if (replaySource) {
-        replayAccepted = accepted;
-        try { return await (await projectExisting()).execute(args.context); }
-        catch (error) { if (!isNotFound(error)) throw error; }
-      }
+      if (replaySource) replayAccepted = accepted;
       const sourceArtifactId = accepted.source.kind === 'saved' || accepted.source.kind === 'automation'
         ? accepted.source.definitionId ?? null
         : accepted.source.kind === 'inline' ? accepted.source.sourceArtifactId ?? replaySource?.snapshot.run.sourceArtifactId ?? null : null;

@@ -685,10 +685,11 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             if (!created?.isDecrypted || created.bodyVersion === undefined) throw artifactContentUnavailable();
             return { artifactId: created.id, artifact: created, revision: { headerVersion: created.headerVersion, bodyVersion: created.bodyVersion } };
         };
-        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, memoryDecisionSource, reviewMetadata, signal: operationSignal }: ArtifactUpdateOperation) => {
+        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, memoryDecisionSource, reviewMetadata, signal: operationSignal }: ArtifactUpdateOperation,
+            admittedArtifact?: DecryptedArtifact) => {
                 // The caller validated its change against an exact read, which published this row. While
                 // the scoped store still holds that revision it is the write's basis; the CAS fences it.
-                const held = expectedRevision && canPublish() ? storage.getState().artifacts[artifactId] : undefined;
+                const held = admittedArtifact ?? (expectedRevision && canPublish() ? storage.getState().artifacts[artifactId] : undefined);
                 const current = expectedRevision && held && held.isDecrypted !== false && held.body !== undefined
                     && held.headerVersion === expectedRevision.headerVersion && held.bodyVersion === expectedRevision.bodyVersion
                     ? held : await fetchArtifact(artifactId, { signal: operationSignal, fresh: true });
@@ -874,7 +875,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 if (artifact.body !== null && typeof artifact.body !== 'string') throw artifactContentUnavailable();
                 const acknowledged = await projectArtifactDocument(artifact, { signal: input.signal });
                 if (!acknowledged) throw artifactContentUnavailable();
-                return acknowledged;
+                return { ...acknowledged, update: (operation: ArtifactUpdateOperation) => updateArtifactDocument(operation, artifact) };
             },
             update: updateArtifactDocument,
         } satisfies HomeHubArtifactTransportV1 & Pick<WorkflowDefinitionArtifactOperations, 'list' | 'delete'>;

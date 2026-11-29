@@ -22,7 +22,7 @@ describe('Review create HTTP authentication (real SQLite)', () => {
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it('admits the accepted SSO credential and refuses missing or unaccepted evidence without creating a Review', async () => {
+    it.each(['running', 'completed'] as const)('admits an initially %s Review with accepted SSO and refuses missing or unaccepted evidence', async state => {
         const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Restricted Review Team', reviewCreationPolicy: 'team_required' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: 'owner' } });
@@ -65,14 +65,15 @@ describe('Review create HTTP authentication (real SQLite)', () => {
             const create = async (token: string) => {
                 const id = randomUUID();
                 const header = ReviewArtifactHeaderV1Schema.parse({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: id, title: 'SSO Review' });
-                const body = ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 10,
-                    finishedAt: null, reviewerIds: [], runs: [] }] });
+                const finishedAt = state === 'completed' ? 10 : null;
+                const body = ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [{ ordinal: 1, state, startedAt: 10,
+                    finishedAt, reviewerIds: [], runs: [] }] });
                 const response = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: {
                     authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
                 }, payload: { id, kind: 'v1:other:review.v1', header: encodePlainArtifactStoredContent(header),
                     body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
                     reviewMetadata: { projectSourceId: source.id, workflowId: null, subjectKind: 'comparison', sourceKind: 'direct',
-                        state: 'running', currentRoundOrdinal: 1, startedAt: 10, finishedAt: null } } });
+                        state, currentRoundOrdinal: 1, startedAt: 10, finishedAt } } });
                 return { id, response };
             };
             for (const token of [missing, wrong]) {
@@ -86,7 +87,8 @@ describe('Review create HTTP authentication (real SQLite)', () => {
             const { id, response } = await create(accepted);
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ id, created: true });
-            expect(await db.reviewMetadata.findUnique({ where: { artifactId: id } })).toMatchObject({ projectSourceId: source.id });
+            expect(await db.reviewMetadata.findUnique({ where: { artifactId: id } })).toMatchObject({ projectSourceId: source.id,
+                state, startedAt: new Date(10), finishedAt: state === 'completed' ? new Date(10) : null });
             expect(await db.artifactGrant.findMany({ where: { artifactId: id } })).toMatchObject([
                 { principalKind: 'team', teamId: team.id, accessLevel: 'edit', requiredByTeamPolicy: true },
             ]);

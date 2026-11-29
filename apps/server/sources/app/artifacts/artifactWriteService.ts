@@ -1025,7 +1025,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     let mutationGuard = params.mutationGuard;
     const reviewMetadata = params.reviewMetadata;
     // Existing ids retain their admitted audience; only a new Review chooses Team defaults.
-    const knownAbsent = reviewMetadata?.state === 'running' && !await tx.artifact.findUnique({
+    const knownAbsent = reviewMetadata !== undefined && 'startedAt' in reviewMetadata && !await tx.artifact.findUnique({
         where: { id: params.artifactId }, select: { id: true },
     });
     if (knownAbsent) {
@@ -1078,7 +1078,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         writerAuthTokenKind: params.writerAuthTokenKind, current: null, next: kind })) return { ok: false, error: 'artifact_access_forbidden' };
     const decodedKind = decodeArtifactKindV1(kind.kind);
     const isReview = decodedKind.kindHint === REVIEW_ARTIFACT_KIND_V1;
-    if (isReview !== (params.reviewMetadata !== undefined) || (params.reviewMetadata && params.reviewMetadata.state !== 'running')) return { ok: false, error: 'invalid-params' };
+    if (isReview !== (params.reviewMetadata !== undefined) || (params.reviewMetadata && !('startedAt' in params.reviewMetadata))) return { ok: false, error: 'invalid-params' };
     if (params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
     if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: params.artifactId, bodyVersion: 1, provenance: params.provenance,

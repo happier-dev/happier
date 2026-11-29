@@ -944,14 +944,20 @@ describe('createAccountArtifactStore', () => {
     const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(store));
     const input = { reviewId: 'review-admission', title: 'Review', subjectKind: 'repository' as const,
       sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1 };
-    const binding = await records.start(input);
+    const started = await records.start(input);
+    const binding = started.reviewRound;
     expect(binding.roundOrdinal).toBe(1);
     expect(getAccountEncryptionMode, 'create admits Account mode once').toHaveBeenCalledTimes(1);
     expect(mockGet.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts/review-admission'))).toHaveLength(0);
+    getAccountEncryptionMode.mockClear(); mockGet.mockClear(); mockPost.mockClear();
+    await records.linkWorkflowRun({ ...input, ...binding, workflowRunId: 'workflow', updateHandle: started.updateHandle });
+    expect(getAccountEncryptionMode, 'link admits Account mode once').toHaveBeenCalledTimes(1);
+    expect(mockGet.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts/review-admission')),
+      'link consumes its acknowledged create basis').toHaveLength(0);
+    expect(mockPost).toHaveBeenCalledTimes(1);
     for (const mutate of [
       () => records.settle({ ...binding, outcome: 'completed', finishedAt: 2, runs: [] }),
       () => records.start({ ...input, startedAt: 3, newRound: true }),
-      () => records.linkWorkflowRun({ ...input, roundOrdinal: 2, workflowRunId: 'workflow' }),
     ]) {
       getAccountEncryptionMode.mockClear(); mockGet.mockClear(); mockPost.mockClear();
       await mutate();

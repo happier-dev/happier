@@ -156,7 +156,7 @@ describe('Review round preparation', () => {
       repository: { rootPath: '/review-repo' }, endpoints: {}, inventory: { state: 'complete' as const, reasons: [],
         files: ['billing.ts', 'README.md'].map(path => ({ path, changeKind: 'modified' as const, binary: false,
           generated: false, lockfile: false, evidence: { state: 'deferred' as const, reason: 'Open the retained file evidence.' }, occurrences: [] })) } };
-    const reviewRound = await records.start({ reviewId: 'selected-review', title: 'Review', subjectKind: 'comparison',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'selected-review', title: 'Review', subjectKind: 'comparison',
       sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'], comparisonId: comparison.id, startedAt: 1 });
     const reviewInput = ReviewStartInputSchema.parse({ cwd: '/review-repo', comparisonId: comparison.id,
       instructions: 'Find defects in the selected change.', [selector]: ['./billing.ts'],
@@ -266,7 +266,7 @@ describe('Review round preparation', () => {
   });
   it.each([null, false, true, 'retained-graph'] as const)('uses fresh paid consent at the actual Workflow engine leaf (%s)', async choice => {
     const records = createInMemoryReviewRecordPortV1();
-    const firstRound = await records.start({ reviewId: 'paid-workflow', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: firstRound } = await records.start({ reviewId: 'paid-workflow', title: 'Review', subjectKind: 'repository',
       sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1'], startedAt: 1 });
     if (choice !== null) await records.settle({ ...firstRound, outcome: 'completed', finishedAt: 2, runs: [] });
     const reviewInput = ReviewStartInputSchema.parse({ sessionId: 'target-session', scope: 'repository',
@@ -327,7 +327,7 @@ describe('Review round preparation', () => {
     const records = createInMemoryReviewRecordPortV1();
     const comparison = { id: 'f'.repeat(64), source: { kind: 'workingTree' as const, area: 'pending' as const },
       repository: { rootPath: '/host/repository' }, endpoints: {}, inventory: { state: 'complete' as const, files: [], reasons: [] } };
-    const reviewRound = await records.start({ reviewId: 'admitted-review', title: 'Review', subjectKind: 'comparison',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'admitted-review', title: 'Review', subjectKind: 'comparison',
       sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1'], comparisonId: comparison.id, startedAt: 1 });
     const executor = createActionExecutor({ reviewRecords: () => records,
       sessionStatusGet: async () => { throw new Error('Initial preparation already has its admitted comparison'); },
@@ -493,7 +493,7 @@ describe('Review round preparation', () => {
     ['all', { kind: 'workingTree', area: 'both' }],
   ] as const)('captures the original %s scope for an ordinary change review on the next round', async (changeType, source) => {
     const records = createInMemoryReviewRecordPortV1();
-    const reviewRound = await records.start({ reviewId: 'ordinary-review', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'ordinary-review', title: 'Review', subjectKind: 'repository',
       sourceKind: 'direct', reviewerIds: ['step-1-reviewer-1'], startedAt: 1 });
     const prepared = await prepareReviewRoundV1(ReviewPrepareRoundInputV1Schema.parse({ reviewRound,
       reviewInput: { reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review the current changes.', changeType,
@@ -579,7 +579,7 @@ describe('Review round preparation', () => {
     const records = createInMemoryReviewRecordPortV1();
     const reviewInput = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Find defects.',
       reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] });
-    const firstRound = await records.start({ reviewId: 'retry-review', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: firstRound } = await records.start({ reviewId: 'retry-review', title: 'Review', subjectKind: 'repository',
       sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'], startedAt: 1 });
     await records.settle({ ...firstRound, outcome: 'completed', finishedAt: 2, runs: [], reviewerOutcomes: [
       { key: 'step-1-reviewer-1', outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } },
@@ -620,7 +620,7 @@ describe('Review round preparation', () => {
         return { ok: true, revision: row.revision };
       },
     });
-    const reviewRound = await records.start({ reviewId: 'one-review', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'one-review', title: 'Review', subjectKind: 'repository',
       sourceKind: 'workflow', reviewerIds: ['step-1-reviewer-1'], startedAt: 1 });
     const reviewInput = { reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Find bugs.', scope: 'repository' };
     const executor = createActionExecutor({ reviewRecords: () => records });

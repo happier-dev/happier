@@ -163,7 +163,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                     const reviewInput = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review.',
                         reviewers: [{ kind: 'session', session: { serverId: 'home', sessionId } }] });
                     const reviewerId = reviewReviewerIdsForStartV1(reviewInput)[0]!;
-                    const reviewRound = await records.start({ reviewId, title: 'Session Review', subjectKind: 'repository',
+                    const { reviewRound: reviewRound } = await records.start({ reviewId, title: 'Session Review', subjectKind: 'repository',
                         sourceKind: 'workflow', reviewerIds: [reviewerId], startedAt: 1 });
                     // Captured mixed-review topology: the fresh model Session is
                     // distinct from the Workflow's original source Session.
@@ -276,7 +276,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                         await db.automationRunAssignment.update({ where: assignment, data: { admittedMachineInstallationId: installationId } });
                         const installedRecords = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
                             createCredentialedAccountArtifactStore({ token: outsiderToken, encryption: null })));
-                        const privateRound = await installedRecords.start({ reviewId: randomUUID(), title: 'Installed Account Review',
+                        const { reviewRound: privateRound } = await installedRecords.start({ reviewId: randomUUID(), title: 'Installed Account Review',
                             subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: [reviewerId], startedAt: 1 });
                         expect(await materializeSession('private-review', invocationId, privateRound)).toMatchObject({
                             kind: 'completed', result: { commentIds: [], perEngineOutcome: [{ materialization: {

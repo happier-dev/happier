@@ -31,13 +31,13 @@ describe('production Review round lifecycle', () => {
       const uncertain = state === 'outcome_uncertain' || state === 'partial_uncertain';
       const interrupted = state === 'interrupted' || state === 'partial_interrupted';
       const resume = state === 'resume_interrupted' || state === 'resume_paused';
-      const first = await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'comparison',
+      const { reviewRound: first } = await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'comparison',
         sourceKind: 'workflow', reviewerIds: ['reviewer'], startedAt: 1 });
       const beforePrepare = state === 'cancelled_before_prepare';
       if (!beforePrepare) await records.settle({ ...first, outcome: 'completed', finishedAt: 2, runs: [],
         reviewerOutcomes: [{ key: 'reviewer', outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } }] });
-      const prepared = beforePrepare ? first : await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'comparison',
-        sourceKind: 'workflow', reviewerIds: partial ? ['finished', 'reviewer', 'not-started'] : ['reviewer'], startedAt: 3, newRound: true });
+      const prepared = beforePrepare ? first : (await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'comparison',
+        sourceKind: 'workflow', reviewerIds: partial ? ['finished', 'reviewer', 'not-started'] : ['reviewer'], startedAt: 3, newRound: true })).reviewRound;
       const sessionStep = state === 'failed' || interrupted || uncertain || state === 'resume_interrupted' || state === 'session_review';
       const resultContract = { kind: 'json' as const, schema: zodSchemaToJsonSchemaObject(ReviewStartTerminalValueV1Schema, { target: 'draft-7' }) };
       const definition: WorkflowDefinitionV1 = { version: 1,

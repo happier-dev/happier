@@ -13,6 +13,11 @@ import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenc
 import { REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1 } from '../../reviews/reviewFindingsApplyInputV1.js';
 import { document, input, literal, result } from './definitionParts.js';
 
+let terminalSchema: ReturnType<typeof PluginJsonSchemaV2Schema.parse> | undefined;
+function reviewTerminalSchema() {
+  return terminalSchema ??= PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(ReviewStartNativeTerminalValueV1Schema, { target: 'draft-7' }));
+}
+
 /** A reviewer leaf runs unless the prepared round left its roster slot out (single-reviewer retry). */
 function reviewerLeafRunsWhenV1(reviewerId: string): WorkflowCondition {
   return { kind: 'not', condition: { kind: 'exists',
@@ -37,6 +42,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
   const inputs: Record<string, JsonValue> = {
     reviewInput: StrictJsonValueSchema.parse(reviewInput), reviewRound,
     previousRoundContext: null,
+    ...(transcriptInput ? { transcriptInput } : {}),
     ...(comparison ? { comparison: StrictJsonValueSchema.parse(comparison) } : {}),
     ...(comparisonCapture ? { comparisonCapture: StrictJsonValueSchema.parse(comparisonCapture) } : {}),
   };
@@ -44,6 +50,7 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
     { name: 'reviewInput', valueType: 'json', required: true },
     { name: 'reviewRound', valueType: 'json', required: true },
     { name: 'previousRoundContext', valueType: 'json', required: false, default: null },
+    ...(transcriptInput ? [{ name: 'transcriptInput', valueType: 'string' as const, required: true }] : []),
     ...(comparison ? [{ name: 'comparison', valueType: 'json' as const, required: true }] : []),
     ...(comparisonCapture ? [{ name: 'comparisonCapture', valueType: 'json' as const, required: true }] : []),
   ];
@@ -56,7 +63,6 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
   const stageIds: string[] = [];
   const { reviewers: _reviewers, steps: _steps, then: _then, reviewRound: _round,
     reviewReviewerId: _reviewerId, reviewRoundSettlement: _settlement, sessionId: _sessionId, ...leafInput } = reviewInput;
-  const terminalSchema = PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(ReviewStartNativeTerminalValueV1Schema, { target: 'draft-7' }));
   stages.forEach((stage, stepIndex) => {
     const stageId = `step-${stepIndex + 1}`;
     const prepared = result('prepare', [], { kind: 'outer', levels: 1 });
@@ -68,16 +74,15 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
     const branches = stage.reviewers.flatMap<Extract<WorkflowBlock, { kind: 'parallel' }>['branches'][number]>((reviewer, reviewerIndex) => {
         if (reviewer.kind === 'person') return [];
         const { includeSessionTranscript, ...participant } = reviewer;
-        const reviewerInstructions = includeSessionTranscript && transcriptInput
-          ? `${instructions}\n\n${transcriptInput}` : instructions;
+        const transcript = includeSessionTranscript && transcriptInput ? [input('transcriptInput')] : [];
         const reviewerId = reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex);
         const onlyWhen = reviewerLeafRunsWhenV1(reviewerId);
         if (reviewer.kind === 'engine') {
           // Native Workflow reviewers run in the admitted workspace. The source
           // Session stays in round preparation and Apply, not their Run target.
-          const references = [prepared, ...previous].map((_, index) => {
+          const references = [prepared, ...previous, ...transcript].map((_, index) => {
             const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, String(index));
-            const label = index === 0 ? 'Prepared Review' : 'Previous step';
+            const label = index === 0 ? 'Prepared Review' : index <= previous.length ? 'Previous step' : 'Session transcript';
             return { kind: MENTION_KIND_V1.workflowInput, ref, label, token: formatInlineReferenceTokenV1({ ref, label }) };
           });
           const bindings: Record<string, WorkflowActionFieldBindingV1> = Object.fromEntries(Object.entries(leafInput)
@@ -86,8 +91,8 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
             ...(reviewer.roleId ? { execution: { roleId: reviewer.roleId } } : {}),
             input: { ...bindings, target: literal({ kind: 'detached' }), reviewers: literal([StrictJsonValueSchema.parse(participant)]),
               instructions: { kind: 'text' as const,
-                document: { text: `${reviewerInstructions}\n\n${references.map(reference => reference.token).join('\n\n')}`, references },
-                input: [prepared, ...previous] },
+                document: { text: `${instructions}\n\n${references.map(reference => reference.token).join('\n\n')}`, references },
+                input: [prepared, ...previous, ...transcript] },
               permissionMode: literal('read_only'),
               reviewRound: round, reviewReviewerId: literal(reviewerId), reviewRoundSettlement: literal('workflow'),
               newRoundCostConsent: result('prepare', ['newRoundCostConsent'], { kind: 'outer', levels: 1 }),
@@ -100,8 +105,8 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
           ? { ...participant, launch: { ...reviewer.launch, permissionMode: 'read-only' } } : participant);
         declarations.push({ name: participantName, valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } });
         return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'step' as const, id: reviewerId, name: 'Review with the selected participant', onlyWhen,
-          document: document(reviewerInstructions), execution: { participant: { kind: 'input' as const, name: participantName }, permissionMode: 'read-only' as const },
-          input: [prepared, literal({ kind: 'review_session.v1', reviewerId }), ...previous], result: { kind: 'json' as const, schema: terminalSchema },
+          document: document(instructions), execution: { participant: { kind: 'input' as const, name: participantName }, permissionMode: 'read-only' as const },
+          input: [prepared, literal({ kind: 'review_session.v1', reviewerId }), ...previous, ...transcript], result: { kind: 'json' as const, schema: reviewTerminalSchema() },
         }] }];
       });
     if (branches.length > 0) {

@@ -102,7 +102,7 @@ it.each([
         source: hosted ? { kind: 'pullRequest', locator: { ...locator, sourceAction } } : { kind: 'workingTree' },
         ...(hosted ? { readPullRequestComparisonPage: async () => hostedPage('b'.repeat(40), 'original evidence') } : {}),
       }));
-      const reviewRound = await records.start({ reviewId: 'requester-round-review', title: 'Review', subjectKind: 'comparison',
+      const { reviewRound: reviewRound } = await records.start({ reviewId: 'requester-round-review', title: 'Review', subjectKind: 'comparison',
         sourceKind: 'direct', reviewerIds: ['reviewer-1'], comparisonId: captured.comparison.id, startedAt: 1 });
       const modelId = 'meta/muse-spark-1.3';
       // External catalog boundary for the admitted Account's selected source.

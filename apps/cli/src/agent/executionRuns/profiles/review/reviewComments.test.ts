@@ -512,7 +512,7 @@ describe('canonical review Run comments', () => {
         if (mode === 'launch-cleanup-failed' && launchRefused) throw new Error('Review store unavailable during cleanup');
         updates++; row = { ...input, revision: { headerVersion: updates + 1, bodyVersion: updates + 1 } }; return { ok: true, revision: row.revision }; },
     });
-    const reviewRound = await records.start({ reviewId: 'stable-review', title: 'Review', subjectKind: 'comparison',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'stable-review', title: 'Review', subjectKind: 'comparison',
       sourceKind: 'direct', reviewerIds: ['step-1-reviewer-1'], comparisonId: first.comparison.id, startedAt: 1 });
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'second round();\n');
     const comments = createReviewRunCommentService({ cwd: fixture.rootPath,
@@ -617,7 +617,7 @@ describe('canonical review Run comments', () => {
       create: async input => { row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
       update: async input => { row = { ...input, revision: { headerVersion: 2, bodyVersion: 2 } }; return { ok: true, revision: row.revision }; },
     });
-    const reviewRound = await records.start({ reviewId: 'incomplete-review', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'incomplete-review', title: 'Review', subjectKind: 'repository',
       sourceKind: 'direct', reviewerIds: ['first'], startedAt: 1 });
     const comments = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute: transport(), reviewRecords: records });
     await comments.settleRound({ ...run(), status: 'succeeded', intentInput: {
@@ -644,7 +644,7 @@ describe('canonical review Run comments', () => {
       create: async input => { writes++; row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
       update: async input => { writes++; row = { ...input, revision: { headerVersion: 2, bodyVersion: 2 } }; return { ok: true, revision: row.revision }; },
     });
-    const reviewRound = await records.start({ reviewId: 'retained-review', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'retained-review', title: 'Review', subjectKind: 'repository',
       sourceKind: 'direct', reviewerIds: ['claude'], startedAt: 1 });
     const initial = { ...run(), runClass: 'long_lived' as const, retentionPolicy: 'resumable' as const,
       intentInput: { reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: 'claude' } };
@@ -676,7 +676,7 @@ describe('canonical review Run comments', () => {
       create: async input => { row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
       update: async input => { row = { ...input, revision: { headerVersion: 2, bodyVersion: 2 } }; return { ok: true, revision: row.revision }; },
     });
-    const reviewRound = await records.start({ reviewId: 'review-record', title: 'Review', subjectKind: 'comparison',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'review-record', title: 'Review', subjectKind: 'comparison',
       sourceKind: 'direct', reviewerIds: ['claude'], startedAt: 1 });
     const initial = { ...run(), intentInput: { reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: 'claude' } };
     const runs = new Map([[initial.runId, initial]]);

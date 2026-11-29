@@ -65,7 +65,7 @@ import {
   encryptWithDataKey,
   getRandomBytes,
 } from '@/api/encryption';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { captureServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
@@ -1593,7 +1593,13 @@ export function createAccountArtifactStore(params: Readonly<{
         signal: input.signal, authorizationHeaders: input.authorizationHeaders,
         prepareRecipients: false,
       }, acknowledgedCodec) : undefined;
-      return { artifactId, revision, ...(acknowledged ? { acknowledged } : {}) };
+      const acknowledgedHome = captureServerHttpBaseUrl();
+      return { artifactId, revision, ...(acknowledged ? { acknowledged } : {}),
+        ...(acknowledgedStored && acknowledgedCodec ? {
+          acknowledgedUpdate: (operation: UpdateInput) => runWithServerHttpBaseUrl(acknowledgedHome(), () => update({
+            ...operation, authorizationHeaders: operation.authorizationHeaders ?? input.authorizationHeaders,
+          }, acknowledgedStored, acknowledgedCodec)),
+        } : {}) };
     },
     update: (input: Parameters<typeof update>[0]) => update(input),
     delete: async (artifactId: string, options?: Readonly<{ signal?: AbortSignal; expectedRevision?: AccountArtifactRevision;
@@ -1924,7 +1930,7 @@ export function createAcknowledgedAccountArtifactTransport(
       const created = await transport.create({ ...input, includeAcknowledgedContent: true });
       const acknowledged = created.acknowledged;
       if (!acknowledged) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-      return acknowledged;
+      return { ...acknowledged, ...(created.acknowledgedUpdate ? { update: created.acknowledgedUpdate } : {}) };
     },
   };
 }

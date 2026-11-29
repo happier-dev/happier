@@ -475,7 +475,7 @@ describe('Review read Actions through authenticated HTTP', () => {
             const recordsFor = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
                 createCredentialedAccountArtifactStore({ token, encryption: null })));
             const records = recordsFor();
-            const reviewRound = await records.start({ reviewId: randomUUID(), title: 'Workflow terminal Review',
+            const { reviewRound: reviewRound } = await records.start({ reviewId: randomUUID(), title: 'Workflow terminal Review',
                 subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: ['reviewer'], startedAt: 1 });
             const definition: WorkflowDefinitionV1 = { version: 1,
                 inputs: [{ name: 'reviewRound', valueType: 'json', required: true }], defaults: {},

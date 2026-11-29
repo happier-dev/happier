@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createWorkflowAccountRunActionOwner } from './workflowRunActions.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '../../crypto/accountScopedCipher.js';
+import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 
 const definition = WorkflowDefinitionV1Schema.parse({
   version: 1,
@@ -17,6 +18,26 @@ function deferred<T = void>() {
 }
 
 describe('workflowRunActions perf contracts (W2-09 + W2-16#3)', () => {
+  it('preserves outcome demand from whole-context consumers and nested operands', () => {
+    const context = { kind: 'input' as const, name: 'previousRoundContext' };
+    const outcomes = { ...context, path: ['outcomes'] };
+    const review = { kind: 'action' as const, id: 'prepare', actionId: 'review.prepare_round',
+      input: { previousRoundContext: context } };
+    const parse = (blocks: unknown[]) => WorkflowDefinitionV1Schema.parse({
+      version: 1, blocks, inputs: [{ name: context.name, valueType: 'json', required: false }],
+    });
+    expect(workflowReadsPreviousRoundOutcomes([parse([review])])).toBe(false);
+    expect(workflowReadsPreviousRoundOutcomes([parse([{ ...review,
+      input: { previousRoundContext: outcomes } }])])).toBe(true);
+    expect(workflowReadsPreviousRoundOutcomes([parse([{ ...review, actionId: 'other.consume' }])])).toBe(true);
+    expect(workflowReadsPreviousRoundOutcomes([parse([{ kind: 'if', id: 'choose',
+      when: { kind: 'exists', value: { ...context, path: ['state'] } },
+      then: [{ ...review, input: { previousRoundContext: { kind: 'object', fields: { results: outcomes } } } }],
+      otherwise: [],
+    }])])).toBe(true);
+    expect(workflowReadsPreviousRoundOutcomes([parse([review]), parse([{ ...review, actionId: 'child.consume' }])])).toBe(true);
+  });
+
   it('workflow.run.start overlaps workspace admission, definition read, and materialization context and uses definitions.read for inline runs', async () => {
     const wsGate = deferred<void>();
     const defGate = deferred<void>();

@@ -470,6 +470,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           // Later rounds retain these identities with the admitted roster in the Artifact.
           const composedRunId = globalThis.crypto.randomUUID();
           const startedAt = Date.now();
+          const executableReviewerIds = reviewReviewerIdsForStartV1(reviewInput);
           const reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> = { reviewId: globalThis.crypto.randomUUID(),
               ...(requestedBy ? { requestedBy } : {}),
               ...(projectSourceId ? { projectSourceId } : {}),
@@ -481,10 +482,11 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               ...(reviewInput.comparisonId ? { comparisonId: reviewInput.comparisonId } : {}),
               ...(comparisonCapture ? { comparisonCapture } : {}),
               ...(sourceSessionId ? { sourceSessionId } : {}),
-              reviewerIds: reviewReviewerIdsForStartV1(reviewInput),
+              reviewerIds: executableReviewerIds,
+              ...(executableReviewerIds.length === 0 ? { initialState: 'completed' } : {}),
               ...reviewerIdentities,
           };
-          const { reviewRound } = await prepareReviewRoundV1({ reviewInput,
+          const { reviewRound, updateHandle } = await prepareReviewRoundV1({ reviewInput,
             ...(initialComparison ? { comparison: initialComparison } : {}),
             ...(comparisonCapture ? { comparisonCapture: comparisonCapture.input } : {}),
             reviewStart,
@@ -499,14 +501,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             if (!requested.ok) {
               try {
                 await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
-                  finishedAt: Date.now(), runs: [], ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+                  finishedAt: Date.now(), runs: [], updateHandle, ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
               } catch { /* Failure cleanup must preserve the human-request refusal. */ }
               return requested;
             }
           }
-          if (reviewReviewerIdsForStartV1(reviewInput).length === 0) {
-            await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: Date.now(),
-              runs: [], signal: ctx.signal });
+          if (executableReviewerIds.length === 0) {
             return { ok: true, result: { ...privateTarget, intent: 'review', sessionId, reviewRound,
               reviewedFingerprint: null, results: [] } };
           }
@@ -541,7 +541,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           if (!creatingWorkflowRunId) {
             try {
               await records.linkWorkflowRun({ ...reviewStart, ...reviewRound,
-                workflowRunId: composedRunId, startedAt, signal: ctx.signal });
+                workflowRunId: composedRunId, startedAt, signal: ctx.signal, updateHandle: updateHandle! });
             } catch { /* The committed Workflow and Review binding remain the result if linkage fails. */ }
           }
           return { ok: true, result: { ...readRecord(started.result), ...privateTarget, reviewRound } };

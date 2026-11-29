@@ -66,9 +66,9 @@ function createActionExecutor(deps: ActionExecutorDeps) {
 // These controls exercise native leaves of an already admitted historical graph.
 // New multi-reviewer authoring is covered at the workflow composition boundary.
 async function admitNativeReviewRound(records: ReviewRecordPortV1, reviewId = 'native-leaf-review') {
-  return records.start({ reviewId, title: 'Native reviewer options', subjectKind: 'comparison',
+  return (await records.start({ reviewId, title: 'Native reviewer options', subjectKind: 'comparison',
     sourceKind: 'workflow', comparisonId,
-    reviewerIds: [reviewReviewerIdForSelectionV1(0), reviewReviewerIdForSelectionV1(1)], startedAt: 1 });
+    reviewerIds: [reviewReviewerIdForSelectionV1(0), reviewReviewerIdForSelectionV1(1)], startedAt: 1 })).reviewRound;
 }
 
 const workflowStartContext: AgentStartContextV1 = {
@@ -657,6 +657,7 @@ describe('createActionExecutor (review.start)', () => {
     const admission = starts.mock.calls[0]?.[0];
     if (!admission || !committedRunId) throw new Error('Expected committed Workflow');
     expect(records.readMetadata(admission.reviewId)?.workflowRunId).toBe(linkFails ? undefined : committedRunId);
+    expect(records.readTransportCounts()).toEqual({ reads: 0, creates: 1, updates: linkFails ? 0 : 1 });
     expect((await records.read(admission.reviewId))?.rounds).toHaveLength(1);
   });
   it('admits an ordered mixed engine roster once through the canonical Workflow start', async () => {

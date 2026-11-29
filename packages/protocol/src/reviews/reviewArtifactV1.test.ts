@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createReviewRecordPortV1, projectReviewRoundQualityV1, ReviewArtifactBodyV1Schema, ReviewRoundComparisonCaptureV1Schema, type ReviewArtifactTransportV1 } from './reviewArtifactV1.js';
 import { presentReviewRoundQualityV1 } from './reviewQualityPresentationV1.js';
 import { ReviewReviewerOutcomeV1Schema } from './reviewPublicationEvidence.js';
+import { ArtifactJsonCreateHttpInputV1Schema } from '../artifacts/artifactMutationHttpV1.js';
 
 function fixture() {
   let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
@@ -25,6 +26,44 @@ function fixture() {
 }
 
 describe('durable Review rounds', () => {
+  it('links the committed Workflow using the start revision without reading the Review again', async () => {
+    const f = fixture();
+    const input = { reviewId: 'linked-review', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: ['one'], startedAt: 1 };
+    const { reviewRound, updateHandle } = await f.records.start(input);
+    f.transport.read = async () => { throw new Error('Linkage must reuse the start result'); };
+    await f.records.linkWorkflowRun({ ...input, ...reviewRound, workflowRunId: 'workflow', updateHandle });
+    expect(f.writes()).toBe(2);
+  });
+  it('creates a completed person-only round in one write accepted by the Artifact request contract', async () => {
+    const f = fixture();
+    const create = f.transport.create;
+    f.transport.create = async input => {
+      const request = ArtifactJsonCreateHttpInputV1Schema.parse({ id: input.artifactId,
+        header: JSON.stringify(input.header), body: input.body, dataEncryptionKey: '', reviewMetadata: input.reviewMetadata });
+      expect(request.reviewMetadata).toMatchObject({ state: 'completed', startedAt: 1, finishedAt: 1 });
+      return create(input);
+    };
+    const { reviewRound } = await f.records.start({ reviewId: 'd71dfd69-e2d9-4f92-8453-d4fd74f8f2b1', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: [], startedAt: 1, initialState: 'completed' });
+    expect((await f.records.read(reviewRound.reviewId))?.rounds).toMatchObject([
+      { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 1, runs: [] },
+    ]);
+    expect(f.writes()).toBe(1);
+  });
+  it('corrects failed initial admission only with its original revision and keeps ordinary completed rounds terminal', async () => {
+    const f = fixture();
+    const input = { reviewId: 'initial-admission', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1, initialState: 'completed' as const };
+    const { reviewRound, updateHandle } = await f.records.start(input);
+    expect(await f.records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 2, runs: [] }))
+      .toMatchObject({ state: 'completed' });
+    expect(await f.records.settle({ ...reviewRound, updateHandle, outcome: 'failed', finishedAt: 2, runs: [] }))
+      .toMatchObject({ state: 'failed' });
+    await expect(f.records.settle({ ...reviewRound, updateHandle, outcome: 'cancelled', finishedAt: 3, runs: [] }))
+      .rejects.toMatchObject({ code: 'version_mismatch' });
+    expect((await f.records.read(reviewRound.reviewId))?.rounds[0]?.state).toBe('failed');
+  });
   it('creates a fresh Review without a preliminary read and reads only a create conflict for replay', async () => {
     const f = fixture();
     const read = f.transport.read;
@@ -37,9 +76,9 @@ describe('durable Review rounds', () => {
     };
     const input = { reviewId: 'fresh-review', title: 'Review', subjectKind: 'repository' as const,
       sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1 };
-    expect(await f.records.start(input)).toEqual({ reviewId: input.reviewId, roundOrdinal: 1 });
+    expect((await f.records.start(input)).reviewRound).toEqual({ reviewId: input.reviewId, roundOrdinal: 1 });
     expect(reads).toBe(0);
-    expect(await f.records.start(input)).toEqual({ reviewId: input.reviewId, roundOrdinal: 1 });
+    expect((await f.records.start(input)).reviewRound).toEqual({ reviewId: input.reviewId, roundOrdinal: 1 });
     expect(reads).toBe(1);
     expect(f.writes()).toBe(1);
     f.transport.create = async () => { throw Object.assign(new Error('refused'), { code: 'permission_denied' }); };
@@ -50,16 +89,31 @@ describe('durable Review rounds', () => {
     const f = fixture();
     const input = { reviewId: 'scoped-review', title: 'Review', subjectKind: 'repository' as const,
       sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1 };
-    const binding = await f.records.start(input);
+    const { reviewRound: binding } = await f.records.start(input);
     const read = f.transport.read;
     const update = f.transport.update;
     f.transport.withUpdate = async (artifactId, operation, options) => operation(await read(artifactId, options), update);
     f.transport.read = async () => { throw new Error('Mutation bypassed its admitted operation'); };
     expect(await f.records.settle({ ...binding, outcome: 'completed', finishedAt: 2, runs: [] }))
       .toMatchObject({ ordinal: 1, state: 'completed' });
-    expect(await f.records.start({ ...input, startedAt: 3, newRound: true })).toMatchObject({ roundOrdinal: 2 });
-    await f.records.linkWorkflowRun({ ...input, roundOrdinal: 2, workflowRunId: 'workflow' });
+    const next = await f.records.start({ ...input, startedAt: 3, newRound: true });
+    expect(next.reviewRound).toMatchObject({ roundOrdinal: 2 });
+    await f.records.linkWorkflowRun({ ...input, ...next.reviewRound, workflowRunId: 'workflow', updateHandle: next.updateHandle });
     expect(await read(input.reviewId)).toMatchObject({ body: expect.stringContaining('"ordinal":2') });
+  });
+  it('keeps successful same-id create incumbents as the binding and subsequent link basis', async () => {
+    const f = fixture();
+    const input = { reviewId: 'incumbent-review', title: 'Retained', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1 };
+    await f.records.start(input);
+    await f.records.start({ ...input, startedAt: 2, newRound: true });
+    const incumbent = await f.transport.read(input.reviewId);
+    if (!incumbent) throw new Error('missing incumbent fixture');
+    f.transport.create = async () => incumbent;
+    const replay = await f.records.start({ ...input, title: 'Replacement', startedAt: 3 });
+    expect(replay.reviewRound.roundOrdinal).toBe(2);
+    await f.records.linkWorkflowRun({ ...input, ...replay.reviewRound, workflowRunId: 'workflow', updateHandle: replay.updateHandle });
+    expect(await f.transport.read(input.reviewId)).toMatchObject({ header: incumbent.header, body: incumbent.body });
   });
 
   it('keeps the original requester through settlement and a new round started by its custodian, while older records stay unknown', async () => {
@@ -67,7 +121,7 @@ describe('durable Review rounds', () => {
     const start = { reviewId: 'requester-review', title: 'Working tree changes', subjectKind: 'comparison' as const,
       sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1 };
     const requestedBy = { actorKind: 'person' as const, accountId: 'd71dfd69-e2d9-4f92-8453-d4fd74f8f2b1' };
-    const first = await f.records.start({ ...start, requestedBy });
+    const { reviewRound: first } = await f.records.start({ ...start, requestedBy });
     await f.records.settle({ ...first, outcome: 'completed', finishedAt: 2, runs: [] });
     await f.records.start({ ...start, startedAt: 3, newRound: true,
       requestedBy: { actorKind: 'person', accountId: '5e3a0581-6f3d-4e73-bf40-383db0be6c3e' } });
@@ -85,7 +139,7 @@ describe('durable Review rounds', () => {
       sourceKind: 'workflow' as const, reviewerIds: ['reviewer-1', 'reviewer-2'], startedAt: 1 };
     await f.records.start({ ...start, reviewerDisplayNames: { 'reviewer-1': 'Security double-check', 'reviewer-2': 'Claude' },
       reviewerAgentIds: { 'reviewer-1': 'review.plugin/reviewer', 'reviewer-2': 'happier.agent.claude/claude' } });
-    const retry = await f.records.start({ ...start, reviewerIds: ['reviewer-1'], startedAt: 2, newRound: true });
+    const { reviewRound: retry } = await f.records.start({ ...start, reviewerIds: ['reviewer-1'], startedAt: 2, newRound: true });
     await f.records.settle({ ...retry, outcome: 'cancelled', finishedAt: 3, runs: [] });
     const round = (await f.records.read(start.reviewId))?.rounds[1];
     expect(round?.reviewerDisplayNames).toEqual({ 'reviewer-1': 'Security double-check' });
@@ -110,7 +164,7 @@ describe('durable Review rounds', () => {
     const start = { reviewId: 'captured-review', title: 'Review', subjectKind: 'comparison' as const,
       sourceKind: 'workflow' as const, reviewerIds: [], startedAt: 1,
       comparisonId: comparisonCapture.input.comparisonId, comparisonCapture };
-    const binding = await f.records.start(start);
+    const { reviewRound: binding } = await f.records.start(start);
     await f.records.settle({ ...binding, outcome: 'completed', finishedAt: 2, runs: [] });
     const nextCapture = { ...comparisonCapture, input: { ...comparisonCapture.input, comparisonId: 'b'.repeat(64) } };
     await f.records.start({ ...start, startedAt: 3, newRound: true, comparisonId: nextCapture.input.comparisonId,
@@ -124,7 +178,7 @@ describe('durable Review rounds', () => {
     const f = fixture();
     const input = { reviewId: 'review-cas', title: 'Review', subjectKind: 'comparison' as const,
       sourceKind: 'direct' as const, reviewerIds: ['one'], startedAt: 1 };
-    const binding = await f.records.start(input);
+    const { reviewRound: binding } = await f.records.start(input);
     const update = f.transport.update;
     let attempts = 0;
     // The Artifact transport is the persistence boundary. A second attempt could succeed,
@@ -159,7 +213,7 @@ describe('durable Review rounds', () => {
     { name: 'human-only round', expected: [], outcomes: [], state: 'completed' },
   ])('settles $name from the admitted roster and host evidence', async ({ expected, outcomes, state }) => {
     const f = fixture();
-    const binding = await f.records.start({ reviewId: 'review-coverage', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: binding } = await f.records.start({ reviewId: 'review-coverage', title: 'Review', subjectKind: 'repository',
       sourceKind: 'workflow', reviewerIds: expected, startedAt: 10 });
     await f.records.settle({ ...binding, outcome: 'completed', finishedAt: 20,
       reviewerOutcomes: outcomes.map(outcome => ReviewReviewerOutcomeV1Schema.parse(outcome)), runs: [{ kind: 'workflow', runId: 'workflow-run' }] });
@@ -169,7 +223,7 @@ describe('durable Review rounds', () => {
 
   it('does not let a claimed completion bypass missing host receipts', async () => {
     const f = fixture();
-    const binding = await f.records.start({ reviewId: 'review-no-receipts', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: binding } = await f.records.start({ reviewId: 'review-no-receipts', title: 'Review', subjectKind: 'repository',
       sourceKind: 'workflow', reviewerIds: ['one'], startedAt: 10 });
     await f.records.settle({ ...binding, outcome: 'completed', finishedAt: 20, runs: [] });
     expect((await f.records.read(binding.reviewId))?.rounds[0]?.state).toBe('failed');
@@ -177,7 +231,7 @@ describe('durable Review rounds', () => {
 
   it.each(['failed', 'cancelled'] as const)('preserves completed reviewer evidence when the Workflow is %s', async outcome => {
     const f = fixture();
-    const binding = await f.records.start({ reviewId: 'stopped-workflow', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: binding } = await f.records.start({ reviewId: 'stopped-workflow', title: 'Review', subjectKind: 'repository',
       sourceKind: 'workflow', reviewerIds: ['finished', 'refused'], startedAt: 10 });
     const round = await f.records.settle({ ...binding, outcome, finishedAt: 20, runs: [], reviewerOutcomes: [
       { key: 'finished', outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' },
@@ -198,7 +252,7 @@ describe('durable Review rounds', () => {
     const start = { reviewId: 'quality-review', title: 'Review', subjectKind: 'repository' as const,
       sourceKind: 'workflow' as const, reviewerIds: ['one', 'two', 'legacy'],
       reviewerDisplayNames: { one: 'GPT-6.1', two: 'Claude Opus' }, startedAt: 1 };
-    const binding = await f.records.start(start);
+    const { reviewRound: binding } = await f.records.start(start);
     const one = { score: 2, rationale: 'A regression remains.' };
     const two = { score: 5, rationale: 'The change has complete coverage.' };
     const outcomes = [
@@ -230,7 +284,7 @@ describe('durable Review rounds', () => {
     const start = { reviewId: 'outcome-review', title: 'Review', subjectKind: 'repository' as const,
       sourceKind: 'workflow' as const, reviewerIds: ['fast', 'slow', 'thin', 'absent'],
       reviewerDisplayNames: { fast: 'Codex', slow: 'Claude' }, startedAt: 10 };
-    const binding = await f.records.start(start);
+    const { reviewRound: binding } = await f.records.start(start);
     const outcomes = [
       { key: 'fast', runId: 'run-fast', outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' }, startedAt: 11, finishedAt: 40 },
       { key: 'slow', runId: 'run-slow', outcome: 'failed', errorCode: 'execution_run_failed', startedAt: 12, finishedAt: 90 },
@@ -247,7 +301,7 @@ describe('durable Review rounds', () => {
       { reviewerId: 'thin', outcome: 'partial', reason: { run: 'completed', reviewOutcome: 'partial' } },
       { reviewerId: 'absent', outcome: 'failed' },
     ]);
-    const cancelled = await f.records.start({ ...start, startedAt: 200, newRound: true });
+    const { reviewRound: cancelled } = await f.records.start({ ...start, startedAt: 200, newRound: true });
     await f.records.settle({ ...cancelled, outcome: 'cancelled', finishedAt: 210, runs: [] });
     expect((await f.records.read(binding.reviewId))?.rounds[1]?.reviewerOutcomes?.map(row => row.outcome))
       .toEqual(['cancelled', 'cancelled', 'cancelled', 'cancelled']);
@@ -257,7 +311,7 @@ describe('durable Review rounds', () => {
 
   it('keeps a typed reason for each reviewer that did not finish, from its settled receipt', async () => {
     const f = fixture();
-    const binding = await f.records.start({ reviewId: 'reason-review', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: binding } = await f.records.start({ reviewId: 'reason-review', title: 'Review', subjectKind: 'repository',
       sourceKind: 'workflow', reviewerIds: ['limited', 'stopped', 'unlaunched', 'thin', 'done', 'silent'], startedAt: 1 });
     const outcomes = [
       { key: 'limited', outcome: 'failed', errorCode: 'execution_run_failed', runtimeIssueV1: { v: 1, scope: 'primary_session',
@@ -281,7 +335,7 @@ describe('durable Review rounds', () => {
 
   it('retains an addressable completed Review with zero findings and does not republish a terminal retry', async () => {
     const f = fixture();
-    const binding = await f.records.start({ reviewId: 'review-1', title: 'Review', subjectKind: 'comparison',
+    const { reviewRound: binding } = await f.records.start({ reviewId: 'review-1', title: 'Review', subjectKind: 'comparison',
       sourceKind: 'direct', reviewerIds: ['engine'], startedAt: 10, comparisonId: 'comparison-1' });
     const terminal = { ...binding, outcome: 'completed' as const, finishedAt: 20,
       reviewerOutcomes: [{ key: 'engine', outcome: 'completed' as const, materialization: { kind: 'complete' as const } }],
@@ -296,7 +350,7 @@ describe('durable Review rounds', () => {
 
   it.each(['failed', 'cancelled'] as const)('retains workflow %s separately from a clean result', async outcome => {
     const f = fixture();
-    const binding = await f.records.start({ reviewId: 'review-1', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: binding } = await f.records.start({ reviewId: 'review-1', title: 'Review', subjectKind: 'repository',
       sourceKind: 'workflow', workflowId: 'workflow-1', reviewerIds: ['engine'], startedAt: 10 });
     await f.records.settle({ ...binding, outcome, finishedAt: 20, runs: [{ kind: 'workflow', runId: 'workflow-run-1' }] });
     expect(await f.records.read('review-1')).toMatchObject({ rounds: [{ state: outcome, runs: [{ kind: 'workflow', runId: 'workflow-run-1' }] }] });
@@ -306,7 +360,7 @@ describe('durable Review rounds', () => {
     const f = fixture();
     const start = { reviewId: 'review-1', title: 'Review', subjectKind: 'comparison' as const, sourceKind: 'direct' as const,
       reviewerIds: ['one', 'two'], startedAt: 10 };
-    const binding = await f.records.start(start);
+    const { reviewRound: binding } = await f.records.start(start);
     const quality = { score: 5, rationale: 'This reviewer found no issues.' };
     await f.records.settle({ ...binding, outcome: 'partial', finishedAt: 21,
       reviewerOutcomes: [{ key: 'one', outcome: 'completed', materialization: { kind: 'complete' }, quality },
@@ -314,7 +368,7 @@ describe('durable Review rounds', () => {
       runs: [{ kind: 'workflow', runId: 'workflow-1' }, { kind: 'execution', machineId: 'machine-1', runId: 'one' },
         { kind: 'execution', machineId: 'machine-2', runId: 'two' }] });
     expect(f.writes()).toBe(2);
-    const next = await f.records.start({ ...start, startedAt: 30, comparisonId: 'new-code', newRound: true });
+    const { reviewRound: next } = await f.records.start({ ...start, startedAt: 30, comparisonId: 'new-code', newRound: true });
     expect(next).toEqual({ reviewId: 'review-1', roundOrdinal: 2 });
     const rounds = (await f.records.read('review-1'))?.rounds;
     expect(rounds).toMatchObject([

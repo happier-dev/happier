@@ -1,5 +1,22 @@
 # Compatibility and version skew
 
+## Review start and replay (unreleased 0.3)
+
+Person-only Review creation and new rounds write `completed` start metadata with
+`finishedAt` equal to `startedAt`. Load matching 0.3 Protocol clients and servers
+together: earlier development servers require `running` on creation. Stored
+Review state values and round bindings are unchanged. A refused reviewer request
+can correct the initial completion through the original Artifact revision; a
+later revision remains protected by the existing compare-and-swap check.
+The scoped-clean `../0.2` frontier
+`d95c9376b0f4aa80b5e78aa5ab82fac103f369f4` has no Review Artifact record contract.
+
+Workflow replay carries the existing `review_reviewer_retry_unavailable` refusal
+through the closed Workflow failure envelope. Matching 0.3 Protocol and UI
+readers reload together under the unpublished direct cut; earlier development
+readers do not recognize that error member. Stored snapshots, authorization,
+encryption and the wire epoch are unchanged.
+
 ## Review comment finding severity filter (unreleased 0.3)
 
 `reviews.comments.list` adds optional `findingSeverity`, using the existing finding

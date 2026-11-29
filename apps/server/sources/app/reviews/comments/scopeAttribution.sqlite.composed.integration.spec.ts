@@ -159,7 +159,7 @@ it('retains captured scope through persisted comments and detail without treatin
             const comments = createReviewRunCommentService({ cwd: harness.baseDir,
                 scope: { workspace: { machineId, path: harness.baseDir } }, execute });
             const persist = async (reviewId: string, findings: typeof reported, captured: boolean) => {
-                const binding = await records.start({ reviewId, title: 'Captured scope attribution', subjectKind: 'comparison',
+                const { reviewRound: binding } = await records.start({ reviewId, title: 'Captured scope attribution', subjectKind: 'comparison',
                     sourceKind: 'direct', reviewerIds: ['reviewer'], comparisonId: comparison.id, startedAt: Date.now() });
                 const run: ExecutionRunState = { runId: randomUUID(), callId: randomUUID(), sidechainId: randomUUID(), sessionId: null,
                     depth: 0, intent: 'review', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
@@ -748,7 +748,7 @@ it('retains reviewer omission explanations, partial coverage and question states
             const artifacts = createCredentialedAccountArtifactStore({ token, encryption: null });
             const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(artifacts));
             const reviewId = randomUUID();
-            const binding = await records.start({ reviewId, title: 'Reviewer coverage disclosure', subjectKind: 'repository',
+            const { reviewRound: binding } = await records.start({ reviewId, title: 'Reviewer coverage disclosure', subjectKind: 'repository',
                 sourceKind: 'direct', reviewerIds: ['reviewer'], startedAt: Date.now() });
             const runId = randomUUID();
             const run: ExecutionRunState = { runId, callId: runId, sidechainId: runId, sessionId, depth: 0, intent: 'review',
@@ -1079,7 +1079,7 @@ it('persists a mounted gutter comment through a cold PR read while keeping Viewe
                 const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(artifacts));
                 const reviewId = randomUUID();
                 const capture = { target: { kind: 'machine' as const, machineId: 'm1' }, input: { cwd, comparisonId: comparison.id, source: comparison.source } };
-                const binding = await records.start({ reviewId, title: 'Durable gutter review', subjectKind: 'repository', sourceKind: 'direct',
+                const { reviewRound: binding } = await records.start({ reviewId, title: 'Durable gutter review', subjectKind: 'repository', sourceKind: 'direct',
                     reviewerIds: [], startedAt: Date.now(), comparisonCapture: capture });
                 await records.settle({ ...binding, outcome: 'completed', finishedAt: Date.now(), runs: [] });
                 const serverIdentityId = await getOrCreateServerIdentityId();
@@ -1298,7 +1298,7 @@ it('repairs an HTTP-refused Review relationship from the mounted Task draft with
             const artifacts = createCredentialedAccountArtifactStore(credentials);
             const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(artifacts));
             const reviewId = randomUUID();
-            const round = await records.start({ reviewId, title: 'Task relationship recovery', subjectKind: 'repository',
+            const { reviewRound: round } = await records.start({ reviewId, title: 'Task relationship recovery', subjectKind: 'repository',
                 sourceKind: 'direct', reviewerIds: ['reviewer'], startedAt: Date.now() });
             const comments = createCliReviewCommentActionExecutorFromCredentials({ credentials,
                 resolvePrincipalSigningContext: async () => ({ machineId, installationId,

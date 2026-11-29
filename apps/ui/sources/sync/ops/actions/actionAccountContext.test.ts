@@ -139,7 +139,9 @@ it.each(['plain', 'e2ee'] as const)('persists Review start and settlement metada
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: mode });
     const reviewId = '00000000-0000-4000-8000-000000000017';
     const writes: Array<{ origin: string; payload: Record<string, unknown> }> = [];
+    let contentReads = 0;
     network.mockImplementation(async (url, init) => {
+        if (url.pathname === `/v1/artifacts/${reviewId}` && (!init?.method || init.method === 'GET')) contentReads += 1;
         if ((url.pathname === '/v1/artifacts' || url.pathname === `/v1/artifacts/${reviewId}`) && init?.method === 'POST') {
             writes.push({ origin: url.origin, payload: JSON.parse(String(init.body)) });
         }
@@ -148,17 +150,22 @@ it.each(['plain', 'e2ee'] as const)('persists Review start and settlement metada
     const account = await captureLazyActionAccountContext(home.id);
     try {
         const records = createReviewRecordPortV1(account.homeHubArtifactTransport);
-        const round = await records.start({ reviewId, title: 'Captured Review',
-            subjectKind: 'repository', sourceKind: 'direct', reviewerIds: ['codex'], startedAt: 100 });
+        const startInput = { reviewId, title: 'Captured Review', subjectKind: 'repository' as const,
+            sourceKind: 'direct' as const, reviewerIds: ['codex'], startedAt: 100 };
+        const started = await records.start(startInput);
+        const round = started.reviewRound;
         expect(writes[0]).toMatchObject({ origin: home.serverUrl, payload: { reviewMetadata: {
             projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
             currentRoundOrdinal: 1, state: 'running', startedAt: 100, finishedAt: null,
         } } });
+        contentReads = 0;
+        await records.linkWorkflowRun({ ...startInput, ...round, workflowRunId: 'workflow', updateHandle: started.updateHandle });
+        expect(contentReads, 'link consumes the captured create receipt').toBe(0);
         await records.settle({ ...round, outcome: 'completed', finishedAt: 200, runs: [],
             reviewerOutcomes: [{ key: 'codex', outcome: 'completed', materialization: { kind: 'complete' } }] });
-        expect(writes[1]).toMatchObject({ origin: home.serverUrl, payload: { reviewMetadata: {
+        expect(writes[2]).toMatchObject({ origin: home.serverUrl, payload: { reviewMetadata: {
             currentRoundOrdinal: 1, state: 'completed', finishedAt: 200,
-        }, expectedBodyVersion: 1 } });
+        }, expectedBodyVersion: 2 } });
         expect(await records.read(round.reviewId)).toMatchObject({ title: 'Captured Review', rounds: [
             { ordinal: 1, state: 'completed', finishedAt: 200 },
         ] });

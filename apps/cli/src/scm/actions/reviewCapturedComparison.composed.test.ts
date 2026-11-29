@@ -506,7 +506,7 @@ describe('Review captured comparison transport', () => {
       repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state, reasons: state === 'incomplete' ? ['source_patch_missing'] : [],
         files: ['one.ts', 'two.ts'].map(path => ({ path, changeKind: 'modified', binary: false, generated: false,
           lockfile: false, occurrences: [], evidence: { state: 'available', unifiedDiff: '@@ -1 +1 @@\n-old\n+new\n' } })) } };
-    const binding = await records.start({ reviewId: 'paged-review', title: 'Review', subjectKind: 'comparison',
+    const { reviewRound: binding } = await records.start({ reviewId: 'paged-review', title: 'Review', subjectKind: 'comparison',
       sourceKind: 'direct', reviewerIds: ['reviewer'], comparisonId: comparison.id, startedAt: 1 });
     const executor = createActionExecutor({ reviewRecords: () => records,
       scmActionExecute: async request => {

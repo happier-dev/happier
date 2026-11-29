@@ -17,7 +17,7 @@ describe('person-only Review admission', () => {
     const oldComparison = 'a'.repeat(64);
     const newComparison = 'b'.repeat(64);
     const source = { kind: 'workingTree' as const, area: 'pending' as const };
-    const first = await records.start({ reviewId: 'people-review', title: 'Review', subjectKind: comparison ? 'comparison' : 'repository',
+    const { reviewRound: first } = await records.start({ reviewId: 'people-review', title: 'Review', subjectKind: comparison ? 'comparison' : 'repository',
       sourceKind: 'direct', reviewerIds: [], startedAt: 1,
       ...(comparison ? { comparisonId: oldComparison, comparisonCapture: { target: { kind: 'machine' as const, machineId: 'source-machine' },
         input: { cwd: '/source/repo', source, comparisonId: oldComparison } } } : {}) });
@@ -38,7 +38,10 @@ describe('person-only Review admission', () => {
     const input = { reviewId: first.reviewId };
     const spec = getActionSpec('review.new_round');
     expect(spec.executionPlacementForInput?.(input)).toBe('account');
+    const before = records.readTransportCounts();
     const result = await executor.execute('review.new_round', input, { surface: 'ui' });
+    expect(records.readTransportCounts()).toEqual({ reads: before.reads + 2,
+      creates: before.creates, updates: before.updates + 1 });
     expect(result).toMatchObject({ ok: true, result: { reviewRound: { reviewId: first.reviewId, roundOrdinal: 2 } } });
     if (!result.ok) throw new Error(result.error);
     expect(ReviewNewRoundResultV1Schema.parse(result.result)).toMatchObject({ reviewRound: { reviewId: first.reviewId, roundOrdinal: 2 } });
@@ -82,6 +85,7 @@ describe('person-only Review admission', () => {
       startExecutionRunWithSelection: async () => { throw new Error('Person requests do not launch an Agent'); },
     });
     if (!result) throw new Error('Expected Review dispatch result');
+    expect(records.readTransportCounts()).toEqual({ reads: 0, creates: 1, updates: 0 });
     expect(request?.reviewers).toEqual([{ principal: person.principal, required: true }]);
     expect(result).toMatchObject({ ok: true, result: { intent: 'review', sessionId: detached ? null : 'origin',
       reviewRound: { reviewId: request?.reviewId, roundOrdinal: 1 }, results: [] } });

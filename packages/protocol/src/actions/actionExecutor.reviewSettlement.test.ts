@@ -11,7 +11,7 @@ describe('Review workflow settlement', () => {
       create: async input => { writes++; row = { ...input, revision: { headerVersion: writes, bodyVersion: writes } }; return row; },
       update: async input => { writes++; row = { ...input, revision: { headerVersion: writes, bodyVersion: writes } }; return { ok: true, revision: row.revision }; },
     });
-    const reviewRound = await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'repository',
       sourceKind: 'workflow', reviewerIds: ['first', 'second'], startedAt: 1 });
     const receipt = (key: string) => ({ reviewRound: key === 'second' && mode === 'other-round'
       ? { ...reviewRound, roundOrdinal: 2 } : reviewRound, reviewedFingerprint: null, commentIds: [],
@@ -40,7 +40,7 @@ describe('Review workflow settlement', () => {
 it('retains every question and assumption with reviewer provenance through Workflow settlement', async () => {
   const { createInMemoryReviewRecordPortV1 } = await import('../reviews/reviewArtifactV1.testkit.js');
   const records = createInMemoryReviewRecordPortV1();
-  const reviewRound = await records.start({ reviewId: 'questions', title: 'Questions', subjectKind: 'repository',
+  const { reviewRound: reviewRound } = await records.start({ reviewId: 'questions', title: 'Questions', subjectKind: 'repository',
     sourceKind: 'workflow', reviewerIds: ['first', 'second'], reviewerDisplayNames: { first: 'Security', second: 'Correctness' }, startedAt: 1 });
   const questionSummary = { runRef: { runId: 'run', callId: 'call', backendId: 'claude' },
     questions: [{ id: 'q', text: 'Which boundary?', status: 'open' }, { id: 'q2', text: 'Who owns it?', status: 'answered' }],

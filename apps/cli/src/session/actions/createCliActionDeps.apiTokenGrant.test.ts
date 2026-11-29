@@ -1,7 +1,8 @@
 import axios from 'axios';
+import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { API_TOKEN_FULL_GRANT_V1, ApprovalRequestV2Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
@@ -22,6 +23,75 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 
 describe('CLI grant source attribution', () => {
   afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
+
+  it('retains signed requester custody and the captured Home when linking an acknowledged Review', async () => {
+    const actionId = 'review.start';
+    const target = { kind: 'machine' as const, machineId: 'review-machine' };
+    const envelope = { v: 1 as const, requestId: 'review-link', target, input: {} };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'review-requester-proof', binding: {
+      accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1,
+      serverIdentityId: 'review-home', machineId: target.machineId, custodianAccountId: 'custodian', installationId: 'installation',
+      actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      accountEncryptionMode: 'plain',
+    } });
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
+    const context: ActionExecutorContext = { surface: 'api', authority: 'account_automation', externalActionTarget: target,
+      externalActionCredential: { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1 },
+      externalActionExecutionAuthorization: authorization };
+    const home = 'https://review-home.example';
+    const id = '00000000-0000-4000-8000-000000000018';
+    const assertRequester = (url: unknown, method: string, headers: unknown, body?: unknown) => {
+      const endpoint = new URL(String(url));
+      expect(endpoint.origin).toBe(home);
+      const values = headers && typeof headers === 'object' ? Object.fromEntries(Object.entries(headers)) : {};
+      expect(values).not.toHaveProperty('Authorization');
+      expect(values[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+      expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: actionId,
+        target, installationId: 'installation', requestId: envelope.requestId, method, path: endpoint.pathname,
+        ...(body === undefined ? {} : { body }), publicKey: keys.publicKey,
+        signature: String(values[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
+    };
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      assertRequester(url, 'GET', config?.headers);
+      expect(new URL(String(url)).pathname).toBe('/v1/account/encryption/currentness');
+      return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      assertRequester(url, 'POST', config?.headers, body);
+      if (new URL(String(url)).pathname === '/v1/artifacts') return { status: 200, data: {
+        ...readCarrierMutation(body), id, ownerAccountId: 'requester', access: 'owner', encryptionMode: 'plain',
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      } };
+      return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
+    });
+    const deps = createCliActionDeps({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null, serverHttpBaseUrl: home, serverIdentityId: 'review-home',
+      externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' });
+    const records = deps.reviewRecords?.(context);
+    if (!records) throw new Error('missing Review record owner');
+    const input = { reviewId: id, title: 'Review', subjectKind: 'repository' as const, sourceKind: 'direct' as const,
+      reviewerIds: ['codex'], startedAt: 1 };
+    const started = await records.start(input);
+    get.mockClear(); post.mockClear();
+    await runWithServerHttpBaseUrl('https://other-home.example', () => records.linkWorkflowRun({
+      ...input, ...started.reviewRound, workflowRunId: 'workflow', updateHandle: started.updateHandle,
+    }));
+    expect(get).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledTimes(1);
+    const outsider = deps.reviewRecords?.({ ...context,
+      externalActionCredential: { accountId: 'outsider', principalId: 'other-principal', credentialId: 'other-credential', grant: API_TOKEN_FULL_GRANT_V1 },
+      externalActionExecutionAuthorization: { ...authorization, token: 'outsider-proof', binding: { ...authorization.binding,
+        accountId: 'outsider', principalId: 'other-principal', credentialId: 'other-credential' } },
+    });
+    if (!outsider) throw new Error('missing outsider Review record owner');
+    post.mockImplementation(async (url, _body, config) => {
+      expect(new URL(String(url)).origin).toBe(home);
+      expect(config?.headers).not.toHaveProperty('Authorization');
+      expect(config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('outsider-proof');
+      return { status: 403, data: { error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' } };
+    });
+    await expect(outsider.start(input)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+  });
 
   it('observes a retained approval result using PAT requester headers for every Home read', async () => {
     const sessionId = 'c' + '7'.repeat(24);

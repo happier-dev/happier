@@ -168,7 +168,7 @@ it.each(['plain', 'e2ee'] as const)('publishes daemon Review attention into the 
     const title = `Private Review attention ${randomUUID()}`;
     const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(ownerCredentials)));
     await runWithServerHttpBaseUrl(fixture.server.baseUrl, async () => {
-      const round = await records.start({ reviewId, title, subjectKind: 'repository', sourceKind: 'direct', reviewerIds: [], startedAt: Date.now() });
+      const { reviewRound: round } = await records.start({ reviewId, title, subjectKind: 'repository', sourceKind: 'direct', reviewerIds: [], startedAt: Date.now() });
       await records.settle({ ...round, outcome: 'completed', finishedAt: Date.now(), runs: [] });
     });
     const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const }, serverId: ui.serverId };
@@ -242,7 +242,7 @@ it.each(['plain', 'e2ee'] as const)('publishes daemon Review attention into the 
     const humanReviewId = randomUUID();
     const humanTitle = `No-findings requested Review ${randomUUID()}`;
     await runWithServerHttpBaseUrl(fixture.server.baseUrl, async () => {
-      const round = await records.start({ reviewId: humanReviewId, title: humanTitle, subjectKind: 'comparison',
+      const { reviewRound: round } = await records.start({ reviewId: humanReviewId, title: humanTitle, subjectKind: 'comparison',
         sourceKind: 'direct', reviewerIds: [], startedAt: Date.now(), comparisonId: captured.comparison.id,
         comparisonCapture: { target, input: { cwd: machine.workspaceDir, source, comparisonId: captured.comparison.id } } });
       await records.settle({ ...round, outcome: 'completed', finishedAt: Date.now(), runs: [] });

@@ -2,8 +2,6 @@ import { ReviewPrepareRoundInputV1Schema, ReviewNewRoundInputV1Schema } from '..
 import { prepareReviewRoundV1, prepareReviewHumanRoundV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { ScmComparisonCaptureOutputSchema, type ScmComparisonCaptureInput } from '../../../scm/diffSummary.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
-import { WorkflowRunGetResultV1Schema } from '../../../workflows/actionsV1.js';
-import { prepareWorkflowRunStartV1 } from '../../../workflows/workflowStartPreparationV1.js';
 import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { resolveSessionIdFromInput } from '../sessionScope.js';
@@ -145,25 +143,12 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       const result = readReviewRunActionPayload(response.result);
       return readActionFailureEnvelope(result) ?? { ok: true, result };
     }
-    const prior = await inv.executeHostChild('workflow.run.get', { runId: input.runId, includeUsage: false }, inv.ctx);
-    if (!prior.ok) return prior;
-    const opened = WorkflowRunGetResultV1Schema.parse(prior.result);
-    // Lazy like Review composition: the builtin graph owner sits above the Action executor.
-    if (input.reviewerIds && !(await import('../../../workflows/builtins/reviewAndConverge.js'))
-      .supportsReviewReviewerRetryV1(opened.authoredDefinition, input.reviewerIds)) {
-      return { ok: false, errorCode: 'review_reviewer_retry_unavailable', error: 'review_reviewer_retry_unavailable' };
-    }
-    const prepared = prepareWorkflowRunStartV1({ definition: opened.authoredDefinition, acceptedContext: opened.acceptedContext,
-      replay: { runId: input.runId, intent: 'another_round',
-        ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),
-        ...(input.reviewerIds ? { reviewerIds: input.reviewerIds } : {}) } });
     const workflowInput = {
-      runId: globalThis.crypto.randomUUID(), source: prepared.source, inputs: prepared.inputs,
-      ...(prepared.executionTarget ? { executionTarget: prepared.executionTarget } : {}),
-      ...(prepared.roleOverrides ? { roleOverrides: prepared.roleOverrides } : {}),
-      ...(prepared.metadata ? { metadata: prepared.metadata } : {}),
-      ...(prepared.origin ? { origin: prepared.origin } : {}),
-      ...(prepared.onComplete ? { onComplete: prepared.onComplete } : {}),
+      runId: globalThis.crypto.randomUUID(),
+      // Replay admission opens the accepted program and inputs once at their owner.
+      source: { kind: 'inline', definition: { blocks: ['replay'] }, replay: { runId: input.runId, intent: 'another_round',
+        ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),
+        ...(input.reviewerIds ? { reviewerIds: input.reviewerIds } : {}) } },
     };
     return await invokeHostReviewedChildV1({
       parent: { actionId: inv.actionId, input }, context: inv.ctx,

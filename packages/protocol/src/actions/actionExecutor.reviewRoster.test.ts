@@ -105,7 +105,7 @@ describe('Review roster leaves', () => {
       error: 'Reconnect the selected reviewer account.', requestId: 'inventory-request',
       failureCause: { phase: 'review.engine.inventory', errorClass: 'HttpStatusError', errorCode: 'account_disconnected', httpStatus: 403 },
       details: { reason: 'account_disconnected' }, effectAttempted: false });
-    const reviewRound = await records.start({ reviewId: 'refused-review', title: 'Review', subjectKind: 'repository',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'refused-review', title: 'Review', subjectKind: 'repository',
       sourceKind: 'workflow', reviewerIds: ['reviewer-1'], startedAt: 1 });
     const executor = createActionExecutor({ reviewRecords: () => records,
       reviewEnginesList: async () => { throw createActionExecuteFailureError(refusal); },
@@ -144,7 +144,7 @@ describe('Review roster leaves', () => {
       },
     } satisfies ActionExecutorDeps;
     const executor = createActionExecutor(deps);
-    const reviewRound = await records.start({ reviewId: 'native-review', title: 'Native Review',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'native-review', title: 'Native Review',
       subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: ['reviewer-1'], startedAt: 1 });
     const runnerAgentTarget = { kind: 'agent', identity: { pluginId: `happier.agent.${runnerId}`, localId: runnerId } };
     const teamCredentialModel = { kind: 'team_credential_provider_model', teamId: 'qa-team', resourceId: 'muse-resource',
@@ -172,8 +172,8 @@ describe('Review roster leaves', () => {
   it.each([false, true])('assigns settlement to the actual round owner for an admitted Workflow caller (bound: %s)', async bound => {
     const records = createInMemoryReviewRecordPortV1();
     const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
-    const reviewRound = bound ? await records.start({ reviewId: 'composed-review', title: 'Composed Review',
-      subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: ['reviewer-1'], startedAt: 1 }) : undefined;
+    const reviewRound = bound ? (await records.start({ reviewId: 'composed-review', title: 'Composed Review',
+      subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: ['reviewer-1'], startedAt: 1 })).reviewRound : undefined;
     const deps = {
       reviewRecords: () => records,
       reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
@@ -283,7 +283,7 @@ describe('Review roster leaves', () => {
       },
     } satisfies ActionExecutorDeps;
     const executor = createActionExecutor(deps);
-    const reviewRound = await records.start({ reviewId: 'existing-review', title: 'Independent models',
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'existing-review', title: 'Independent models',
       subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: ['reviewer-1', 'reviewer-2'], startedAt: 1 });
     const runnerAgentTargets = [
       { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },

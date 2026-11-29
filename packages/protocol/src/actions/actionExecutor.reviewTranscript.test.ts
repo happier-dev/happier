@@ -61,8 +61,10 @@ describe('review.start selected source transcript', () => {
     if (stage?.kind !== 'parallel') throw new Error('Expected the mixed Review stage');
     const sourceInput = 'Session transcript (complete coverage):\n' + JSON.stringify({ sourceSession,
       items: [{ id: 'm1', createdAt: 1, semanticRole: 'assistant', role: 'assistant', kind: 'text', text: 'The test command was skipped.' }] });
-    for (const branch of stage.branches.slice(0, 3)) expect(JSON.stringify(branch)).toContain(JSON.stringify(sourceInput).slice(1, -1));
-    expect(JSON.stringify(stage.branches[3])).not.toContain('The test command was skipped.');
+    expect(admitted.inputs.transcriptInput).toBe(sourceInput);
+    expect(JSON.stringify(admitted.source.definition)).not.toContain('The test command was skipped.');
+    for (const branch of stage.branches.slice(0, 3)) expect(JSON.stringify(branch)).toContain('"name":"transcriptInput"');
+    expect(JSON.stringify(stage.branches[3])).not.toContain('"name":"transcriptInput"');
     expect(JSON.stringify(stage.branches[0])).not.toContain('includeSessionTranscript');
   });
 
@@ -113,7 +115,7 @@ describe('review.start selected source transcript', () => {
     expect(starts).toBe(0);
   });
 
-  it.each(['direct', 'mixed', 'steps'] as const)('refuses instructions an unsupported profile cannot consume at %s admission before reading the source', async route => {
+  it.each(['direct', 'mixed', 'steps'] as const)('refuses instructions an unsupported profile cannot consume at %s admission without starting a reviewer', async route => {
     let reads = 0;
     let starts = 0;
     let workflowStarts = 0;
@@ -149,7 +151,8 @@ describe('review.start selected source transcript', () => {
     workflowStarts = 0;
     expect(await executor.execute('review.start', input, { surface: 'ui', serverId: 'home' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_input' });
-    expect(reads).toBe(0);
+    // Transcript and inventory reads overlap under the admitted source authority.
+    expect(reads).toBe(1);
     expect(starts + workflowStarts).toBe(0);
   });
 

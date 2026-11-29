@@ -30,6 +30,27 @@ describe('durable Review lifecycle metadata', () => {
     afterAll(async () => {
         await harness?.close();
     });
+    it('records completed person-only rounds and corrects a refused initial admission without reopening ordinary completed work', async () => {
+        const artifactId = randomUUID();
+        await db.artifact.create({ data: { id: artifactId, accountId, kind: 'v1:other:review.v1',
+            header: Buffer.from('header'), body: Buffer.from('body'), dataEncryptionKey: Buffer.from('key') } });
+        const start = { projectSourceId: null, workflowId: null, subjectKind: 'repository' as const,
+            sourceKind: 'direct' as const, state: 'completed' as const, currentRoundOrdinal: 1, startedAt: 10, finishedAt: 10 };
+        await inTx(tx => writeReviewRoundState(tx, { reviewId: artifactId, actorAccountId: accountId, metadata: start }));
+        expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({
+            state: 'completed', startedAt: new Date(10), finishedAt: new Date(10) });
+        await inTx(tx => writeReviewRoundState(tx, { reviewId: artifactId, actorAccountId: accountId,
+            metadata: { state: 'failed', currentRoundOrdinal: 1, finishedAt: 20 } }));
+        expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({ state: 'failed' });
+        await inTx(tx => writeReviewRoundState(tx, { reviewId: artifactId, actorAccountId: accountId,
+            metadata: { ...start, currentRoundOrdinal: 2, startedAt: 30, finishedAt: 30 } }));
+        expect(await db.reviewMetadata.findUnique({ where: { artifactId } })).toMatchObject({
+            state: 'completed', currentRoundOrdinal: 2, startedAt: new Date(30), finishedAt: new Date(30) });
+        await db.reviewMetadata.update({ where: { artifactId }, data: { finishedAt: new Date(40) } });
+        await expect(inTx(tx => writeReviewRoundState(tx, { reviewId: artifactId, actorAccountId: accountId,
+            metadata: { state: 'failed', currentRoundOrdinal: 2, finishedAt: 50 } })))
+            .rejects.toMatchObject({ code: 'invalid-params' });
+    });
     it('attaches a committed Workflow without restarting or reopening its Review round', async () => {
         const artifactId = randomUUID();
         await db.artifact.create({ data: { id: artifactId, accountId, kind: 'v1:other:review.v1',
@@ -84,7 +105,7 @@ describe('durable Review lifecycle metadata', () => {
         });
         const start = { reviewId: artifactId, title: 'Partial round evidence', subjectKind: 'repository' as const,
             sourceKind: 'direct' as const, reviewerIds: ['reviewer-a', 'reviewer-b'], startedAt: 10 };
-        const first = await records.start(start);
+        const { reviewRound: first } = await records.start(start);
         const reviewAccess = await inTx(tx => resolveReviewAccessInTx(tx, { actorAccountId: accountId, reviewId: artifactId }));
         if (!reviewAccess) throw new Error('Owner Review admission unavailable');
         const principal = { accountId, actor: { kind: 'user' as const, userId: accountId }, reviewAccess };
@@ -98,7 +119,7 @@ describe('durable Review lifecycle metadata', () => {
             reviewTriageStatus: 'reject', reason: 'Not reachable', clientMutationId: randomUUID() } });
         await records.settle({ ...first, outcome: 'completed', finishedAt: 20, runs: [], reviewerOutcomes: start.reviewerIds.map(key => ({
             key, outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } })) });
-        const second = await records.start({ ...start, startedAt: 30, newRound: true });
+        const { reviewRound: second } = await records.start({ ...start, startedAt: 30, newRound: true });
         const partial = await records.settle({ ...second, outcome: 'failed', finishedAt: 40, runs: [], reviewerOutcomes: [
             { key: 'reviewer-a', outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } },
             { key: 'reviewer-b', outcome: 'failed', errorCode: 'provider_model_not_found' },
@@ -112,7 +133,7 @@ describe('durable Review lifecycle metadata', () => {
         expect(retained.appearances).toEqual(ignored.comment.appearances);
         const round = { ...second, state: partial.state, reviewerIds: partial.reviewerIds };
         expect(projectReviewFindingRoundStatusV1(retained, round)).toBe('unknown');
-        const third = await records.start({ ...start, startedAt: 50, newRound: true });
+        const { reviewRound: third } = await records.start({ ...start, startedAt: 50, newRound: true });
         const completed = await records.settle({ ...third, outcome: 'completed', finishedAt: 60, runs: [],
             reviewerOutcomes: start.reviewerIds.map(key => ({ key, outcome: 'completed', reviewOutcome: 'complete',
                 materialization: { kind: 'complete' } })) });

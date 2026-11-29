@@ -1133,7 +1133,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     const source = { kind: 'workingTree', area: 'pending' } as const;
     const oldComparisonId = 'a'.repeat(64);
     const comparisonId = 'b'.repeat(64);
-    const first = await records.start({ reviewId: 'people-review', title: 'Person-only review',
+    const { reviewRound: first } = await records.start({ reviewId: 'people-review', title: 'Person-only review',
       subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [], startedAt: 1,
       comparisonId: oldComparisonId, comparisonCapture: {
         target: { kind: 'machine', machineId: 'original-machine' },
