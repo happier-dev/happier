@@ -20,7 +20,7 @@ import {
   type CorpusSavedViewV1,
   type CorpusSavedViewsReadV1,
 } from '../../settings/savedViews.js';
-import type { TriageCatalogStoreV1 } from '../../settings/accountKvCatalogStore.js';
+import type { TriageCatalogReadOptionsV1, TriageCatalogStoreV1 } from '../../settings/accountKvCatalogStore.js';
 
 /**
  * The surface's path to the `triage.savedViews` CAS owner.
@@ -63,9 +63,9 @@ export function createTriageSavedViewsTransport(
   catalog: TriageCatalogStoreV1 | null,
 ) {
   return Object.freeze({
-    read: async (options?: PluginCancellationOptions) => catalog === null
+    read: async (options?: TriageCatalogReadOptionsV1) => catalog === null
       ? await readTriageSavedViewsFromSurface(host, options)
-      : await readTriageSavedViewsForSurface({ v: 1 }, {
+      : await readTriageSavedViewsForSurface({ v: 1, fresh: options?.fresh }, {
         catalog,
         mintViewId: mintTriageOpaqueIdV1,
         ...(options?.signal ? { signal: options.signal } : {}),
@@ -77,11 +77,11 @@ export function createTriageSavedViewsTransport(
 
 export async function readTriageSavedViewsFromSurface(
   host: TriageSavedViewsHostV1,
-  options?: PluginCancellationOptions,
+  options?: TriageCatalogReadOptionsV1,
 ): Promise<TriageReadSavedViewsResultV1> {
   const result = await host.executeAction(
     TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1,
-    { v: 1 },
+    { v: 1, ...(options?.fresh ? { fresh: options.fresh } : {}) },
     options,
   );
   // The Action crosses a JSON transport, so its own published result schema —

@@ -6,8 +6,10 @@ export type TriageCatalogSnapshotV1 = Readonly<{
     value: JsonValue | undefined;
 }>;
 
+export type TriageCatalogReadOptionsV1 = Readonly<{ signal?: AbortSignal; fresh?: true }>;
+
 export type TriageCatalogStoreV1 = Readonly<{
-    read(options?: Readonly<{ signal?: AbortSignal }>): Promise<TriageCatalogSnapshotV1>;
+    read(options?: TriageCatalogReadOptionsV1): Promise<TriageCatalogSnapshotV1>;
     write(
         value: JsonValue,
         options: Readonly<{ expectedRevision: string; signal?: AbortSignal }>,

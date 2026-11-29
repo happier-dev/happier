@@ -47,6 +47,7 @@ const triageActions = TriageActionReadRecordsV1Schema;
 
 export const TriageReadActionsInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
+    fresh: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 export type TriageReadActionsInputV1 = ReturnType<typeof TriageReadActionsInputV1Schema.parse>;
 

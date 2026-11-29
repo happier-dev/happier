@@ -71,6 +71,7 @@ export const TriageSavedViewsCatalogValueV1Schema = defineProtocolObject({
 
 export const TriageReadSavedViewsInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
+    fresh: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 export type TriageReadSavedViewsInputV1 = ReturnType<typeof TriageReadSavedViewsInputV1Schema.parse>;
 

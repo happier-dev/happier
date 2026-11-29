@@ -86,11 +86,12 @@ function projectActions(
 }
 
 export async function readTriageActionsForSurface(
-    _input: TriageReadActionsInputV1,
+    input: TriageReadActionsInputV1,
     deps: Pick<TriageActionsCatalogDepsV1, 'catalog' | 'contributed' | 'signal'>,
 ): Promise<TriageReadActionsResultV1> {
     const read = await readTriageActions({
         catalog: deps.catalog,
+        fresh: input.fresh,
         ...(deps.contributed ? { contributed: deps.contributed } : {}),
         ...(deps.signal ? { signal: deps.signal } : {}),
     });

@@ -1903,6 +1903,12 @@ two mounted consumers share one Task-lane read, without a source census. A
 sorted window refreshes its selected merge through the existing aggregate owner.
 Source deletion also refreshes that window's configured-source projection.
 
+An explicit Retry for saved views or configured Actions starts a fresh Account
+KV read, so a pending read can finish independently. Mount and watch reads
+remain coalescible. The closed V1 catalog-read Action inputs accept optional
+`fresh: true` for the fallback transport. Earlier calls can omit it, and a
+Retry over this fallback requires matching 0.3 development UI and Action code.
+
 Reversible saved-view, configured-Action, source-configuration, Session-link and
 Session/review-start UI presses use their Triage Action declaration's
 `confirmationWhen: { presentUserUi: false }` default. A configured Ask still asks;

@@ -34,7 +34,7 @@ import {
     TriageWorkspaceModeV1Schema,
     type TriageWorkspaceModeV1,
 } from '../sessions/entrySessionWorkspace.js';
-import type { TriageCatalogStoreV1 } from './accountKvCatalogStore.js';
+import type { TriageCatalogReadOptionsV1, TriageCatalogStoreV1 } from './accountKvCatalogStore.js';
 
 /**
  * The sole `triage.actions` owner: the configurable set of things a reader can
@@ -1239,9 +1239,8 @@ export async function readTriageActions(deps: Readonly<{
     catalog: Pick<TriageCatalogStoreV1, 'read'>;
     /** The declarations plugins currently contribute (`readTriageContributedActionDeclarationsV1`). */
     contributed?: readonly TriageSubjectActionDeclarationV1[];
-    signal?: AbortSignal;
-}>): Promise<TriageActionsReadV1 & Readonly<{ revision: string }>> {
-    const snapshot = await deps.catalog.read(deps.signal ? { signal: deps.signal } : undefined);
+}> & TriageCatalogReadOptionsV1): Promise<TriageActionsReadV1 & Readonly<{ revision: string }>> {
+    const snapshot = await deps.catalog.read({ signal: deps.signal, fresh: deps.fresh });
     const read = parseTriageActions(snapshot.value, deps.contributed);
     return { ...read, revision: snapshot.revision };
 }

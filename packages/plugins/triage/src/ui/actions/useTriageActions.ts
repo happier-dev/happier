@@ -147,12 +147,12 @@ export function useTriageActions(): TriageMountedActionsV1 {
   // Reads settle out of order; only the newest one may publish.
   const generation = useRef(0);
 
-  const load = useCallback(async (signal: AbortSignal): Promise<void> => {
+  const load = useCallback(async (signal: AbortSignal, fresh?: true): Promise<void> => {
     if (readiness.pending || readiness.ready === false) return;
     generation.current += 1;
     const current = generation.current;
     try {
-      const projection = await transport.read({ signal });
+      const projection = await transport.read({ signal, fresh });
       if (signal.aborted || current !== generation.current) return;
       setRead(readTriageActionsProjectionV1(projection));
       setRevision(projection.revision);
@@ -182,7 +182,7 @@ export function useTriageActions(): TriageMountedActionsV1 {
     if (readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
     setUnavailableReason(null);
-    void load(controller.signal);
+    void load(controller.signal, true);
   }, [load, readiness.pending, readiness.ready]);
 
   const resolveForExecution = useCallback(async (

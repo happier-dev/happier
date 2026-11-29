@@ -33,7 +33,7 @@ import {
 
 import { TriageSavedViewsCatalogValueV1Schema, TRIAGE_SAVED_VIEW_PRESENTATIONS_V1 } from '../actions/savedViewsProtocol.js';
 export { TRIAGE_SAVED_VIEW_PRESENTATIONS_V1 } from '../actions/savedViewsProtocol.js';
-import type { TriageCatalogStoreV1 } from './accountKvCatalogStore.js';
+import type { TriageCatalogReadOptionsV1, TriageCatalogStoreV1 } from './accountKvCatalogStore.js';
 
 const storedTriageSavedViews = createProtocolStoredReadSchema(TriageSavedViewsCatalogValueV1Schema);
 
@@ -369,9 +369,8 @@ function toStoredValue(value: CorpusSavedViewsCatalogV1): JsonValue {
 
 export async function readTriageSavedViews(deps: Readonly<{
     catalog: Pick<TriageCatalogStoreV1, 'read'>;
-    signal?: AbortSignal;
-}>): Promise<CorpusSavedViewsReadV1 & Readonly<{ revision: string }>> {
-    const snapshot = await deps.catalog.read(deps.signal ? { signal: deps.signal } : undefined);
+}> & TriageCatalogReadOptionsV1): Promise<CorpusSavedViewsReadV1 & Readonly<{ revision: string }>> {
+    const snapshot = await deps.catalog.read({ signal: deps.signal, fresh: deps.fresh });
     const read = parseTriageSavedViews(snapshot.value);
     return { ...read, revision: snapshot.revision };
 }

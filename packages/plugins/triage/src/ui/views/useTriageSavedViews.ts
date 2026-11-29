@@ -88,12 +88,12 @@ export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
   // Reads settle out of order; only the newest one may publish.
   const generation = useRef(0);
 
-  const read = useCallback(async (signal: AbortSignal): Promise<CorpusSavedViewsReadV1 | null> => {
+  const read = useCallback(async (signal: AbortSignal, fresh?: true): Promise<CorpusSavedViewsReadV1 | null> => {
     if (readiness.pending || readiness.ready === false || signal.aborted) return null;
     generation.current += 1;
     const current = generation.current;
     try {
-      const projection = await transport.read({ signal });
+      const projection = await transport.read({ signal, fresh });
       if (signal.aborted || current !== generation.current) return null;
       const saved = readTriageSavedViewsProjectionV1(projection);
       setSaved(saved);
@@ -134,7 +134,7 @@ export function useTriageSavedViews(): TriageMountedSavedViewsV1 {
     // Keep the unavailable state visible until the Account actually answers;
     // clearing it at press time would enable stale-view writes while this read
     // is still unresolved.
-    void read(controller.signal);
+    void read(controller.signal, true);
   }, [read, readiness.pending, readiness.ready]);
 
   const administer = useCallback(async (

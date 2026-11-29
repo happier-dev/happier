@@ -22,7 +22,7 @@ import {
   type TriageActionV1,
   type TriageActionsReadV1,
 } from '../../settings/actions.js';
-import type { TriageCatalogStoreV1 } from '../../settings/accountKvCatalogStore.js';
+import type { TriageCatalogReadOptionsV1, TriageCatalogStoreV1 } from '../../settings/accountKvCatalogStore.js';
 
 /**
  * The surface's path to the `triage.actions` CAS owner.
@@ -57,7 +57,7 @@ export type TriageActionsHostV1 = Readonly<{
  * transport.
  */
 export type TriageActionsTransportV1 = Readonly<{
-  read(options?: PluginCancellationOptions): Promise<TriageReadActionsResultV1>;
+  read(options?: TriageCatalogReadOptionsV1): Promise<TriageReadActionsResultV1>;
   administer(
     input: TriageAdministerActionInputV1,
     options?: PluginCancellationOptions,
@@ -76,7 +76,7 @@ export function createDirectTriageActionsTransport(
   contributed: TriageActionsDepsV1['contributed'] = [],
 ): TriageActionsTransportV1 {
   return Object.freeze({
-    read: async (options) => await readTriageActionsForSurface({ v: 1 }, {
+    read: async (options) => await readTriageActionsForSurface({ v: 1, fresh: options?.fresh }, {
       catalog,
       contributed,
       ...(options?.signal ? { signal: options.signal } : {}),
@@ -108,11 +108,11 @@ export function createActionTriageActionsTransport(
 
 export async function readTriageActionsFromSurface(
   host: TriageActionsHostV1,
-  options?: PluginCancellationOptions,
+  options?: TriageCatalogReadOptionsV1,
 ): Promise<TriageReadActionsResultV1> {
   const result = await host.executeAction(
     TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1,
-    { v: 1 },
+    { v: 1, ...(options?.fresh ? { fresh: options.fresh } : {}) },
     options,
   );
   // The Action crosses a JSON transport, so its own published result schema —

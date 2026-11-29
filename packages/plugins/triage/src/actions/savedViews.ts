@@ -52,11 +52,12 @@ function projectViews(views: readonly CorpusSavedViewV1[]): TriageReadSavedViews
 }
 
 export async function readTriageSavedViewsForSurface(
-    _input: TriageReadSavedViewsInputV1,
+    input: TriageReadSavedViewsInputV1,
     deps: TriageSavedViewsDepsV1,
 ): Promise<TriageReadSavedViewsResultV1> {
     const read = await readTriageSavedViews({
         catalog: deps.catalog,
+        fresh: input.fresh,
         ...(deps.signal ? { signal: deps.signal } : {}),
     });
     return {
