@@ -256,7 +256,6 @@ describe('createApiTokenSettingsController', () => {
         await expect(harness.controller.createToken()).resolves.toBeUndefined();
         await expect(harness.controller.revokeToken(TOKEN_B.tokenId)).resolves.toBe(false);
         await expect(harness.controller.revokeAllTokens()).resolves.toBeNull();
-        await expect(harness.controller.signOutEverywhere()).resolves.toBe(false);
 
         expect(harness.controller.getState()).toEqual(activeState);
         expect(harness.execute).toHaveBeenCalledOnce();
@@ -479,7 +478,6 @@ describe('createApiTokenSettingsController', () => {
 
         await expect(controller.revokeToken(TOKEN_A.tokenId, target!)).resolves.toBe(false);
         await expect(controller.revokeAllTokens(target!)).resolves.toBeNull();
-        await expect(controller.signOutEverywhere(target!)).resolves.toBe(false);
         expect(execute).not.toHaveBeenCalled();
         expect(controller.getState().operationError).toBe('account_changed');
     });

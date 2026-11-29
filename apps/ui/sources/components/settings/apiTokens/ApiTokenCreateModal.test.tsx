@@ -150,7 +150,6 @@ function createController(state: ApiTokenSettingsState): ApiTokenSettingsControl
         captureDestructiveTarget: () => ({ scope: { serverId: 'server-a', accountId: 'account-a' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }),
         revokeToken: async () => true,
         revokeAllTokens: async () => 0,
-        signOutEverywhere: async () => true,
         clearOperationFeedback: () => {},
         beginAccessEdit: () => true,
         setAccessEditGrant: () => {},

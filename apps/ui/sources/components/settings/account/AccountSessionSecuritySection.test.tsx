@@ -52,18 +52,32 @@ describe('Account session Security confirmation', () => {
         await homes.reset();
     });
 
-    async function openConfirmation() {
+    async function openConfirmation(lifecycle?: { dismissSection?: () => void }) {
         const { AccountSessionSecuritySection } = await import('./AccountSessionSecuritySection');
+        function Section() {
+            const [visible, setVisible] = React.useState(true);
+            if (lifecycle) lifecycle.dismissSection = () => setVisible(false);
+            return visible ? <AccountSessionSecuritySection /> : null;
+        }
         const screen = await renderScreen(
             <AppPresentationPlatformProvider>
                 <AuthProvider initialCredentials={account.credentials}>
-                    <ModalProvider><AccountSessionSecuritySection /></ModalProvider>
+                    <ModalProvider><Section /></ModalProvider>
                 </AuthProvider>
             </AppPresentationPlatformProvider>,
         );
         await act(async () => { screen.pressByTestId('settings-account-sign-out-everywhere'); });
         return screen;
     }
+
+    it('retires the confirmation when its section closes with zero logout requests', async () => {
+        const lifecycle: { dismissSection?: () => void } = {};
+        const screen = await openConfirmation(lifecycle);
+        expect(screen.findByTestId('web-modal-confirm')).not.toBeNull();
+        await act(async () => lifecycle.dismissSection?.());
+        await vi.waitFor(() => expect(screen.findAllByTestId('web-modal-confirm')).toHaveLength(0));
+        expect(homes.requestsFor(ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1)).toHaveLength(0);
+    });
 
     it('keeps this device signed in when the person cancels after selecting API-token revocation', async () => {
         const screen = await openConfirmation();

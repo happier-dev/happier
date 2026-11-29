@@ -40,10 +40,8 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { API_TOKEN_SETTINGS } from './apiTokensSettings';
 
-function resolveOperationNotice(notice: 'revoked' | 'revokedAll' | 'signedOutEverywhere'): string {
-    if (notice === 'revoked') return t('settingsApiTokens.notices.revoked');
-    if (notice === 'revokedAll') return t('settingsApiTokens.notices.revokedAll');
-    return t('settingsApiTokens.notices.signedOutEverywhere');
+function resolveOperationNotice(notice: 'revoked' | 'revokedAll'): string {
+    return notice === 'revoked' ? t('settingsApiTokens.notices.revoked') : t('settingsApiTokens.notices.revokedAll');
 }
 
 const stylesheet = StyleSheet.create((theme) => ({

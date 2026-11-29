@@ -6,7 +6,7 @@ import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/mode
 import { t, type TranslationKeyNoParams } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
-import type { ApiTokenSettingsErrorCode, ApiTokenSettingsToken } from './apiTokenSettingsController';
+import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 
 export type ApiTokenListPresentation = 'skeleton' | 'list' | 'listWithRetry' | 'empty' | 'emptyWithRetry' | 'error';
 
@@ -91,8 +91,8 @@ export function buildApiTokenRowPresentation(params: Readonly<{
     };
 }
 
-export function resolveApiTokenOperationErrorMessageKey(error: ApiTokenSettingsErrorCode | null): TranslationKeyNoParams {
-    if (error === 'unsupported') return 'settingsApiTokens.encryption.unsupported';
+export function resolveApiTokenOperationErrorMessageKey(error: unknown): TranslationKeyNoParams {
+    if (error === 'unsupported' || error === 'unsupported_action') return 'settingsApiTokens.encryption.unsupported';
     if (error === 'api_token_encryption_not_ready') return 'settingsApiTokens.encryption.notReady';
     if (error === 'api_token_encryption_stale') return 'settingsApiTokens.encryption.stale';
     if (error === 'api_token_id_conflict') return 'settingsApiTokens.encryption.idConflict';

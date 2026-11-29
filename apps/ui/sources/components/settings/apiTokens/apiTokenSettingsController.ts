@@ -1,5 +1,4 @@
 import { AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema, formatAccountApiTokenCredentialV1, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, parseAccountApiTokenBearerV1, type AccountApiTokenSummaryV1, type AccountApiTokensUpdateActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { AccountSessionsSignOutEverywhereActionOutputV1Schema } from '@happier-dev/protocol/auth/accountSessions';
 import { ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
@@ -109,10 +108,10 @@ export type ApiTokenSettingsState = Readonly<{
         apiToken: ApiTokenSettingsToken;
         acknowledged: boolean;
     }> | null;
-    operation: 'revoke' | 'revokeAll' | 'signOutEverywhere' | null;
+    operation: 'revoke' | 'revokeAll' | null;
     operationTokenId: string | null;
     operationError: ApiTokenSettingsErrorCode | null;
-    operationNotice: 'revoked' | 'revokedAll' | 'signedOutEverywhere' | null;
+    operationNotice: 'revoked' | 'revokedAll' | null;
     /** An existing token's access being edited (`account.apiTokens.update`). */
     accessEdit: Readonly<{
         tokenId: string;
@@ -152,14 +151,13 @@ export type ApiTokenSettingsController = Readonly<{
     ): Promise<boolean>;
     /**
      * The Account and Home a destructive confirmation is about, captured when it opens. Passing it to
-     * `revokeToken`, `revokeAllTokens` or `signOutEverywhere` makes them refuse (`account_changed`)
+     * `revokeToken` or `revokeAllTokens` makes them refuse (`account_changed`)
      * rather than act on whichever Account is active by the time the person confirms.
      */
     captureDestructiveTarget(): ApiTokenSettingsDestructiveTarget | null;
     /** Confirmed dispatch reuses a surface's counted confirmation; Action authorization still runs. */
     revokeToken(tokenId: string, target?: ApiTokenSettingsDestructiveTarget, confirmation?: Readonly<{ confirmed: true }>): Promise<boolean>;
     revokeAllTokens(target?: ApiTokenSettingsDestructiveTarget): Promise<number | null>;
-    signOutEverywhere(target?: ApiTokenSettingsDestructiveTarget, revokeApiTokens?: boolean): Promise<boolean>;
     /** Starts editing a listed token's access from its current grant; false when it is not listed. */
     beginAccessEdit(tokenId: string): boolean;
     setAccessEditGrant(grant: ApiTokenGrantV1): void;
@@ -315,8 +313,7 @@ export function createApiTokenSettingsController(
             | 'account.apiTokens.create'
             | 'account.apiTokens.revoke'
             | 'account.apiTokens.revokeAll'
-            | 'account.apiTokens.update'
-            | 'account.sessions.signOutEverywhere';
+            | 'account.apiTokens.update';
         input: unknown;
         parse(result: ActionExecuteResult): T | null;
         target?: ApiTokenSettingsDestructiveTarget;
@@ -808,23 +805,6 @@ export function createApiTokenSettingsController(
                 recoveryTokenId: null,
             });
             return result.value.revokedCount;
-        },
-        async signOutEverywhere(target, revokeApiTokens) {
-            if (retired || activeRequest) return false;
-            publish({ ...state, operation: 'signOutEverywhere', operationTokenId: null, operationError: null, operationNotice: null });
-            const result = await run({
-                actionId: 'account.sessions.signOutEverywhere',
-                input: revokeApiTokens ? { revokeApiTokens } : {},
-                target,
-                parse: parseWith(AccountSessionsSignOutEverywhereActionOutputV1Schema),
-            });
-            if (result.error === 'scope_retired' || retired) return false;
-            if (!result.value) {
-                publish({ ...state, operation: null, operationError: result.error });
-                return false;
-            }
-            publish({ ...state, operation: null, operationError: null, operationNotice: 'signedOutEverywhere' });
-            return true;
         },
         beginAccessEdit(tokenId) {
             if (retired) return false;
