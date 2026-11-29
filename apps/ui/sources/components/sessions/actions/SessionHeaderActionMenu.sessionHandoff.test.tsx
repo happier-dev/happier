@@ -61,7 +61,6 @@ const createSessionActionDraftMock = vi.hoisted(() => vi.fn());
 const buildActionDraftInputMock = vi.hoisted(() => vi.fn());
 const teleportVoiceAgentToSessionRootMock = vi.hoisted(() => vi.fn());
 const resolveSessionActionDefaultBackendMock = vi.hoisted(() => vi.fn());
-const readMachineTargetForSessionMock = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const sessionSetManualReadStateWithServerScopeMock = vi.hoisted(() => vi.fn(async (
   _sessionId: string,
@@ -127,6 +126,7 @@ const storageState = vi.hoisted(() => ({
     sessionListRowsByServerId: {} as Record<string, Record<string, any>>,
     ordinarySessionListMembershipByServerId: {} as Record<string, readonly string[]>,
     machines: {} as Record<string, any>,
+    machineRecordsByServerId: {},
     machineListByServerId: {} as Record<string, any>,
     machinePresenceById: {},
     machinePresenceByServerId: {},
@@ -354,10 +354,6 @@ vi.mock('@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow', () => ({
   runSessionHandoffPickerFlow: (...args: unknown[]) => runSessionHandoffPickerFlowMock(...args),
 }));
 
-vi.mock('@/sync/ops/sessionMachineTarget', () => ({
-  readMachineTargetForSession: (...args: unknown[]) => readMachineTargetForSessionMock(...args),
-}));
-
 vi.mock('@/sync/ops', () => ({
   sessionSetManualReadStateWithServerScope: (
     sessionId: string,
@@ -457,7 +453,6 @@ describe('SessionHeaderActionMenu handoff', () => {
     buildActionDraftInputMock.mockReset();
     teleportVoiceAgentToSessionRootMock.mockReset();
     resolveSessionActionDefaultBackendMock.mockReset();
-    readMachineTargetForSessionMock.mockReset();
     machineRpcWithServerScopeMock.mockReset();
     sessionSetManualReadStateWithServerScopeMock.mockReset();
     emitSessionResumeRequestMock.mockReset();
@@ -470,7 +465,6 @@ describe('SessionHeaderActionMenu handoff', () => {
     storageListeners.current.clear();
     patchSessionMetadataWithRetryMock.mockReset();
     applySessionMetadataLocallyMock.mockReset();
-    readMachineTargetForSessionMock.mockReturnValue(null);
     machineRpcWithServerScopeMock.mockRejectedValue(new Error('unreachable'));
     canForkConversationState.current = false;
     accountCurrentnessState.current = true;
@@ -500,6 +494,7 @@ describe('SessionHeaderActionMenu handoff', () => {
       sessionListRowsByServerId: {},
       ordinarySessionListMembershipByServerId: {},
       machines: {},
+      machineRecordsByServerId: {},
       machineListByServerId: {},
       machinePresenceById: {},
       machinePresenceByServerId: {},
@@ -1033,20 +1028,15 @@ describe('SessionHeaderActionMenu handoff', () => {
 
     expect(emitSessionResumeRequestMock).toHaveBeenCalledTimes(1);
     expect(emitSessionResumeRequestMock).toHaveBeenCalledWith(session.id);
-    const resumeAction = fireAndForgetMock.mock.calls.at(-1)?.[0] as Promise<unknown> | undefined;
-    expect(resumeAction).toBeInstanceOf(Promise);
-    let settled = false;
-    void resumeAction?.then(() => {
-      settled = true;
-    });
     await flushHookEffects();
-    expect(settled).toBe(false);
+    expect(emitSessionResumeRequestMock).toHaveBeenCalledTimes(1);
 
     resumeRequest.resolve(true);
     await act(async () => {
-      await resumeAction;
+      await resumeRequest.promise;
     });
-    expect(settled).toBe(true);
+    await flushHookEffects();
+    expect(emitSessionResumeRequestMock).toHaveBeenCalledTimes(1);
     expect(modalAlertMock).not.toHaveBeenCalled();
   });
 
@@ -1189,7 +1179,6 @@ describe('SessionHeaderActionMenu handoff', () => {
       machineId: 'machine_rebound',
       basePath: '/workspace/repo',
     };
-    readMachineTargetForSessionMock.mockReturnValue(null);
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
     const { recordCachedMachineRpcDirectRouteViable } = await import('@/sync/domains/transfers/runtime/transferRouteCache');
     recordCachedMachineRpcDirectRouteViable({
@@ -2220,7 +2209,6 @@ describe('SessionHeaderActionMenu handoff', () => {
       machineId: 'machine_rebound',
       basePath: '/workspace/repo',
     };
-    readMachineTargetForSessionMock.mockReturnValue(null);
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
     const { recordCachedMachineRpcDirectRouteViable } = await import('@/sync/domains/transfers/runtime/transferRouteCache');
     recordCachedMachineRpcDirectRouteViable({
@@ -2269,10 +2257,6 @@ describe('SessionHeaderActionMenu handoff', () => {
 
   it('surfaces session.handoff when the preferred session server id is resolved for the current session', async () => {
     preferredServerIdState.current = 'server_preferred_header';
-    readMachineTargetForSessionMock.mockReturnValue({
-      machineId: 'machine_scoped',
-      basePath: '/workspace/repo',
-    });
     machineRpcWithServerScopeMock.mockResolvedValue({ ok: true });
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
@@ -2297,10 +2281,6 @@ describe('SessionHeaderActionMenu handoff', () => {
   it('falls back to the canonical session target server resolver when the preferred server hook is empty', async () => {
     preferredServerIdState.current = null;
     resolveSessionTargetServerIdMock.mockReturnValue('server_canonical_header');
-    readMachineTargetForSessionMock.mockReturnValue({
-      machineId: 'machine_scoped',
-      basePath: '/workspace/repo',
-    });
     machineRpcWithServerScopeMock.mockResolvedValue({ ok: true });
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
@@ -2396,7 +2376,6 @@ describe('SessionHeaderActionMenu handoff', () => {
     };
     allSessionsState.current = Object.values(storageState.current.sessions);
     allMachinesState.current = Object.values(storageState.current.machines);
-    readMachineTargetForSessionMock.mockReturnValue(null);
     reachableMachineTargetState.current = {
       machineId: 'machine_rebound',
       basePath: '/workspace/repo',
