@@ -322,12 +322,13 @@ async function runRoundRobinScanPass(input: TriageScanPassInputV1, singlePage = 
         }
 
         const observedAtMs = input.nowMs();
+        const declaredKindIds = new Set(state.lane.declaredKindIds);
         const page: CorpusQualifiedObservationV1[] = [];
         let violation: CorpusQualificationRejectionV1 | null = null;
         for (const observation of result.observations) {
             const qualified = qualifySourceObservation({
                 source: state.lane.source,
-                declaredKindIds: state.lane.declaredKindIds,
+                declaredKindIds,
                 sourceInstanceId: state.lane.sourceInstanceId,
                 observedAtMs,
                 observation,

@@ -120,12 +120,17 @@ async function readWorkItems(request: PluginWorkItemsResolveRequestV1, context: 
                 entryId: demand.task.entryRef.entryId } } satisfies TriageGetInputV1 }] : []));
     // This plugin's task source composes its own admitted list once for both
     // observations and links. Other sources retain their targeted operations.
-    const native = new Map((await getInternalTasks(internal.map(demand => demand.input), context,
-        internal.length === 0 ? undefined : await taskListForSurface(context)))
-        .map((result, index) => [internal[index]!.task, result]));
-    const external = tasks.filter(task => !native.has(task));
-    const externalLinks = external.length === 0 ? []
-        : await relations.readEntries(external.map(task => ({ entryRef: task.entryRef })));
+    const internalTasks = new Set(internal.map(demand => demand.task));
+    const external = tasks.filter(task => !internalTasks.has(task));
+    const [nativeResults, externalLinks] = await Promise.all([
+        internal.length === 0
+            ? Promise.resolve([])
+            : taskListForSurface(context).then(taskList => getInternalTasks(internal.map(demand => demand.input), context, taskList)),
+        external.length === 0
+            ? Promise.resolve([])
+            : relations.readEntries(external.map(task => ({ entryRef: task.entryRef }))),
+    ]);
+    const native = new Map(nativeResults.map((result, index) => [internal[index]!.task, result]));
     const linked = new Map(external.map((task, index) => [task, externalLinks[index]?.result]));
     await Promise.all(demands.map(async ({ task, instances }) => {
         const reads = await Promise.all(instances.map(row => reobserveTriageEntry({

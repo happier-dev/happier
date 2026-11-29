@@ -36,6 +36,7 @@ export { TRIAGE_SAVED_VIEW_PRESENTATIONS_V1 } from '../actions/savedViewsProtoco
 import type { TriageCatalogReadOptionsV1, TriageCatalogStoreV1 } from './accountKvCatalogStore.js';
 
 const storedTriageSavedViews = createProtocolStoredReadSchema(TriageSavedViewsCatalogValueV1Schema);
+const optionalSortSchema = TriageListSortV1Schema.optional();
 
 /**
  * The sole `triage.savedViews` owner: one typed Account KV value, read,
@@ -213,16 +214,20 @@ type FiltersOutcome =
     | Readonly<{ ok: true; filters: SurfaceFilterSelectionV1 }>
     | Readonly<{ ok: false; reason: CorpusSavedViewsRejectionV1 }>;
 
-function readFilters(raw: unknown): FiltersOutcome {
-    const parsed = TriageSurfaceFilterSelectionV1Schema.safeParse(raw);
-    if (!parsed.success) return { ok: false, reason: 'filterValue' };
-    const filters = parsed.data;
-    if (hasDuplicateFacetValue<CorpusSourceFilterValueV1>(filters.sources, triageSourceFilterKeyV1)
+function hasDuplicateFilterFacetValues(filters: SurfaceFilterSelectionV1): boolean {
+    return hasDuplicateFacetValue<CorpusSourceFilterValueV1>(filters.sources, triageSourceFilterKeyV1)
         || hasDuplicateFacetValue<CorpusTypeFilterValueV1>(filters.types, (value) => JSON.stringify([value.source.pluginId, value.source.localId, value.kindId]))
         || hasDuplicateFacetValue<CorpusScopeFilterValueV1>(filters.scopes, triageScopeFilterKeyV1)
         || hasDuplicateFacetValue<CorpusStateFilterValueV1>(filters.states, (value) => value)
         || hasDuplicateFacetValue<CorpusAttentionFilterValueV1>(filters.attention, (value) => value)
-        || hasDuplicateFacetValue(filters.labels ?? [], value => value)) {
+        || hasDuplicateFacetValue(filters.labels ?? [], value => value);
+}
+
+function readFilters(raw: unknown): FiltersOutcome {
+    const parsed = TriageSurfaceFilterSelectionV1Schema.safeParse(raw);
+    if (!parsed.success) return { ok: false, reason: 'filterValue' };
+    const filters = parsed.data;
+    if (hasDuplicateFilterFacetValues(filters)) {
         return { ok: false, reason: 'duplicateFacetValue' };
     }
     return { ok: true, filters };
@@ -253,7 +258,7 @@ function readView(viewId: string, draft: Readonly<{
     if (!query.success) return { ok: false, reason: 'query' };
     const order = readClosedValue(ORDERS)(draft.order);
     if (order === null) return { ok: false, reason: 'order' };
-    const sort = TriageListSortV1Schema.optional().safeParse(draft.sort);
+    const sort = optionalSortSchema.safeParse(draft.sort);
     if (!sort.success) return { ok: false, reason: 'sort' };
     const smartPolicy = parseCorpusSmartPolicy(draft.smartPolicy);
     if (smartPolicy === null) return { ok: false, reason: 'smartPolicy' };
@@ -303,23 +308,27 @@ export function parseTriageSavedViews(raw: unknown): CorpusSavedViewsReadV1 {
 
     const views: CorpusSavedViewV1[] = [];
     const ids = new Set<string>();
-    for (const member of candidate.views) {
-        // A view saved before views existed has no `view` member; it presents as List.
-        const view = member;
+    for (const view of candidate.views) {
         if (!VIEW_ID_PATTERN.test(view.viewId)) return unreadable;
         if (ids.has(view.viewId)) return unreadable;
         ids.add(view.viewId);
-        const parsed = readView(view.viewId, {
+        // `storedTriageSavedViews.safeParse(normalized)` already validated label, query,
+        // filters, order, sort, smartPolicy, and view; only cross-item / duplicate-facet
+        // and canonical smart-policy invariants remain.
+        if (hasDuplicateFilterFacetValues(view.filters)) return unreadable;
+        const smartPolicy = parseCorpusSmartPolicy(view.smartPolicy);
+        if (smartPolicy === null) return unreadable;
+        views.push({
+            viewId: view.viewId,
             label: view.label,
             query: view.query,
             filters: view.filters,
             order: view.order,
             ...(view.sort === undefined ? {} : { sort: view.sort }),
-            smartPolicy: view.smartPolicy,
-            ...(view.view === undefined ? {} : { view: view.view }),
+            smartPolicy,
+            // A view saved before views existed has no `view` member; it presents as List.
+            view: view.view ?? 'list',
         });
-        if (!parsed.ok) return unreadable;
-        views.push(parsed.view);
     }
 
     return { kind: 'parsed', value: { v: 1, views } };

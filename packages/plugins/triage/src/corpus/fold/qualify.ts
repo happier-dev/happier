@@ -57,14 +57,18 @@ export type CorpusQualifiedEntryRefResultV1 =
     | Readonly<{ status: 'qualified'; entryRef: TriageEntryRefV1 }>
     | Readonly<{ status: 'rejected'; reason: CorpusQualificationRejectionV1 }>;
 
+function toDeclaredKindIdSet(declaredKindIds: ReadonlySet<string> | readonly string[]): ReadonlySet<string> {
+    return declaredKindIds instanceof Set ? declaredKindIds : new Set(declaredKindIds);
+}
+
 export function qualifyEntryLocalRef(input: Readonly<{
     /** The invoked source contribution identity. A source never supplies it. */
     source: PluginContributionIdentity;
     /** The kinds the invoked source descriptor declares. */
-    declaredKindIds: readonly string[];
+    declaredKindIds: ReadonlySet<string> | readonly string[];
     localRef: TriageSourceEntryLocalRefV1;
 }>): CorpusQualifiedEntryRefResultV1 {
-    const entryRef = qualifyLocalRef(input.source, new Set(input.declaredKindIds), input.localRef);
+    const entryRef = qualifyLocalRef(input.source, toDeclaredKindIdSet(input.declaredKindIds), input.localRef);
     return typeof entryRef === 'string'
         ? { status: 'rejected', reason: entryRef }
         : { status: 'qualified', entryRef };
@@ -92,7 +96,7 @@ export function qualifySourceObservation(input: Readonly<{
     /** The invoked source contribution identity. A source never supplies it. */
     source: PluginContributionIdentity;
     /** The kinds the invoked source descriptor declares. */
-    declaredKindIds: readonly string[];
+    declaredKindIds: ReadonlySet<string> | readonly string[];
     /** The stable configured-instance id this observation was made through. */
     sourceInstanceId: string;
     /** Our clock, stamped once for the whole observation. */
@@ -101,7 +105,7 @@ export function qualifySourceObservation(input: Readonly<{
     /** For an authoritative get or addressed write: the exact requested ref. */
     requestedEntryRef?: TriageEntryRefV1;
 }>): CorpusQualificationResultV1 {
-    const declaredKindIds = new Set(input.declaredKindIds);
+    const declaredKindIds = toDeclaredKindIdSet(input.declaredKindIds);
     const entryRef = qualifyLocalRef(input.source, declaredKindIds, input.observation.localRef);
     if (typeof entryRef === 'string') return { status: 'rejected', reason: entryRef };
     if (input.requestedEntryRef && !sameTriageEntryReference(entryRef, input.requestedEntryRef)) {
