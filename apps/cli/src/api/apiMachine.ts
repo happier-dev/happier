@@ -4072,10 +4072,14 @@ export class ApiMachineClient {
     }
 
     private async notifyManagedMachinePolicyInvalidated(signal?: AbortSignal, change?: ManagedMachinePolicyInvalidation): Promise<void> {
-        for (const listener of this.managedMachinePolicyInvalidationListeners) {
+        // Retained targets apply their own policy and lifetime. The other subscribers
+        // synchronously wake their own work, so none needs another subscriber's result.
+        const outcomes = await Promise.allSettled([...this.managedMachinePolicyInvalidationListeners].map(async listener => {
             signal?.throwIfAborted();
-            await listener(change);
-        }
+            return listener(change);
+        }));
+        // Keep replay and checkpointing behind every entered listener, even on failure.
+        for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
     }
 
     async listPendingRequesterSessionBootstraps(sessionId?: string): Promise<readonly SessionPendingRequesterBootstrapV1[]> {

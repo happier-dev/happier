@@ -11,7 +11,8 @@ import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedSer
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import type { ManagedMachineAcquisitionDriverInput } from './acquire';
-import type { ManagedMachinePolicyInvalidation } from '@/api/apiMachine';
+import { ApiMachineClient, type ManagedMachinePolicyInvalidation } from '@/api/apiMachine';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createManagedNativeInvocation, reconcileManagedMachine } from './reconcile';
 import { createManagedMachineAcquisitionDriver, createManagedMachineControllerClient } from './acquire';
 import { ensureAcceptedManagedWorkspaceTarget, registerSessionTargetWorkspace, resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
@@ -1434,39 +1435,68 @@ describe('Session placement on a managed target (driver)', () => {
         expect(h.calls).toEqual([]);
     });
 
-    it('admits once across native effects, ignores unrelated pushes, and revokes a running channel on its selected row change', async () => {
+    it('revokes a running managed Session while an unrelated target policy read is pending', async () => {
         const h = harness({ holdStream: true, guest: true });
-        const session = new AbortController();
-        onTestFinished(() => { session.abort(); });
-        let admitted = true;
+        const client = new ApiMachineClient(h.input.token, { id: h.input.controller.machineId, encryptionMode: 'plain',
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+        const feed = client as unknown as {
+            notifyManagedMachinePolicyInvalidated(signal: undefined, change: ManagedMachinePolicyInvalidation): Promise<void>;
+        };
+        const notify = (change: ManagedMachinePolicyInvalidation) => feed.notifyManagedMachinePolicyInvalidated(undefined, change);
+        const slowSession = new AbortController();
+        const memberSession = new AbortController();
+        onTestFinished(async () => { slowSession.abort(); memberSession.abort(); await client.shutdown(); });
+        const otherRow = { ...machine, id: 'other-target' };
         const row = { ...machine, enrolledMachineId: 'guest' };
-        let reads = 0;
-        let notify: ((change?: ManagedMachinePolicyInvalidation) => void | Promise<void>) | undefined;
-        const driver = createManagedMachineAcquisitionDriver({ ...h.input, readTargetCurrent: async () => { reads++; return { machine: row, admitted }; },
-            subscribeManagedMachineChanges: listener => { notify = listener; return () => { notify = undefined; }; } });
-        const target = await driver.openSessionTarget({ managedId: machine.id, sessionId: 's1', requesterAccountId: 'owner',
-            lifetime: session.signal, holder });
-        await target.exec('true', new AbortController().signal);
-        await target.putFile('/g/config', new Uint8Array([1]), new AbortController().signal);
-        const channel = target.openChannel(['holder', 'attach'], new AbortController().signal);
+        const finishSlowRead = createDeferred();
+        const reads: Array<{ id: string; requester: string }> = [];
+        let memberAllowed = true;
+        const driver = createManagedMachineAcquisitionDriver({ ...h.input,
+            subscribeManagedMachineChanges: listener => client.onManagedMachinePolicyInvalidated(listener),
+            readTargetCurrent: async (id, target) => {
+                reads.push({ id, requester: target.requesterAccountId });
+                if (id === otherRow.id) {
+                    if (!memberAllowed) await finishSlowRead.promise;
+                    return { machine: otherRow, admitted: target.requesterAccountId === 'owner' };
+                }
+                return { machine: row, admitted: memberAllowed && target.requesterAccountId === 'team-member' };
+            },
+        });
+        const memberRequest = { managedId: row.id, sessionId: 'member-session', lifetime: memberSession.signal, holder };
+        await expect(driver.openSessionTarget({ ...memberRequest, requesterAccountId: 'foreign-account' }))
+            .rejects.toMatchObject({ code: 'managed_target_access_unavailable' });
+        expect(h.calls).toEqual([]);
+        const slow = await driver.openSessionTarget({ managedId: otherRow.id, sessionId: 'owner-session',
+            requesterAccountId: 'owner', lifetime: slowSession.signal, holder });
+        const target = await driver.openSessionTarget({ ...memberRequest, requesterAccountId: 'team-member' });
+        const admissions = [{ id: row.id, requester: 'foreign-account' }, { id: otherRow.id, requester: 'owner' },
+            { id: row.id, requester: 'team-member' }];
+        await target.exec('true', memberSession.signal);
+        await target.putFile('/g/config', new Uint8Array([1]), memberSession.signal);
+        const channel = target.openChannel(['holder', 'attach'], memberSession.signal);
         const closed = new Promise(resolve => channel.once('close', resolve));
         channel.resume();
         await expect.poll(() => h.calls.includes('stream')).toBe(true);
-        expect(reads).toBe(1);
-        await notify!({ kind: 'managed', managedIds: ['unrelated-target'] });
-        await notify!({ kind: 'machines', machineIds: ['unrelated-machine'] });
-        expect(reads).toBe(1);
+        await notify({ kind: 'managed', managedIds: ['unrelated-target'] });
+        await notify({ kind: 'machines', machineIds: ['unrelated-machine'] });
+        expect(reads).toEqual(admissions);
 
-        // Home withdraws access while custody stays the same. The push revokes the open channel.
-        admitted = false;
-        await notify!({ kind: 'machines', machineIds: ['guest'] });
-        await closed;
-        expect(reads).toBe(2);
-        // ...and every later call is refused before native IO.
-        const before = h.calls.length;
-        await expect(target.exec('true', new AbortController().signal)).rejects.toMatchObject({ code: 'intent_changed' });
-        expect(h.calls.length).toBe(before);
-        expect(reads).toBe(2);
+        memberAllowed = false;
+        const applying = notify({ kind: 'managed', managedIds: [otherRow.id, row.id] });
+        try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(target.lifetime.aborted).toBe(true);
+            await closed;
+            expect(slow.lifetime.aborted).toBe(false);
+            const before = h.calls.length;
+            await expect(target.exec('true', memberSession.signal)).rejects.toMatchObject({ code: 'intent_changed' });
+            expect(h.calls.length).toBe(before);
+            expect(reads).toEqual([...admissions, ...admissions.slice(1)]);
+        } finally {
+            finishSlowRead.resolve();
+            await applying;
+        }
+        expect(reads).toEqual([...admissions, ...admissions.slice(1)]);
     });
 
     it('keeps an admitted owner Session transport available for Stop after Forget archives its attachment', async () => {

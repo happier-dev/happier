@@ -339,11 +339,11 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 const requested: number[] = [];
                 const persistedWhilePaging: number[] = [];
                 let idle = true;
-                mockAccountGet(async (url, options) => {
+                mockAccountGet(async url => {
                     if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'coalesce-account' } };
                     if (url.includes('/v1/machines/')) return { status: 200, data: { machine } };
                     if (url.includes('/v2/changes')) {
-                        const after = Number((options?.params as { after: number }).after);
+                        const after = Number(new URL(url).searchParams.get('after'));
                         requested.push(after);
                         persistedWhilePaging.push(await storage.readAccountChangesCursor('coalesce-account'));
                         if (idle) return { status: 200, data: { changes: [], nextCursor: after } };
@@ -421,10 +421,10 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             const materialized = new Set<string>();
             let deliveries = 0;
             let interrupted = true;
-            mockAccountGet(async (url, options) => {
+            mockAccountGet(async url => {
                 if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'coalesce-account' } };
                 if (url.includes('/v2/changes')) {
-                    const after = Number((options?.params as { after: number }).after);
+                    const after = Number(new URL(url).searchParams.get('after'));
                     requested.push(after);
                     if (after === 210 && interrupted) {
                         // The process has consumed a page, but its only durable
@@ -667,6 +667,79 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             }
         } finally { await client.shutdown(); }
     });
+    it.each(['applied', 'listener-failed', 'listener-cancelled', 'feed-cancelled'] as const)(
+        'applies independent managed listeners concurrently before checkpointing (%s)', async outcome => {
+            await withRealCheckpoint(async storage => {
+                const machine: Machine = { id: 'managed-listener-controller', encryptionMode: 'plain', metadata: null,
+                    metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+                mockAccountGet(async url => {
+                    if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'coalesce-account' } };
+                    if (url.includes('/v2/changes')) return { status: 200, data: { nextCursor: 11, changes: [{
+                        cursor: 11, kind: 'account', entityId: 'managed-row', changedAt: 11,
+                        hint: { managedMachinePolicy: true, machineId: machine.id },
+                    }] } };
+                    throw new Error(`Unexpected managed listener route: ${new URL(url).pathname}`);
+                });
+                const client = new ApiMachineClient('token', machine);
+                client.onConnectedServicesProjection(async () => {});
+                const slowStarted = createDeferred();
+                const finishSlow = createDeferred();
+                const finishFast = createDeferred();
+                const controller = new AbortController();
+                const failure = outcome === 'listener-failed' ? new Error('Managed listener failed')
+                    : new DOMException('Managed listener cancelled', 'AbortError');
+                const applied: string[] = [];
+                const slow = vi.fn(async () => {
+                    slowStarted.resolve();
+                    await finishSlow.promise;
+                    applied.push('slow');
+                });
+                const fast = vi.fn(async () => {
+                    await finishFast.promise;
+                    if (outcome === 'listener-failed' || outcome === 'listener-cancelled') throw failure;
+                    applied.push('fast');
+                });
+                client.onManagedMachinePolicyInvalidated(slow);
+                client.onManagedMachinePolicyInvalidated(fast);
+                const sync = (client as unknown as {
+                    syncChangesOnConnect(options: { reason: 'live' }, signal: AbortSignal): Promise<void>;
+                }).syncChangesOnConnect({ reason: 'live' }, controller.signal);
+                const settled = vi.fn();
+                const result = sync.then(() => { settled(); }, error => { settled(); return error; });
+                try {
+                    await Promise.race([slowStarted.promise, sync]);
+                    expect(slow).toHaveBeenCalledTimes(1);
+                    expect(fast).toHaveBeenCalledTimes(1);
+                    expect(applied).toEqual([]);
+                    expect(checkpointIo.publications).toEqual([]);
+
+                    if (outcome === 'feed-cancelled') controller.abort(failure);
+                    finishFast.resolve();
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                    expect(applied).toEqual(outcome === 'listener-failed' || outcome === 'listener-cancelled'
+                        ? [] : ['fast']);
+                    expect(settled).not.toHaveBeenCalled();
+                    expect(await storage.readAccountChangesCursor('coalesce-account')).toBe(10);
+                    expect(checkpointIo.publications).toEqual([]);
+
+                    finishSlow.resolve();
+                    expect(await result).toBe(outcome === 'applied' ? undefined : failure);
+                    expect(applied.at(-1)).toBe('slow');
+                    expect(slow).toHaveBeenCalledTimes(1);
+                    expect(fast).toHaveBeenCalledTimes(1);
+                    expect(await storage.readAccountChangesCursor('coalesce-account')).toBe(outcome === 'applied' ? 11 : 10);
+                    expect(checkpointIo.publications.filter(path => path.endsWith('changes-cursors.json')))
+                        .toHaveLength(outcome === 'applied' ? 1 : 0);
+                } finally {
+                    finishFast.resolve();
+                    finishSlow.resolve();
+                    await result;
+                    await client.shutdown();
+                }
+            });
+        },
+    );
+
     it('classifies targeted Machine invalidations and controller policy or completeness wakes', async () => {
         const machine: Machine = { id: 'policy-controller', encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
