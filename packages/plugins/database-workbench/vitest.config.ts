@@ -1,6 +1,6 @@
 import { defineConfig } from 'vitest/config';
 import { build, normalizePath, type Plugin } from 'vite';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
@@ -42,6 +42,9 @@ function sqliteWorkerFixture(): Plugin {
                         rollupOptions: { output: { format: 'es', entryFileNames: 'sqlite.mjs' } },
                     },
                 });
+                await writeFile(resolve(output, 'package.json'), JSON.stringify({
+                    imports: { '#database-workbench-sqlite-worker': './sqlite.mjs' },
+                }));
                 directory = output;
             } catch (error) {
                 await rm(output, { recursive: true, force: true });
