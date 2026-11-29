@@ -168,9 +168,12 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
       });
       expect(result, JSON.stringify(result)).toMatchObject(succeeds
         ? { ok: true, result: sha }
-        : { ok: false, errorCode: 'plugin_connected_account_native_unavailable', details: {
-          remediation: { kind: 'selectAccount', service },
-        } });
+        : { ok: false, errorCode: 'plugin_connected_account_native_unavailable',
+          error: expect.stringContaining('Choose default connected account'),
+          details: {
+            remediation: { kind: 'selectAccount', service },
+            details: { purpose: { consumer: action, purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE } },
+          } });
       expect(providerPaths).toEqual(succeeds ? ['/repos/example/project', '/repos/example/project/commits/main'] : []);
       if (native) {
         const commandTrace = await readFile(nativeCommandTrace, 'utf8').catch(error => {

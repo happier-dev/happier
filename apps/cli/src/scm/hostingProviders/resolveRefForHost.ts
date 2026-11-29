@@ -27,7 +27,8 @@ const resultSchema = z.union([
     z.object({ kind: z.literal('unavailable'), failure: z.object({ code: z.string().check(z.minLength(1)) }) }),
 ]);
 const refuse = (code: string, cause?: ActionExecuteFailure): never => {
-    throw Object.assign(createActionExecuteFailureError({ ...cause, ok: false, errorCode: code, error: code }), { cause });
+    throw Object.assign(createActionExecuteFailureError({ ...cause, ok: false, errorCode: code,
+        error: cause?.errorCode === code ? cause.error : code }), { cause });
 };
 
 /** The hosting provider owns the remote read; the requester Account executor owns its credential. */

@@ -21,6 +21,7 @@ import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { ManagedMachineControllerError, readManagedNativeFailureDetails } from '@/machines/managed/controllerErrors';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import type { DeploymentTargetRoleResultV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
 /** Throwing host readers retain the Artifact owner's code-only validation cause. */
@@ -178,8 +179,10 @@ function readAuthoredDeploymentFailure(errorCode: string, error: unknown, phase:
             ok: false, errorCode, error: errorCode, details: pluginError.data,
         }) : undefined)
         ?? (!isPluginError(error) && normalized?.errorCode === errorCode ? normalizedDetails : undefined);
+    const authoredRecovery = isRecord(normalizedDetails) && normalizedDetails.name === 'PluginError'
+        && PluginDiagnosticRemediationV1Schema.safeParse(normalizedDetails.remediation).success;
     const failure: ActionExecuteFailure = { ...(normalized?.errorCode === errorCode ? normalizedMetadata : {}),
-        ok: false, errorCode, error: errorCode,
+        ok: false, errorCode, error: normalized?.errorCode === errorCode && authoredRecovery ? normalized.error : errorCode,
         ...(retainedDetails === undefined ? {} : { details: retainedDetails }),
         ...(cause === undefined ? {} : { failureCause: cause }) };
     return cause?.httpStatus === 503 ? projectConfirmedActionHttpRefusal(failure, cause.httpStatus) : failure;

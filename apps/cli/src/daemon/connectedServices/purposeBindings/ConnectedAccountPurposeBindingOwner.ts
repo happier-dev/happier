@@ -1538,7 +1538,15 @@ export function createConnectedAccountPurposeBindingOwner(
       if (before.explicit || !input.nativeService || !dependencies.materializeNative) throw resourceNotSelected(input.purpose);
       if (!nativeService?.success) throw bindingOutOfScope();
       const service = Object.freeze(nativeService.data);
-      const materialization = await dependencies.materializeNative({ service, request: input.request, signal: input.signal });
+      const materialization = await dependencies.materializeNative({ service, request: input.request, signal: input.signal })
+        .catch((error: unknown) => {
+          if (!isPluginError(error) || error.code !== 'plugin_connected_account_native_unavailable') throw error;
+          const { consumer, purpose } = input.purpose;
+          throw new PluginError({ ...error.data,
+            message: `Use Choose default connected account to select a connection for ${consumer.pluginId}/${consumer.localId} (${purpose}).`,
+            details: { purpose: input.purpose, ...(error.data.details === undefined ? {} : { native: error.data.details }) },
+          }, { cause: error });
+        });
       input.signal.throwIfAborted();
       return materialization;
     }
