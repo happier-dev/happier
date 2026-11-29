@@ -93,7 +93,7 @@ export function createExecutionRunHostActionCurrentIntentAdapter(deps: Readonly<
     const liveDecision = createLiveApprovalDecision({ read: deps.read, subscribeChanges });
     let created: Readonly<{ artifactId: string }>;
     try {
-      created = await deps.create(request, ready => { void liveDecision.waitForDecision(ready); });
+      created = await deps.create(request, ready => { void liveDecision.register(ready); });
     } catch {
       await liveDecision.cancelCreation();
       return { status: 'unavailable', code: 'execution_run_host_action_current_intent_unavailable' };

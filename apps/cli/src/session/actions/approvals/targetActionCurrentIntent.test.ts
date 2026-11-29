@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { ApprovalExecutionOriginV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createTargetActionCurrentIntentAdapter } from './targetActionCurrentIntent';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
@@ -20,6 +21,33 @@ function deliverApproved(artifactId: string, request: TargetActionApprovalReques
 }
 
 describe('target action current-intent adapter', () => {
+  it('accepts a live decision racing Artifact creation without opening an observer before publication', async () => {
+    const artifactId = 'live-create-race';
+    const read = vi.fn(async () => null);
+    const subscribeChanges = vi.fn(() => ({ dispose() {} }));
+    const adapter = createTargetActionCurrentIntentAdapter({
+      create: async (request, onReady) => {
+        onReady?.({ artifactId, request });
+        const decision = await getSharedBlockingApprovalCoordinator().resolveBlockingDecision({
+          artifactId, decision: 'approve', decisionAuthority: 'present_user',
+          request: { ...request, status: 'approved', decision: { kind: 'approve', decidedAtMs: 2 } },
+        });
+        expect(decision).toEqual({ resolved: true });
+        return { artifactId };
+      },
+      read, subscribeChanges, update: async () => ({ ok: true }),
+    });
+    await expect(adapter({
+      action: { qualifiedId: 'acme.alpha/actions/run', pluginId: 'acme.alpha', localId: 'run',
+        occurrenceId: '7', sourceCustody: developmentCustody, dangerLevel: 'writesRemote',
+        scopes: ['global'], surfaces: ['agent'], hostAccess: [], input: { value: 'write' },
+        policyFingerprint: 'b'.repeat(64), confirmation: { title: 'Apply change' } },
+      fingerprint: 'a'.repeat(64), surface: 'agent', approvalInputCustody: 'live_only',
+    })).resolves.toMatchObject({ status: 'approved', artifactId });
+    expect(read).not.toHaveBeenCalled();
+    expect(subscribeChanges).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('retains the signed proof but only retains durable invocation operands (live custody %s)', async liveOnly => {
     const artifactId = `signed-target-approval-${liveOnly}`;
     const marker = 'synthetic-bound-value';
@@ -39,6 +67,7 @@ describe('target action current-intent adapter', () => {
         accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
         accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: target.machineId,
         installationId: 'owner-installation', actionId, requestId: envelope.requestId,
+        contributedActionId: formatQualifiedPluginActionId(action),
         target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         sessionActionSource: { machineId: target.machineId, installationId: 'owner-installation' },
         sessionActionOrigin: { v: 1, caller, sourceTurnId: 'agent-turn', callerPermissionMode: 'default',
@@ -200,7 +229,7 @@ describe('target action current-intent adapter', () => {
   it('keeps the Artifact observation separate from authenticated decision delivery', async () => {
     const stored: { request: TargetActionApprovalRequestV1 | null } = { request: null };
     let onChange = () => {};
-    let subscribedArtifactId = '';
+    const subscribed = Promise.withResolvers<string>();
     const dispose = vi.fn();
     const adapter = createTargetActionCurrentIntentAdapter({
       now: () => 1,
@@ -208,8 +237,8 @@ describe('target action current-intent adapter', () => {
       read: async () => stored.request,
       update: async () => ({ ok: true }),
       subscribeChanges: (artifactId, change) => {
-        subscribedArtifactId = artifactId;
         onChange = change;
+        subscribed.resolve(artifactId);
         return { dispose };
       },
     });
@@ -217,8 +246,7 @@ describe('target action current-intent adapter', () => {
       action: { qualifiedId: 'acme.alpha/actions/run', pluginId: 'acme.alpha', localId: 'run', occurrenceId: '7', sourceCustody: developmentCustody, dangerLevel: 'destructive', scopes: ['global'], surfaces: ['cli'], hostAccess: [], input: { x: 1 }, secretInputPaths: ['x'], policyFingerprint: 'b'.repeat(64), confirmation: { title: 'Run action' } },
       fingerprint: 'a'.repeat(64), surface: 'cli',
     });
-    await Promise.resolve();
-    expect(subscribedArtifactId).toBe('approval-other-device');
+    await expect(subscribed.promise).resolves.toBe('approval-other-device');
     if (!stored.request) throw new Error('approval_not_created');
     stored.request = { ...stored.request, status: 'approved', updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2 } };
     onChange();

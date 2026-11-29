@@ -45,6 +45,8 @@ export type BlockingApprovalCoordinator = Readonly<{
     signal?: AbortSignal;
     readRequest?: (() => Promise<BlockingApprovalRequest | null>) | null;
     subscribeChanges?: BlockingApprovalChangeSubscription;
+    /** A private waiter can receive an admitted decision before its Artifact is observable. */
+    observeAfter?: Promise<void>;
   }>) => Promise<BlockingApprovalWaitDecision>;
   notifyApprovalUpdated: (args: Readonly<{
     artifactId: string;
@@ -173,7 +175,7 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
   };
 
   return {
-    waitForDecision: ({ artifactId: rawArtifactId, request, signal, readRequest, subscribeChanges }) => {
+    waitForDecision: ({ artifactId: rawArtifactId, request, signal, readRequest, subscribeChanges, observeAfter }) => {
       const artifactId = normalizeId(rawArtifactId);
       if (!artifactId) return Promise.reject(new Error('approval_artifact_id_required'));
       if (signal?.aborted) {
@@ -259,15 +261,21 @@ export function createBlockingApprovalCoordinator(): BlockingApprovalCoordinator
             }
           })();
         };
-        try {
-          subscription = subscribeChanges?.(invalidate, (error) => {
-            waiter.reject(error instanceof Error ? error : createCoordinatorError(error, 'approval_feed_failed'));
-          });
-          // Subscribe first so changes racing the initial durable read remain pending.
-          invalidate();
-        } catch (error) {
+        const observationFailed = (error: unknown) => {
           waiter.reject(error instanceof Error ? error : createCoordinatorError(error, 'approval_feed_failed'));
-        }
+        };
+        const observe = () => {
+          if (settled) return;
+          try {
+            subscription = subscribeChanges?.(invalidate, observationFailed);
+            // Subscribe first so changes racing the initial durable read remain pending.
+            invalidate();
+          } catch (error) {
+            observationFailed(error);
+          }
+        };
+        if (observeAfter) void observeAfter.then(observe, observationFailed);
+        else observe();
       });
     },
     notifyApprovalUpdated: ({ artifactId: rawArtifactId, request }) => {

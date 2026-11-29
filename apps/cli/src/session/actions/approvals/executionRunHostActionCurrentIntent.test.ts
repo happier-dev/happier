@@ -30,21 +30,20 @@ describe('createExecutionRunHostActionCurrentIntentAdapter', () => {
   it('separates durable Artifact observation from the matching authenticated live decision', async () => {
     const stored: { request: ExecutionRunHostActionApprovalRequestV1 | null } = { request: null };
     let onChange = () => {};
-    let subscribedArtifactId = '';
+    const subscribed = Promise.withResolvers<string>();
     const dispose = vi.fn();
     const requestIntent = createExecutionRunHostActionCurrentIntentAdapter({
       now: () => 10,
       create: async (request) => { stored.request = request; return { artifactId: 'artifact-other-device' }; },
       read: async () => stored.request,
       subscribeChanges: (artifactId, change) => {
-        subscribedArtifactId = artifactId;
         onChange = change;
+        subscribed.resolve(artifactId);
         return { dispose };
       },
     });
     const pending = requestIntent(subject);
-    await Promise.resolve();
-    expect(subscribedArtifactId).toBe('artifact-other-device');
+    await expect(subscribed.promise).resolves.toBe('artifact-other-device');
     if (!stored.request) throw new Error('approval_not_created');
     stored.request = { ...stored.request, status: 'approved', updatedAtMs: 11, decision: { kind: 'approve', decidedAtMs: 11 } };
     onChange();

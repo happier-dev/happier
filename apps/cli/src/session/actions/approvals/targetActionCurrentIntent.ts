@@ -138,7 +138,7 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
       // continuation only needs a waiter if it actually reaches another decision.
       if (ready.request.approvalInputCustody === 'live_only'
         && ready.request.automaticChecks?.humanApprovalRequired !== false) {
-        void liveDecision.waitForDecision(ready);
+        void liveDecision.register(ready);
       }
     }); }
     catch (error) {

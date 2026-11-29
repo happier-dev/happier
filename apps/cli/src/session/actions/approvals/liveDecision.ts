@@ -13,17 +13,24 @@ export function createLiveApprovalDecision<Request extends BlockingApprovalReque
   const coordinator = getSharedBlockingApprovalCoordinator();
   const creationLifetime = new AbortController();
   const signal = deps.signal ? AbortSignal.any([deps.signal, creationLifetime.signal]) : creationLifetime.signal;
+  const publication = Promise.withResolvers<void>();
   let pending: Promise<BlockingApprovalWaitDecision> | undefined;
+  const register = (ready: Readonly<{ artifactId: string; request: Request }>) => {
+    if (pending) return pending;
+    pending = coordinator.waitForDecision({ ...ready, signal, readRequest: () => deps.read(ready.artifactId),
+      observeAfter: publication.promise,
+      ...(deps.subscribeChanges ? { subscribeChanges: (onChange, onError) => deps.subscribeChanges!(ready.artifactId, onChange, onError) } : {}),
+    });
+    // Creation can reject before the caller can await the decision. Retain
+    // the original creation failure while its owner cancels this waiter.
+    void pending.catch(() => undefined);
+    return pending;
+  };
   return {
+    register,
     waitForDecision(ready: Readonly<{ artifactId: string; request: Request }>) {
-      if (pending) return pending;
-      pending = coordinator.waitForDecision({ ...ready, signal, readRequest: () => deps.read(ready.artifactId),
-        ...(deps.subscribeChanges ? { subscribeChanges: (onChange, onError) => deps.subscribeChanges!(ready.artifactId, onChange, onError) } : {}),
-      });
-      // Creation can reject before the caller can await the decision. Retain
-      // the original creation failure while its owner cancels this waiter.
-      void pending.catch(() => undefined);
-      return pending;
+      publication.resolve();
+      return register(ready);
     },
     async cancelCreation() {
       creationLifetime.abort();
