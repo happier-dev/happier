@@ -10,7 +10,7 @@ import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/appr
 import { deriveArtifactStoredKindV1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { db, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
-import { readStorageInventoryInTx } from './artifactStorageService';
+import { checkArtifactBlobUploadBudgetInSnapshot, readStorageInventoryInTx } from './artifactStorageService';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -153,8 +153,10 @@ describe('Account storage and admitted Artifact page', () => {
                 unmeasuredKinds: [] });
             expect(inventoryResults).toEqual([expect.arrayContaining(Object.keys(breakdown).map(kind => expect.objectContaining({ kind })))]);
             let summaryOnlyQueries = 0;
-            const stopSummaryOnly = observePrismaRequests(db, { before: ({ action }) => {
-                if (action === 'queryRaw') summaryOnlyQueries += 1;
+            const stopSummaryOnly = observePrismaRequests(db, { after: ({ action }, result) => {
+                if (action === 'queryRaw' && Array.isArray(result) && result.some(row => row && Object.hasOwn(row, 'measuredBytes'))) {
+                    summaryOnlyQueries += 1;
+                }
             } });
             const summaryOnly = await app.inject({ url: `${inventoryPath}&paged=true&kinds=`, headers }).finally(stopSummaryOnly);
             expect(summaryOnly.statusCode, summaryOnly.body).toBe(200);
@@ -183,8 +185,18 @@ describe('Account storage and admitted Artifact page', () => {
                 data: { role: 'member' } });
             expect((await app.inject({ url: inventoryPath, headers })).json())
                 .toMatchObject({ unmeasuredKinds: ['profilePictures', 'avatars'] });
-            const allKinds = await inReadSnapshot(tx => readStorageInventoryInTx(tx, owner.id, {}));
-            const { page, ...summary } = allKinds;
+            const inventoryStatements: string[] = [];
+            const stopInventory = observePrismaRequests(db, { before: ({ action, args }) => {
+                if (action === 'queryRaw' && args && typeof args === 'object' && 'query' in args
+                    && typeof args.query === 'string' && /\bWITH\s+artifactUsage\s+AS/i.test(args.query)) {
+                    inventoryStatements.push(args.query);
+                }
+            } });
+            const allKinds = await inReadSnapshot(tx => readStorageInventoryInTx(tx, owner.id, {})).finally(stopInventory);
+            expect.soft(inventoryStatements.length).toBe(1);
+            expect.soft(inventoryStatements.flatMap(query => [...query.matchAll(/\bFROM ["`]UploadedFile["`]/gi)]).length)
+                .toBe(1);
+            const { page } = allKinds;
             const tablesPerStatement: string[][] = [];
             const stopItems = observePrismaRequests(db, { before: ({ action, args }) => {
                 if (action !== 'queryRaw' || !args || typeof args !== 'object' || !('query' in args)
@@ -194,15 +206,10 @@ describe('Account storage and admitted Artifact page', () => {
                 ))]);
             } });
             try {
-                const pets = await inReadSnapshot(tx => readStorageInventoryInTx(tx, owner.id, { kinds: ['accountPets'] }));
-                expect(pets).toEqual({
-                    ...summary,
-                    page: { items: page?.items.filter(item => item.kind === 'accountPets') },
-                });
+                const pets = await inReadSnapshot(tx => readStorageInventoryInTx(tx, owner.id, { kinds: ['accountPets'], cursor }, true));
+                expect(pets).toEqual({ page: { items: page?.items.filter(item => item.kind === 'accountPets') } });
                 expect(pets.page?.items).toMatchObject([{ kind: 'accountPets', storedSizeBytes: 29 }]);
-                expect(tablesPerStatement).toHaveLength(2);
-                expect(tablesPerStatement[0]).toEqual(expect.arrayContaining(['ArtifactBlob', 'AccountPetPackage']));
-                expect(tablesPerStatement[1]).toEqual(['AccountPetPackage']);
+                expect(tablesPerStatement).toEqual([['AccountPetPackage']]);
             } finally { stopItems(); }
             const crossed = await app.inject({ url: `${inventoryPath}&accountId=${foreign.id}`, headers });
             expect(crossed.statusCode).toBe(400);
@@ -211,8 +218,10 @@ describe('Account storage and admitted Artifact page', () => {
             const databaseSummaries: number[] = [];
             const stopPages = observePrismaRequests(db, { after: ({ action }, result) => {
                 if (action !== 'queryRaw' || !Array.isArray(result)) return;
-                if (result.some(row => row && Object.hasOwn(row, 'itemId'))) databasePages.push(result.length);
-                if (result.some(row => row && Object.hasOwn(row, 'measuredBytes'))) databaseSummaries.push(result.length);
+                const pageRows = result.filter(row => row?.itemId != null);
+                const summaryRows = result.filter(row => row?.measuredBytes != null);
+                if (pageRows.length) databasePages.push(pageRows.length);
+                if (summaryRows.length) databaseSummaries.push(summaryRows.length);
             } });
             try {
                 const small = await app.inject({ url: pagedPath, headers });
@@ -332,6 +341,35 @@ describe('Account storage and admitted Artifact page', () => {
             expect(measured.json()).toMatchObject({ totalBytes: totalBytes + 25 * 112 - historyBytes + 7,
                 kinds: { profilePictures: { storedSizeBytes: null } },
                 page: { items: [{ storedSizeBytes: 7 }, { storedSizeBytes: null }, { storedSizeBytes: null }] } });
+
+            const currentBody = Buffer.alloc(128 * 1024, 1);
+            const currentProvenance = Buffer.alloc(128 * 1024, 2);
+            await db.artifact.update({ where: { id: own.id }, data: { body: currentBody, provenance: currentProvenance } });
+            vi.stubEnv('HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES', undefined);
+            vi.stubEnv('HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT', '1');
+            const body = Buffer.alloc(32, 3);
+            const candidateBlobBytes = 29;
+            const projectedBytes = own.header.byteLength + body.byteLength + currentBody.byteLength + currentProvenance.byteLength
+                + Number(currentBlob.storedSizeBytes) + candidateBlobBytes;
+            const limitBytes = projectedBytes - 1;
+            vi.stubEnv('HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES', String(limitBytes));
+            const budgetInput = { accountId: owner.id, artifactId: own.id, plain: false,
+                update: { expectedHeaderVersion: own.headerVersion, expectedBodyVersion: own.bodyVersion }, body, candidateBlobBytes };
+            let downloadedBytes = 0;
+            const stopBudget = observePrismaRequests(db, { after: ({ action, model }, result) => {
+                if (model !== 'Artifact' && action !== 'queryRaw') return;
+                for (const row of Array.isArray(result) ? result : [result]) {
+                    if (row === null || typeof row !== 'object') continue;
+                    for (const value of Object.values(row)) if (ArrayBuffer.isView(value)) downloadedBytes += value.byteLength;
+                }
+            } });
+            const preflight = await checkArtifactBlobUploadBudgetInSnapshot(budgetInput).finally(stopBudget);
+            expect.soft(preflight).toEqual({ error: 'quota_exceeded', budget: 'document', limitBytes, usedBytes: projectedBytes });
+            expect.soft(downloadedBytes).toBe(0);
+            await expect(checkArtifactBlobUploadBudgetInSnapshot({ ...budgetInput,
+                update: { expectedBodyVersion: own.bodyVersion - 1 } })).resolves.toBeNull();
+            await expect(checkArtifactBlobUploadBudgetInSnapshot({ ...budgetInput, artifactId: plugin.id,
+                candidateBlobBytes: projectedBytes })).resolves.toBeNull();
         } finally {
             await app.close();
             await harness.close();

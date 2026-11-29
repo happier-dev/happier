@@ -167,6 +167,10 @@ type InventoryItemRow = InventorySizeRow & { itemId: string; parentKey: string; 
     createdAt: Date | bigint | number | string | null; authorAccountId: string | null;
     discussionOwnerAccountId: string | null; artifactStoredKind: string | null;
     artifactDeletedAt: Date | bigint | number | string | null };
+type InventoryQueryRow = (InventoryItemRow & { rowType: 'item' }) | {
+    rowType: 'summary'; kind: StorageInventoryKindV1; measuredBytes: ByteCount; unknown: ByteCount;
+    itemCount: ByteCount; artifactBilledBytes: ByteCount | null;
+};
 
 function projectInventoryItem(row: InventoryItemRow, viewerAccountId: string): StorageInventoryItemV1 {
     let location: StorageInventoryItemV1['location'];
@@ -238,11 +242,12 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
         JOIN ${name("DiscussionAttachment")} att ON att.${name("messageId")} = m.${name("id")}
         WHERE ${discussionId ? sql.sql`d.${name("id")} = ${discussionId}`
             : sql.sql`d.${name("ownerAccountId")} = ${accountId}`} AND att.${name("removedByAccountId")} IS NULL ${readable}`;
-    const inventoryColumns = sql.join([
-        'kind', 'itemId', 'parentKey', 'parentItemId', 'storedSizeBytes', 'createdAt',
+    const itemColumns = [
+        'itemId', 'parentKey', 'parentItemId', 'storedSizeBytes', 'createdAt',
         'authorAccountId', 'discussionOwnerAccountId', 'artifactStoredKind', 'artifactDeletedAt',
-    ].map(name));
-    const inventoryRows = (kinds?: readonly StorageInventoryKindV1[]) => {
+    ].map(name);
+    const inventoryColumns = sql.join([name('kind'), ...itemColumns]);
+    const inventoryRows = (kinds?: readonly StorageInventoryKindV1[], materialize = false) => {
         const includes = (kind: StorageInventoryKindV1) => kinds === undefined || kinds.includes(kind);
         const arms: Sql[] = [];
         if (includes('discussionAttachments')) arms.push(discussionRows);
@@ -271,15 +276,19 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
             if (includes('accountPets')) arms.push(sql.sql`
             SELECT 'accountPets', ${name("id")}, '', NULL, ${name("sizeBytes")}, ${name("createdAt")}, NULL, NULL, NULL, NULL
             FROM ${name("AccountPetPackage")} WHERE ${name("accountId")} = ${accountId} AND ${name("deletedAt")} IS NULL`);
-            if (includes('profilePictures')) arms.push(sql.sql`
-            SELECT 'profilePictures', ${name("id")}, '', NULL, ${name("storedSizeBytes")}, ${name("createdAt")}, NULL, NULL, NULL, NULL
-            FROM ${name("UploadedFile")} WHERE ${name("accountId")} = ${accountId}
-            AND ${name("reuseKey")} IN (${sql.join([publicProfilePictureAppliedReuseKey,
-                publicProfilePictureRejectedReuseKey, publicProfilePictureWritingReuseKey])})`);
-            if (includes('avatars')) arms.push(sql.sql`
-            SELECT 'avatars', ${name("id")}, '', NULL, ${name("storedSizeBytes")}, ${name("createdAt")}, NULL, NULL, NULL, NULL
-            FROM ${name("UploadedFile")} WHERE ${name("accountId")} = ${accountId}
-            AND ${name("reuseKey")} LIKE ${uploadedPublicImageUrlReuseKeyPrefix + '%'}`);
+            const profilePictures = includes('profilePictures');
+            const avatars = includes('avatars');
+            if (profilePictures || avatars) {
+                const picture = sql.sql`${name("reuseKey")} IN (${sql.join([publicProfilePictureAppliedReuseKey,
+                    publicProfilePictureRejectedReuseKey, publicProfilePictureWritingReuseKey])})`;
+                const avatar = sql.sql`${name("reuseKey")} LIKE ${uploadedPublicImageUrlReuseKeyPrefix + '%'}`;
+                const kind = profilePictures && avatars ? sql.sql`CASE WHEN ${picture} THEN 'profilePictures' ELSE 'avatars' END`
+                    : profilePictures ? sql.sql`'profilePictures'` : sql.sql`'avatars'`;
+                const filter = profilePictures && avatars ? sql.sql`(${picture} OR ${avatar})` : profilePictures ? picture : avatar;
+                arms.push(sql.sql`
+                SELECT ${kind}, ${name("id")}, '', NULL, ${name("storedSizeBytes")}, ${name("createdAt")}, NULL, NULL, NULL, NULL
+                FROM ${name("UploadedFile")} WHERE ${name("accountId")} = ${accountId} AND ${filter}`);
+            }
             // Put typed createdAt columns before NULL-only arms for PostgreSQL's pairwise UNION typing.
             if (includes('pluginCollections')) arms.push(sql.sql`
             SELECT 'pluginCollections', ${name("collectionId")}, ${name("pluginId")}, NULL, ${name("encodedBytes")}, NULL, NULL, NULL, NULL, NULL
@@ -290,28 +299,33 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
             WHERE tm.${name("accountId")} = ${accountId} AND tm.${name("status")} = 'active'
             AND tm.${name("role")} = 'owner' AND t.${name("logo")} IS NOT NULL`);
         }
-        return sql.sql`WITH ${artifactUsage} inventory (${inventoryColumns}) AS (${sql.join(arms, ' UNION ALL ')})`;
+        // MySQL materializes the Account inventory because UNION ALL prevents CTE merging.
+        const shared = materialize && !mysql ? sql.sql`MATERIALIZED` : sql.empty;
+        return sql.sql`WITH ${artifactUsage} inventory (${inventoryColumns}) AS ${shared} (${sql.join(arms, ' UNION ALL ')})`;
     };
-    const inventory = inventoryRows();
     let after: z.infer<typeof inventoryCursor> | undefined;
     if (selection?.cursor) {
         try { after = inventoryCursor.parse(JSON.parse(Buffer.from(selection.cursor, 'base64url').toString('utf8'))); }
         catch { throw new InvalidStorageInventoryCursorError(); }
     }
-    const readPage = async (selection: InventorySelection, after: z.infer<typeof inventoryCursor> | undefined):
-        Promise<StorageInventoryContinuationV1['page']> => {
-        if (selection.kinds?.length === 0 || (discussionId && selection.kinds && !selection.kinds.includes('discussionAttachments'))) {
-            return { items: [] };
+    const wantsItems = selection !== undefined && selection.kinds?.length !== 0
+        && (!discussionId || !selection.kinds || selection.kinds.includes('discussionAttachments'));
+    const size = sql.sql`COALESCE(${name("storedSizeBytes")}, -1)`;
+    const position = sql.sql`kind, ${name("parentKey")}, ${name("itemId")}`;
+    const order = sql.sql`${size} DESC, ${position}`;
+    const pageQuery = (kinds?: readonly StorageInventoryKindV1[]) => {
+        const conditions: Sql[] = [];
+        if (after) {
+            // Some narrowed inventories store sizes as Int, but a cursor can carry any safe byte count.
+            const cursorSize = mysql ? sql.sql`CAST(${after[0]} AS SIGNED)` : sql.sql`CAST(${after[0]} AS BIGINT)`;
+            conditions.push(sql.sql`(${size} < ${cursorSize} OR (${size} = ${cursorSize}
+                AND (${position}) > (${after[1]}, ${after[2]}, ${after[3]})))`);
         }
-
-        const size = sql.sql`COALESCE(${name("storedSizeBytes")}, -1)`;
-        const position = sql.sql`kind, ${name("parentKey")}, ${name("itemId")}`;
-        const seek = after ? sql.sql`WHERE (${size} < ${after[0]} OR (${size} = ${after[0]}
-            AND (${position}) > (${after[1]}, ${after[2]}, ${after[3]})))` : sql.empty;
-        const found = await tx.$queryRaw<InventoryItemRow[]>(sql.sql`
-            ${discussionId || selection.kinds === undefined ? inventory : inventoryRows(selection.kinds)}
-            SELECT * FROM inventory ${seek}
-            ORDER BY ${size} DESC, ${position} LIMIT ${inventoryPageSize + 1}`);
+        if (kinds) conditions.push(sql.sql`kind IN (${sql.join(kinds)})`);
+        const where = conditions.length ? sql.sql`WHERE ${sql.join(conditions, ' AND ')}` : sql.empty;
+        return sql.sql`SELECT * FROM inventory ${where} ORDER BY ${order} LIMIT ${inventoryPageSize + 1}`;
+    };
+    const projectPage = (found: readonly InventoryItemRow[]): StorageInventoryContinuationV1['page'] => {
         const visible = found.slice(0, inventoryPageSize);
         const last = visible.at(-1);
         const nextCursor = found.length > inventoryPageSize && last
@@ -320,33 +334,40 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
         return { items: visible.map(row => projectInventoryItem(row, accountId)),
             ...(nextCursor ? { nextCursor } : {}) };
     };
-    if (rowsOnly && selection && after) return { page: await readPage(selection, after) };
+    if (rowsOnly && selection && after) {
+        const found = wantsItems ? await tx.$queryRaw<InventoryItemRow[]>(sql.sql`
+            ${inventoryRows(discussionId ? undefined : selection.kinds)} ${pageQuery()}`) : [];
+        return { page: projectPage(found) };
+    }
 
     const artifactLimitBytes = discussionId ? null
         : (await readArtifactBudgetInTx(tx, accountId, await readHomeEffectiveEnv({ tx }))).limitBytes;
-    const billed = artifactLimitBytes === null ? sql.empty : sql.sql`,
+    const billed = artifactLimitBytes === null ? sql.sql`NULL` : sql.sql`
         SUM(CASE WHEN kind IN ('artifacts', 'artifactOldVersions')
             AND ${artifactKindBillsSql(dialect, name("artifactStoredKind"))}
-            THEN ${name("storedSizeBytes")} ELSE 0 END) AS ${name("artifactBilledBytes")}`;
-    const rows = await tx.$queryRaw<Array<{
-        kind: StorageInventoryKindV1;
-        measuredBytes: ByteCount;
-        unknown: ByteCount;
-        itemCount: ByteCount;
-        artifactBilledBytes?: ByteCount;
-    }>>(sql.sql`
+            THEN ${name("storedSizeBytes")} ELSE 0 END)`;
+    const totals = sql.sql`
+        SELECT 'summary' AS ${name('rowType')}, kind,
+            COALESCE(SUM(${name("storedSizeBytes")}), 0) AS ${name("measuredBytes")},
+            COUNT(*) - COUNT(${name("storedSizeBytes")}) AS ${name('unknown')},
+            COUNT(*) AS ${name("itemCount")}, ${billed} AS ${name("artifactBilledBytes")}
+        FROM inventory GROUP BY kind`;
+    const inventory = inventoryRows(undefined, wantsItems);
+    const rows = await tx.$queryRaw<InventoryQueryRow[]>(wantsItems ? sql.sql`
         ${inventory}
-        SELECT kind, COALESCE(SUM(${name("storedSizeBytes")}), 0) AS ${name("measuredBytes")},
-            COUNT(*) - COUNT(${name("storedSizeBytes")}) AS unknown,
-            COUNT(*) AS ${name("itemCount")} ${billed}
-        FROM inventory GROUP BY kind`);
+        SELECT * FROM (
+            SELECT totals.*, ${sql.join(itemColumns.map(column => sql.sql`NULL AS ${column}`))} FROM (${totals}) totals
+            UNION ALL
+            SELECT 'item', kind, NULL, NULL, NULL, NULL, ${sql.join(itemColumns)}
+            FROM (${pageQuery(selection.kinds)}) page
+        ) result ORDER BY ${order}` : sql.sql`${inventory} ${totals}`);
     const kinds: NonNullable<StorageInventoryV1['kinds']> = {};
     const byKind: StorageInventoryV1['byKind'] = {
         artifacts: 0, pluginArtifacts: 0, discussionAttachments: 0, accountPets: 0, pluginCollections: 0,
     };
     const unmeasuredKinds: StorageInventoryV1['unmeasuredKinds'] = [];
     let totalBytes = 0;
-    const byRowKind = new Map(rows.map(row => [row.kind, row]));
+    const byRowKind = new Map(rows.flatMap(row => row.rowType === 'summary' ? [[row.kind, row] as const] : []));
     for (const kind of StorageInventoryKindV1Schema.options) {
         if (discussionId && kind !== 'discussionAttachments') continue;
         const row = byRowKind.get(kind);
@@ -363,7 +384,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
         ...(artifactLimitBytes === null ? {} : { artifactBilledBytes: storageSize(
             storageSize(byRowKind.get('artifacts')?.artifactBilledBytes ?? 0)
             + storageSize(byRowKind.get('artifactOldVersions')?.artifactBilledBytes ?? 0)) }) };
-    return selection ? { ...summary, kinds, page: await readPage(selection, after) } : summary;
+    return selection ? { ...summary, kinds, page: projectPage(rows.filter(row => row.rowType === 'item')) } : summary;
 }
 
 /** Same snapshot as the admitted page. Work is proportional to page rows and their stored versions. */
@@ -492,17 +513,26 @@ export async function checkArtifactBlobUploadBudgetInSnapshot(input: Readonly<{
             return checkArtifactStorageBudgetInTx(tx, { ...next, freshCreate: true,
                 nextKind: input.nextKind ?? null, nextHeaderBytes: nextHeaderBytes ?? 0 });
         }
-        const current = await tx.artifact.findFirst({ where: { id: artifactId, accountId, ...artifactVisibleWhere }, select: {
-            headerVersion: true, bodyVersion: true, header: true, body: true, provenance: true, currentBlobId: true, kind: true,
-        } });
+        const { sql, identifier: name, bytes, mysql } = storageSql();
+        const [current] = await tx.$queryRaw<Array<{
+            headerVersion: ByteCount; bodyVersion: ByteCount; currentBlobId: string | null; kind: string | null;
+            headerBytes: ByteCount; bodyBytes: ByteCount; provenanceBytes: ByteCount;
+        }>>(sql.sql`
+            SELECT ${name('headerVersion')}, ${name('bodyVersion')}, ${name('currentBlobId')}, ${name('kind')},
+                ${bytes('header')} AS ${name('headerBytes')}, ${bytes('body')} AS ${name('bodyBytes')},
+                COALESCE(${bytes('provenance')}, 0) AS ${name('provenanceBytes')}
+            FROM ${name('Artifact')} a
+            WHERE a.${name('id')} = ${artifactId} AND a.${name('accountId')} = ${accountId}
+                AND a.${name('deletedAt')} IS NULL AND ${sql.raw(artifactOrdinarySqlPredicate(mysql))}`);
         // A version mismatch goes through the incumbent replay/CAS path.
-        if (!current || current.bodyVersion !== update.expectedBodyVersion
-            || (update.expectedHeaderVersion !== undefined && current.headerVersion !== update.expectedHeaderVersion)) return null;
+        if (!current || Number(current.bodyVersion) !== update.expectedBodyVersion
+            || (update.expectedHeaderVersion !== undefined && Number(current.headerVersion) !== update.expectedHeaderVersion)) return null;
+        const currentHeaderBytes = storageSize(current.headerBytes);
         return checkArtifactStorageBudgetInTx(tx, { ...next, artifactId, nextBlobId: null, currentKind: current.kind,
             nextKind: input.nextKind === undefined ? current.kind : input.nextKind,
-            nextHeaderBytes: nextHeaderBytes ?? current.header.byteLength,
-            currentHeaderBytes: current.header.byteLength, currentBodyBytes: current.body.byteLength,
-            currentProvenanceBytes: current.provenance?.byteLength ?? 0,
+            nextHeaderBytes: nextHeaderBytes ?? currentHeaderBytes,
+            currentHeaderBytes, currentBodyBytes: storageSize(current.bodyBytes),
+            currentProvenanceBytes: storageSize(current.provenanceBytes),
             currentBlobId: current.currentBlobId, retainCurrentBody: true });
     }, { transactionClass: 'artifact-blob-quota-snapshot' });
 }
