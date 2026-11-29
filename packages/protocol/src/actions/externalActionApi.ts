@@ -1,5 +1,6 @@
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
-import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { formatQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
+import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ManagedAdmissionPresetContentV1Schema } from '../machines/managed/managedMachinePresetContentCarrierV1.js';
 import { ManagedMachinePresetV1BaseSchema } from '../machines/managed/managedMachinePresetStructureV1.js';
@@ -1042,6 +1043,7 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   terminalId: z.optional(TerminalStreamReadRequestSchema.shape.terminalId),
   target: z.optional(ExternalActionTargetV1Schema),
   pluginInvocation: z.optional(DaemonPluginMountedInvocationV1Schema),
+  contributedAction: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
   payload: z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1), maxCodeUnits(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES_V2)) }),
   managedCreationCodec: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   managedAdmission: z.optional(ExternalActionManagedAdmissionV1Schema),
@@ -1211,6 +1213,36 @@ export function projectExternalActionTerminalSessionBindingV1(input: Readonly<{
     || input.envelope.v === 2 && input.envelope.requesterOperationRead) return undefined;
   const terminalId = projectExternalActionTerminalSessionEnvelopeIdV1(input);
   return terminalId === undefined ? undefined : { terminalId };
+}
+
+/** Public contributed Action identity on `action.invoke`; private input stays sealed. */
+export function projectExternalActionContributedActionV1(
+  actionId: string,
+  input: unknown,
+): PluginContributionIdentityV1 | undefined {
+  if (actionId !== ACTION_INVOKE_ACTION_ID_V1) return undefined;
+  return z.looseObject({ action: asProtocolZod(PluginContributionIdentityV1Schema) }).parse(input).action;
+}
+
+/** V1 reads the invoked contribution from plaintext; V2 authenticates the public envelope operand. */
+export function projectExternalActionContributedActionEnvelopeV1(input: Readonly<{
+  actionId: string;
+  envelope: ExternalActionRequestEnvelope;
+}>): PluginContributionIdentityV1 | undefined {
+  if (input.envelope.v === 1) {
+    return projectExternalActionContributedActionV1(input.actionId, input.envelope.input);
+  }
+  if (input.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
+    if (input.envelope.contributedAction !== undefined) throw new TypeError('Unexpected contributed Action');
+    return undefined;
+  }
+  const contributed = PluginContributionIdentityV1Schema.parse(input.envelope.contributedAction);
+  const readAction = input.envelope.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
+    ? input.envelope.deploymentReadAdmission.action : undefined;
+  if (readAction && formatQualifiedPluginActionId(readAction) !== formatQualifiedPluginActionId(contributed)) {
+    throw new TypeError('Mismatched contributed Action admission');
+  }
+  return contributed;
 }
 /** One selection projection for editable defaults and creation preparation. */
 export function projectExternalActionProjectSessionDefaultsAdmissionV1(actionId: string, input: unknown): ProjectSessionDefaultsAdmissionV1 | undefined {
@@ -1574,9 +1606,11 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     custodianAccountId: ExternalActionServerPrincipalIdV1Schema,
     installationId: ExternalActionTargetIdV1Schema,
     /** Effective grant already decided by Home Machine admission, never an operation-selected role. */
-    admittedMachineRole: z.optional(z.enum(['use', 'manage'])),
+    admittedMachineRole: z.optional(MachineAccessRoleV1Schema),
     workspaceSyncAdmission: z.optional(WorkspaceSyncAdmissionV1Schema),
     actionId: ExternalActionActionIdV1Schema,
+    /** Home-derived admitted contributed Action identity when `actionId === 'action.invoke'`. */
+    contributedActionId: z.optional(QualifiedPluginActionIdSchema),
     /** Original runtime demand, authenticated with the exact request digest and target. */
     machineRuntimeDemand: z.optional(z.literal('required')),
     requestId: ExternalActionRequestIdV1Schema,
@@ -1769,6 +1803,14 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     : qualifiedManagedQueryRead ? value.target.kind !== 'machine' || value.target.machineId !== value.machineId
       : value.deploymentReadAdmission !== undefined) {
     context.addIssue({ code: 'custom', path: ['deploymentReadAdmission'], message: 'Deployment reads bind their exact authenticated receiver and operation.' });
+  }
+  if (value.contributedActionId !== undefined) {
+    if (value.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
+      context.addIssue({ code: 'custom', path: ['contributedActionId'], message: 'Only action.invoke binds a contributed Action identity.' });
+    } else if (value.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
+      && formatQualifiedPluginActionId(value.deploymentReadAdmission.action) !== value.contributedActionId) {
+      context.addIssue({ code: 'custom', path: ['contributedActionId'], message: 'Contributed Action identity must match deployment read admission.' });
+    }
   }
   const telemetry = value.deploymentReadAdmission && 'telemetryCollector' in value.deploymentReadAdmission
     ? value.deploymentReadAdmission.telemetryCollector : undefined;

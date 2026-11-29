@@ -18,7 +18,9 @@ import { isPluginError } from '@happier-dev/plugin-sdk';
 import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, projectExternalActionExecutionResultV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRunNowIdempotencyKeyV1, projectExternalActionApprovalDecisionAdmissionV1,
-  projectRegistryAppUpdateAdmissionV1, projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1 } from '@happier-dev/protocol/actions/externalActionApi';
+  projectRegistryAppUpdateAdmissionV1, projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1,
+  projectExternalActionContributedActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectDeploymentReadAdmissionV1, projectExternalActionDeploymentLinkEnvironmentIdV1,
   projectExternalActionDeploymentMetadataEnvironmentIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectPrivateMountedDatabaseReadInputV1, readDeploymentReadAdmissionHomeIdV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -615,6 +617,15 @@ async function executeExternalActionRequest(input: Readonly<{
   // Signed outer admission facts and private opened input must describe the
   // same invocation before approval, native submission or Session birth.
   try {
+    const expectedContributedAction = projectExternalActionContributedActionV1(actionId.data, decodedInput);
+    if (envelope.data.v === 2 && !sameStrictJsonValue(expectedContributedAction, envelope.data.contributedAction)) {
+      throw new TypeError('Contributed Action admission mismatch');
+    }
+    const boundContributedActionId = executionAuthorization?.success ? executionAuthorization.data.binding.contributedActionId : undefined;
+    if (boundContributedActionId !== undefined
+      && (!expectedContributedAction || formatQualifiedPluginActionId(expectedContributedAction) !== boundContributedActionId)) {
+      throw new TypeError('Signed contributed Action mismatch');
+    }
     const appAdmission = executionAuthorization?.success ? executionAuthorization.data.binding.registryAppUpdateAdmission : undefined;
     if (executionAuthorization?.success
       && (!sameStrictJsonValue(appAdmission, projectRegistryAppUpdateAdmissionV1(actionId.data, decodedInput))

@@ -18,6 +18,7 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     projectExternalActionDeploymentLinkEnvelopeEnvironmentIdV1, projectExternalActionDeploymentLinkEnvelopeReplacementV1,
     projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1, projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1,
     projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1,
+    projectExternalActionContributedActionEnvelopeV1,
     projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -664,6 +665,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         let deploymentReadAdmission: ExternalActionExecutionAuthorizationV1['binding']['deploymentReadAdmission'];
         let registryAppUpdateAdmission: ExternalActionExecutionAuthorizationV1['binding']['registryAppUpdateAdmission'];
         let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
+        let contributedAction: ReturnType<typeof projectExternalActionContributedActionEnvelopeV1>;
         let deploymentNativeAdmission: ReturnType<typeof projectExternalActionDeploymentNativeEnvelopeAdmissionV1>;
         let deploymentLinkEnvironmentId: string | undefined;
         let deploymentLinkReplacement: ReturnType<typeof projectExternalActionDeploymentLinkEnvelopeReplacementV1>;
@@ -681,6 +683,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
             registryAppUpdateAdmission = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
             discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
+            contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
         } catch {
             return { kind: 'invalid_request', errorCode: 'invalid_envelope',
                 ...(request.envelope.requestId ? { requestId: request.envelope.requestId } : {}) };
@@ -755,6 +758,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     deploymentMetadataReceiptId, deploymentMetadataEnvironmentId,
                     presetPreparationAdmission, deploymentNativeAdmission, managedInput: managedAdmission?.input,
                 }),
+                ...(contributedAction ? { contributedAction } : {}),
                 deploymentNativeAdmission,
                 deploymentLinkEnvironmentId,
                 ...(deploymentLinkReplacement ? { deploymentLinkReplacement } : {}),

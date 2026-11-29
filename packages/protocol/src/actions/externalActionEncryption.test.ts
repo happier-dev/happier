@@ -248,6 +248,21 @@ describe('whole external Action encryption', () => {
       envelope: missing, binding: bindingRequest, material })).toBeNull();
   });
 
+  it('binds receipt observation to the selected Environment and receipt in the sealed request', () => {
+    const observer = { ...binding, actionId: 'deployments.receipts.observe' };
+    const input = { serverId: binding.serverIdentityId, environmentId: 'environment', deploymentId: 'receipt' };
+    const open = (envelope: ReturnType<typeof sealExternalActionRequestV2>) => openExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: observer, material,
+    });
+    const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding: observer, input, material, randomBytes });
+    expect(open(request)).toEqual({ input });
+    expect.soft(request.deploymentMetadataReceiptId).toBe(input.deploymentId);
+    expect(open({ ...request, deploymentMetadataReceiptId: 'unrelated' })).toBeNull();
+    const { deploymentMetadataReceiptId: _receipt, ...unscoped } = request;
+    expect(open(unscoped)).toBeNull();
+  });
+
   it('keeps managed guest diagnostics encrypted while binding its exact resource for admission', () => {
     const recoveryBinding = { ...binding, actionId: 'machines.managed.inspect' };
     const input = { homeId: 'home', managedId: 'resource', includeGuestDiagnostics: true };
@@ -820,6 +835,47 @@ describe('whole external Action encryption', () => {
           environmentId: environment.environmentId, targetLinkId: target.targetLinkId, databaseTarget } },
         binding: readBinding, material })).toBeNull();
     }
+  });
+
+  it('authenticates the non-content contributedAction identity on ordinary V2 action.invoke requests', () => {
+    const contributedAction = { pluginId: 'com.acme.runner', localId: 'deploy-step' };
+    const input = { action: contributedAction, input: { secretToken: 'requester-private-token' } };
+    const invokeBinding = { ...binding, actionId: 'action.invoke' };
+    const request = sealExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding: invokeBinding, input, material, randomBytes,
+    });
+    expect(request.contributedAction).toEqual(contributedAction);
+    expect(JSON.stringify(request)).not.toContain('requester-private-token');
+    expect(openExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      envelope: request, binding: invokeBinding, material,
+    })).toEqual({ input });
+
+    const phases: string[] = [];
+    expect(openExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      envelope: { ...request, contributedAction: { pluginId: 'com.acme.runner', localId: 'other-step' } },
+      binding: invokeBinding, material,
+      onFailure: failure => { phases.push(failure.phase); },
+    })).toBeNull();
+    const { contributedAction: _stripped, ...withoutContributed } = request;
+    expect(openExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      envelope: withoutContributed, binding: invokeBinding, material,
+      onFailure: failure => { phases.push(failure.phase); },
+    })).toBeNull();
+    expect(phases).toEqual(['contributed_action_admission', 'contributed_action_admission']);
+
+    const ordinary = sealExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding, input: { sessionId: 'session-1', text: 'hello' }, material, randomBytes,
+    });
+    expect(ordinary).not.toHaveProperty('contributedAction');
+    expect(openExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      envelope: { ...ordinary, contributedAction }, binding, material,
+    })).toBeNull();
   });
 
   it.each(['deployments.health.read', 'deployments.drift.read', 'deployments.logs.read'] as const)(

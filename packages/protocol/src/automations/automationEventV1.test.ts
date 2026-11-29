@@ -196,6 +196,42 @@ describe('Automation event V1 contracts', () => {
     });
   });
 
+  it('admits qualified plugin Action IDs alongside built-in Action IDs in completesActionIds', () => {
+    const source = {
+      sourceContractVersion: 1,
+      supportedObservationTransports: ['checkpointedPull'],
+      sourceConfigSchema: { type: 'object', additionalProperties: false },
+      setupActionRef: { pluginId: 'com.acme.runner', localId: 'setup' },
+    };
+    const valid = [
+      'scm.worktree.remove',
+      'com.acme.runner/actions/run',
+      'com.acme.runner/actions/health/http',
+    ];
+    expect(PluginEventAutomationDeclarationV1Schema.parse({
+      v: 1,
+      eligible: true,
+      completesActionIds: valid,
+      completionOutcome: 'succeeded',
+      source,
+    }).completesActionIds).toEqual(valid);
+
+    for (const malformed of [
+      'com.acme.runner/run',
+      'com.acme.runner/actions/',
+      'not-a-valid-action-id',
+      'bad/actions/run',
+    ]) {
+      expect(PluginEventAutomationDeclarationV1Schema.safeParse({
+        v: 1,
+        eligible: true,
+        completesActionIds: [malformed],
+        completionOutcome: 'succeeded',
+        source,
+      }).success, malformed).toBe(false);
+    }
+  });
+
   it('admits declaration-owned observation-only authoring intent without execution inputs', () => {
     const source = { sourceContractVersion: 1, supportedObservationTransports: ['checkpointedPull'],
       sourceConfigSchema: { type: 'object', additionalProperties: false },

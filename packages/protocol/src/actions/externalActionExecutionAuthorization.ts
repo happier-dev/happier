@@ -5,6 +5,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 export { bindScmRefineSavedSessionV1, verifyScmRefineSavedSessionV1, isScmRefineInputPurposeV1,
   isScmRefineInputRpcPurposeV1 } from './executor/scmRefineInputPurpose.js';
 import { computeCanonicalDomainSeparatedDigest, encodeCanonicalLengthDelimited } from '../crypto/canonicalDigest.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { ActionResolvedSessionTargetsV1Schema, type ActionResolvedSessionTargetsV1 } from './sessionTargetV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
@@ -43,6 +44,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionRequestIdV1Schema, E
   projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
   projectExternalActionDiscussionEnvelopeOperandsV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
+  projectExternalActionContributedActionEnvelopeV1,
   ExternalActionExecutionAuthorizationV1Schema,
   type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1,
   type ExternalActionTargetV1, type ExternalActionRequestEnvelope } from './externalActionApi.js';
@@ -83,7 +85,10 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
       || !sameStrictJsonValue(binding.sessionPresetAcquisition ? { selection: binding.sessionPresetAcquisition.selection,
         controller: binding.sessionPresetAcquisition.controller } : undefined, input.envelope.sessionSpawnAdmission?.managedPresetAcquisition)) return false;
     const discussion = projectExternalActionDiscussionEnvelopeOperandsV1(input);
+    const contributedAction = projectExternalActionContributedActionEnvelopeV1(input);
+    const expectedContributedActionId = contributedAction ? formatQualifiedPluginActionId(contributedAction) : undefined;
     return binding.actionId === input.actionId && binding.machineId === input.machineId
+      && binding.contributedActionId === expectedContributedActionId
       && (terminalSession !== undefined || binding.requestId === input.envelope.requestId)
       && binding.requesterOperationRead === (input.envelope.v === 2 ? input.envelope.requesterOperationRead : undefined)
       && binding.idempotencyKey === input.envelope.idempotencyKey

@@ -1004,3 +1004,40 @@ it('binds no session from an old-shape V2 read and refuses a session root presen
   expect(bound(seal('later-page', 'terminal-a'))).toBe(false);
   expect(bound(seal('later-page', 'terminal-b', true))).toBe(false);
 });
+
+it.each(['plain', 'e2ee'] as const)('binds exact contributedActionId on %s action.invoke authorization roots and refuses mismatch', mode => {
+  const actionId = 'action.invoke';
+  const target = { kind: 'machine', machineId: 'shared-machine' } as const;
+  const contributedAction = { pluginId: 'com.acme.runner', localId: 'deploy-step' };
+  const contributedActionId = 'com.acme.runner/actions/deploy-step';
+  const input = { action: contributedAction, input: { secret: 'requester-private' } };
+  const requestId = `contributed-${mode}`;
+  const envelope = mode === 'plain' ? { v: 1 as const, requestId, target, input }
+    : sealExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding: { serverIdentityId: 'srv_home', accountId: 'requester', actionId, requestId, target,
+        authentication: { kind: 'account', tokenEpoch: 1 } },
+      input, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) }, randomBytes: n => new Uint8Array(n).fill(2),
+    });
+  const baseBinding = {
+    accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account' as const, tokenEpoch: 1 },
+    serverIdentityId: 'srv_home', machineId: target.machineId, installationId: 'installation', actionId,
+    admittedMachineRole: 'manage' as const, requestId, target, accountEncryptionMode: mode,
+    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+  };
+  const boundRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1, token: 'proof', binding: { ...baseBinding, contributedActionId },
+  }).binding;
+  expect(isExternalActionAuthorizationBoundToEnvelope(boundRoot, { actionId, machineId: target.machineId, envelope })).toBe(true);
+  const unboundRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1, token: 'proof', binding: baseBinding,
+  }).binding;
+  expect(isExternalActionAuthorizationBoundToEnvelope(unboundRoot, { actionId, machineId: target.machineId, envelope })).toBe(false);
+  const mismatchedRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1, token: 'proof', binding: { ...baseBinding, contributedActionId: 'com.acme.runner/actions/other' },
+  }).binding;
+  expect(isExternalActionAuthorizationBoundToEnvelope(mismatchedRoot, { actionId, machineId: target.machineId, envelope })).toBe(false);
+  expect(ExternalActionExecutionAuthorizationV1Schema.safeParse({
+    v: 1, token: 'proof', binding: { ...baseBinding, actionId: 'session.message.send', contributedActionId },
+  }).success).toBe(false);
+});

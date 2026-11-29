@@ -1,12 +1,14 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { ActionIdSchema } from '../actions/actionIds.js';
-import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { ActionIdSchema, type ActionId } from '../actions/actionIds.js';
+import { QualifiedPluginActionIdSchema, type QualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+
+export type AutomationTriggerActionIdV1 = ActionId | QualifiedPluginActionId;
 
 /** Action routing identities remain independent of private subject definitions. */
-export const AutomationTriggerActionIdV1Schema = lazyZodSchema(() => z.union([
+export const AutomationTriggerActionIdV1Schema: z.ZodMiniType<string> = lazyZodSchema(() => z.union([
   ActionIdSchema,
-  z.string().check(z.refine(value => parseQualifiedPluginActionId(value) !== null)),
+  QualifiedPluginActionIdSchema,
 ]));
 export const AutomationActionPhaseV1Schema = lazyZodSchema(() => z.enum(['before', 'after']));
 

@@ -13,15 +13,16 @@ import { projectDeploymentNativeAdmissionV1,
     createDeploymentCandidatePublicationV1, projectExternalActionDeploymentMetadataEnvironmentIdV1,
     projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1,
     isDeploymentReceiptObservationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { EmbedConfigV1Schema, StoredEmbedConfigV1Schema, type EmbedConfigV1 } from '@happier-dev/protocol/embed';
-import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
+import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import {
     VerifiedEphemeralSessionRunnerPrincipalSchema,
@@ -160,8 +161,8 @@ export type VerifiedApiTokenPrincipal = Readonly<{
 }>;
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null };
@@ -430,6 +431,8 @@ type CreateApiTokenParams = Readonly<{
 export type ApiTokenRevocation = Readonly<{ revoked: boolean; revokedTokenIds: readonly string[] }>;
 export type ApiTokenRevokeAllResult = Readonly<{ revokedCount: number; revokedTokenIds: readonly string[] }>;
 export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
+    /** Home-derived contributed Action identity projected from an `action.invoke` envelope. */
+    contributedAction?: PluginContributionIdentityV1;
     /** Internal placement decision; no public request/binding field is trusted. */
     managedCreationRecovery?: true;
     managedMachineAdmission?: import('@happier-dev/protocol/machines/machineAccessV1').SocketRpcMachineAdmissionContextV1
@@ -920,8 +923,34 @@ class AuthModule {
         if (input.projectSourceCheckoutId !== undefined && projectSourceCheckoutId !== input.projectSourceCheckoutId) {
             throw refuse('project_source_checkout');
         }
+        if ('contributedActionId' in input && input.contributedActionId !== undefined) {
+            throw refuse('contributed_action_id_supplied');
+        }
+        let contributedActionId: QualifiedPluginActionId | undefined;
+        if (input.actionId === ACTION_INVOKE_ACTION_ID_V1) {
+            const inputAction = inputRecord?.action === undefined ? undefined
+                : PluginContributionIdentityV1Schema.safeParse(inputRecord.action);
+            if (inputAction && !inputAction.success) throw refuse('contributed_action_input', 'invalid_envelope');
+            const resolved = context.contributedAction ?? inputAction?.data
+                ?? (input.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
+                    ? input.deploymentReadAdmission.action : undefined);
+            if (!resolved && (context.input !== undefined || !('authentication' in input))) {
+                throw refuse('contributed_action_missing', 'invalid_envelope');
+            }
+            if (resolved) {
+                const qualified = formatQualifiedPluginActionId(resolved);
+                if ((context.contributedAction && formatQualifiedPluginActionId(context.contributedAction) !== qualified)
+                    || (inputAction?.success && formatQualifiedPluginActionId(inputAction.data) !== qualified)
+                    || (input.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1
+                        && formatQualifiedPluginActionId(input.deploymentReadAdmission.action) !== qualified)) {
+                    throw refuse('contributed_action_mismatch', 'invalid_envelope');
+                }
+                contributedActionId = qualified;
+            }
+        }
         const parsedBinding = requesterBinding ?? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({
             ...input, ...bindingIdentity,
+            ...(contributedActionId ? { contributedActionId } : {}),
             ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
             ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
             ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
@@ -1087,10 +1116,7 @@ class AuthModule {
         const principal = admittedApiPrincipal ?? mintApiTokenPrincipal ?? presetApiPrincipal ?? await this.verifyCurrentApiTokenPrincipal(supplied);
         if (!principal) throw refuse('api_principal_current', 'invalid_token');
         const qualifiedAction = parseQualifiedPluginActionId(supplied.actionId);
-        const invokedAction = supplied.actionId === "action.invoke"
-            ? PluginContributionIdentityV1Schema.safeParse(inputRecord?.action) : null;
-        const contributedQualifiedId = qualifiedAction ? supplied.actionId
-            : invokedAction?.success ? formatQualifiedPluginActionId(invokedAction.data) : undefined;
+        const contributedQualifiedId = qualifiedAction ? supplied.actionId : supplied.contributedActionId;
         if (!isApiTokenGrantWithinV1(supplied.grant, principal.grant)) throw refuse('grant_ceiling');
         if (supplied.automationId !== automationId) throw refuse('automation_id');
         if (supplied.actionId === 'deployments.deploy') {

@@ -3,8 +3,7 @@ import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
 import { AutomationSubjectKindV1Schema, type AutomationSubjectKindV1 } from './automationSubjectV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { ActionIdSchema, type ActionId } from '../actions/actionIds.js';
-import { AutomationActionOutcomeV1Schema, type AutomationActionOutcomeV1 } from './automationActionIdentityV1.js';
+import { AutomationActionOutcomeV1Schema, AutomationTriggerActionIdV1Schema, type AutomationActionOutcomeV1, type AutomationTriggerActionIdV1 } from './automationActionIdentityV1.js';
 
 import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBoundsV1.js';
 import {
@@ -57,7 +56,8 @@ export type AutomationObservationTransportKindV1 = z.infer<
 >;
 
 /** Descriptor-only eligibility on the canonical Event contribution. */
-const completionActionIdSchema: z.ZodMiniType<ActionId> = lazyZodSchema(() => ActionIdSchema);
+const completionActionIdSchema: z.ZodMiniType<AutomationTriggerActionIdV1> =
+  lazyZodSchema(() => AutomationTriggerActionIdV1Schema) as unknown as z.ZodMiniType<AutomationTriggerActionIdV1>;
 function createPluginEventAutomationDeclarationV1Schema() {
 return z.strictObject({
   v: z.literal(1),
@@ -149,7 +149,7 @@ return z.strictObject({
 export type PluginEventAutomationDeclarationV1 = {
   v: 1;
   eligible: true;
-  completesActionIds?: ActionId[];
+  completesActionIds?: AutomationTriggerActionIdV1[];
   completionOutcome?: AutomationActionOutcomeV1;
   subjects?: PluginSubjectProjectionV1[];
   subjectKinds?: AutomationSubjectKindV1[];

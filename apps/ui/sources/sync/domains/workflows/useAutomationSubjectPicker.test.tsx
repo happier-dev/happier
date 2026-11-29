@@ -13,6 +13,7 @@ import { useAutomationSubjectPicker } from './useAutomationSubjectPicker';
 import { PluginProjectedActionV2Schema, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { projectPluginSubjectKindDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -123,7 +124,8 @@ it.each([{ query: 'fix' }, { query: 'fix', limit: 3 }])('uses contributed page d
         if (request.path === '/v1/actions/action.invoke/execution-authorization') {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
             return Response.json({ v: 1, token: 'picker-action-proof', binding: { serverIdentityId, accountId: 'author',
-                authentication: { kind: 'account', tokenEpoch: 0 }, actionId: 'action.invoke', requestId: envelope.requestId,
+                authentication: { kind: 'account', tokenEpoch: 0 }, actionId: 'action.invoke',
+                contributedActionId: formatQualifiedPluginActionId(action), requestId: envelope.requestId,
                 target: envelope.target, machineId, installationId: machine.installationId, custodianAccountId: 'author',
                 accountEncryptionMode: 'plain', machineRuntimeDemand: 'required',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });

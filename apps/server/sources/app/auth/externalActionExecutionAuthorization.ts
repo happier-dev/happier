@@ -401,7 +401,9 @@ export function projectExternalActionMintInput(input: Readonly<{
     }
     if (deploymentMetadataEnvironmentId !== undefined) return { environmentId: deploymentMetadataEnvironmentId };
     return input.presetPreparationAdmission ?? input.deploymentNativeAdmission ?? envelope.sessionSpawnAdmission ?? input.managedInput
-        ?? (input.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? readExternalActionManagedAcquireAdmission(envelope)?.input : undefined);
+        ?? (input.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? readExternalActionManagedAcquireAdmission(envelope)?.input : undefined)
+        ?? (input.actionId === ACTION_INVOKE_ACTION_ID_V1 && envelope.contributedAction
+            ? { action: envelope.contributedAction } : undefined);
 }
 
 /** Public spawn operands bind their destination through the existing API owner. */
@@ -1179,12 +1181,13 @@ async function readCurrentExternalActionPrincipal(
     const principal = await auth.verifyCurrentApiTokenPrincipal(binding, undefined, reader);
     if (!principal || !isApiTokenGrantWithinV1(binding.grant, principal.grant)) return null;
     const qualifiedAction = parseQualifiedPluginActionId(binding.actionId);
+    const contributedQualifiedId = qualifiedAction ? binding.actionId : binding.contributedActionId;
     if (!binding.usageCollectorParent && !evaluateApiTokenGrantV1({
         grant: principal.grant,
         actionId: qualifiedAction ? "action.invoke" : readExternalActionCredentialActionId(binding),
         contributedActionAdmission: 'pre_open',
         automationAdmission: 'pre_open',
-        ...(qualifiedAction ? { contributedQualifiedId: binding.actionId } : {}),
+        ...(contributedQualifiedId ? { contributedQualifiedId } : {}),
         target: binding.target,
         targetMachineId: binding.machineId,
         automationId: binding.automationId,
@@ -5539,7 +5542,12 @@ export async function verifyExternalActionMachinePublicationRequester(input: Rea
     if (!await readAdmittedExternalActionMachineInTx(db, binding, input.machineId, input.installationId)) return null;
     // Settlement of the admitted operation was authorized at its admission; every
     // other purpose (reads, status, Machine updates) still needs the current role.
-    if (input.completesAdmittedAction && await input.completesAdmittedAction(binding.actionId)) return binding.accountId;
+    // Contributed Actions routed via `action.invoke` settle under their signed
+    // admitted effect identity, never the opaque wrapper `action.invoke`.
+    const admittedEffectActionId = binding.actionId === ACTION_INVOKE_ACTION_ID_V1
+        ? binding.contributedActionId ?? null : binding.actionId;
+    if (input.completesAdmittedAction && admittedEffectActionId !== null
+        && await input.completesAdmittedAction(admittedEffectActionId)) return binding.accountId;
     return await resolveEffectiveMachineRoleInTx(db, { machineId: input.machineId, actorAccountId: binding.accountId })
         ? binding.accountId : null;
 }

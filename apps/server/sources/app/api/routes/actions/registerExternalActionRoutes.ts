@@ -34,6 +34,7 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1,
     projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
     projectExternalActionDiscussionEnvelopeOperandsV1, isExternalActionWorkflowActionIdV1,
+    projectExternalActionContributedActionEnvelopeV1,
     projectExternalActionTerminalSessionBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import {
@@ -819,6 +820,7 @@ export function registerExternalActionRoutes(
             let projectSessionDefaultsAdmission: ExternalActionExecutionAuthorizationBindingV1['projectSessionDefaultsAdmission'];
             let projectSourceCheckoutId: ExternalActionExecutionAuthorizationBindingV1['projectSourceCheckoutId'];
             let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
+            let contributedAction: ReturnType<typeof projectExternalActionContributedActionEnvelopeV1>;
             let managedAdmission: ExternalActionExecutionAuthorizationBindingV1['managedAdmission'];
             let deploymentNativeAdmission: ReturnType<typeof projectExternalActionDeploymentNativeEnvelopeAdmissionV1>;
             let deploymentLinkEnvironmentId: string | undefined;
@@ -847,6 +849,8 @@ export function registerExternalActionRoutes(
                 projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutEnvelopeIdV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({
+                    actionId: actionId.data, envelope: body.data.envelope });
+                contributedAction = projectExternalActionContributedActionEnvelopeV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 managedAdmission = readExternalActionManagedControlAdmission(actionId.data, body.data.envelope)
                     ?? readExternalActionManagedRecoveryAdmission(actionId.data, body.data.envelope);
@@ -1016,6 +1020,7 @@ export function registerExternalActionRoutes(
                         deploymentMetadataReceiptId, deploymentMetadataEnvironmentId,
                         presetPreparationAdmission, deploymentNativeAdmission, managedInput: managedAdmission?.input,
                     }),
+                    ...(contributedAction ? { contributedAction } : {}),
                     deploymentNativeAdmission,
                     deploymentReview: body.data.deploymentReview,
                     deploymentLinkEnvironmentId,

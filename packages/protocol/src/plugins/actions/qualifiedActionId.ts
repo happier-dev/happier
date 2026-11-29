@@ -1,3 +1,5 @@
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
 import {
   PluginContributionIdentityV1Schema,
   type PluginContributionIdentityV1,
@@ -5,6 +7,11 @@ import {
 
 /** Canonical durable/settings key for one contributed Action. */
 export type QualifiedPluginActionId = `${string}/actions/${string}`;
+
+/** Runtime validator matching {@link QualifiedPluginActionId}. */
+export const QualifiedPluginActionIdSchema: z.ZodMiniType<QualifiedPluginActionId> = lazyZodSchema(() =>
+  z.string().check(z.refine(value => parseQualifiedPluginActionId(value) !== null)),
+) as unknown as z.ZodMiniType<QualifiedPluginActionId>;
 
 /** Settings, discovery and invocation share this one qualified-identity grammar. */
 export function formatQualifiedPluginActionId(

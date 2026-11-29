@@ -16,6 +16,7 @@ import {
     projectExternalActionDeploymentPreparationEnvelopeAdmissionV1,
     projectExternalActionPresetPreparationEnvelopeAdmissionV1,
     projectExternalActionDeploymentReadEnvelopeAdmissionV1,
+    projectExternalActionContributedActionEnvelopeV1,
     projectWorkspaceSyncAdmissionInputV1,
     deriveWorkspaceSyncRelationshipId,
     isDeploymentEnvironmentUpdateNativeAdmissionV1,
@@ -29,6 +30,7 @@ import {
     type ExternalActionRequestEnvelopeV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
     type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -244,6 +246,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1(admittedEnvelope);
                 const presetPreparationAdmission = projectExternalActionPresetPreparationEnvelopeAdmissionV1(admittedEnvelope);
                 const deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1(admittedEnvelope);
+                const contributedAction = projectExternalActionContributedActionEnvelopeV1(admittedEnvelope);
                 const deploymentChildRoot = isDeploymentChildRootActionIdV1(params.actionId, deploymentPreparationAdmission);
                 const deploymentReviewedChildPlan = selectDeploymentReviewedChildPlanV1({ actionId: params.actionId,
                     deploymentPreparationAdmission, deploymentReadAdmission });
@@ -282,6 +285,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         serverIdentityId: params.serverIdentityId, machineId: machine.id,
                         custodianAccountId: params.custodian?.accountId ?? params.accountId, installationId: machine.installationId,
                         accountEncryptionMode: params.encryption ? 'e2ee' : 'plain', actionId: params.actionId,
+                        ...(contributedAction ? { contributedActionId: formatQualifiedPluginActionId(contributedAction) } : {}),
                         requestId: envelope.requestId, target,
                         ...(requesterOperationRead ? { requesterOperationRead: true } : {}),
                         ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
@@ -322,7 +326,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 result = await params.execute(input, { target, invocation: controllerCodec.invocation,
                     authorization: request.executionAuthorization, envelope, requestId: envelope.requestId,
                     signal: init?.signal, requestHeaders });
-            } else if (params.requesterInvocation === 'optional' && !request?.executionAuthorization) {
+            } else if (params.requesterInvocation === 'optional' && !request?.executionAuthorization?.requesterAccountContext) {
                 result = await params.execute(input, { target, envelope, requestId: envelope.requestId, signal: init?.signal, requestHeaders });
             } else if (params.requesterInvocation === 'none') {
                 if (!requesterOperationRead && request?.executionAuthorization?.requesterAccountContext) {

@@ -6,6 +6,7 @@ import { expect, it } from 'vitest';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import {
   bindExternalActionExecutionAuthorizationHttpPathV1,
   EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationV1Schema,
@@ -88,7 +89,9 @@ it.each(['environment', 'account'] as const)('routes a signed %s Usage read from
     mints.push(...environmentIds);
     return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-child-proof',
       telemetryReadInstallationPublicKey: Buffer.from(keys.publicKey).toString('base64url'), binding: {
-        ...parent.binding, actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: envelope.requestId,
+        ...parent.binding, actionId: ACTION_INVOKE_ACTION_ID_V1,
+        contributedActionId: formatQualifiedPluginActionId(read.action),
+        requestId: envelope.requestId,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         telemetryCollectorCodec: true, deploymentReadAdmission: read,
         deploymentTelemetryRead: environmentIds.map(environmentId => ({ environmentId, revision: 1, capabilities: { appLlmCost: true } })),

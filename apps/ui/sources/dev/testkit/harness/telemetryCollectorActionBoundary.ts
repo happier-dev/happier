@@ -10,6 +10,7 @@ import { openExternalActionRequestV2, prepareExternalActionResponseV2,
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DatabaseCaptureCostsReadInputV1Schema, type DatabaseCaptureCostsReadInputV1, type DatabaseCaptureCostsReadResultV1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -111,6 +112,7 @@ export function createTelemetryCollectorActionBoundary(
             accountId: params.accountId,
             authentication: { kind: 'account', tokenEpoch: 0 },
             actionId: 'action.invoke',
+            contributedActionId: formatQualifiedPluginActionId(envelope.deploymentReadAdmission.action),
             requestId: envelope.requestId,
             target: envelope.target,
             machineId: params.machineId,

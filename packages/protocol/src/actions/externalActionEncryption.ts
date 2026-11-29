@@ -41,6 +41,7 @@ import {
   projectExternalActionProjectSessionDefaultsAdmissionV1,
   projectExternalActionProjectSourceCheckoutIdV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
+  projectExternalActionContributedActionV1,
   type ExternalActionRequestEnvelopeV2, type ExternalActionResponseEnvelopeV2, type ExternalActionTargetV1,
   type PreparedExternalActionResponseEnvelope,
 } from './externalActionApi.js';
@@ -157,6 +158,7 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
   const projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsAdmissionV1(payload.actionId, payload.input);
   const projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutIdV1(payload.actionId, payload.input);
   const discussionOperands = projectExternalActionDiscussionOperandsV1(payload.actionId, payload.input);
+  const contributedAction = projectExternalActionContributedActionV1(payload.actionId, payload.input);
   const machineRuntimeDemand = params.projectMachineRuntimeDemand(payload.actionId, payload.input, payload.target);
   const browserSessionId = projectExternalActionBrowserSessionIdV1(payload.actionId, payload.input);
   // Opt-in keeps every other envelope byte-identical, so receivers that predate this operand still accept it.
@@ -173,6 +175,7 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
     ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
     ...(params.sessionSpawnAdmission ? { sessionSpawnAdmission: params.sessionSpawnAdmission } : {}),
     ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}),
+    ...(contributedAction ? { contributedAction } : {}),
     ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
     ...(deploymentLinkEnvironmentId === undefined ? {} : { deploymentLinkEnvironmentId }),
     ...(deploymentLinkReplacement === undefined ? {} : { deploymentLinkReplacement }),
@@ -204,7 +207,7 @@ export function openExternalActionRequestV2(params: Readonly<{
   /** Host-local phase witness; never part of the transport response or opened content. */
   onFailure?: (failure: Readonly<{
     phase: 'envelope_parse' | 'envelope_binding' | 'ciphertext_open' | 'plaintext_parse'
-      | 'plaintext_binding' | 'browser_session_admission' | 'terminal_session_admission' | 'machine_runtime_demand' | 'reset_admission' | 'approval_decision_admission' | 'deployment_read_admission' | 'deployment_link_admission' | 'deployment_metadata_admission' | 'deployment_preparation_admission'
+      | 'plaintext_binding' | 'contributed_action_admission' | 'browser_session_admission' | 'terminal_session_admission' | 'machine_runtime_demand' | 'reset_admission' | 'approval_decision_admission' | 'deployment_read_admission' | 'deployment_link_admission' | 'deployment_metadata_admission' | 'deployment_preparation_admission'
       | 'deployment_native_admission' | 'registry_app_update_admission' | 'project_session_defaults_admission' | 'managed_admission' | 'discussion_admission' | 'plaintext_limit';
     error?: unknown;
   }>) => void;
@@ -239,6 +242,9 @@ export function openExternalActionRequestV2(params: Readonly<{
     if (!decoded.success) return refused(decoded.error);
     phase = 'plaintext_binding';
     if (!matches(decoded.data, params.binding)) return refused();
+    phase = 'contributed_action_admission';
+    if (!sameStrictJsonValue(projectExternalActionContributedActionV1(decoded.data.actionId, decoded.data.input),
+      envelope.contributedAction)) return refused();
     phase = 'browser_session_admission';
     if (projectExternalActionBrowserSessionIdV1(decoded.data.actionId, decoded.data.input) !== envelope.browserSessionId) return refused();
     phase = 'terminal_session_admission';

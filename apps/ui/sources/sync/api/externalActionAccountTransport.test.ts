@@ -5,7 +5,7 @@ import { PluginUiSelectedActionInputCarrierV1Schema } from '@happier-dev/protoco
 import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { bindCallerInput } from '@happier-dev/protocol/actions/executor/callerInput';
@@ -246,6 +246,7 @@ it('seals the mounted selection and operands while Home admits only the database
     homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         return { body: { v: 1, token: 'signed-home-read', binding: { ...route, machineId: 'machine-1',
+            contributedActionId: formatQualifiedPluginActionId(action),
             installationId: 'installation-1', custodianAccountId: route.accountId, accountEncryptionMode: 'plain',
             deploymentReadAdmission: projectDeploymentReadAdmissionV1(route.actionId, { action, input: { target } }),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
