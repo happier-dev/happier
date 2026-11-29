@@ -145,6 +145,9 @@ import type { createAgentProviderCatalogObservationService } from '@/providers/p
 import { resolveDaemonSpawnSessionByNonce } from '../controlClient';
 import type { UsageLimitRecoveryIntent } from '../connectedServices/usageLimitRecovery/UsageLimitRecoveryScheduler';
 import { createInactiveUsageLimitRecoveryCheckOwner } from '../connectedServices/usageLimitRecovery/inactiveUsageLimitRecoveryCheckOwner';
+import { readQuotaRecoveryProviderBindings, readQuotaRecoveryTrigger } from '../connectedServices/usageLimitRecovery/readQuotaRecoveryTrigger';
+import type { ProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
+import { readUsageLimitIssueFingerprintAgentId } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFingerprintAgentId';
 import { createPendingResetStartRecoveryPorts } from '../connectedServices/usageLimitRecovery/createPendingResetStartRecoveryPorts';
 import {
   createDaemonSessionMutationCustody,
@@ -594,6 +597,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   machineId: string;
   machine: Machine;
   credentials?: StoredCredentials;
+  providerAccountUsageStore?: Pick<ProviderAccountUsageStore, 'resolveBySource' | 'subscribeToAdvancedSnapshots'>;
   providerAccountSettings?: Pick<Parameters<typeof createProviderAccountSettingsController>[0],
     'scopeKey' | 'processEnv' | 'materializationBaseDir' | 'activeServerDir'>;
   requesterServerId?: string;
@@ -1046,7 +1050,31 @@ export async function bootstrapMachineSyncRuntime(
       'inactive-usage-limit-recovery.json',
     )),
   });
-  disposeInactiveSessionUsageLimitRecovery = () => inactiveUsageLimitRecoveryScheduler.dispose();
+  const usageStore = params.providerAccountUsageStore;
+  const unsubscribeFromAccountUsage = usageStore?.subscribeToAdvancedSnapshots((previous, snapshot) => {
+    if (params.isShuttingDown() || params.isPublicationQuiescing?.()) return;
+    if (!readQuotaRecoveryTrigger(previous, snapshot, Date.now())) return;
+    const bindings = readQuotaRecoveryProviderBindings(snapshot.providerId);
+    void inactiveUsageLimitRecoveryScheduler.wakeMatchingQuotaRecoveries({
+      fetchedAtMs: snapshot.fetchedAtMs,
+      matches: (intent, sessionId) => {
+        if (!inactiveUsageLimitRecoveryCheckOwner.hasRunner(sessionId) || intent.runtimeAuthRecoveryAttemptId) return false;
+        const provider = readUsageLimitIssueFingerprintAgentId(intent.issueFingerprint);
+        if (!provider || !bindings.includesAgent(provider)) return false;
+        const auth = intent.selectedAuth;
+        if (auth.kind === 'group') return false;
+        const linked = auth.kind === 'profile' ? usageStore.resolveBySource({
+          serviceId: auth.serviceId, profileId: auth.profileId, bindingKind: 'profile',
+        }) : null;
+        return !linked || linked.recordId === snapshot.recordId;
+      },
+    }).catch(error => logger.warn('[DAEMON RUN] Early inactive usage-limit check failed', error));
+  });
+  const disposeUsageLimitRecovery = () => {
+    unsubscribeFromAccountUsage?.();
+    inactiveUsageLimitRecoveryScheduler.dispose();
+  };
+  disposeInactiveSessionUsageLimitRecovery = disposeUsageLimitRecovery;
   inactiveUsageLimitRecoveryScheduler.hydratePassive();
 
   if (connectedApiMachine) {
@@ -2512,7 +2540,7 @@ export async function bootstrapMachineSyncRuntime(
         sessionId,
         scheduler: inactiveUsageLimitRecoveryScheduler,
       }),
-    disposeInactiveSessionUsageLimitRecovery: () => inactiveUsageLimitRecoveryScheduler.dispose(),
+    disposeInactiveSessionUsageLimitRecovery: disposeUsageLimitRecovery,
     providerOperationsProducer,
   };
   } catch (error) {

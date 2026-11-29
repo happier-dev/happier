@@ -248,6 +248,7 @@ import { COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1 } from '@happier-dev/protocol
 import {
   type TerminalHostAdapter,
 } from '@happier-dev/agents';
+import { readQuotaRecoveryProviderBindings, readQuotaRecoveryTrigger } from '../connectedServices/usageLimitRecovery/readQuotaRecoveryTrigger';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -1624,10 +1625,8 @@ export async function startDaemonSessionControlRuntime(
     readMaterializedStateObservationBinding(
       sessionId: string,
     ): ReturnType<typeof readTrackedSessionMaterializedStateObservationBinding>;
-    providerAccountUsageStore: Pick<
-      ProviderAccountUsageStore,
-      'recordSnapshot' | 'resolveRecordId' | 'resolveBySource' | 'retainSourcesForProfile'
-    >;
+    providerAccountUsageStore: Pick<ProviderAccountUsageStore, 'recordSnapshot' | 'removeSource' | 'resolveRecordId' | 'resolveBySource'
+      | 'retainSourcesForProfile' | 'subscribeToAdvancedSnapshots' | 'publishAdvancedSnapshot'>;
     resolveProviderAccountUsageStore(scope: Readonly<{ serverId: string; accountId: string }>): ProviderAccountUsageStore;
     /** Resubmits provider account-usage material the persistence scheduler paused. */
     flushProviderAccountUsagePersistence: (timeoutMs: number) => Promise<void>;
@@ -2100,10 +2099,44 @@ export async function startDaemonSessionControlRuntime(
   let unsubscribeRunnerAgentAuthorityCurrentness = () => {};
   const connectedServiceRuntimeQuotaSnapshots =
     new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
-  const providerAccountUsageStores = createProviderAccountUsageStores();
+  const stopRuntimeAuthQuotaSubscriptions = new Set<() => void>();
+  const subscribeRuntimeAuthQuota = (store: ProviderAccountUsageStore) => {
+    stopRuntimeAuthQuotaSubscriptions.add(store.subscribeToAdvancedSnapshots((previous, snapshot) => {
+      if (isRuntimePublicationQuiescing()) return;
+      const matchesAllowance = readQuotaRecoveryTrigger(previous, snapshot, Date.now());
+      if (!matchesAllowance) return;
+      const bindings = readQuotaRecoveryProviderBindings(snapshot.providerId);
+      const organization = snapshot.recordKey.quotaScope === 'organization' ? snapshot.recordKey.quotaScopeId ?? null : null;
+      void runtimeAuthRecoveryScheduler.wakeMatchingQuotaRecoveries({
+        fetchedAtMs: snapshot.fetchedAtMs,
+        matches: ({ classification: failure }) => {
+          if (!failure.profileId || !matchesAllowance(failure.providerLimitId ?? null)) return false;
+          const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(failure.serviceId);
+          if (!service) return false;
+          const serviceId = buildQualifiedPluginContributionKey(service);
+          if (failure.groupId) {
+            return failure.groupGeneration != null && Boolean(failure.sourceProviderAccountId)
+              && snapshot.accountSubject.kind === 'providerSubject'
+              && failure.sourceProviderAccountId === snapshot.recordKey.accountSubjectId
+              && (failure.sourceProviderOrganizationId ?? null) === organization
+              && (failure.quotaScope !== 'organization' || organization !== null)
+              && store.resolveBySource({ serviceId, profileId: failure.profileId, bindingKind: 'group_member',
+                groupId: failure.groupId, groupGeneration: failure.groupGeneration })?.recordId === snapshot.recordId;
+          }
+          if (failure.quotaScope !== 'account') return false;
+          const linked = store.resolveBySource({ serviceId, profileId: failure.profileId, bindingKind: 'profile' });
+          return linked ? linked.recordId === snapshot.recordId : bindings.includesService(serviceId);
+        },
+        owns: sessionId => withSessionAccountContext(sessionId, async context =>
+          (context?.providerAccountUsageStore ?? providerAccountUsageStore) === store),
+      }).catch(() => logger.warn('[DAEMON RUN] Early connected-service usage-limit check failed'));
+    }));
+  };
+  const providerAccountUsageStores = createProviderAccountUsageStores(subscribeRuntimeAuthQuota);
   const providerAccountUsageStore = params.externalActionAccountId
     ? providerAccountUsageStores.forAccount({ serverId: params.serverId, accountId: params.externalActionAccountId })
     : createProviderAccountUsageStore();
+  if (!params.externalActionAccountId) subscribeRuntimeAuthQuota(providerAccountUsageStore);
   const providerAccountUsagePersistence =
     createProviderAccountUsagePersistenceScheduler({
       api: {
@@ -8872,7 +8905,7 @@ export async function startDaemonSessionControlRuntime(
       jitterMs: () =>
         Math.floor(Math.random() * runtimeAuthRecoveryJitterMaxMs),
       recover: runConnectedServiceRuntimeAuthFailureRecovery,
-      continueAfterUsageLimitReset: async (intent) => {
+      continueAfterUsageLimitReset: async (intent, { probeRequired }) => {
         return await withSessionAccountContext(intent.sessionId, async (accountContext) =>
           await withSessionAccountHome(accountContext, async () => {
             const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
@@ -8921,12 +8954,18 @@ export async function startDaemonSessionControlRuntime(
             });
             const recovery = buildRuntimeAuthUsageLimitRecoveryProjection(intent);
             if (!metadata || metadata.machineId !== params.machineId || !recovery) return { status: 'recovery_superseded' };
+            if (probeRequired) {
+              const probe = await readTemporaryThrottleUsageLimitReadiness({ sessionId: intent.sessionId, credentials,
+                currentMachineId: params.machineId, requireProviderProbe: true });
+              if (probe.status !== 'ready') return { status: 'not_ready' };
+            }
             return await continueAccountQualifiedSessionAfterUsageLimitReset({
               classification: intent.classification, readAccount,
               readActiveBinding: () => connectedServiceRuntimeRegistry.getBySessionId(intent.sessionId)
                 ?.activeBindings.find((binding) => binding.serviceId === intent.serviceId),
               continuation: {
                 credentials, sessionId: intent.sessionId, rawSession, metadata, recovery, nowMs: Date.now(),
+                ...(probeRequired ? { readiness: 'provider_ready' as const } : {}),
                 resolveResumePromptMode: () => resolveContinuationResumePromptMode({
                   serviceId: intent.serviceId,
                   groupId: intent.groupId,
@@ -9488,6 +9527,8 @@ export async function startDaemonSessionControlRuntime(
     shutdownCancellationDomains.beginShutdown();
     // Stop recovery timers so a waiting intent cannot fire switch/restart work into a stopped
     // daemon. The next owner re-arms persisted custody after state publication.
+    for (const unsubscribe of stopRuntimeAuthQuotaSubscriptions) unsubscribe();
+    stopRuntimeAuthQuotaSubscriptions.clear();
     runtimeAuthRecoveryScheduler.dispose();
     temporaryThrottleScheduler.dispose();
     // The devices role withdraws its routes and stops its browser, recording, simulator and

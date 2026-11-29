@@ -3,7 +3,7 @@ import { createProviderAccountUsageStore, type ProviderAccountUsageStore } from 
 type AccountScope = Readonly<{ serverId: string; accountId: string }>;
 
 /** One daemon-lifetime usage authority per Home and Account, shared by its Sessions and Runs. */
-export function createProviderAccountUsageStores() {
+export function createProviderAccountUsageStores(onCreate?: (store: ProviderAccountUsageStore) => void) {
     const stores = new Map<string, ProviderAccountUsageStore>();
     return {
         forAccount(scope: AccountScope): ProviderAccountUsageStore {
@@ -12,6 +12,7 @@ export function createProviderAccountUsageStores() {
             if (!store) {
                 store = createProviderAccountUsageStore();
                 stores.set(key, store);
+                onCreate?.(store);
             }
             return store;
         },

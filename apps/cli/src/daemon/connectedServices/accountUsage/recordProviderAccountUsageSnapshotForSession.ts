@@ -155,6 +155,7 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
     }
 
     const observation: ProviderAccountUsageObservation = {
+        live: true,
         ...(qualifiedSources ? { sources: qualifiedSources } : {}),
     };
     const subscription = mergeProviderAccountSubscription(

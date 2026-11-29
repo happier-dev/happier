@@ -158,6 +158,7 @@ export function createDaemonMachineBootstrapRuntime(
     onMachineControlReadinessChange?: ApiMachineClientLifecycleDependencies['onMachineControlReadinessChange'];
     credentials: StoredCredentials;
     providerAccountSettings?: BootstrapRuntime['providerAccountSettings'];
+    providerAccountUsageStore?: BootstrapRuntime['providerAccountUsageStore'];
     secretSources?: BootstrapRuntime['secretSources'];
     savedSecretOperationContext?: BootstrapRuntime['savedSecretOperationContext'];
     requesterServerId?: BootstrapRuntime['requesterServerId'];
@@ -405,6 +406,7 @@ export function createDaemonMachineBootstrapRuntime(
     credentials: params.credentials,
     ...(params.machineRoles ? { machineRoles: params.machineRoles } : {}),
     providerAccountSettings: params.providerAccountSettings,
+    ...(params.providerAccountUsageStore ? { providerAccountUsageStore: params.providerAccountUsageStore } : {}),
     secretSources: params.secretSources,
     savedSecretOperationContext: params.savedSecretOperationContext,
     publicProfileRefreshHandle: params.publicProfileRefreshHandle,

@@ -3909,9 +3909,9 @@ resolution. Native quota and credential failures without a Connected Account sel
 Connected Account authentication recovery.
 
 The daemon's [runtime-auth recovery scheduler](../apps/cli/src/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler.ts)
-owns a wait for the exact failed turn and selected Connected Account. When a
-directly selected account reaches its reported reset time, recovery admits the
-configured continuation through the existing [continuation dispatcher](../apps/cli/src/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher.ts)
+owns a wait for the exact failed turn and selected Connected Account. A reported
+reset or an early check that confirms provider headroom can admit the configured
+continuation through the existing [continuation dispatcher](../apps/cli/src/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher.ts)
 and [Pending delivery owner](pending-delivery.md). Pending activation owns any
 required runtime attachment; restarting an idle runner alone is not continuation.
 Queue admission and Agent acceptance are intermediate outcomes, not recovery

@@ -20,6 +20,7 @@ export type SessionUsageLimitRecoveryControlAdapterParams = Readonly<{
 
 export type SessionUsageLimitRecoveryControlAdapter = Readonly<{
   checkNow?: (params: SessionUsageLimitRecoveryControlAdapterParams) => Promise<unknown>;
+  probeProviderReadiness?: (params: SessionUsageLimitRecoveryControlAdapterParams) => Promise<SessionUsageLimitRecoveryReadinessProbeResult>;
   consumeResetCredit?: (params: SessionUsageLimitRecoveryControlAdapterParams) => Promise<unknown>;
 }>;
 

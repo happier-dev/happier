@@ -3904,6 +3904,7 @@ export async function startDaemon(
         api,
         controlPort,
         credentials,
+        providerAccountUsageStore,
         providerAccountSettings: {
           scopeKey: resolveAccountSettingsScopeKey(credentials),
           processEnv: process.env,

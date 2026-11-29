@@ -429,6 +429,24 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     this.#clearTimer(key);
   }
 
+  async wakeMatching(input: Readonly<{
+    reason: string;
+    matches: (intent: TIntent, sessionId: string) => boolean;
+    isSameAttempt: (observed: TIntent, current: TIntent) => boolean;
+  }>): Promise<void> {
+    if (this.#disposed) return;
+    const wakes = [];
+    for (const [sessionId, observed] of this.#intentsBySessionId) {
+      if (!input.matches(observed, sessionId)) continue;
+      wakes.push(this.wake({
+        sessionId,
+        reason: input.reason,
+        expectedCurrent: current => input.isSameAttempt(observed, current) && input.matches(current, sessionId),
+      }));
+    }
+    await Promise.all(wakes);
+  }
+
   async wake(input: Readonly<{ sessionId: string; reason: string; expectedCurrent?: (intent: TIntent) => boolean }>): Promise<Readonly<{ status: string }>> {
     if (this.#disposed) return { status: 'disposed' };
     if (input.expectedCurrent) {

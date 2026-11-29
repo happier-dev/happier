@@ -1195,6 +1195,48 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     ]));
   });
 
+  it('checks qualified local waits early and retains an exhausted profile’s posted reset', async () => {
+    const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
+    const checked: string[] = [];
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => 1_000,
+      recover: async ({ sessionId }) => {
+        checked.push(sessionId);
+        return { status: 'no_eligible_member', generation: 12, groupExhausted: true, retryAtMs: 5_000, excluded: [] };
+      },
+      continueAfterUsageLimitReset: async (intent, { probeRequired }) => {
+        expect(probeRequired).toBe(true);
+        checked.push(intent.sessionId);
+        return intent.sessionId === 'profile-ready' ? { status: 'continuation_enqueued' } : { status: 'not_ready' };
+      },
+    });
+    try {
+      for (const sessionId of ['group', 'other-account', 'other-machine', 'profile-ready', 'profile-waiting', 'off', 'cancelled']) {
+        const profile = sessionId.startsWith('profile');
+        const classification = usageLimitClassification({
+          groupId: profile ? null : 'codex-main', resetsAtMs: 5_000, groupGeneration: profile ? undefined : 12,
+          sourceProviderAccountId: sessionId === 'other-account' ? 'other' : 'account-a',
+        });
+        const intake = await scheduler.beginClassifiedFailure({ sessionId, classification,
+          resumePromptMode: sessionId === 'off' ? 'off' : 'standard' });
+        await scheduler.settleResultByKey({ sessionId, serviceId: classification.serviceId,
+          profileId: classification.profileId, groupId: classification.groupId, expectedAttemptId: intake.attemptId,
+          result: profile ? { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } }
+            : { status: 'no_eligible_member', generation: 12, groupExhausted: true, retryAtMs: 5_000, excluded: [] },
+          classificationFailureKind: classification.kind, classificationResetsAtMs: 5_000 });
+      }
+      await scheduler.cancel({ sessionId: 'cancelled' });
+      await scheduler.wakeMatchingQuotaRecoveries({ fetchedAtMs: 2_000,
+        matches: intent => intent.classification.sourceProviderAccountId === 'account-a',
+        owns: async sessionId => sessionId !== 'other-machine' });
+      expect(checked.sort()).toEqual(['group', 'profile-ready', 'profile-waiting']);
+      expect(scheduler.read('profile-ready')).toMatchObject({ status: 'resumed_awaiting_proof' });
+      expect(scheduler.read('profile-waiting')).toMatchObject({ status: 'waiting', nextRetryAtMs: 5_000 });
+    } finally {
+      scheduler.dispose();
+    }
+  });
+
   it('rechecks a transiently unavailable alternative before the exhausted account weekly reset', async () => {
     const { RuntimeAuthRecoveryScheduler } = await loadModule();
     const scheduler = new RuntimeAuthRecoveryScheduler({

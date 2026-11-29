@@ -23,6 +23,37 @@ import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryInte
 import type { DurableBackoffRecoveryStore } from '../recoveryScheduler/DurableBackoffRecoveryScheduler';
 
 describe('UsageLimitRecoveryScheduler', () => {
+  it('wakes local native waits early and resumes only the session whose own provider check is ready', async () => {
+    const probed: string[] = [];
+    const resumed: string[] = [];
+    const scheduler = new UsageLimitRecoveryScheduler({
+      nowMs: () => 1_000,
+      recover: async (_intent, { sessionId }) => {
+        probed.push(sessionId);
+        return sessionId === 'ready' ? { status: 'ready' } : { status: 'wait', nextCheckAtMs: 60_000 };
+      },
+      resume: async intent => { resumed.push(intent.issueFingerprint); },
+    });
+    try {
+      for (const id of ['ready', 'exhausted', 'off', 'other', 'cancelled']) {
+        await scheduler.enable({
+          sessionId: id, issueFingerprint: id, resetAtMs: 60_000,
+          selectedAuth: { kind: 'native' }, resumePromptMode: id === 'off' ? 'off' : 'standard',
+        });
+      }
+      await scheduler.cancel({ sessionId: 'cancelled' });
+      await scheduler.wakeMatchingQuotaRecoveries({
+        fetchedAtMs: 2_000,
+        matches: (_intent, id) => id !== 'other',
+      });
+      expect(probed.sort()).toEqual(['exhausted', 'ready']);
+      expect(resumed).toEqual(['ready']);
+      expect(scheduler.read('exhausted')).toMatchObject({ status: 'waiting', attemptCount: 0 });
+    } finally {
+      scheduler.dispose();
+    }
+  });
+
   it('settles an already accepted continuation without repeating its effect', async () => {
     const resume = vi.fn(async () => {});
     const scheduler = new UsageLimitRecoveryScheduler({ nowMs: () => 2_000,

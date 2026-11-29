@@ -858,7 +858,7 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly discoveryIntervalMs: number;
   private readonly probeIntervalMs: number;
   private readonly runtimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore | null;
-  private readonly accountUsageStore: Pick<ProviderAccountUsageStore, 'recordSnapshot' | 'resolveRecordId' | 'retainSourcesForProfile'> & AccountUsageStoreForAuthGroupSwitchState | null;
+  private readonly accountUsageStore: Pick<ProviderAccountUsageStore, 'recordSnapshot' | 'resolveRecordId' | 'retainSourcesForProfile'> & Partial<Pick<ProviderAccountUsageStore, 'publishAdvancedSnapshot'>> & AccountUsageStoreForAuthGroupSwitchState | null;
   private readonly authGroupSwitchCoordinator: AuthGroupSwitchCoordinator | null;
   private readonly consumeCommittedAuthGroupGeneration: ConsumeCommittedAuthGroupGeneration | null;
   private readonly predictiveSwitchGuard: ConnectedServiceQuotaPredictiveSwitchGuard | null;
@@ -935,7 +935,7 @@ export class ConnectedServiceQuotasCoordinator {
     /** Existing external acquisition cadence when a probe yields no observation. */
     probeIntervalMs?: number;
     runtimeQuotaSnapshots?: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore | null;
-    accountUsageStore?: Pick<ProviderAccountUsageStore, 'recordSnapshot' | 'resolveRecordId' | 'retainSourcesForProfile'> & AccountUsageStoreForAuthGroupSwitchState | null;
+    accountUsageStore?: ConnectedServiceQuotasCoordinator['accountUsageStore'];
     authGroupSwitchCoordinator?: AuthGroupSwitchCoordinator | null;
     consumeCommittedAuthGroupGeneration?: ConsumeCommittedAuthGroupGeneration | null;
     predictiveSwitchGuard?: ConnectedServiceQuotaPredictiveSwitchGuard | null;
@@ -4421,6 +4421,7 @@ export class ConnectedServiceQuotasCoordinator {
     }
     const previous = store.resolveRecordId(input.snapshot.recordId);
     const mutation = store.recordSnapshot(input.snapshot, { sources });
+    const accepted = mutation.snapshotAdvanced && input.emitLiveLifecycle ? store.resolveRecordId(mutation.recordId) : null;
     if (input.emitLiveLifecycle && mutation.snapshotAdvanced && canPersistSourceLinks && accountId) {
       await this.clearPersistedMemberRuntimeBlockersWithQuotaEvidence({
         serviceId, profileId: accountId,
@@ -4429,6 +4430,7 @@ export class ConnectedServiceQuotasCoordinator {
       });
       input.signal?.throwIfAborted();
     }
+    if (accepted) store.publishAdvancedSnapshot?.(previous, accepted);
     if (input.emitLiveLifecycle && mutation.snapshotAdvanced && this.onAccountUsageSnapshotAccepted) {
       await this.onAccountUsageSnapshotAccepted({ phase: 'observed', serviceId, profileId: accountId,
         previous, snapshot: store.resolveRecordId(mutation.recordId) ?? input.snapshot }, input.signal);

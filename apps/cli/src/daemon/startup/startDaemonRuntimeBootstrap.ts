@@ -235,7 +235,8 @@ export type StartDaemonRuntimeBootstrapParams = Readonly<{
    * of falling back to runtime quota snapshots when canonical usage evidence exists.
    */
   providerAccountUsageStore: Pick<ProviderAccountUsageStore,
-    'recordSnapshot' | 'removeSource' | 'resolveRecordId' | 'resolveBySource' | 'retainSourcesForProfile'>;
+    'recordSnapshot' | 'removeSource' | 'resolveRecordId' | 'resolveBySource' | 'retainSourcesForProfile'>
+    & Partial<Pick<ProviderAccountUsageStore, 'publishAdvancedSnapshot'>>;
   connectedServiceRuntimeRegistry?: ConnectedServiceRuntimeRegistry;
   connectedServiceQuotaFetcherDescriptors?: readonly ConnectedServiceQuotaFetcherDescriptor[];
 }>;

@@ -544,6 +544,12 @@ the existing positive-evidence owner. Evidence must be fresh, identify the faile
 allowance and follow the group's policy cooldown. Passive hydration and pre-turn
 quota reads do not perform this persisted clear.
 
+On this Machine, a fresh live observation that restores headroom can wake a local
+usage-limit wait before its scheduled reset. Native and directly selected account
+waits use a provider check with the Session's own launch credentials. Group waits
+use the existing group recovery policy for the failed account, organization,
+allowance and generation. Passive hydration leaves the recovery schedule alone.
+
 The installed Codex app-server 0.162.1 protocol has no account or organization
 identity on turn/error events. Its current-account and quota reads cannot attest
 an earlier turn. The 0.3 request owner captures accepted auth after asynchronous

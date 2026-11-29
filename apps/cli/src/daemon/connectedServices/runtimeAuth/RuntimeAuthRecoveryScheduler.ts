@@ -1011,7 +1011,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       recoveryInvocationSource: 'scheduler_retry';
       interruptedOriginId?: string;
     }>) => Promise<unknown>;
-    continueAfterUsageLimitReset?: (intent: RuntimeAuthRecoveryIntent) => Promise<unknown>;
+    continueAfterUsageLimitReset?: (intent: RuntimeAuthRecoveryIntent, context: { probeRequired: boolean }) => Promise<unknown>;
     gate?: (input: { sessionId: string; intent: RuntimeAuthRecoveryIntent }) =>
       | Readonly<{ status: 'open' }>
       | Readonly<{ status: 'delayed'; retryAtMs: number; reason: string }>;
@@ -1088,20 +1088,21 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           failureKind: intent.classification.kind,
         });
         try {
-          const dueAccountReset = intent.classification.kind === 'usage_limit'
+          const accountWait = intent.classification.kind === 'usage_limit'
             && intent.classification.groupId === null
-            && intent.classification.quotaScope === 'account'
-            && typeof intent.classification.resetsAtMs === 'number'
-            && Number.isFinite(intent.classification.resetsAtMs)
-            && intent.classification.resetsAtMs <= this.#nowMs();
-          const continueAfterReset = dueAccountReset ? deps.continueAfterUsageLimitReset : undefined;
+            && intent.classification.quotaScope === 'account';
+          const resetAtMs = intent.classification.resetsAtMs;
+          const dueAccountReset = accountWait && typeof resetAtMs === 'number'
+            && Number.isFinite(resetAtMs) && resetAtMs <= this.#nowMs();
+          const probeRequired = accountWait && !dueAccountReset && context.reason === 'quota_observed';
+          const continueAfterReset = dueAccountReset || probeRequired ? deps.continueAfterUsageLimitReset : undefined;
           const continuingAfterReset = Boolean(continueAfterReset);
           const alreadyAwaitingContinuationProof = continuingAfterReset
             && intent.lastError === 'usage_limit_continuation_awaiting_provider_outcome';
           const result = continueAfterReset
             ? alreadyAwaitingContinuationProof
               ? { status: 'continuation_enqueued' }
-              : await continueAfterReset(intent)
+              : await continueAfterReset(intent, { probeRequired })
             : await deps.recover({
                 sessionId: intent.sessionId,
                 classification: intent.classification,
@@ -1111,6 +1112,12 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
                 recoveryInvocationSource: 'scheduler_retry',
                 interruptedOriginId: intent.attemptId ?? this.#keyForIntent(intent),
               });
+          if (probeRequired && asRecord(result)?.status === 'not_ready') {
+            return {
+              status: 'wait' as const, nextRetryAtMs: intent.nextRetryAtMs, lastError: intent.lastError,
+              intent: { ...intent, status: 'waiting', attemptCount: Math.max(0, intent.attemptCount - 1) },
+            };
+          }
           if (asRecord(result)?.status === 'continuation_cancelled') {
             return { status: 'terminal' as const, lastError: 'usage_limit_continuation_cancelled', intent: {
               ...intent, terminalReason: 'usage_limit_continuation_cancelled',
@@ -1682,6 +1689,29 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
 
   readForSession(sessionId: string): ReadonlyArray<RuntimeAuthRecoveryIntent> {
     return this.#readForSession(sessionId);
+  }
+
+  async wakeMatchingQuotaRecoveries(input: Readonly<{
+    fetchedAtMs: number;
+    matches: (intent: RuntimeAuthRecoveryIntent) => boolean;
+    owns: (sessionId: string) => Promise<boolean>;
+  }>): Promise<void> {
+    const eligible = (intent: RuntimeAuthRecoveryIntent) => intent.status === 'waiting'
+      && intent.classification.kind === 'usage_limit' && intent.resumePromptMode !== 'off'
+      && intent.nextRetryAtMs !== null && intent.armedAtMs <= input.fetchedAtMs && input.matches(intent);
+    const wakes = [];
+    for (const sessionId of this.#recoveryKeysBySessionId.keys()) {
+      const intents = this.#readForSession(sessionId, { schedule: false }).filter(eligible);
+      if (intents.length === 0) continue;
+      wakes.push((async () => {
+        if (!await input.owns(sessionId)) return;
+        await Promise.all(intents.map(intent => this.#scheduler.wake({
+          sessionId: this.#keyForIntent(intent), reason: 'quota_observed',
+          expectedCurrent: current => current.attemptId === intent.attemptId && eligible(current),
+        })));
+      })());
+    }
+    await Promise.all(wakes);
   }
 
   async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom' }>): Promise<Readonly<{ status: string }>> {

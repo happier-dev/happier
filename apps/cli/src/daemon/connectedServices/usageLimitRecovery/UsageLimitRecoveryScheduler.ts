@@ -280,6 +280,19 @@ export class UsageLimitRecoveryScheduler {
     return await this.wake({ sessionId: input.sessionId, reason: 'check_now' });
   }
 
+  async wakeMatchingQuotaRecoveries(input: Readonly<{
+    fetchedAtMs: number;
+    matches: (intent: UsageLimitRecoveryIntent, sessionId: string) => boolean;
+  }>): Promise<void> {
+    await this.scheduler.wakeMatching({
+      reason: 'check_now',
+      matches: (intent, sessionId) => (intent.status === 'waiting' || intent.status === 'armed')
+        && intent.resumePromptMode !== 'off' && input.fetchedAtMs > intent.armedAtMs
+        && input.matches(intent, sessionId),
+      isSameAttempt: hasSameUsageLimitRecoveryIdentity,
+    });
+  }
+
   async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'check_now' }>): Promise<Readonly<{ status: string }>> {
     return await this.scheduler.wake(input);
   }
