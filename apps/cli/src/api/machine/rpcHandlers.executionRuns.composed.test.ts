@@ -45,7 +45,10 @@ import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, FeaturesResponseSchema, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { DaemonExecutionRunBrokerAuthorityResponseV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
+import { createDetachedRunTeamCredentialProviderBindingPreparer } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -249,6 +252,7 @@ describe('detached execution-run Machine composition', () => {
     { requesterKind: 'account', rootActionId: 'execution.run.start', transport: 'reviewed_child' },
     { requesterKind: 'account', rootActionId: 'execution.run.start', transport: 'reviewed_review_child' },
     { requesterKind: 'account', rootActionId: 'execution.run.start', transport: 'host_workflow_review' },
+    { requesterKind: 'account', rootActionId: 'execution.run.start', transport: 'host_workflow_review', brokeredTeamGrant: true },
     // A detached Workflow reviewer reads the exact capture of the Run's admitted
     // origin Session, as its starter would directly, and nothing else.
     { requesterKind: 'account', rootActionId: 'execution.run.start', transport: 'host_workflow_review', originCapture: 'starter_origin' },
@@ -263,11 +267,12 @@ describe('detached execution-run Machine composition', () => {
     { requesterKind: 'account', rootActionId: 'execution.run.start', selectedMcp: 'owner' },
     { requesterKind: 'account', rootActionId: 'execution.run.start', selectedMcp: 'member' },
     { requesterKind: 'account', rootActionId: 'execution.run.start', selectedMcp: 'foreign-requester' },
-  ] as const)('carries the captured $requesterKind requester under $rootActionId through real Action dispatch and Machine registration ($selectedMcp, Role $roleId, $transport, origin capture $originCapture)', async row => {
+  ] as const)('carries the captured $requesterKind requester under $rootActionId through real Action dispatch and Machine registration ($selectedMcp, Role $roleId, $transport, origin capture $originCapture, brokered Team grant $brokeredTeamGrant)', async row => {
     const { requesterKind, rootActionId } = row;
     const originCapture = 'originCapture' in row ? row.originCapture : undefined;
     const selectedMcp = 'selectedMcp' in row ? row.selectedMcp : undefined;
     const roleId = 'roleId' in row ? row.roleId : undefined;
+    const brokeredTeamGrant = 'brokeredTeamGrant' in row;
     const retainedRoot = 'transport' in row && row.transport === 'retained_root';
     const hostWorkflowReview = 'transport' in row && row.transport === 'host_workflow_review';
     const publicReviewChild = 'transport' in row && (row.transport === 'reviewed_review_child' || hostWorkflowReview);
@@ -275,7 +280,7 @@ describe('detached execution-run Machine composition', () => {
     const retainedRequester = retainedRoot || reviewedChild || hostWorkflowReview;
     const reviewRole = { name: 'Writable review', instructions: 'Inspect the selected comparison.',
       runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true } satisfies RoleArtifactV1;
-    const custodianAccountId = selectedMcp === 'member' ? 'other-custodian' : 'requester';
+    const custodianAccountId = selectedMcp === 'member' || brokeredTeamGrant ? 'other-custodian' : 'requester';
     const actorAccountId = selectedMcp === 'foreign-requester' ? 'member' : 'requester';
     const memberCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'member',
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
@@ -306,6 +311,7 @@ describe('detached execution-run Machine composition', () => {
         return path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1
           ? { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) } : undefined;
       },
+      ...(brokeredTeamGrant ? { machineAccess: { custodianAccountId, role: 'manage' } } : {}),
       ...(selectedMcp ? { homeServerIdentityId: 'srv_session_home',
         ...(selectedMcp === 'foreign-requester' ? { additionalAccountCredentials: [memberCredentials] } : {}),
         machineAccess: { custodianAccountId, role: 'manage' }, mcpCatalog: { v: 1, servers: [{ id: 'selected', name: 'selected', title: 'Selected fixture',
@@ -440,12 +446,50 @@ describe('detached execution-run Machine composition', () => {
       readAgentIsolation: agentIsolation.read, resolveHomeServerIdentityId: async () => 'srv_session_home',
       resolveHostIdentity: async () => ({ machineId: 'machine', installationId: f.installation.installationId, custodianAccountId }),
     });
+    const workflowRunId = randomUUID();
+    const teamCredentialModel = {
+      kind: 'team_credential_provider_model', resourceId: 'requester-team-offer', teamId: 'team',
+      expectedResourceRevision: 3, agentTargetKey: buildBackendTargetKeyV2(readBackendTargetRefV2(backendTarget)), modelId: 'model-a', deliveryMode: 'brokered',
+    } as const;
+    const brokerAuthority: Array<{
+      requester: ReturnType<typeof DaemonExecutionRunBrokerAuthorityResponseV1Schema.parse>;
+      custodian: ReturnType<typeof DaemonExecutionRunBrokerAuthorityResponseV1Schema.parse>;
+    }> = [];
+    const prepareRunTeamCredentialProviderBinding = createDetachedRunTeamCredentialProviderBindingPreparer(async open => {
+      // Substitute Home's broker transport. Its two grant initiators are
+      // separately bound to the requester and custodian Accounts.
+      if (open.consumer?.kind !== 'execution_run') throw new Error('Expected detached Review broker open');
+      const token = open.providerSettingsOperationContext?.credentials.token;
+      const requesterAccountId = token ? readAccountIdFromToken(token) : null;
+      if (!requesterAccountId) throw new Error('Missing broker requester Account');
+      const authorityRequest = { v: 1, requestNonce: randomUUID(), serverIdentityId: 'srv_session_home',
+        workerMachineId: 'machine', executionRunId: open.consumer.executionRunId, expectedOccurrenceId: null } as const;
+      const resolveAuthority = async (requestingAccountId: string) => DaemonExecutionRunBrokerAuthorityResponseV1Schema.parse(
+        await rpc.invokeLocal(RPC_METHODS.DAEMON_EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE,
+          { ...authorityRequest, requestingAccountId }, { signal: f.signal }));
+      const requester = await resolveAuthority(requesterAccountId);
+      const custodian = await resolveAuthority(custodianAccountId);
+      brokerAuthority.push({ requester, custodian });
+      if (requester.status !== 'current') throw new Error(requester.reason);
+      return {
+        providerBinding: { source: { kind: 'team_resource', resourceId: open.resourceId,
+          resourceRevision: open.expectedResourceRevision }, model: { id: open.modelId, name: 'Model A' },
+          upstream: { protocol: 'openai-responses', normalizedUrl: 'https://broker.test/v1', credential: 'apiKey' },
+          materialization: { v: 1, kind: 'spawnEnv' } },
+        environmentOverlay: [], additionalRedactionValues: [], cleanup: async () => {},
+      };
+    }, () => 'machine');
     const nativePreparations: Array<Parameters<typeof h.machine.prepareNativeOperation>[0]['requesterIdentity']> = [];
     const registration = registerMachineRpcHandlers({ rpcHandlerManager: rpc,
       handlers: { spawnSession: async () => { throw new Error('No replacement Session expected'); },
         stopSession: async () => true, requestShutdown() {} },
       deps: { currentMachineId: 'machine', currentServerId: 'session-home', workingDirectory: cwd,
-        executionRunRuntimeAccountId: 'requester', createProjectFiniteRuntime: finite, actionOperations, actionsSettingsProvider, agentIsolation,
+        executionRunRuntimeAccountId: brokeredTeamGrant ? custodianAccountId : 'requester',
+        ...(brokeredTeamGrant ? { prepareRunTeamCredentialProviderBinding,
+          getServerFeaturesSnapshot: () => ({ status: 'ready' as const,
+            features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } },
+              capabilities: { serverIdentity: { serverIdentityId: 'srv_session_home' } } }) }) } : {}),
+        createProjectFiniteRuntime: finite, actionOperations, actionsSettingsProvider, agentIsolation,
         filesystemEffectAdmission,
         nativeOperationRuntime: { prepareNativeOperation: async input => {
           const prepared = await h.machine.prepareNativeOperation(input);
@@ -508,7 +552,8 @@ describe('detached execution-run Machine composition', () => {
       externalActionMachineInstallationId: f.installation.installationId,
       externalActionMachineRequestPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
       ...(requesterKind === 'session' || reviewedChild || hostWorkflowReview ? { requesterSessionBootstrap: f.bootstrap } : {}),
-      machineActionDirectTargetTransport: { machineId: 'machine', async invoke(method, request, options) {
+      machineActionDirectTargetTransport: { machineId: 'machine',
+        ...(brokeredTeamGrant ? { workflowRunId } : {}), async invoke(method, request, options) {
         return await rpc.invokeLocal(method, request, { ...options, signal: options?.signal ?? currentIngress.signal,
           // The receiving Home transport stamps every call, including reads,
           // with its admitted caller; installed runtime identity is insufficient.
@@ -522,7 +567,6 @@ describe('detached execution-run Machine composition', () => {
       } } });
     const options = { exactMachineId: 'machine', surface: 'cli' as const, authority: 'present_user' as const };
     phase = 'initial native Run admission';
-    const workflowRunId = randomUUID();
     // The accepted Run origin, stamped by createWorkflowActionContextResolver as defaultSessionId.
     const originSessionId = originCapture && originCapture !== 'no_origin' ? 'cmworiginsession0000000001' : undefined;
     const actionContext = { surface: 'cli' as const, authority: 'present_user' as const,
@@ -566,7 +610,8 @@ describe('detached execution-run Machine composition', () => {
       ...(originComparison ? { comparisonId: originComparison.comparison.id, source: originComparison.comparison.source }
         : { scope: 'repository' }),
       instructions: 'Review the native Project repository.', permissionMode: 'read_only',
-      reviewers: [{ kind: 'engine', engineId: `${pluginId}/agent`, connectedServices: { v: 2, bindingsByServiceId: {} } }],
+      reviewers: [{ kind: 'engine', engineId: `${pluginId}/agent`, connectedServices: { v: 2, bindingsByServiceId: {} },
+        ...(brokeredTeamGrant ? { teamCredentialModel } : {}) }],
     });
     const issuedActionId = publicReviewChild ? 'review.start' : 'execution.run.start';
     const issuedInput = publicReviewChild ? reviewInput : executionRunInput;
@@ -662,6 +707,16 @@ describe('detached execution-run Machine composition', () => {
       await deps.executionRunStop(null, { runId: runId }, options);
       await deps.executionRunWait(null, { runId: runId }, options);
     });
+    if (brokeredTeamGrant) {
+      phase = 'detached Workflow reviewer broker authority';
+      await vi.waitFor(() => expect(brokerAuthority).toMatchObject([{
+        requester: { status: 'current', requestingAccountId: actorAccountId, executionRunId: runId,
+          workflowRunId, parentSessionId: null,
+          teamCredentialProviderModel: { resourceId: teamCredentialModel.resourceId, deliveryMode: 'brokered' } },
+        custodian: { status: 'not_current', reason: 'identity_mismatch' },
+      }]));
+      return;
+    }
     if (retainedRequester) {
       phase = 'retained Action requester native admission';
       expect(nativePreparations.at(-1)).toMatchObject({ kind: 'isolated', requester: reviewedChild || hostWorkflowReview ? f.bootstrap.attribution : {
