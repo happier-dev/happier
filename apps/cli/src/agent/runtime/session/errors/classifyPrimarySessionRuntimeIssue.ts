@@ -9,7 +9,7 @@ import type {
 } from '@happier-dev/protocol';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
-import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { ProviderBrokerAdmissionFailureCodeV1Schema, type ProviderBrokerAdmissionFailureCodeV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
@@ -17,7 +17,7 @@ import { HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
 import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode, readSessionPreparationFailureCode, readSessionRuntimeIssueNativeAuthAgentId, SESSION_PREPARATION_FAILURE_PREVIEWS, SessionRuntimeIssueSourceV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { hasConnectedServiceRuntimeAuthRecoveryContext } from './connectedServiceRuntimeAuthRecoveryContext';
-import { SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
+import { presentSessionTeamCredentialRefusalPreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
@@ -465,7 +465,7 @@ function refineRuntimeAuthClassificationSource(
  * stays an ordinary Agent failure.
  */
 type TeamCredentialDenial = Readonly<{
-  /** The refusal is this broker's; the details may still be partial. */
+  reasonCode: ProviderBrokerAdmissionFailureCodeV1;
   details: SessionRuntimeTeamCredentialDenialDetailsV1 | null;
 }>;
 
@@ -474,16 +474,15 @@ function readTeamCredentialDenialEnvelope(value: unknown): TeamCredentialDenial 
   if (!envelope || envelope.type !== 'permission_error') return null;
   // The admission code is the discriminator: an upstream Provider's own
   // `permission_error` never carries one of these.
-  if (!ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(envelope.code).success) return null;
+  const reason = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(envelope.code);
+  if (!reason.success) return null;
   const parsed = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse({
     v: 1,
     resourceId: envelope.resourceId,
-    reasonCode: envelope.code,
+    reasonCode: reason.data,
     ...(envelope.usageLimit === undefined ? {} : { usageLimit: envelope.usageLimit }),
   });
-  // An older custodian daemon names no resource. The refusal is still a Team
-  // credential refusal; only its attribution detail is missing.
-  return { details: parsed.success ? parsed.data : null };
+  return { reasonCode: reason.data, details: parsed.success ? parsed.data : null };
 }
 
 /** Index just past the object that starts at `start`, or -1 when it never closes. */
@@ -609,7 +608,12 @@ export function classifyPrimarySessionRuntimeIssue(
   // A shared Team credential refusing the request is the fact the member has to
   // act on, so it outranks the Agent-shaped cause that carried it.
   const teamCredentialDenial = input.teamCredentialDenial
-    ? { details: input.teamCredentialDenial } : readTeamCredentialDenial(input.error);
+    ? { reasonCode: input.teamCredentialDenial.reasonCode, details: input.teamCredentialDenial }
+    : readTeamCredentialDenial(input.error);
+  const teamCredentialReason = teamCredentialDenial?.reasonCode
+    ?? (declaredSource === 'team_credential' && failureCause.success
+      ? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(failureCause.data.code).data
+      : undefined);
   const teamCredential = teamCredentialDenial?.details ?? null;
   const providerCode = !teamCredentialDenial && input.cause === 'session_error' && errorCode.kind === 'string'
     ? ProviderErrorCodeV1Schema.safeParse(errorCode.value) : null;
@@ -667,7 +671,7 @@ export function classifyPrimarySessionRuntimeIssue(
     || sessionPreparationFailureCode === 'agent_isolation_unavailable'
     || sessionPreparationFailureCode === 'agent_cli_not_runnable'
     ? 'dependency_failure' as const
-    : teamCredentialDenial || brokerStartupCode
+    : teamCredentialReason || brokerStartupCode
     ? 'team_credential' as const
     : nativeConstructionFailure?.code === 'provider_endpoint_auth_required'
     ? 'auth_error' as const
@@ -726,6 +730,7 @@ export function classifyPrimarySessionRuntimeIssue(
         ? readSessionStartupFailurePreview(sessionPreparationFailureCode, agentId ? resolveAgentDisplayTitle(agentId) : null) : null)
       ?? (startupFailureCode ? nativeFailurePreview
         ?? readSessionStartupFailurePreview(startupFailureCode, null, nativeConstructionFailure ?? (failureCause.success ? failureCause.data : undefined)) : null)
+      ?? (teamCredentialReason ? presentSessionTeamCredentialRefusalPreview(teamCredentialReason) : null)
       ?? (sessionPreparationFailureCode ? readSessionStartupFailurePreview(sessionPreparationFailureCode) : null)
       ?? nativeAuthPreview
       ?? (providerFailure ? presentProviderCliRefusal(providerFailure).slice(0, 2).join(' ') : null)
@@ -735,7 +740,13 @@ export function classifyPrimarySessionRuntimeIssue(
     ...(usageLimit === null ? {} : { usageLimit }),
     ...(teamCredential === null ? {} : { teamCredential }),
     ...(temporaryThrottle === null ? {} : { temporaryThrottle }),
-    ...(nativeConstructionFailure ? { failureCause: { phase: 'client_start' as const,
+    ...(teamCredentialReason && !teamCredential ? { failureCause: {
+      phase: input.startupPhase ?? 'turn' as const,
+      failureReason: 'unknown' as const,
+      ...(failureCause.success ? failureCause.data : {}),
+      code: teamCredentialReason,
+      ...(nativeFailureMessage === undefined ? {} : { providerErrorMessage: nativeFailureMessage }),
+    } } : nativeConstructionFailure ? { failureCause: { phase: 'client_start' as const,
       ...(nativeConstructionFailure.failureCauseCode ? { code: nativeConstructionFailure.failureCauseCode } : {}),
       ...(requestErrorCode === null ? {} : { providerErrorCode: requestErrorCode }),
       ...(failureCause.success ? failureCause.data : {}),

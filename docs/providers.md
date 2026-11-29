@@ -2696,6 +2696,11 @@ If Home has no usable endpoint for the Machine running the Session, broker
 admission carries `initiator_endpoint_missing` in its existing failure detail.
 The Session prompts the person to check that Machine's connection and retry.
 
+When a brokered request fails during a turn, the Session issue preserves the
+broker's refusal code and includes recovery guidance. If the broker omits
+the selected resource, the issue carries the reason in `failureCause.code`.
+The transcript uses that reason with the existing credential recovery action.
+
 Automatic LLM-task runner discovery on a Machine uses the Session launch
 purpose default and native sign-in evidence. When neither supplies a usable
 route, it can carry a compatible personal connection or a brokered Team model

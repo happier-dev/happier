@@ -1,4 +1,5 @@
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import {
     credentialApprovalFailureMessage,
@@ -32,9 +33,8 @@ export type SessionTeamCredentialDenialPresentation = Readonly<{
  * No copy is invented here. The admission code reads in the same words the
  * credential surfaces already use (`credentialApprovalFailureMessage`), and an
  * exhausted ceiling names its measure and reset through the same two helpers the
- * model picker renders — so one refusal never acquires two vocabularies. A
- * refusal relayed by a custodian too old to name its resource still reaches the
- * member as a Team-credential refusal; only the attribution detail is missing.
+ * model picker renders. A refusal without resource attribution can carry its
+ * closed reason in the Session issue's failure cause.
  */
 export function presentSessionTeamCredentialDenial(input: Readonly<{
     issue: SessionRuntimeIssueV1 | null | undefined;
@@ -46,13 +46,14 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
     const denial = issue.teamCredential ?? null;
     const resourceId = denial?.resourceId ?? null;
     const usageLimit = denial?.usageLimit ?? null;
-    const reconnect = teamCredentialReconnectPresentation(denial?.reasonCode);
-    const reason = denial?.reasonCode;
+    const reason = denial?.reasonCode
+        ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(issue.failureCause?.code).data;
+    const reconnect = teamCredentialReconnectPresentation(reason);
     const details = [
         resourceId === null ? null : input.resolveResourceDisplayName(resourceId),
         // A reconnect refusal is its title; the body adds only who can reconnect it.
         reason === 'access_removed' ? presentSessionTeamCredentialBindingRejection(reason)
-            : reason === undefined ? null : reconnect ? teamCredentialOwnerHandoffLabel() : credentialApprovalFailureMessage(reason),
+            : reason === undefined ? null : reconnect ? teamCredentialOwnerHandoffLabel() : credentialApprovalFailureMessage(reason) ?? reason,
         usageLimit === null ? null : limitMetricLabel(usageLimit.metric),
         usageLimit === null ? null : t('teams.credentials.limits.remaining', { remaining: usageLimit.remaining }),
         usageLimit === null ? null : formatLimitResetUtc(usageLimit.resetsAtUtc),

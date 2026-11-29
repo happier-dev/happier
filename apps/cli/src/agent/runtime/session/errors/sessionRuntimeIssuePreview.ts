@@ -1,7 +1,17 @@
 import {
+  readSessionStartupFailurePreview,
   TEAM_CREDENTIAL_FAILURE_PREVIEW,
   type SessionRuntimeIssueSourceV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { ProviderBrokerAdmissionFailureCodeV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+
+/** CLI and transcript readers without a model picker still need a recovery step. */
+export function presentSessionTeamCredentialRefusalPreview(reason: ProviderBrokerAdmissionFailureCodeV1): string {
+  const preview = readSessionStartupFailurePreview(reason);
+  return preview && preview !== TEAM_CREDENTIAL_FAILURE_PREVIEW
+    ? preview
+    : `${TEAM_CREDENTIAL_FAILURE_PREVIEW} (${reason}). Choose another model.`;
+}
 
 /** Closed source summaries are safe for both private issues and server-readable status. */
 export const SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE = {

@@ -589,7 +589,8 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
       // every byte of the Provider body and emit only its generic diagnostic.
       await fail('refused-turn');
       const failed = mutations.find(mutation => mutation.action === 'fail');
-      expect(failed).toMatchObject({ issue: { source: 'team_credential',
+      expect(failed).toMatchObject({ issue: { source: 'team_credential', code: 'team_credential',
+        sanitizedPreview: expect.stringMatching(/retry the session|choose another model/i),
         teamCredential: { reasonCode: failure.reasonCode, resourceId: 'resource-1',
           ...('usageLimit' in failure ? { usageLimit: failure.usageLimit } : {}) } } });
       if (failed?.action !== 'fail') throw new Error('Expected failed turn');

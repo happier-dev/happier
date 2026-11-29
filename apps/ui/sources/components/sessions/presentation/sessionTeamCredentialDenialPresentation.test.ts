@@ -130,6 +130,21 @@ describe('presentSessionTeamCredentialDenial', () => {
         expect(presentation?.resourceId).toBeNull();
     });
 
+    it('provides recovery when a broker refusal names a reason without a resource', () => {
+        const presentation = presentSessionTeamCredentialDenial({
+            issue: runtimeIssue({
+                failureCause: { phase: 'turn', failureReason: 'unknown', code: 'broker_unavailable' },
+            }),
+            resolveResourceDisplayName,
+        });
+
+        expect(presentation).toMatchObject({
+            resourceId: null,
+            action: 'choose-model',
+            body: t('teams.credentials.errors.brokerUnavailable'),
+        });
+    });
+
     it('leaves a resource this viewer cannot name unattributed instead of printing its id', () => {
         const presentation = presentSessionTeamCredentialDenial({
             issue: runtimeIssue({
