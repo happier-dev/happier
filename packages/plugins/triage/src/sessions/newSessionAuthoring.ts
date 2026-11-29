@@ -60,7 +60,8 @@ export async function requestTriageNewSessionAuthoringV1(
     host: TriageNewSessionSeedHostV1 & Pick<PluginUiHostApi, 'selectActionInput'>,
     input: Readonly<{
         entries: readonly AuthoringEntry[];
-        linkEntry?: Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'sourceInstance' | 'display'>;
+        linkEntry?: Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'display'>
+            & Partial<Pick<TriageEntrySessionStartRequestV1, 'sourceInstance'>>;
         actionDefault?: TriageNewSessionSeedV1['actionDefault'];
         creationReview?: TriageNewSessionSeedV1['creationReview'];
         attachments?: readonly TriageEntryAttachmentDraftV1[];
@@ -116,7 +117,10 @@ export async function requestTriageNewSessionAuthoringV1(
         return await requestTriageNewSessionSeed(host, {
             ...(entry === undefined ? {} : { postCreateAction: {
                 action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 },
-                input: { v: 1, entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId, display: entry.display },
+                input: {
+                    v: 1, entryRef: entry.entryRef, display: entry.display,
+                    ...(entry.sourceInstance === undefined ? {} : { sourceInstanceId: entry.sourceInstance.sourceInstanceId }),
+                },
                 sessionIdPath: 'sessionId',
             } }),
             ...(delivery.kind === 'compose' && delivery.text !== undefined ? { prompt: delivery.text } : {}),

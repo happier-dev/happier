@@ -686,6 +686,16 @@ describe('configured action execution through the shared Session owner', () => {
         expect(seeds[0]).toMatchObject({
             placement: { kind: 'exactTarget', serverId: 'server-a', machineId: 'chosen' },
             actionDefault: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, configuredActionId: 'investigate', label: action.label, launchMode: 'review' },
+            postCreateAction: {
+                action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'sessions/link-entry-v1' },
+                input: { v: 1, entryRef: {
+                    source: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'internal' },
+                    kindId: 'deployment-receipt',
+                    collisionScope: JSON.stringify([subject.serverId, subject.environmentId]),
+                    entryId: subject.deploymentId,
+                } },
+                sessionIdPath: 'sessionId',
+            },
         });
         expect(JSON.stringify(seeds[0]).match(/deployments\.receipts\.get/g)).toHaveLength(1);
         expect(JSON.stringify(seeds[0])).toContain('receipt');

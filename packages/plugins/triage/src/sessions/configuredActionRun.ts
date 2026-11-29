@@ -118,6 +118,7 @@ export async function runTriageConfiguredHandoffV1(
     const selected = input.context.kind === 'entry' ? input.context.entry : undefined;
     const primary = selected === undefined ? undefined : options.entries.find((entry) =>
         sameTriageEntryReference(entry.entryRef, selected.entryRef) && entry.sourceInstance.sourceInstanceId === selected.sourceInstanceId);
+    const linkEntry = primary ?? nativeSubject;
     if (selected !== undefined && primary === undefined) return unavailable('evidenceInvalid');
     const reviewWorkspacePreparation = primary?.reviewWorkspace?.preparation ?? primary?.reviewWorkspacePreparation;
     if (primary !== undefined && input.sessionChoice.kind !== 'existing' && options.resumeStart !== undefined) {
@@ -384,7 +385,7 @@ export async function runTriageConfiguredHandoffV1(
             || (directSettlement === undefined && action.workspaceMode !== 'pull_request'))) {
             const composed = await requestTriageNewSessionAuthoringV1(host, {
                 entries: options.entries, attachments: attachment, promptText, profileId: action.profileId,
-                ...(primary === undefined ? {} : { linkEntry: primary }),
+                ...(linkEntry === undefined ? {} : { linkEntry }),
                 // The configurator shows the record as saved, not this handoff's delivery or Profile choice.
                 actionDefault: triageActionDefaultSeedV1(configured.action), checkoutIntent: checkout, signal: options.signal,
                 creationReview: triageSessionCreationReviewV1(action),
@@ -415,7 +416,7 @@ export async function runTriageConfiguredHandoffV1(
             state: { kind: 'handoff', handoff: input,
                 serverId: destination.kind === 'new' ? destination.spawn.executionTarget.serverId : existing!.serverId,
                 input: { workspaceMode: action.workspaceMode,
-                    ...(primary === undefined ? nativeSubject ?? {} : { entryRef: primary.entryRef, display: primary.display }), destination,
+                    ...(linkEntry === undefined ? {} : { entryRef: linkEntry.entryRef, display: linkEntry.display }), destination,
                     delivery: { kind: 'send', text: promptText ?? undefined, returnResult: true,
                         idempotencyKey: (options.mintCreationKey ?? mintTriageOpaqueIdV1)(),
                         attachments: options.entries.map((entry) => ({ entryRef: entry.entryRef, display: entry.display,
