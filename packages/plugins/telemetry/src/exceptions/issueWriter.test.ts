@@ -171,6 +171,23 @@ async function fixture(share?: (row: { rowId: string; revision: number }) => Pro
 }
 
 describe('native exception issue writer on the collector', () => {
+  it('keeps the issue count in sync when retained occurrences do not advance last seen', async () => {
+    const f = await fixture();
+    try {
+      await f.post(failure('00000000000000d1', 'build-1', clock));
+      expect((await f.rows())[0]?.value.count).toBe(1);
+      await f.post(failure('00000000000000d2', 'build-1', clock));
+      await f.post(failure('00000000000000d3', 'build-1', clock - 100));
+      const [issue] = await f.rows();
+      const occurrences = await f.runtime.store.exceptionOccurrences({
+        worktree: environment.partition, fingerprint: issue!.value.fingerprint, limit: 10,
+      });
+      expect(occurrences).toHaveLength(3);
+      expect(issue!.value).toMatchObject({ count: occurrences.length, lastSeenAtMs: clock });
+      expect(f.published).toHaveLength(1);
+    } finally { await f.close(); }
+  });
+
   it('retains scope-proven browser origin through mixed groups, Account issues and the native source, never inferring it from app text', async () => {
     const f = await fixture();
     const payload = (scopeName: string, atMs: number) => ({ resourceLogs: [{

@@ -186,13 +186,14 @@ export function createExceptionIssueWriter(
           regressed = true;
           return regressExceptionIssue(existing.value, group, now());
         }
-        if (group.lastAt > existing.value.lastSeenAtMs) {
-          return refreshExceptionIssue(existing.value, group, now());
+        const value = existing.value;
+        if (group.count !== value.count
+          || group.firstAt !== value.firstSeenAtMs
+          || group.lastAt > value.lastSeenAtMs
+          || (group.applicationOrigin === 'browser' && value.applicationOrigin !== 'browser')) {
+          return refreshExceptionIssue(value, group, now());
         }
-        // A mixed group may acquire proven browser traffic even when its latest timestamp is unchanged.
-        return group.applicationOrigin === 'browser' && existing.value.applicationOrigin !== 'browser'
-          ? { ...existing.value, applicationOrigin: 'browser', updatedAtMs: now() }
-          : null;
+        return null;
       });
       if (row && regressed) await options.publish({ phase: 'open', row, regressed: true });
     }
