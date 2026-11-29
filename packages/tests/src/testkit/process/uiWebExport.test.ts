@@ -242,7 +242,7 @@ describe('uiWebExport (cache clearing)', () => {
     try {
       await expect(startUiWebExport({
         testDir: join(testRepository.rootDir, 'root-expo-run'),
-        env: { HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: 'root-expo' },
+        env: { NODE_ENV: 'test', HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: 'root-expo' },
       })).rejects.toThrow(/RUN_LOGGED_COMMAND_CALLED/);
     } finally {
       await rename(rootExpo, workspaceExpo);
