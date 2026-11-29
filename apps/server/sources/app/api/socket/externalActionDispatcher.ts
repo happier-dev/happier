@@ -671,22 +671,26 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         let deploymentLinkReplacement: ReturnType<typeof projectExternalActionDeploymentLinkEnvelopeReplacementV1>;
         let deploymentMetadataEnvironmentId: string | undefined;
         let deploymentMetadataReceiptId: string | undefined;
-        try {
-            presetPreparationAdmission = projectExternalActionPresetPreparationEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
-            deploymentMetadataEnvironmentId = projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1({ actionId: request.actionId, envelope: request.envelope });
-            deploymentMetadataReceiptId = projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1({ actionId: request.actionId, envelope: request.envelope });
-            deploymentLinkEnvironmentId = projectExternalActionDeploymentLinkEnvelopeEnvironmentIdV1({ actionId: request.actionId, envelope: request.envelope });
-            deploymentLinkReplacement = projectExternalActionDeploymentLinkEnvelopeReplacementV1({ actionId: request.actionId, envelope: request.envelope });
-            deploymentNativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
-            approvalDecisionAdmission = projectExternalActionApprovalDecisionEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
-            deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
-            deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
-            registryAppUpdateAdmission = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
-            discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
-            contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
-        } catch {
-            return { kind: 'invalid_request', errorCode: 'invalid_envelope',
-                ...(request.envelope.requestId ? { requestId: request.envelope.requestId } : {}) };
+        // Exact relays already prove the mint's envelope. Terminal paging roots
+        // bind the terminal across envelopes, so each page still validates operands.
+        if (!request.executionAuthorization || request.executionAuthorization.binding.terminalSession) {
+            try {
+                presetPreparationAdmission = projectExternalActionPresetPreparationEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentMetadataEnvironmentId = projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentMetadataReceiptId = projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentLinkEnvironmentId = projectExternalActionDeploymentLinkEnvelopeEnvironmentIdV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentLinkReplacement = projectExternalActionDeploymentLinkEnvelopeReplacementV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentNativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                approvalDecisionAdmission = projectExternalActionApprovalDecisionEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                registryAppUpdateAdmission = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
+                contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
+            } catch {
+                return { kind: 'invalid_request', errorCode: 'invalid_envelope',
+                    ...(request.envelope.requestId ? { requestId: request.envelope.requestId } : {}) };
+            }
         }
         let machineId: string;
         let sessionId: string | undefined;

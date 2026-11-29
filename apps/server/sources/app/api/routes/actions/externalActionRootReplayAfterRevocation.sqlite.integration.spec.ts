@@ -8,6 +8,7 @@ import {
   encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions';
+import * as externalActionApi from '@happier-dev/protocol/actions/externalActionApi';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import {
@@ -176,13 +177,17 @@ it("refuses a retained Bot-template root replayed after the presenter's Machine 
       });
 
     const directEnvelopeParse = vi.spyOn(ExternalActionRequestEnvelopeSchema, 'safeParse');
+    const mintOperandProjection = vi.spyOn(externalActionApi, 'projectExternalActionContributedActionEnvelopeV1');
     try {
       await execute();
       expect(forwarded).toHaveLength(1);
       // The strict wrapped request already admitted its nested Action envelope.
       expect(directEnvelopeParse).not.toHaveBeenCalled();
+      // The front door checks the signed envelope once. Dispatch uses the admitted operands.
+      expect(mintOperandProjection.mock.calls.length).toBe(1);
     } finally {
       directEnvelopeParse.mockRestore();
+      mintOperandProjection.mockRestore();
     }
 
     await inTx((tx) =>
