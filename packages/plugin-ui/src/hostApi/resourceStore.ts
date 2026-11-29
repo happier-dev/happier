@@ -31,6 +31,8 @@ type PluginUiResourceClientEvent = ResourceSubscriptionEvent | Readonly<{
 export type PluginUiResourceClient = Readonly<{
   /** Finite continuation pages arrive on the demanded watch; reads supply only the initial window. */
   delivery?: 'pages';
+  /** Live watch establishment settles the initial baseline without firing an eager initial readResource. */
+  skipInitialReadOnLiveWatch?: true;
   readResource: (resource: PluginUiResourceReference,
     options?: Parameters<PluginUiHostApi['readResource']>[1] & Readonly<{
       /** Host-private progress is admitted by this read's existing entry and lifetime. */
@@ -48,7 +50,7 @@ export type PluginUiResourceClient = Readonly<{
    */
   watchResource?: (resource: PluginUiResourceReference, listener: (event: PluginUiResourceClientEvent) => void,
     options?: Parameters<PluginUiHostApi['watchResource']>[2]) => Promise<
-    Disposable & Readonly<{ admittedDigest?: string; admittedIdentity?: object }>
+    Disposable & Readonly<{ admittedDigest?: string; admittedIdentity?: object; initialSnapshot?: ResourceContent }>
   >;
   /** Host-private Machine push/reconnect signal for a refused transient watch admission. */
   onWatchRecovery?: (listener: () => void) => Disposable;
@@ -956,7 +958,16 @@ export function createPluginUiResourceStore(input: Readonly<{
           && (watch.admittedIdentity !== undefined
             ? contentIdentity(entry.snapshot.value) === watch.admittedIdentity
             : watch.admittedDigest !== undefined && entry.snapshot.digest === watch.admittedDigest);
-        if (input.client.delivery === 'pages') {
+        if (watch.initialSnapshot !== undefined) {
+          admitContent(entry, watch.initialSnapshot, 'idle', 'read');
+          settleRefreshWaiters(entry);
+        } else if (input.client.skipInitialReadOnLiveWatch === true
+          && entry.snapshot.value === undefined
+          && watch.admittedDigest !== undefined
+          && !entry.reading) {
+          publish(entry, { ...entry.snapshot, digest: watch.admittedDigest, pending: 'idle', subscription: 'live' });
+          settleRefreshWaiters(entry);
+        } else if (input.client.delivery === 'pages') {
           if (entry.snapshot.pending === 'refresh') publish(entry, { ...entry.snapshot, pending: 'idle' });
           settleRefreshWaiters(entry);
         } else if (!snapshotAlreadyMatchesAdmission
@@ -993,7 +1004,9 @@ export function createPluginUiResourceStore(input: Readonly<{
         // admission. Do not queue a second read merely because opening the
         // invalidation channel failed: if that baseline is still pending it
         // remains current, and if it has settled it is already authoritative.
-        if (input.client.delivery !== 'pages' && retainedBaseline && !entry.reading && (failure.unsupported || failure.retryable)
+        if (input.client.delivery !== 'pages' && !entry.reading
+          && (retainedBaseline && (failure.unsupported || failure.retryable)
+            || (input.client.skipInitialReadOnLiveWatch === true && entry.snapshot.value === undefined && failure.unsupported))
           && !hasLostResourceReadAuthority(resourceError)) {
           requestRead(entry, entry.snapshot.value === undefined ? 'initial' : 'refresh');
         }
@@ -1069,6 +1082,7 @@ export function createPluginUiResourceStore(input: Readonly<{
               // admission refreshes through startWatch's canonical read path.
               // Cold reads and unavailable watches still start independently.
               if ((input.client.delivery !== 'pages' || entry!.snapshot.value === undefined)
+                && !(input.client.skipInitialReadOnLiveWatch === true && entry!.snapshot.value === undefined && entry!.watchEstablishing)
                 && (entry!.snapshot.value === undefined || entry!.snapshot.freshness !== 'fresh'
                   || !entry!.watchEstablishing)) {
                 requestRead(entry!, entry!.snapshot.value === undefined ? 'initial' : 'refresh');

@@ -317,4 +317,74 @@ describe('host reads in the canonical Resource store', () => {
     expect(entry.getSnapshot().pending).toBe('idle');
     releaseA(); releaseB(); store.dispose();
   });
+
+  it('skips redundant eager initial readResource when skipInitialReadOnLiveWatch is set and watchResource establishes with admittedDigest', async () => {
+    let push: ((event: ResourceSubscriptionEvent) => void) | undefined;
+    let current = content('v1');
+    const readResource = vi.fn(async () => current);
+    const watchResource = vi.fn(async (_reference: unknown, listener: (event: ResourceSubscriptionEvent) => void) => {
+      push = listener;
+      return { admittedDigest: current.digest, dispose() {} };
+    });
+    const store = createPluginUiResourceStore({ client: {
+      skipInitialReadOnLiveWatch: true,
+      readResource,
+      watchResource,
+    } });
+    const entry = store.getEntry('service-logs');
+    const release = entry.subscribe(() => {}, true);
+    try {
+      await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
+        subscription: 'live', pending: 'idle', digest: 'v1',
+      }));
+      // 0 redundant eager readResource calls on live open.
+      expect(watchResource).toHaveBeenCalledTimes(1);
+      expect(readResource).toHaveBeenCalledTimes(0);
+
+      // Invalidation still triggers canonical readResource.
+      current = content('v2');
+      push!({ version: 1, subscriptionId: 'service-logs', kind: 'invalidated', digest: 'v2' });
+      await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({ digest: 'v2', pending: 'idle' }));
+      expect(readResource).toHaveBeenCalledTimes(1);
+
+      // Explicit refresh still triggers readResource.
+      current = content('v3');
+      await entry.refresh();
+      expect(entry.getSnapshot().digest).toBe('v3');
+      expect(readResource).toHaveBeenCalledTimes(2);
+    } finally { release(); store.dispose(); }
+  });
+
+  it('admits watch.initialSnapshot directly with 0 readResource calls and falls back to readResource when watch is unsupported', async () => {
+    const initial = content('watch-seeded');
+    const readResource = vi.fn(async () => content('fallback-read'));
+    const store = createPluginUiResourceStore({ client: {
+      skipInitialReadOnLiveWatch: true,
+      readResource,
+      watchResource: async () => ({ admittedDigest: initial.digest, initialSnapshot: initial, dispose() {} }),
+    } });
+    const entry = store.getEntry('seeded');
+    const release = entry.subscribe(() => {}, true);
+    try {
+      await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
+        value: initial, digest: 'watch-seeded', freshness: 'fresh', pending: 'idle', subscription: 'live',
+      }));
+      expect(readResource).toHaveBeenCalledTimes(0);
+    } finally { release(); store.dispose(); }
+
+    const fallbackRead = vi.fn(async () => content('fallback-read'));
+    const fallbackStore = createPluginUiResourceStore({ client: {
+      skipInitialReadOnLiveWatch: true,
+      readResource: fallbackRead,
+      watchResource: async () => { throw Object.assign(new Error('Unsupported'), { code: 'unsupported_method' }); },
+    } });
+    const fallbackEntry = fallbackStore.getEntry('unsupported');
+    const releaseFallback = fallbackEntry.subscribe(() => {}, true);
+    try {
+      await vi.waitFor(() => expect(fallbackEntry.getSnapshot()).toMatchObject({
+        digest: 'fallback-read', freshness: 'fresh', pending: 'idle', subscription: 'unsupported',
+      }));
+      expect(fallbackRead).toHaveBeenCalledTimes(1);
+    } finally { releaseFallback(); fallbackStore.dispose(); }
+  });
 });
