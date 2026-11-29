@@ -1,6 +1,9 @@
 import type { SupportedLanguage } from '../_all';
 
 const en = {
+    runScript: "Run script…",
+    runLastScript: "Run last script again",
+    noLastScript: "No previous script run for this checkout. Choose a script below.",
     targetTitle: "Target", targetCurrent: "Current", targetAsk: "Ask", targetCurrentDescription: "Use the current context.", targetAskDescription: "Choose a target each time.",
     searchByKey: 'Search by key', searchByKeyMessage: 'Press a shortcut to find every command using it.',
     searchNoResults: 'No commands use these keys.', addShortcut: 'Add shortcut', removeShortcut: 'Remove',
@@ -21,6 +24,9 @@ type Copy = typeof en;
 export const keyboardEngineTranslations = {
     en,
     de: {
+        runScript: "Skript ausführen…",
+        runLastScript: "Letztes Skript erneut ausführen",
+        noLastScript: "Für diesen Checkout wurde noch kein Skript ausgeführt. Wähle unten ein Skript aus.",
     targetTitle: "Ziel", targetCurrent: "Aktuell", targetAsk: "Fragen", targetCurrentDescription: "Den aktuellen Kontext verwenden.", targetAskDescription: "Jedes Mal ein Ziel auswählen.",
         searchByKey: 'Nach Taste suchen', searchByKeyMessage: 'Drücke einen Kurzbefehl, um alle zugehörigen Befehle zu finden.', searchNoResults: 'Keine Befehle verwenden diese Tasten.', addShortcut: 'Kurzbefehl hinzufügen', removeShortcut: 'Entfernen',
         sourceCustom: 'Angepasst', sourcePlugin: 'Plugin', contextFocused: 'Wenn dieser Bereich fokussiert ist', contextTyping: 'Auch beim Tippen', contextNotTyping: 'Wenn du nicht tippst', contextBrowser: 'Nur im Browser', contextDesktop: 'Nur in der Desktop-App', contextUnavailable: 'Hier nicht verfügbar',
@@ -32,6 +38,9 @@ export const keyboardEngineTranslations = {
         inspectKeyReason: { ready: "Wird ausgeführt", editable: "Nicht während du tippst", focus: "Nur wenn sein Bereich fokussiert ist", host: "In dieser App nicht verfügbar", disabled: "Ausgeschaltet", "no-handler": "Hier nicht verfügbar", "single-key": "Einzeltasten-Kurzbefehle sind aus", platform: "Auf diesem Gerät nicht verfügbar", composing: "Du setzt gerade noch Text zusammen", repeat: "Gedrückt halten wiederholt es nicht", precedence: "Ein anderer Befehl nutzt diese Tasten zuerst" },
     },
     es: {
+        runScript: "Ejecutar script…",
+        runLastScript: "Volver a ejecutar el último script",
+        noLastScript: "No hay ninguna ejecución anterior de scripts para este checkout. Elige un script a continuación.",
     targetTitle: "Destino", targetCurrent: "Actual", targetAsk: "Preguntar", targetCurrentDescription: "Usar el contexto actual.", targetAskDescription: "Elegir un destino cada vez.",
         searchByKey: 'Buscar por tecla', searchByKeyMessage: 'Pulsa un atajo para encontrar todos los comandos que lo usan.', searchNoResults: 'Ningún comando usa estas teclas.', addShortcut: 'Añadir atajo', removeShortcut: 'Eliminar', sourceCustom: 'Personalizado', sourcePlugin: 'Plugin', contextFocused: 'Cuando esta zona tiene el foco', contextTyping: 'Funciona al escribir', contextNotTyping: 'Cuando no estás escribiendo', contextBrowser: 'Solo navegador', contextDesktop: 'Solo app de escritorio', contextUnavailable: 'No disponible aquí',
         inspectKeyTitle: 'Inspeccionar una tecla', inspectKeyMessage: "Ve a donde usarías las teclas, como un campo o el editor, y púlsalas. Happier muestra lo que harían sin ejecutar nada. Escape cancela.",
@@ -42,6 +51,9 @@ export const keyboardEngineTranslations = {
         inspectKeyReason: { ready: "Se ejecuta", editable: "No mientras escribes", focus: "Solo cuando su zona tiene el foco", host: "No disponible en esta app", disabled: "Desactivado", "no-handler": "No disponible aquí", "single-key": "Los atajos de una tecla están desactivados", platform: "No disponible en este dispositivo", composing: "Aún estás componiendo texto", repeat: "Mantener las teclas no lo repite", precedence: "Otro comando usa estas teclas primero" },
     },
     fr: {
+        runScript: "Exécuter un script…",
+        runLastScript: "Relancer le dernier script",
+        noLastScript: "Aucun script n’a encore été exécuté pour ce checkout. Choisissez un script ci-dessous.",
     targetTitle: "Cible", targetCurrent: "Actuel", targetAsk: "Demander", targetCurrentDescription: "Utiliser le contexte actuel.", targetAskDescription: "Choisir une cible à chaque fois.",
         searchByKey: 'Rechercher par touche', searchByKeyMessage: 'Appuyez sur un raccourci pour trouver toutes les commandes qui l’utilisent.', searchNoResults: 'Aucune commande n’utilise ces touches.', addShortcut: 'Ajouter un raccourci', removeShortcut: 'Supprimer', sourceCustom: 'Personnalisé', sourcePlugin: 'Plugin', contextFocused: 'Quand cette zone a le focus', contextTyping: 'Fonctionne pendant la saisie', contextNotTyping: 'En dehors de la saisie', contextBrowser: 'Navigateur uniquement', contextDesktop: 'App de bureau uniquement', contextUnavailable: 'Indisponible ici',
         inspectKeyTitle: 'Inspecter une touche', inspectKeyMessage: "Placez-vous là où vous utiliseriez les touches, par exemple un champ ou l’éditeur, puis appuyez dessus. Happier montre ce qu’elles feraient sans rien exécuter. Échap annule.",
@@ -52,6 +64,9 @@ export const keyboardEngineTranslations = {
         inspectKeyReason: { ready: "S’exécute", editable: "Pas pendant la saisie", focus: "Seulement quand sa zone a le focus", host: "Indisponible dans cette app", disabled: "Désactivée", "no-handler": "Indisponible ici", "single-key": "Raccourcis à une touche désactivés", platform: "Indisponible sur cet appareil", composing: "Vous composez encore du texte", repeat: "Maintenir les touches ne la répète pas", precedence: "Une autre commande utilise ces touches en premier" },
     },
     it: {
+        runScript: "Esegui script…",
+        runLastScript: "Esegui di nuovo l’ultimo script",
+        noLastScript: "Nessuno script è stato ancora eseguito per questo checkout. Scegli uno script qui sotto.",
     targetTitle: "Destinazione", targetCurrent: "Attuale", targetAsk: "Chiedi", targetCurrentDescription: "Usa il contesto attuale.", targetAskDescription: "Scegli una destinazione ogni volta.",
         searchByKey: 'Cerca per tasto', searchByKeyMessage: 'Premi una scorciatoia per trovare tutti i comandi che la usano.', searchNoResults: 'Nessun comando usa questi tasti.', addShortcut: 'Aggiungi scorciatoia', removeShortcut: 'Rimuovi', sourceCustom: 'Personalizzato', sourcePlugin: 'Plugin', contextFocused: 'Quando quest’area ha il focus', contextTyping: 'Funziona durante la digitazione', contextNotTyping: 'Quando non digiti', contextBrowser: 'Solo browser', contextDesktop: 'Solo app desktop', contextUnavailable: 'Non disponibile qui',
         inspectKeyTitle: 'Ispeziona un tasto', inspectKeyMessage: "Vai dove useresti i tasti, ad esempio un campo o l’editor, poi premili. Happier mostra cosa farebbero senza eseguire nulla. Escape annulla.",
@@ -62,6 +77,9 @@ export const keyboardEngineTranslations = {
         inspectKeyReason: { ready: "Viene eseguito", editable: "Non mentre scrivi", focus: "Solo quando la sua area ha il focus", host: "Non disponibile in questa app", disabled: "Disattivato", "no-handler": "Non disponibile qui", "single-key": "Le scorciatoie a tasto singolo sono disattivate", platform: "Non disponibile su questo dispositivo", composing: "Stai ancora componendo il testo", repeat: "Tenere premuti i tasti non lo ripete", precedence: "Un altro comando usa questi tasti per primo" },
     },
     pt: {
+        runScript: "Executar script…",
+        runLastScript: "Executar novamente o último script",
+        noLastScript: "Nenhum script foi executado anteriormente neste checkout. Escolha um script abaixo.",
     targetTitle: "Destino", targetCurrent: "Atual", targetAsk: "Perguntar", targetCurrentDescription: "Usar o contexto atual.", targetAskDescription: "Escolher um destino a cada vez.",
         searchByKey: 'Pesquisar por tecla', searchByKeyMessage: 'Pressione um atalho para encontrar todos os comandos que o usam.', searchNoResults: 'Nenhum comando usa estas teclas.', addShortcut: 'Adicionar atalho', removeShortcut: 'Remover', sourceCustom: 'Personalizado', sourcePlugin: 'Plugin', contextFocused: 'Quando esta área tem foco', contextTyping: 'Funciona durante a digitação', contextNotTyping: 'Quando não está digitando', contextBrowser: 'Somente navegador', contextDesktop: 'Somente app de desktop', contextUnavailable: 'Indisponível aqui',
         inspectKeyTitle: 'Inspecionar uma tecla', inspectKeyMessage: "Vá aonde usaria as teclas, como um campo ou o editor, e pressione-as. O Happier mostra o que fariam sem executar nada. Escape cancela.",
@@ -72,6 +90,9 @@ export const keyboardEngineTranslations = {
         inspectKeyReason: { ready: "É executado", editable: "Não enquanto você digita", focus: "Só quando sua área tem foco", host: "Indisponível neste app", disabled: "Desativado", "no-handler": "Indisponível aqui", "single-key": "Atalhos de tecla única desativados", platform: "Indisponível neste dispositivo", composing: "Você ainda está compondo texto", repeat: "Segurar as teclas não o repete", precedence: "Outro comando usa estas teclas primeiro" },
     },
     ca: {
+        runScript: "Executa un script…",
+        runLastScript: "Torna a executar l’últim script",
+        noLastScript: "Encara no s’ha executat cap script en aquest checkout. Tria un script a continuació.",
     targetTitle: "Destinació", targetCurrent: "Actual", targetAsk: "Pregunta", targetCurrentDescription: "Utilitza el context actual.", targetAskDescription: "Tria una destinació cada vegada.",
         searchByKey: 'Cerca per tecla', searchByKeyMessage: 'Prem una drecera per trobar totes les ordres que la fan servir.', searchNoResults: 'Cap ordre fa servir aquestes tecles.', addShortcut: 'Afegeix una drecera', removeShortcut: 'Elimina', sourceCustom: 'Personalitzat', sourcePlugin: 'Connector', contextFocused: 'Quan aquesta zona té el focus', contextTyping: 'Funciona mentre escrius', contextNotTyping: 'Quan no escrius', contextBrowser: 'Només navegador', contextDesktop: 'Només app d’escriptori', contextUnavailable: 'No disponible aquí',
         inspectKeyTitle: 'Inspecciona una tecla', inspectKeyMessage: "Ves on faries servir les tecles, com un camp o l’editor, i prem-les. Happier mostra què farien sense executar res. Escapada cancel·la.",
@@ -82,6 +103,9 @@ export const keyboardEngineTranslations = {
         inspectKeyReason: { ready: "S’executa", editable: "No mentre escrius", focus: "Només quan la seva zona té el focus", host: "No disponible en aquesta app", disabled: "Desactivada", "no-handler": "No disponible aquí", "single-key": "Les dreceres d’una tecla estan desactivades", platform: "No disponible en aquest dispositiu", composing: "Encara estàs component text", repeat: "Mantenir les tecles no la repeteix", precedence: "Una altra ordre fa servir aquestes tecles primer" },
     },
     pl: {
+        runScript: "Uruchom skrypt…",
+        runLastScript: "Uruchom ponownie ostatni skrypt",
+        noLastScript: "Nie uruchomiono jeszcze żadnego skryptu w tym katalogu roboczym. Wybierz skrypt poniżej.",
     targetTitle: "Cel", targetCurrent: "Bieżący", targetAsk: "Zapytaj", targetCurrentDescription: "Użyj bieżącego kontekstu.", targetAskDescription: "Wybierz cel za każdym razem.",
         searchByKey: 'Szukaj według klawisza', searchByKeyMessage: 'Naciśnij skrót, aby znaleźć wszystkie polecenia, które go używają.', searchNoResults: 'Żadne polecenie nie używa tych klawiszy.', addShortcut: 'Dodaj skrót', removeShortcut: 'Usuń', sourceCustom: 'Własny', sourcePlugin: 'Wtyczka', contextFocused: 'Gdy ten obszar jest aktywny', contextTyping: 'Działa podczas pisania', contextNotTyping: 'Gdy nie piszesz', contextBrowser: 'Tylko przeglądarka', contextDesktop: 'Tylko aplikacja komputerowa', contextUnavailable: 'Tutaj niedostępny',
         inspectKeyTitle: 'Sprawdź klawisz', inspectKeyMessage: "Przejdź tam, gdzie użyłbyś klawiszy, np. do pola lub edytora, i naciśnij je. Happier pokaże, co by zrobiły, niczego nie uruchamiając. Escape anuluje.",
@@ -92,6 +116,9 @@ export const keyboardEngineTranslations = {
         inspectKeyReason: { ready: "Uruchamia się", editable: "Nie podczas pisania", focus: "Tylko gdy jego obszar ma fokus", host: "Niedostępne w tej aplikacji", disabled: "Wyłączone", "no-handler": "Niedostępne tutaj", "single-key": "Skróty jednoklawiszowe są wyłączone", platform: "Niedostępne na tym urządzeniu", composing: "Wciąż składasz tekst", repeat: "Przytrzymanie klawiszy go nie powtarza", precedence: "Inne polecenie używa tych klawiszy jako pierwsze" },
     },
     ru: {
+        runScript: "Запустить скрипт…",
+        runLastScript: "Снова запустить последний скрипт",
+        noLastScript: "В этой рабочей копии ещё не запускались скрипты. Выберите скрипт ниже.",
     targetTitle: "Цель", targetCurrent: "Текущий", targetAsk: "Спросить", targetCurrentDescription: "Использовать текущий контекст.", targetAskDescription: "Каждый раз выбирать цель.",
         searchByKey: 'Поиск по клавише', searchByKeyMessage: 'Нажмите сочетание клавиш, чтобы найти все команды с ним.', searchNoResults: 'Нет команд с этими клавишами.', addShortcut: 'Добавить сочетание', removeShortcut: 'Удалить', sourceCustom: 'Своё', sourcePlugin: 'Плагин', contextFocused: 'Когда эта область в фокусе', contextTyping: 'Работает при вводе текста', contextNotTyping: 'Вне ввода текста', contextBrowser: 'Только в браузере', contextDesktop: 'Только в приложении для компьютера', contextUnavailable: 'Здесь недоступно',
         inspectKeyTitle: 'Проверить клавишу', inspectKeyMessage: "Перейдите туда, где вы бы использовали клавиши, например в поле или редактор, и нажмите их. Happier покажет, что они сделают, ничего не запуская. Escape отменяет.",
@@ -102,6 +129,9 @@ export const keyboardEngineTranslations = {
         inspectKeyReason: { ready: "Запускается", editable: "Не во время ввода текста", focus: "Только когда его область в фокусе", host: "Недоступно в этом приложении", disabled: "Выключено", "no-handler": "Здесь недоступно", "single-key": "Одноклавишные сочетания выключены", platform: "Недоступно на этом устройстве", composing: "Вы ещё составляете текст", repeat: "Удержание клавиш не повторяет команду", precedence: "Другая команда использует эти клавиши первой" },
     },
     ja: {
+        runScript: "スクリプトを実行…",
+        runLastScript: "最後のスクリプトを再実行",
+        noLastScript: "このチェックアウトではスクリプトを実行した履歴がありません。以下からスクリプトを選択してください。",
     targetTitle: "対象", targetCurrent: "現在", targetAsk: "確認", targetCurrentDescription: "現在のコンテキストを使用します。", targetAskDescription: "毎回対象を選択します。",
         searchByKey: 'キーで検索', searchByKeyMessage: 'ショートカットを押すと、そのキーを使うすべてのコマンドが見つかります。', searchNoResults: 'このキーを使うコマンドはありません。', addShortcut: 'ショートカットを追加', removeShortcut: '削除', sourceCustom: 'カスタム', sourcePlugin: 'プラグイン', contextFocused: 'この領域にフォーカスがあるとき', contextTyping: '入力中も使用可能', contextNotTyping: '入力していないとき', contextBrowser: 'ブラウザのみ', contextDesktop: 'デスクトップアプリのみ', contextUnavailable: 'ここでは使用不可',
         inspectKeyTitle: 'キーを調べる', inspectKeyMessage: "フィールドやエディターなど、キーを使う場所に移動してから押してください。Happierは何も実行せずに、そのキーで何が起こるかを表示します。Escapeでキャンセルします。",
@@ -112,6 +142,9 @@ export const keyboardEngineTranslations = {
         inspectKeyReason: { ready: "実行されます", editable: "入力中は実行されません", focus: "その領域にフォーカスがあるときのみ", host: "このアプリでは使用できません", disabled: "オフになっています", "no-handler": "ここでは使用できません", "single-key": "単一キーのショートカットはオフです", platform: "このデバイスでは使用できません", composing: "まだ文字を変換中です", repeat: "長押ししても繰り返されません", precedence: "別のコマンドがこのキーを先に使います" },
     },
     'zh-Hans': {
+        runScript: "运行脚本…",
+        runLastScript: "再次运行上次的脚本",
+        noLastScript: "此检出目录尚无脚本运行记录。请在下方选择脚本。",
     targetTitle: "目标", targetCurrent: "当前", targetAsk: "询问", targetCurrentDescription: "使用当前上下文。", targetAskDescription: "每次选择目标。",
         searchByKey: '按键搜索', searchByKeyMessage: '按下快捷键，查找使用它的所有命令。', searchNoResults: '没有命令使用这些按键。', addShortcut: '添加快捷键', removeShortcut: '移除', sourceCustom: '自定义', sourcePlugin: '插件', contextFocused: '此区域获得焦点时', contextTyping: '输入时也可使用', contextNotTyping: '未输入文字时', contextBrowser: '仅浏览器', contextDesktop: '仅桌面应用', contextUnavailable: '此处不可用',
         inspectKeyTitle: '检查按键', inspectKeyMessage: "先到你要使用这些按键的地方（例如输入框或编辑器），再按下它们。Happier 会显示它们的作用，但不会执行任何操作。Escape 取消。",
@@ -122,6 +155,9 @@ export const keyboardEngineTranslations = {
         inspectKeyReason: { ready: "会运行", editable: "输入时不运行", focus: "仅当其区域有焦点时", host: "此应用中不可用", disabled: "已关闭", "no-handler": "此处不可用", "single-key": "单键快捷键已关闭", platform: "此设备上不可用", composing: "你仍在组合输入文字", repeat: "按住按键不会重复执行", precedence: "另一个命令先使用这些按键" },
     },
     'zh-Hant': {
+        runScript: "執行指令碼…",
+        runLastScript: "再次執行上次的指令碼",
+        noLastScript: "此簽出目錄尚無指令碼執行記錄。請在下方選擇指令碼。",
     targetTitle: "目標", targetCurrent: "目前", targetAsk: "詢問", targetCurrentDescription: "使用目前的上下文。", targetAskDescription: "每次選擇目標。",
         searchByKey: '按鍵搜尋', searchByKeyMessage: '按下快捷鍵，尋找使用它的所有指令。', searchNoResults: '沒有指令使用這些按鍵。', addShortcut: '新增快捷鍵', removeShortcut: '移除', sourceCustom: '自訂', sourcePlugin: '外掛', contextFocused: '此區域取得焦點時', contextTyping: '輸入時也可使用', contextNotTyping: '未輸入文字時', contextBrowser: '僅瀏覽器', contextDesktop: '僅桌面應用程式', contextUnavailable: '此處無法使用',
         inspectKeyTitle: '檢查按鍵', inspectKeyMessage: "先到你要使用這些按鍵的地方（例如輸入框或編輯器），再按下它們。Happier 會顯示它們的作用，但不會執行任何操作。Escape 取消。",
