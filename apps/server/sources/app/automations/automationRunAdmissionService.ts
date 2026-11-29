@@ -603,6 +603,18 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     return { kind: "admitted", run };
 }
 
+/** Execute portable query chunks sequentially so a single Prisma tx never multiplexes concurrent queries. */
+async function collectTxChunks<TItem, TResult>(
+    chunks: readonly (readonly TItem[])[],
+    readChunk: (chunk: readonly TItem[]) => Promise<readonly TResult[]>,
+): Promise<TResult[]> {
+    const out: TResult[] = [];
+    for (const chunk of chunks) {
+        out.push(...await readChunk(chunk));
+    }
+    return out;
+}
+
 /**
  * The one admission owner for trigger and direct invocation batches. It
  * rejoins immutable occurrences before mutable checks and freezes the current
@@ -650,12 +662,13 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const deadline = watchDeadlineId(request, cause);
         return deadline ? [cause.triggerId, deadline] : [cause.triggerId];
     }))].sort();
-    const scopedTriggerIds = (await Promise.all(automationPortableQueryChunks({
-        values: scopedLockCandidates, bindingsPerValue: 1,
-    }).map((ids) => params.tx.automationTrigger.findMany({
-        where: { id: { in: [...ids] }, automation: { accountId: params.accountId, scopeSessionId: { not: null } } },
-        select: { id: true },
-    })))).flat().map((row) => row.id).sort();
+    const scopedTriggerIds = (await collectTxChunks(
+        automationPortableQueryChunks({ values: scopedLockCandidates, bindingsPerValue: 1 }),
+        (ids) => params.tx.automationTrigger.findMany({
+            where: { id: { in: [...ids] }, automation: { accountId: params.accountId, scopeSessionId: { not: null } } },
+            select: { id: true },
+        }),
+    )).map((row) => row.id).sort();
     for (const triggerId of scopedTriggerIds) {
         await lockScopedAutomationTriggerInTx(params.tx, params.accountId, triggerId);
     }
@@ -671,24 +684,27 @@ export async function admitAutomationRunsTx(params: Readonly<{
     // bind ceiling is a provider transport fact, never a cap on admitted work.
     const existingRunRows = occurrenceDiscriminators.length === 0
         ? []
-        : (await Promise.all(automationPortableQueryChunks({
-            values: occurrenceDiscriminators,
-            // Each arm binds `(automationId, occurrenceKey)`. Prisma SQLite
-            // also binds Account, originKind, LIMIT and OFFSET, even without
-            // an authored limit: 497 arms produce 998 parameters; 498 exceed
-            // the compiler's 999-parameter boundary.
-            bindingsPerValue: 2,
-            fixedBindings: 4,
-        }).map((chunk) => params.tx.automationRun.findMany({
-            where: {
-                accountId: params.accountId,
-                originKind: "automation",
-                automationId: { not: null },
-                causeKind: { not: null },
-                OR: [...chunk],
-            },
-            select: automationRunItemSelect,
-        })))).flat();
+        : await collectTxChunks(
+            automationPortableQueryChunks({
+                values: occurrenceDiscriminators,
+                // Each arm binds `(automationId, occurrenceKey)`. Prisma SQLite
+                // also binds Account, originKind, LIMIT and OFFSET, even without
+                // an authored limit: 497 arms produce 998 parameters; 498 exceed
+                // the compiler's 999-parameter boundary.
+                bindingsPerValue: 2,
+                fixedBindings: 4,
+            }),
+            (chunk) => params.tx.automationRun.findMany({
+                where: {
+                    accountId: params.accountId,
+                    originKind: "automation",
+                    automationId: { not: null },
+                    causeKind: { not: null },
+                    OR: [...chunk],
+                },
+                select: automationRunItemSelect,
+            }),
+        );
     const existingRuns = new Map(existingRunRows.map((row) => {
         const run = projectAutomationOriginRun(row);
         if (!run) throw new Error("Stored Automation Run has invalid origin correspondence");
@@ -708,14 +724,17 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const deadline = watchDeadlineId(request, cause);
         return deadline ? [cause.triggerId, deadline] : [cause.triggerId];
     }))];
-    const triggers = (await Promise.all(automationPortableQueryChunks({
-        values: triggerIds,
-        bindingsPerValue: 1,
-        fixedBindings: 2,
-    }).map((chunk) => params.tx.automationTrigger.findMany({
-        where: { id: { in: [...chunk] }, deletedAt: null, automation: { accountId: params.accountId } },
-        select: { ...automationAdmissionTriggerSelect, ...(params.qualifyNew ? automationActionTriggerConfigurationSelect : {}) },
-    })))).flat();
+    const triggers = await collectTxChunks(
+        automationPortableQueryChunks({
+            values: triggerIds,
+            bindingsPerValue: 1,
+            fixedBindings: 2,
+        }),
+        (chunk) => params.tx.automationTrigger.findMany({
+            where: { id: { in: [...chunk] }, deletedAt: null, automation: { accountId: params.accountId } },
+            select: { ...automationAdmissionTriggerSelect, ...(params.qualifyNew ? automationActionTriggerConfigurationSelect : {}) },
+        }),
+    );
     const triggersById = new Map(triggers.map((trigger) => [trigger.id, trigger]));
     const qualifications = await params.qualifyNew?.(newAdmissions.map(({ request }) => request), triggersById);
     const eligibleAdmissions = newAdmissions.flatMap(({ request, cause, position }) => {
@@ -729,23 +748,22 @@ export async function admitAutomationRunsTx(params: Readonly<{
     if (eligibleAdmissions.length === 0) return results;
 
     const automationIds = [...new Set(eligibleAdmissions.map(({ request }) => request.automationId))];
-    const [recipeFeaturePolicy, automations] = await Promise.all([
-        params.recipeFeaturePolicy
-            ? Promise.resolve(params.recipeFeaturePolicy)
-            : resolveAutomationRecipeFeaturePolicy({ tx: params.tx }),
-        Promise.all(automationPortableQueryChunks({
+    const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy({ tx: params.tx });
+    const automations = await collectTxChunks(
+        automationPortableQueryChunks({
             values: automationIds,
             bindingsPerValue: 1,
             fixedBindings: 1,
-        }).map((chunk) => params.tx.automation.findMany({
+        }),
+        (chunk) => params.tx.automation.findMany({
             where: {
                 id: { in: [...chunk] },
                 accountId: params.accountId,
                 deletedAt: null,
             },
             select: automationAdmissionDefinitionSelect,
-        }))).then((chunks) => chunks.flat()),
-    ]);
+        }),
+    );
     const triggeredAutomationIds = new Set(eligibleAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "manual" ? [] : [request.automationId]));
     const scopedSessionIds = [...new Set(automations.flatMap(row =>
@@ -761,21 +779,20 @@ export async function admitAutomationRunsTx(params: Readonly<{
             ? cause.evidence.machineId : request.runTargetMachineId;
         return { request: { ...request, runTargetMachineId: machineId }, cause, invocationPlacement, position };
     });
-    const [pausedSessionRows, machineAdmissions] = await Promise.all([
-        Promise.all(automationPortableQueryChunks({
-            values: scopedSessionIds, bindingsPerValue: 1, fixedBindings: 0,
-        }).map(chunk => params.tx.session.findMany({
+    const pausedSessionRows = await collectTxChunks(
+        automationPortableQueryChunks({ values: scopedSessionIds, bindingsPerValue: 1, fixedBindings: 0 }),
+        chunk => params.tx.session.findMany({
             where: { id: { in: [...chunk] }, botPausedAt: { not: null } },
             select: { id: true },
-        }))).then((chunks) => chunks.flat()),
-        resolveMachineAdmissionsInTx(params.tx, { actorAccountId: params.accountId, purpose: 'workflow',
-            machineIds: [
-                ...automations.filter(row => workflowRecipes.has(row.id))
-                    .flatMap(row => row.assignments.map(assignment => assignment.machineId)),
-                ...placedAdmissions.flatMap(({ request }) => workflowRecipes.has(request.automationId)
-                    && request.runTargetMachineId !== undefined ? [request.runTargetMachineId] : []),
-            ] }),
-    ]);
+        }),
+    );
+    const machineAdmissions = await resolveMachineAdmissionsInTx(params.tx, { actorAccountId: params.accountId, purpose: 'workflow',
+        machineIds: [
+            ...automations.filter(row => workflowRecipes.has(row.id))
+                .flatMap(row => row.assignments.map(assignment => assignment.machineId)),
+            ...placedAdmissions.flatMap(({ request }) => workflowRecipes.has(request.automationId)
+                && request.runTargetMachineId !== undefined ? [request.runTargetMachineId] : []),
+        ] });
     const pausedBotSessionIds = new Set(pausedSessionRows.map(row => row.id));
     const deniedAssignmentAutomationIds = new Set<string>();
     const automationsById = new Map(automations.map((automation) => [
@@ -797,15 +814,27 @@ export async function admitAutomationRunsTx(params: Readonly<{
             }),
         },
     ]));
-    const scopedConversationMatches = await Promise.all(placedAdmissions.map(async ({ request, cause }) => {
-        if (cause.kind !== "conversation" || !cause.triggerId) return true;
-        if (request.scopedConversationTrigger?.triggerId !== cause.triggerId) return false;
+    const scopedConversationMatches: boolean[] = [];
+    for (const { request, cause } of placedAdmissions) {
+        if (cause.kind !== "conversation" || !cause.triggerId) {
+            scopedConversationMatches.push(true);
+            continue;
+        }
+        if (request.scopedConversationTrigger?.triggerId !== cause.triggerId) {
+            scopedConversationMatches.push(false);
+            continue;
+        }
         const automation = automationsById.get(request.automationId);
-        if (!automation) return false;
-        return await matchesScopedAutomationConversationTriggerTx({ tx: params.tx, accountId: params.accountId,
+        if (!automation) {
+            scopedConversationMatches.push(false);
+            continue;
+        }
+        scopedConversationMatches.push(await matchesScopedAutomationConversationTriggerTx({
+            tx: params.tx, accountId: params.accountId,
             automationId: automation.id, scopeSessionId: automation.scopeSessionId,
-            scopedTrigger: request.scopedConversationTrigger });
-    }));
+            scopedTrigger: request.scopedConversationTrigger,
+        }));
+    }
     const prepared = placedAdmissions.map(({ request, cause, invocationPlacement }, index) => prepareAutomationRunAdmission({
         request,
         cause,
