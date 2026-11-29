@@ -169,6 +169,15 @@ it('reads target placement once after admitting the Environment and checks curre
         expect(await run(tx => listDeploymentEnvironmentsInTx(tx, owner.id, { serverId, includeTotal: true })))
             .toMatchObject({ ok: true, totalCount: 4 });
         costs.totalArtifactReads = [statementsFrom('Artifact'), 1];
+        costs.exhaustedFirstPageEnvironmentReads = [statementsFrom('DeploymentEnvironment'), 1];
+
+        const firstPage = await run(tx => listDeploymentEnvironmentsInTx(tx, owner.id, { serverId, limit: 2, includeTotal: true }));
+        expect(firstPage).toMatchObject({ ok: true, totalCount: 4, nextCursor: expect.any(String) });
+        if (!firstPage.ok || !firstPage.nextCursor) throw new Error('Expected an Environment continuation');
+        const { nextCursor } = firstPage;
+        expect(await run(tx => listDeploymentEnvironmentsInTx(tx, owner.id,
+            { serverId, limit: 2, cursor: nextCursor, includeTotal: true })))
+            .toMatchObject({ ok: true, totalCount: 4, nextCursor: null });
 
         if (provider === 'sqlite' || provider === 'mysql') {
             selects.length = 0;

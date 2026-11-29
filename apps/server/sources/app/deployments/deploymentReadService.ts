@@ -425,6 +425,13 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     let rows: Awaited<ReturnType<typeof readRows>> = [];
     let totalCount = 0;
     let totalComplete = true;
+    const countTotalRows = (admitted: readonly Parameters<typeof projectDeploymentEnvironmentHeader>[0][]) => {
+        for (const row of admitted) {
+            const header = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(row, input.serverId, sources.get(row.projectSourceId)!));
+            if (header) totalCount++;
+            else totalComplete = false;
+        }
+    };
     for (const environmentIds of environmentChunks) {
         for (const previewPullRequestIds of previewChunks) {
             const selectionWhere = (after: string | undefined): Prisma.DeploymentEnvironmentWhereInput => ({
@@ -446,6 +453,12 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             const where = selectionWhere(cursor);
             rows = await readReadableRows(rows.length ? { OR: [where, { id: { in: rows.map(row => row.id) } }] } : where);
             if (input.includeTotal) {
+                // A cursorless, exhausted single selection has already admitted
+                // the whole inventory. Continuations and chunked selections still count from the start.
+                if (!cursor && environmentChunks.length === 1 && previewChunks.length === 1 && rows.length <= limit) {
+                    countTotalRows(rows);
+                    continue;
+                }
                 // Full-selection metadata only: no receipts, Domains, runtime
                 // members or Artifact bodies are hydrated for the total.
                 const admittedPageArtifactIds = new Set(rows.map(row => row.contentArtifactId));
@@ -456,11 +469,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                             principals: deploymentEnvironmentPrincipalSelect,
                             previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
                         } });
-                    for (const row of await admitRows(candidates, admittedPageArtifactIds)) {
-                        const header = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(row, input.serverId, sources.get(row.projectSourceId)!));
-                        if (header) totalCount++;
-                        else totalComplete = false;
-                    }
+                    countTotalRows(await admitRows(candidates, admittedPageArtifactIds));
                     if (candidates.length < ARTIFACT_LIST_PAGE_MAX_ITEMS_V1) break;
                     after = candidates.at(-1)!.id;
                 }
