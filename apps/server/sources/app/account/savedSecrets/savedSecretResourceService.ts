@@ -937,47 +937,60 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
     if (input.sharedWithTeamId === undefined && input.cursor === undefined && input.limit === undefined) {
         return { ok: true as const, value: { resources: await listSavedSecretResourcesForAccountInTx(tx, input.actorAccountId, input.authentication) } };
     }
-    let resourceIds: readonly string[];
+    let rows: readonly StoredResourceRow[];
+    let qualifiedTeamIds: ReadonlySet<string>;
     let catalogScope: Readonly<{ teamId: string; shareScopes: ReadonlyMap<string, ResourceTeamShareScopeV1> }> | undefined;
+    let nextCursor: string | null;
     if (input.sharedWithTeamId !== undefined) {
         const scope = await readSavedSecretScopedResourceIdsInTx(tx, { ...input, sharedWithTeamId: input.sharedWithTeamId });
         if (!scope.ok) return scope;
-        resourceIds = scope.resourceIds;
         catalogScope = { teamId: input.sharedWithTeamId, shareScopes: scope.shareScopes };
+        const remaining = input.cursor === undefined ? scope.resourceIds : scope.resourceIds.filter(id => id > input.cursor!);
+        const selected = input.limit === undefined ? remaining : remaining.slice(0, input.limit);
+        const selectedRows: StoredResourceRow[] = [];
+        for (const ids of portableQueryChunks({ values: selected, bindingsPerValue: 1, fixedBindings: 5 })) {
+            selectedRows.push(...await tx.savedSecretResource.findMany({ where: { id: { in: [...ids] } },
+                select: authorizedSavedSecretRowSelect(input.actorAccountId), orderBy: { id: 'asc' } }));
+        }
+        rows = selectedRows;
+        qualifiedTeamIds = new Set([catalogScope.teamId]);
+        nextCursor = selected.length < remaining.length ? selected.at(-1) ?? null : null;
     } else {
-        // Keyset page: read authorized rows after the cursor in id order until one row past the page is
-        // qualified. Team qualification stays the same per-row owner decision, so a batch it thins out
-        // continues after its last read row instead of reading the caller's whole catalog.
-        const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(input.actorAccountId);
+        // Carry candidate admission into metadata projection in this request's snapshot.
+        // Filtered batches continue after their last read row, preserving keyset order.
         const wanted = input.limit === undefined ? undefined : input.limit + 1;
-        const qualified: string[] = [];
+        const qualified: StoredResourceRow[] = [];
+        const teams = new Set<string>();
         let after = input.cursor;
         for (;;) {
             const take = wanted === undefined ? undefined : wanted - qualified.length;
-            const rows = await tx.savedSecretResource.findMany({
+            const candidates = await tx.savedSecretResource.findMany({
                 where: { ...authorizedSavedSecretRowWhere(input.actorAccountId), ...(after === undefined ? {} : { id: { gt: after } }) },
-                select: { id: true, ownerAccountId: true, accountGrants, teamGrants, groupGrants }, orderBy: { id: 'asc' },
+                select: authorizedSavedSecretRowSelect(input.actorAccountId), orderBy: { id: 'asc' },
                 ...(take === undefined ? {} : { take }),
             });
-            const admitted = await retainQualifiedSavedSecretRowsInTx(tx, { rows, accountId: input.actorAccountId, authentication: input.authentication });
-            qualified.push(...admitted.rows.map(row => row.id));
-            // Unbounded, exhausted, or one row past the page is known: stop.
-            if (take === undefined || rows.length < take || qualified.length === wanted) break;
-            after = rows.at(-1)!.id;
+            const admitted = await retainQualifiedSavedSecretRowsInTx(tx, { rows: candidates, accountId: input.actorAccountId, authentication: input.authentication });
+            qualified.push(...admitted.rows);
+            for (const teamId of admitted.qualifiedTeamIds) teams.add(teamId);
+            if (take === undefined || candidates.length < take || qualified.length === wanted) break;
+            after = candidates.at(-1)!.id;
         }
-        resourceIds = qualified;
+        rows = input.limit === undefined ? qualified : qualified.slice(0, input.limit);
+        qualifiedTeamIds = teams;
+        nextCursor = rows.length < qualified.length ? rows.at(-1)?.id ?? null : null;
     }
-    // The ordinary keyset read already starts after the cursor in the store's own order.
-    const remaining = input.cursor === undefined || catalogScope === undefined ? resourceIds : resourceIds.filter(id => id > input.cursor!);
-    const selected = input.limit === undefined ? remaining : remaining.slice(0, input.limit);
-    const resources: SavedSecretCatalogResultV1[] = [];
-    for (const ids of portableQueryChunks({ values: selected, bindingsPerValue: 1, fixedBindings: 5 })) {
-        resources.push(...(await listSavedSecretResourceMaterialsForAccountInTx(tx, input.actorAccountId,
-            input.authentication, ids, false,
-            catalogScope, true)).map(resource => resource.entry));
-    }
-    return { ok: true as const, value: { resources,
-        nextCursor: selected.length < remaining.length ? selected.at(-1) ?? null : null } };
+    const account = rows.length > 0 ? await tx.account.findUnique({
+        where: { id: input.actorAccountId },
+        select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+    }) : null;
+    const readiness = account ? deriveAccountRecipientEnvelopeReadinessFromRow(account) : null;
+    const resources = rows.flatMap(row => {
+        const entry = projectRow(row, input.actorAccountId,
+            resolveEncryptedMaterialStatus(readiness, row.keyEnvelopes?.[0] ?? null), qualifiedTeamIds);
+        const sharedWithTeamScope = catalogScope?.shareScopes.get(row.id);
+        return entry ? [sharedWithTeamScope ? { ...entry, sharedWithTeamScope } : entry] : [];
+    });
+    return { ok: true as const, value: { resources, nextCursor } };
 }
 
 /** Lists only resources currently authorized for the Account. */
@@ -1233,12 +1246,10 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
     authentication?: TeamOperationAuthenticationContext,
     resourceIds?: readonly string[],
     includeReferenceCensus = false,
-    catalogScope?: Readonly<{ teamId: string; shareScopes: ReadonlyMap<string, ResourceTeamShareScopeV1> }>,
-    orderByResourceId = false,
 ): Promise<readonly SavedSecretResourceMaterialProjection[]> {
     const [rows, account] = await Promise.all([tx.savedSecretResource.findMany({
         where: resourceIds ? { id: { in: [...resourceIds] } } : authorizedSavedSecretRowWhere(accountId),
-        orderBy: orderByResourceId ? { id: "asc" } : { updatedAt: "desc" },
+        orderBy: { updatedAt: "desc" },
         select: authorizedSavedSecretRowSelect(accountId),
     }), tx.account.findUnique({
         where: { id: accountId },
@@ -1249,9 +1260,7 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
             contentPublicKeySig: true,
         },
     })]);
-    const authorized = catalogScope === undefined
-        ? await retainQualifiedSavedSecretRowsInTx(tx, { rows, accountId, authentication })
-        : { rows, qualifiedTeamIds: new Set([catalogScope.teamId]) };
+    const authorized = await retainQualifiedSavedSecretRowsInTx(tx, { rows, accountId, authentication });
     const deploymentReferences = includeReferenceCensus
         ? await readDeploymentSavedSecretReferenceStatesInTx(tx, authorized.rows.map(row => row.id)) : null;
     const readiness = account && authorized.rows.length > 0
@@ -1260,14 +1269,12 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
     const projectedRows: SavedSecretResourceMaterialProjection[] = [];
     for (const row of authorized.rows) {
         const envelope = row.keyEnvelopes?.[0] ?? null;
-        const projected = projectRow(
+        const entry = projectRow(
             row,
             accountId,
             resolveEncryptedMaterialStatus(readiness, envelope),
             authorized.qualifiedTeamIds,
         );
-        const sharedWithTeamScope = catalogScope?.shareScopes.get(row.id);
-        const entry = projected && sharedWithTeamScope ? { ...projected, sharedWithTeamScope } : projected;
         if (!entry) continue;
         const facts = { ownerAccountId: row.ownerAccountId, revision: row.revision };
         if (entry.materialStatus === "resource_corrupt") {
