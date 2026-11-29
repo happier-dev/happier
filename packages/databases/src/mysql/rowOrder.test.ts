@@ -53,7 +53,7 @@ it.skipIf(!image)('uses native MySQL primary-key order without filesort and resu
             }, relation, columns: ['id'], order: [], page: { rows: 2 } };
             const plans: string[] = [];
             const statements: string[] = [];
-            const execute = (input: DatabaseRowsReadInputV1) => executeMysqlOperation(input, async statement => {
+            const execute = (input: Parameters<typeof executeMysqlOperation>[0]) => executeMysqlOperation(input, async statement => {
                 statements.push(statement.text);
                 if (statement.text.includes('FROM `app`.`items`')) {
                     const [rows, fields] = await client.execute('EXPLAIN FORMAT=JSON ' + statement.text, statement.values);
@@ -91,6 +91,11 @@ it.skipIf(!image)('uses native MySQL primary-key order without filesort and resu
                     { column: 'id', value: { type: 'integer', value: id! } },
                 ] } }, first!);
             }
+            await client.execute('UPDATE items SET label=? WHERE id=4', ['é🌍tail']);
+            expect(await execute({ operation: 'cell.read', target: base.target, relation, column: 'label',
+                key: [{ column: 'id', value: { type: 'integer', value: '4' } }], range: { offset: 0, length: 3, unit: 'utf8_bytes' },
+            })).toMatchObject({ ok: true, value: { type: 'partial', value: 'é', range: { offset: 0, length: 2, total: 10 } } });
+            expect(plans.at(-1)).toContain('"materialized_from_subquery"');
         } finally { await client.end(); }
     } finally { await run('docker', ['stop', name]); }
 }, 90_000);

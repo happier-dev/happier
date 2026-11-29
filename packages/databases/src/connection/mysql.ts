@@ -1,11 +1,11 @@
-import { createConnection, type ConnectionOptions } from 'mysql2';
+import { createConnection, type ConnectionOptions, type FieldPacket } from 'mysql2';
 import { isIP } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { DatabaseOperationInputV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { statsOperationResultV1 } from '../stats.js';
 import { DatabaseStatementError } from '../statement.js';
 import { normalizeMysqlStatement } from '../mysql/statement.js';
-import { fitDatabaseOperationResult } from '../resultEnvelope.js';
+import { databaseStatementReadPrefix, fitDatabaseOperationResult } from '../resultEnvelope.js';
 import { databaseConnectionUrlWithoutOptions, parseDatabaseConnectionUrl, withDatabaseConnectionUrlOptions, databaseTlsVerification, type DatabaseConnectionOperationRunner, type DatabaseTls } from '../connection.js';
 import {
     executeMysqlOperation, mysqlFailureCause, MysqlOperationError, type MysqlCompiledStatement, type MysqlExecutionOptions,
@@ -180,7 +180,41 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
         let transaction = false; let committing = false;
         const control = (sql: string) => request(client.query(sql), cancellation);
         const consoleStatement = input.operation === 'statement.run' || input.operation === 'statement.explain';
+        const maxRows = databaseStatementReadPrefix(input);
         const query = async (statement: MysqlCompiledStatement): Promise<MysqlNativeResult> => {
+            if (maxRows !== undefined) {
+                // Without a callback mysql2 emits prepared rows without holding its own copy.
+                let onError: (error: Error) => void;
+                const onEnd = () => onError(Object.assign(new Error('MySQL disconnected while reading a result'), { code: 'PROTOCOL_CONNECTION_LOST' }));
+                const read = new Promise<MysqlNativeResult>((resolve, reject) => {
+                    onError = reject;
+                    // mysql2 reports transport loss on the connection for commands without callbacks.
+                    core.once('error', onError);
+                    core.once('end', onEnd);
+                    const rows: unknown[] = [];
+                    let fields: FieldPacket[] | undefined;
+                    let header: unknown;
+                    let multiple = false;
+                    core.execute(statement.text, statement.values)
+                        .on('fields', (value: FieldPacket[] | undefined) => { fields = value; })
+                        .on('result', (value, index) => {
+                            if (index > 0) multiple = true;
+                            else if (!fields) header = value;
+                            else if (rows.length < maxRows) rows.push(value);
+                        })
+                        .on('error', reject)
+                        .on('end', () => {
+                            try {
+                                if (multiple) throw new Error('MySQL returned more than one native result');
+                                resolve(mysqlNativeResult(fields ? rows : header, fields ?? []));
+                            } catch (error) { reject(error); }
+                        });
+                });
+                return request(read.finally(() => {
+                    core.off('error', onError);
+                    core.off('end', onEnd);
+                }), cancellation);
+            }
             const pending = statement.values.length || consoleStatement
                 ? client.execute(statement.text, statement.values) : client.query(statement.text);
             const [native, fields] = await request(pending, cancellation);

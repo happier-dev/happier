@@ -27,17 +27,29 @@ function nativeConnection(database: string | null = 'native_fixture', version = 
         if (sql.includes('AS size_bytes')) return nativeFrame(['size_bytes', 'table_bytes', 'index_bytes'], [['9007199254740993', '9007199254740992', '1']]);
         if (sql.includes('instrumentation_enabled')) return nativeFrame(['key', 'instrumentation_enabled'], [[null, 0]]);
         if (sql.startsWith('SELECT SCHEMA_NAME')) return nativeFrame(['SCHEMA_NAME'], [['native_fixture']]);
+        if (sql === 'SELECT id FROM items WHERE id>?') return nativeFrame(['id'], Array.from({ length: 100 }, (_, index) => [String(index + 1)]));
         throw new Error('Unexpected native SQL');
     };
     const execute = vi.fn(async (sql: string) => respond(sql));
     const query = vi.fn(async (sql: string) => /^(SET SESSION |START TRANSACTION|COMMIT|ROLLBACK)/u.test(sql) ? [[], []] : respond(sql));
+    const stream = vi.fn((sql: string, _values: unknown[]) => {
+        const command = new EventEmitter();
+        queueMicrotask(() => {
+            const [rows, fields] = respond(sql);
+            command.emit('fields', fields, 0);
+            for (const row of rows!) command.emit('result', row, 0);
+            command.emit('end');
+        });
+        return command;
+    });
     const core = Object.assign(new EventEmitter(), {
         connect(callback: (error: Error | null) => void) { callback(null); },
         promise() { return { execute, query }; },
+        execute: stream,
         destroy: vi.fn(),
     });
     driver.createConnection.mockReturnValue(core);
-    return { core, executions, execute, query };
+    return { core, executions, execute, query, stream };
 }
 
 it('opens native MySQL stats with held setup facts and no per-read metadata probes', async () => {
@@ -68,6 +80,23 @@ it('opens native MySQL stats with held setup facts and no per-read metadata prob
         } })).toMatchObject({ ok: true, observation: { status: 'unavailable', reason: 'instrumentation_disabled' } });
     } finally { await connection.close(); }
     expect(native.core.destroy).toHaveBeenCalledOnce();
+});
+
+it('uses one native prepared stream for a demanded SQL page and retains a rerun', async () => {
+    const native = nativeConnection();
+    const connection = await openMysqlConnection('mysql://happier_ro:private@unreachable.invalid/native_fixture');
+    try {
+        const sql = 'SELECT id FROM items WHERE id>?';
+        expect(await connection.execute({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql, parameters: [{ type: 'text', value: '0' }] },
+            demand: { rows: 2, window: { kind: 'rows', offset: 6 } } })).toMatchObject({ ok: true, results: [{
+                rows: [{ cells: [{ value: '7' }] }, { cells: [{ value: '8' }] }],
+                completeness: { complete: false, reason: 'page', continuation: { kind: 'rerun', snapshot: false,
+                    demand: { window: { kind: 'rows', offset: 8 } } } },
+            }] });
+        expect(native.stream).toHaveBeenCalledExactlyOnceWith(sql, ['0']);
+        expect(native.execute).not.toHaveBeenCalled();
+    } finally { await connection.close(); }
 });
 
 it('keeps absent selected-database facts unavailable and preserves MariaDB refusal', async () => {

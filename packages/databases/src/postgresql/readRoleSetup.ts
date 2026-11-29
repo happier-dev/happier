@@ -9,7 +9,7 @@ export const postgresqlReadRoleSchemas: PostgresqlCompiledStatement = {
 
 /** Check the named role's effective rights including PUBLIC, without switching roles.
  * Members can activate other roles, so they require a dedicated direct-grant login. */
-export function postgresqlReadRoleProof(role: string, schemas: readonly string[] | null): PostgresqlCompiledStatement {
+export function postgresqlReadRoleProof(role: string | null, schemas: readonly string[] | null): PostgresqlCompiledStatement {
     return {
         text: postgresqlWorkbenchReadSql(`SELECT r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
             AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
@@ -44,7 +44,7 @@ export function postgresqlReadRoleProof(role: string, schemas: readonly string[]
                         AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
                         AND NOT pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT'))
             )
-            FROM pg_catalog.pg_roles r WHERE r.rolname = $1`),
+            FROM pg_catalog.pg_roles r WHERE r.rolname = COALESCE($1, current_user)`),
         values: [role, schemas ? JSON.stringify(schemas) : null],
     };
 }

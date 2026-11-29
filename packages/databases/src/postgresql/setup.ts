@@ -54,7 +54,7 @@ export function postgresqlStatsExecutionOptions(setup: PostgresqlSetupFactsV1, i
     const databaseIdentity = JSON.stringify({ database: setup.database, databaseOid: setup.databaseOid,
         serverAddress: setup.serverAddress, serverPort: setup.serverPort, engineStartedAt: setup.engineStartedAt });
     return { stats: {
-        database: setup.database, pgStatStatements: setup.pgStatStatements,
+        database: setup.database, pgStatStatements: setup.pgStatStatements, serverVersion: setup.serverVersion,
         ...(nativeBackendPid == null ? {} : { nativeBackendPid }),
         intervalBasis: { databaseIdentity, engineStartedAt: setup.engineStartedAt,
             bindingKey: JSON.stringify({ target: input.target, databaseIdentity, currentUser: setup.currentUser }),

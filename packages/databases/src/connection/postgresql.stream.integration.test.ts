@@ -70,7 +70,7 @@ it.skipIf(!image)('preserves private PostgreSQL read-role framing and native can
             expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
                 sql: "SELECT note AS duplicate, ''::text AS duplicate, 9223372036854775807::bigint AS exact FROM items WHERE id=$1",
                 parameters: [{ type: 'integer', value: '1' }],
-            } })).toMatchObject({ ok: true, results: [{ columns: [{ name: 'duplicate' }, { name: 'duplicate' }, { name: 'exact' }],
+            }, demand: { rows: 1 } })).toMatchObject({ ok: true, results: [{ columns: [{ name: 'duplicate' }, { name: 'duplicate' }, { name: 'exact' }],
                 rows: [{ cells: [{ type: 'null' }, { type: 'text', value: '' }, { type: 'integer', value: '9223372036854775807' }] }] }] });
             expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', statement: {
                 sql: "UPDATE items SET note='forbidden'", parameters: [],
@@ -78,7 +78,7 @@ it.skipIf(!image)('preserves private PostgreSQL read-role framing and native can
             const cancellation = new AbortController();
             const pending = connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
                 sql: 'SELECT pg_sleep(60)', parameters: [],
-            } }, cancellation.signal);
+            }, demand: { rows: 1 } }, cancellation.signal);
             await vi.waitFor(async () => {
                 expect((await sql("SELECT COUNT(*) FROM pg_stat_activity WHERE usename='happier_ro' AND state='active' AND query LIKE '%pg_sleep(60)%'")).stdout.trim()).toBe('1');
             }, { timeout: 60_000 });

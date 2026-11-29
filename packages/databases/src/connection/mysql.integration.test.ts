@@ -42,8 +42,16 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
             expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
                 sql: "SELECT note AS duplicate, '' AS duplicate, CAST(9223372036854775807 AS SIGNED) AS exact FROM items WHERE id=?",
                 parameters: [{ type: 'integer', value: '1' }],
-            } })).toMatchObject({ ok: true, results: [{ columns: [{ name: 'duplicate' }, { name: 'duplicate' }, { name: 'exact' }],
+            }, demand: { rows: 1 } })).toMatchObject({ ok: true, results: [{ columns: [{ name: 'duplicate' }, { name: 'duplicate' }, { name: 'exact' }],
                 rows: [{ cells: [{ type: 'null' }, { type: 'text', value: '' }, { type: 'integer', value: '9223372036854775807' }] }] }] });
+            expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
+                sql: 'SELECT id FROM (SELECT 1 AS id UNION ALL SELECT 2 UNION ALL SELECT 3) fixture WHERE id > ? ORDER BY id',
+                parameters: [{ type: 'integer', value: '0' }],
+            }, demand: { rows: 1, window: { kind: 'rows', offset: 1 } } })).toMatchObject({ ok: true, results: [{
+                rows: [{ cells: [{ type: 'integer', value: '2' }] }],
+                completeness: { complete: false, reason: 'page', continuation: { kind: 'rerun', snapshot: false,
+                    demand: { window: { kind: 'rows', offset: 2 } } } },
+            }] });
             const size = await connection.execute({ operation: 'stats.read', target,
                 request: { kind: 'stats.read', group: 'size', selection: {} } });
             expect(size).toMatchObject({ ok: true, operation: 'stats.read', observation: {
@@ -82,7 +90,7 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
             const cancellation = new AbortController();
             const pending = connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
                 sql: 'SELECT SLEEP(60)', parameters: [],
-            } }, cancellation.signal);
+            }, demand: { rows: 1 } }, cancellation.signal);
             await vi.waitFor(async () => {
                 expect((await sql("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='happier_ro' AND INFO LIKE '%SLEEP(60)%'")).stdout.trim()).toBe('1');
             }, { timeout: 60_000 });

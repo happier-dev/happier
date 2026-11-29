@@ -1,7 +1,8 @@
-import { Client, Query } from 'pg';
+import { Client, Query, type ClientConfig } from 'pg';
 import type { Duplex } from 'node:stream';
 import type { DatabaseOperationClassV1, DatabaseOperationInputV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { statsOperationResultV1 } from '../stats.js';
+import { databaseStatementReadPrefix } from '../resultEnvelope.js';
 import { databaseConnectionUrlWithoutOptions, databaseTlsVerification, withDatabaseConnectionUrlOptions, type DatabaseConnectionOperationRunner, type DatabaseTls } from '../connection.js';
 import {
     executePostgresqlOperation, normalizePostgresqlStatement, PostgresqlInputError, PostgresqlOperationError, postgresqlFailureCause,
@@ -54,6 +55,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
     };
     let terminalError: unknown;
     let defaultReadOnly = false;
+    let standardStrings = false;
     const connectClient = async (address: string) => {
         const connection = await openClient(address);
         const { client, transport } = connection;
@@ -63,6 +65,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         // PostgreSQL reports the effective default at login and after any change.
         client.connection.on('parameterStatus', (parameter: { parameterName: string; parameterValue: string }) => {
             if (parameter.parameterName === 'default_transaction_read_only') defaultReadOnly = parameter.parameterValue === 'on';
+            if (parameter.parameterName === 'standard_conforming_strings') standardStrings = parameter.parameterValue === 'on';
         });
         try {
             signal?.throwIfAborted();
@@ -86,6 +89,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                 && (originalStartupOptions || error.message !== 'unsupported startup parameter: options'))) throw error;
         terminalError = undefined;
         defaultReadOnly = false;
+        standardStrings = false;
         return connectClient(uri);
     });
     // pg stores the PID supplied in PostgreSQL's BackendKeyData startup message.
@@ -131,23 +135,39 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         }
         return closing;
     };
-    const query = (statement: PostgresqlCompiledStatement): Promise<PostgresqlNativeResult> => {
+    // pg implements its configured query timeout through the Query callback.
+    const hasQueryTimeout = Boolean((client as Client & {
+        readonly connectionParameters?: Pick<ClientConfig, 'query_timeout'>;
+    }).connectionParameters?.query_timeout);
+    const query = (statement: PostgresqlCompiledStatement, maxRows?: number): Promise<PostgresqlNativeResult> => {
         const config = { text: statement.text, values: statement.values, rowMode: 'array' as const,
             ...(statement.simpleProtocol ? {} : { queryMode: 'extended' }), types: { getTypeParser: () => (value: string) => value } };
         return new Promise((resolve, reject) => {
             let settled!: () => void;
             activeCompletion = new Promise<void>(resolve => { settled = resolve; });
-            const native = new Query<Array<string | null>, PostgresqlCompiledStatement['values']>(config, (error, result) => {
+            const settle = () => {
                 activeQuery = undefined;
                 activeCompletion = undefined;
                 settled();
+            };
+            // A row listener without a callback disables pg's full result accumulator.
+            const retainPrefix = maxRows !== undefined && !hasQueryTimeout;
+            const native = new Query<Array<string | null>, PostgresqlCompiledStatement['values']>(config, retainPrefix ? undefined : (error, result) => {
+                settle();
                 if (error) reject(error); else resolve(result);
             });
+            if (retainPrefix) {
+                const rows: Array<Array<string | null>> = [];
+                native.on('row', row => { if (rows.length < maxRows) rows.push(row); });
+                native.on('error', error => { settle(); reject(error); });
+                native.on('end', result => { settle(); resolve({ ...result, rows }); });
+            }
             activeQuery = native;
             client.query(native);
         });
     };
-    let setup: PostgresqlSetupFactsV1;
+    let setup: PostgresqlSetupFactsV1 | undefined;
+    const loadSetup = async (nativeQuery: typeof query) => setup ??= decodePostgresqlSetupV1(await nativeQuery(compilePostgresqlSetupV1()));
     let writeRoleSql: string | undefined;
     const onConnectAbort = () => { void close().catch(() => {}); };
     signal?.addEventListener('abort', onConnectAbort, { once: true });
@@ -159,7 +179,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             if (role === undefined) throw Object.assign(new Error('The PostgreSQL write role is unavailable'), { code: 'write_role_unavailable' });
             if (role !== null) writeRoleSql = `SET LOCAL ROLE ${quotePostgresqlIdentifier(role)}`;
         }
-        setup = decodePostgresqlSetupV1(await query(compilePostgresqlSetupV1()));
+        if (!standardStrings) await loadSetup(query);
         signal?.throwIfAborted();
     }
     catch (error) { await close().catch(() => {}); throw error; }
@@ -183,9 +203,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             || input.operation === 'statement.explain' || !defaultReadOnly;
         let transaction = false;
         let committing = false;
-        const executionOptions: PostgresqlExecutionOptions = input.operation === 'stats.read'
-            ? postgresqlStatsExecutionOptions(setup, input, backendKey.processID ?? undefined)
-            : {};
+        let executionOptions: PostgresqlExecutionOptions = {};
         operationSignal?.addEventListener('abort', onAbort, { once: true });
         try {
             if (signalsBackend) return await executePostgresqlOperation(input, query);
@@ -194,10 +212,14 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                 transaction = true;
             }
             if (write && writeRoleSql) await query({ text: writeRoleSql, values: [] });
-            const queryOperation: typeof query = indexAdvice ? statement => {
-                operationSignal?.throwIfAborted();
-                return query(statement);
-            } : query;
+            const maxRows = databaseStatementReadPrefix(input);
+            const queryOperation = (statement: PostgresqlCompiledStatement) => {
+                if (indexAdvice) operationSignal?.throwIfAborted();
+                return query(statement, maxRows);
+            };
+            if (input.operation === 'stats.read') {
+                executionOptions = postgresqlStatsExecutionOptions(await loadSetup(queryOperation), input, backendKey.processID ?? undefined);
+            }
             const result = await executePostgresqlOperation(input, queryOperation, executionOptions);
             operationSignal?.throwIfAborted();
             if (!transaction) return result;
@@ -280,9 +302,9 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             if (typeof name !== 'string') throw new Error('PostgreSQL omitted schema metadata');
             return name;
         });
-        return { schemas, plan: planDatabaseReadRoleSetup({ engine: 'postgresql', database: setup.database, role, schemas }) };
+        return { schemas, plan: planDatabaseReadRoleSetup({ engine: 'postgresql', database: (await loadSetup(nativeQuery)).database, role, schemas }) };
     };
-    const verify = async (role: string, schemas: readonly string[] | null, nativeQuery: typeof query): Promise<DatabaseReadRoleVerificationResult> => {
+    const verify = async (role: string | null, schemas: readonly string[] | null, nativeQuery: typeof query): Promise<DatabaseReadRoleVerificationResult> => {
         const result = await nativeQuery(postgresqlReadRoleProof(role, schemas));
         return result.rows[0]?.[0] === 't' ? { ok: true } : readRoleFailure('database_read_role_not_read_only');
     };
@@ -328,7 +350,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             }
         },
         async verifyReadRole(operationSignal) {
-            try { return await readRoleOperation(operationSignal, nativeQuery => verify(setup.currentUser, null, nativeQuery)); }
+            try { return await readRoleOperation(operationSignal, nativeQuery => verify(null, null, nativeQuery)); }
             catch (error) {
                 return error instanceof DatabaseReadRoleError ? error.failure : readRoleFailure('database_read_role_setup_failed');
             }

@@ -83,7 +83,7 @@ it.skipIf(!binaries)('estimates from a selected stats row as happier_ro, resets 
             || suggestion.observation.group !== 'indexAdvice') throw new Error('Expected the real recommendation');
         const [index] = suggestion.observation.data;
         expect(index!.baselineCost / index!.candidateCost).toBeGreaterThanOrEqual(2);
-        expect(trace.match(/(?:execute <unnamed>|statement):/gu)).toHaveLength(1 + 7 + 3 * 2);
+        expect(trace.match(/(?:execute <unnamed>|statement):/gu)).toHaveLength(1 + 6 + 3 * 2);
         expect(trace.match(/SELECT pg_catalog\.set_config\('standard_conforming_strings'/gu)).toHaveLength(1);
         expect(trace.match(/statement: EXPLAIN \(GENERIC_PLAN, FORMAT JSON\)/gu)).toHaveLength(3);
         expect(trace).toContain("pg_catalog.format('CREATE INDEX ON %I.%I (%I)'");

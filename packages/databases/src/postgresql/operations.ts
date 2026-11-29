@@ -19,7 +19,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 import { admitPostgresqlWorkbenchStatement } from './statement.js';
 import { fitDatabaseOperationResult } from '../resultEnvelope.js';
-import { databaseRowsBindingV1 } from '../rows.js';
+import { databaseRowProjectionV1, databaseRowsBindingV1 } from '../rows.js';
 import { quotePostgresqlIdentifier } from './identifiers.js';
 import { POSTGRESQL_STATISTICS_ENABLE_SQL_V1 } from './setup.js';
 import { readPostgresqlIndexAdvice } from './indexAdvice.js';
@@ -46,6 +46,7 @@ export type PostgresqlQuery = (statement: PostgresqlCompiledStatement) => Promis
 export type PostgresqlExecutionOptions = Readonly<{
     stats?: DatabaseStatsExecutionContextV1 & PostgresqlStatsCompilationV1 & Readonly<{
         nativeBackendPid?: number;
+        serverVersion?: string;
     }>;
 }>;
 
@@ -53,7 +54,7 @@ const schemaCatalogFields = [{ name: 'nspname', dataTypeID: 19 }] as const;
 const relationCatalogFields = [
     { name: 'relname', dataTypeID: 19 },
     { name: 'relkind', dataTypeID: 18 },
-    ...['estimated_rows', 'relation_bytes', 'table_bytes', 'index_bytes', 'size_bytes'].map(name => ({ name, dataTypeID: 25 })),
+    ...['estimated_rows', 'relation_bytes', 'table_bytes', 'index_bytes'].map(name => ({ name, dataTypeID: 25 })),
 ] as const;
 
 export function postgresqlFailureCause(error: unknown): DatabaseFailureCauseV1 {
@@ -89,6 +90,16 @@ export function postgresqlParameter(value: DatabaseValueV1): string | boolean | 
 export function postgresqlSemanticType(oid: number): DatabaseSemanticTypeV1 {
     return builtinTypes[oid]?.[1] ?? 'unknown';
 }
+function postgresqlBytea(value: string): Buffer {
+    if (value.startsWith('\\x')) return Buffer.from(value.slice(2), 'hex');
+    const decoded: number[] = [];
+    for (let index = 0; index < value.length; index++) {
+        if (value[index] !== '\\') decoded.push(value.charCodeAt(index));
+        else if (value[index + 1] === '\\') { decoded.push(92); index++; }
+        else { decoded.push(Number.parseInt(value.slice(index + 1, index + 4), 8)); index += 3; }
+    }
+    return Buffer.from(decoded);
+}
 export function decodePostgresqlValue(value: string | null, oid: number, nativeType?: string): DatabaseValueV1 {
     if (value === null) return { type: 'null' };
     const [native, semantic] = builtinTypes[oid] ?? [nativeType ?? `oid:${oid}`, 'unknown'];
@@ -99,20 +110,7 @@ export function decodePostgresqlValue(value: string | null, oid: number, nativeT
         case 'float': return { type: 'float', value: value === 'NaN' || value === 'Infinity' || value === '-Infinity' ? value : Number(value) };
         case 'boolean': return { type: 'boolean', value: value === 't' };
         case 'json': return { type: 'json', value };
-        case 'binary': {
-            let bytes: Buffer;
-            if (value.startsWith('\\x')) bytes = Buffer.from(value.slice(2), 'hex');
-            else {
-                const decoded: number[] = [];
-                for (let index = 0; index < value.length; index++) {
-                    if (value[index] !== '\\') decoded.push(value.charCodeAt(index));
-                    else if (value[index + 1] === '\\') { decoded.push(92); index++; }
-                    else { decoded.push(Number.parseInt(value.slice(index + 1, index + 4), 8)); index += 3; }
-                }
-                bytes = Buffer.from(decoded);
-            }
-            return { type: 'binary', encoding: 'base64', value: bytes.toString('base64') };
-        }
+        case 'binary': return { type: 'binary', encoding: 'base64', value: postgresqlBytea(value).toString('base64') };
         case 'temporal': return { type: 'temporal', nativeType: nativeType ?? native, value };
         default: return { type: 'text', value };
     }
@@ -311,18 +309,13 @@ async function readRows(query: PostgresqlQuery, input: DatabaseRowsReadInputV1):
     const more = decoded.rows.length > input.page.rows;
     const retained = decoded.rows.slice(0, input.page.rows);
     const last = retained.at(-1);
-    const named = (row: typeof retained[number], names: readonly string[]): DatabaseNamedCellV1[] => names.map(column => {
-        const value = row.cells[output.indexOf(column)]!;
-        if (value.type === 'partial') throw new Error('Unexpected partial native cell');
-        return { column, value };
-    });
+    const projection = databaseRowProjectionV1(output, selected, metadata.primaryKey, order.map(item => item.column));
     const binding = databaseRowsBindingV1(input);
-    const next = metadata.primaryKey.length && last ? { kind: 'keyset' as const, binding, values: named(last, order.map(item => item.column)), direction: backward ? 'backward' as const : 'forward' as const }
+    const next = metadata.primaryKey.length && last ? { kind: 'keyset' as const, binding, values: projection.cursor(last), direction: backward ? 'backward' as const : 'forward' as const }
         : { kind: 'offset' as const, binding, offset: (continuation?.kind === 'offset' ? continuation.offset : 0) + retained.length };
     return { ok: true, operation: 'rows.read', result: {
         columns: selected.map(column => metadata.columns.find(item => item.name === column)!),
-        rows: (backward ? retained.reverse() : retained).map(row => ({ cells: selected.map(column => row.cells[output.indexOf(column)]!),
-            ...(metadata.primaryKey.length ? { identity: { key: named(row, metadata.primaryKey), original: named(row, output) } } : {}) })),
+        rows: (backward ? retained.reverse() : retained).map(projection.row),
         completeness: more ? { complete: false, reason: 'page', continuation: next } : { complete: true },
     } };
 }
@@ -338,23 +331,23 @@ async function readCell(query: PostgresqlQuery, input: DatabaseCellReadInputV1):
     const statement: PostgresqlCompiledStatement = { text: '', values: [] };
     const key = input.key.map(item => matchKey(statement, item));
     const column = quotePostgresqlIdentifier(input.column);
-    const bytes = binary ? column : `convert_to(${column}::text,'UTF8')`;
+    const bytes = binary ? column : `pg_catalog.convert_to(${column}::text,'UTF8')`;
     statement.values.push(String(BigInt(input.range.offset) + 1n)); const offset = `$${statement.values.length}`;
     statement.values.push(String(input.range.length)); const length = `$${statement.values.length}`;
-    // PostgreSQL substring accepts int32 operands; a caller's larger demand still covers the actual value.
-    statement.text = `SELECT substring(${bytes} FROM LEAST(${offset}::numeric,octet_length(${bytes})::numeric+1)::integer FOR LEAST(${length}::numeric,octet_length(${bytes}))::integer),octet_length(${bytes})::text FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')}`;
+    // Clamp to substring's int32 range. OFFSET 0 keeps the byte expression from being inlined at each use.
+    statement.text = `SELECT substring(bytes FROM LEAST(${offset}::numeric,pg_catalog.octet_length(bytes)::numeric+1)::integer FOR LEAST(${length}::numeric,pg_catalog.octet_length(bytes))::integer),pg_catalog.octet_length(bytes)::text
+        FROM (SELECT ${bytes} AS bytes FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')} OFFSET 0) cell`;
     const result = await query(statement);
     if (!result.rows[0]) unavailable('row_missing');
     const raw = result.rows[0][0];
     if (raw === null) return { ok: true, operation: 'cell.read', value: { type: 'null' }, completeness: { complete: true } };
-    const decoded = decodePostgresqlValue(scalar(result.rows[0], 0), 17);
-    if (decoded.type !== 'binary') throw new Error('PostgreSQL returned invalid binary metadata');
-    let retained = Buffer.from(decoded.value, 'base64');
+    let retained = postgresqlBytea(scalar(result.rows[0], 0));
     let value = '';
     if (!binary) {
+        const decoder = new TextDecoder('utf-8', { fatal: true });
         // A byte demand can end inside a UTF-8 scalar. Return the complete prefix and continue at its byte boundary.
         for (;;) {
-            try { value = new TextDecoder('utf-8', { fatal: true }).decode(retained); break; }
+            try { value = decoder.decode(retained); break; }
             catch {
                 if (!retained.length || (retained[0]! & 0xc0) === 0x80) invalid('invalid_cell_range_boundary');
                 retained = retained.subarray(0, retained.length - 1);
@@ -462,15 +455,15 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
             const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT c.relname,c.relkind,CASE WHEN c.reltuples>=0 THEN c.reltuples::bigint::text END AS estimated_rows,
                 CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_relation_size(c.oid)::text END AS relation_bytes,
                 CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_table_size(c.oid)::text END AS table_bytes,
-                CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_indexes_size(c.oid)::text END AS index_bytes,
-                CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_total_relation_size(c.oid)::text END AS size_bytes
+                CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_indexes_size(c.oid)::text END AS index_bytes
                 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind IN ('r','p','v','m') AND ($2::text IS NULL OR strpos(c.relname,$2)>0) AND ($3::text IS NULL OR c.relname>$3) ORDER BY c.relname LIMIT $4`),
                 values: [input.schema, input.search ?? null, input.page.after ?? null, String(input.page.rows + 1)],
                 resultFields: relationCatalogFields });
             const rows = native.rows.slice(0, input.page.rows);
             return { ok: true, operation: input.operation, relations: rows.map(row => ({ relation: { schema: input.schema, name: scalar(row, 0) }, kind: row[1] === 'v' ? 'view' : row[1] === 'm' ? 'materialized_view' : 'table',
                 ...(row[2] == null ? {} : { estimatedRows: scalar(row, 2) }),
-                ...(row[6] == null ? {} : { size: statsSize({ relation_bytes: row[3], table_bytes: row[4], index_bytes: row[5], size_bytes: row[6] }, 'database_bytes') }) })), completeness: native.rows.length > rows.length
+                ...(row[4] == null || row[5] == null ? {} : { size: statsSize({ relation_bytes: row[3], table_bytes: row[4], index_bytes: row[5],
+                    size_bytes: String(BigInt(row[4]) + BigInt(row[5])) }, 'database_bytes') }) })), completeness: native.rows.length > rows.length
                 ? { complete: false, reason: 'page', continuation: { kind: 'catalog', operation: input.operation, target: input.target, schema: input.schema, ...(input.database ? { database: input.database } : {}), ...(input.search ? { search: input.search } : {}), after: scalar(rows.at(-1)!, 0) } } : { complete: true } };
         }
         case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation) };

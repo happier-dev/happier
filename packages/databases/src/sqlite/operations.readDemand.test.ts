@@ -39,6 +39,7 @@ it('keeps page and cell statement counts independent of SQLite secondary indexes
         const cell = executeSqliteOperation({ operation: 'cell.read', target, relation, column: 'body',
             key: [{ column: 'id', value: { type: 'integer', value: '7' } }], range: { unit: 'utf8_bytes', offset: 0, length: 2 } }, query);
         expect(cell).toMatchObject({ ok: true, value: { type: 'text', value: 'hi' } });
+        expect.soft(statements.at(-1)?.match(/CAST\(/gu)).toHaveLength(1);
         expect(statements.splice(0)).toHaveLength(4);
 
         const edit = executeSqliteOperation({ operation: 'edits.apply', target, relation, changes: [

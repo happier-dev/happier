@@ -68,15 +68,15 @@ export async function readPostgresqlIndexAdvice(
         statsOperationResultV1('postgresql', request, { status: 'unavailable', reason }, [], stats);
 
     if (stats.nativeBackendPid === undefined) return unavailable('unsupported_transport');
+    if (stats.serverVersion !== undefined && Number(stats.serverVersion) < 160000) return unavailable('unsupported_engine');
     const run = (text: string, values: string[] = []) => query({ text: postgresqlWorkbenchReadSql(text), values });
-    await query({ text: 'SET LOCAL search_path TO pg_catalog, pg_temp', values: [] });
-    const [[version, backendPid, extensionSchema] = []] = (await run(`SELECT current_setting('server_version_num'),
-        pg_catalog.pg_backend_pid()::text,
-        (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='hypopg')`)).rows;
+    const [[backendPid, extensionSchema] = []] = (await run(`SELECT pg_catalog.pg_backend_pid()::text,
+        (SELECT n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace
+            WHERE e.extname OPERATOR(pg_catalog.=) 'hypopg'),
+        pg_catalog.set_config('search_path','pg_catalog, pg_temp',true)`)).rows;
     // Compare BackendKeyData with the server executing this transaction. A pooler
     // that substitutes its own cancellation key does not give us a disposable backend.
     if (backendPid !== String(stats.nativeBackendPid)) return unavailable('unsupported_transport');
-    if (Number(version) < 160000) return unavailable('unsupported_engine');
     if (!extensionSchema) {
         const result = unavailable('hypopg_missing');
         if (result.ok && result.operation === 'stats.read' && result.observation.status === 'unavailable') {

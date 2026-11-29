@@ -19,7 +19,7 @@ describe('MySQL page and cell demand', () => {
                 ...(text.includes('information_schema.KEY_COLUMN_USAGE') ? [[3, 'items_parent', 'app', 'parent', 'id', 'id', null, 1]] : []),
             ];
             else if (text.startsWith('SELECT `id`')) rows = [['7'], ['8']];
-            else if (text.startsWith('SELECT SUBSTRING')) rows = [[Buffer.from('hi'), '2']];
+            else if (text.includes('SUBSTRING(')) rows = [[Buffer.from('hi'), '2']];
             else throw new Error('Unexpected MySQL statement');
             return { rows, fields };
         };
@@ -38,6 +38,7 @@ describe('MySQL page and cell demand', () => {
         const cell = await executeMysqlOperation({ operation: 'cell.read', target, relation, column: 'body',
             key: [{ column: 'id', value: { type: 'integer', value: '7' } }], range: { unit: 'utf8_bytes', offset: 0, length: 2 } }, query);
         expect(cell).toMatchObject({ ok: true, value: { type: 'text', value: 'hi' }, completeness: { complete: true } });
+        expect.soft(queries.at(-1)?.match(/CAST\(/gu)).toHaveLength(1);
         expect.soft(queries.splice(0)).toHaveLength(2);
         const applied = await executeMysqlOperation({ operation: 'edits.apply', target, relation,
             changes: [{ kind: 'insert', values: [] }] }, async statement => {

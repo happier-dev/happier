@@ -18,7 +18,7 @@ import type {
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
 import { admitMysqlWorkbenchStatement } from './statement.js';
-import { databaseRowsBindingV1 } from '../rows.js';
+import { databaseRowProjectionV1, databaseRowsBindingV1 } from '../rows.js';
 import { compileMysqlStatsV1 } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, statsSize, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
 
@@ -268,17 +268,12 @@ export function compileMysqlRowsRead(input: DatabaseRowsReadInputV1, metadata: D
 export function decodeMysqlRowsRead(input: DatabaseRowsReadInputV1, metadata: DatabaseRelationStructureV1, plan: MysqlRowsReadPlan, native: MysqlNativeResult): DatabaseRowsResultV1 {
     const decoded = decodeMysqlResult(native);
     const retained = decoded.rows.slice(0, input.page.rows);
-    const named = (row: typeof retained[number], names: readonly string[]): DatabaseNamedCellV1[] => names.map(column => {
-        const value = row.cells[plan.output.indexOf(column)]!;
-        if (value.type === 'partial') throw new Error('Unexpected partial native MySQL cell');
-        return { column, value };
-    });
+    const projection = databaseRowProjectionV1(plan.output, plan.selected, metadata.primaryKey, plan.order.map(item => item.column));
     const last = retained.at(-1); const binding = databaseRowsBindingV1(input);
-    const continuation = metadata.primaryKey.length && last ? { kind: 'keyset' as const, binding, values: named(last, plan.order.map(item => item.column)), direction: plan.backward ? 'backward' as const : 'forward' as const }
+    const continuation = metadata.primaryKey.length && last ? { kind: 'keyset' as const, binding, values: projection.cursor(last), direction: plan.backward ? 'backward' as const : 'forward' as const }
         : { kind: 'offset' as const, binding, offset: (input.page.continuation?.kind === 'offset' ? input.page.continuation.offset : 0) + retained.length };
     return { columns: plan.selected.map(column => metadata.columns.find(item => item.name === column)!),
-        rows: (plan.backward ? retained.reverse() : retained).map(row => ({ cells: plan.selected.map(column => row.cells[plan.output.indexOf(column)]!),
-            ...(metadata.primaryKey.length ? { identity: { key: named(row, metadata.primaryKey), original: named(row, plan.output) } } : {}) })),
+        rows: (plan.backward ? retained.reverse() : retained).map(projection.row),
         completeness: decoded.rows.length > retained.length ? { complete: false, reason: 'page', continuation } : { complete: true } };
 }
 export function compileMysqlEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: DatabaseRelationStructureV1): MysqlCompiledStatement {
@@ -321,15 +316,17 @@ async function readCell(query: MysqlQuery, input: DatabaseCellReadInputV1): Prom
     const bytes = binary ? `CAST(${column} AS BINARY)` : `CAST(CONVERT(${column} USING utf8mb4) AS BINARY)`;
     const statement: MysqlCompiledStatement = { text: '', values: [input.range.offset + 1, input.range.length] };
     const predicates = input.key.map(item => `${quoteMysqlIdentifier(item.column)} <=> ${bind(statement, item.value)}`);
-    statement.text = `SELECT SUBSTRING(${bytes},?,?),OCTET_LENGTH(${bytes}) FROM ${qualified(input.relation)} WHERE ${predicates.join(' AND ')}`;
+    statement.text = `SELECT /*+ NO_MERGE(cell) */ SUBSTRING(bytes,?,?),OCTET_LENGTH(bytes)
+        FROM (SELECT ${bytes} AS bytes FROM ${qualified(input.relation)} WHERE ${predicates.join(' AND ')}) cell`;
     const native = await query(statement); const row = native.rows[0];
     if (!row) unavailable('row_missing');
     if (row[0] === null) return { ok: true, operation: 'cell.read', value: { type: 'null' }, completeness: { complete: true } };
     if (!Buffer.isBuffer(row[0])) throw new Error('MySQL returned invalid byte-range data');
     let retained = row[0]; let value = ''; const total = Number(scalar(row, 1));
     if (!binary) {
+        const decoder = new TextDecoder('utf-8', { fatal: true });
         for (;;) {
-            try { value = new TextDecoder('utf-8', { fatal: true }).decode(retained); break; }
+            try { value = decoder.decode(retained); break; }
             catch {
                 if (!retained.length || (retained[0]! & 0xc0) === 0x80) invalid('invalid_cell_range_boundary');
                 retained = retained.subarray(0, retained.length - 1);

@@ -42,6 +42,13 @@ function readRowOffset(input: DatabaseReadStatementInputV1): number {
     return window?.kind === 'rows' ? window.offset : window?.kind === 'cell' ? window.row : 0;
 }
 
+/** Native readers can discard rows beyond an explicit read window. Keep one
+ * lookahead for row windows so the existing projection can prove incompleteness. */
+export function databaseStatementReadPrefix(input: DatabaseOperationInputV1): number | undefined {
+    if (input.operation !== 'statement.run' || input.mode !== 'read' || !input.demand) return undefined;
+    return readRowOffset(input) + (input.demand.window?.kind === 'cell' ? 1 : input.demand.rows + 1);
+}
+
 function readCellContinuation(input: DatabaseReadStatementInputV1, cell: DatabasePartialCellV1, column: number): DatabaseContinuationV1 | undefined {
     const offset = cell.range.offset + cell.range.length;
     if (cell.range.total === undefined || offset >= cell.range.total) return undefined;

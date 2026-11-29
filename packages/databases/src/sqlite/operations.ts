@@ -19,7 +19,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 import { admitSqliteWorkbenchStatement, scanSqliteStatements, sqliteStatementBindings } from './statement.js';
 import { quoteSqliteIdentifier } from './identifiers.js';
-import { databaseRowsBindingV1 } from '../rows.js';
+import { databaseRowProjectionV1, databaseRowsBindingV1 } from '../rows.js';
 import { compileSqliteStatsV1, type SqliteStatsCompilationV1 } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
 export { quoteSqliteIdentifier } from './identifiers.js';
@@ -269,13 +269,11 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
     if (continuation?.kind === 'offset') { statement.values.push(continuation.offset); statement.text += ` OFFSET ?${statement.values.length}`; }
     const decoded = decodeSqliteResult(query(statement)); const more = decoded.rows.length > input.page.rows;
     const retained = decoded.rows.slice(0, input.page.rows); const last = retained.at(-1);
-    const named = (row: typeof retained[number], names: readonly string[]): DatabaseNamedCellV1[] => names.map(column => {
-        const value = row.cells[output.indexOf(column)]!; if (value.type === 'partial') throw new Error('Unexpected partial native cell'); return { column, value };
-    });
-    const next = primaryKey.length && last ? { kind: 'keyset' as const, binding: databaseRowsBindingV1(input), values: named(last, order.map(item => item.column)), direction: backward ? 'backward' as const : 'forward' as const }
+    const projection = databaseRowProjectionV1(output, selected, primaryKey, order.map(item => item.column));
+    const next = primaryKey.length && last ? { kind: 'keyset' as const, binding: databaseRowsBindingV1(input), values: projection.cursor(last), direction: backward ? 'backward' as const : 'forward' as const }
         : { kind: 'offset' as const, binding: databaseRowsBindingV1(input), offset: (continuation?.kind === 'offset' ? continuation.offset : 0) + retained.length };
     return { ok: true, operation: input.operation, result: { columns: selected.map(column => metadata.columns.find(item => item.name === column)!),
-        rows: (backward ? retained.reverse() : retained).map(row => ({ cells: selected.map(column => row.cells[output.indexOf(column)]!), ...(primaryKey.length ? { identity: { key: named(row, primaryKey), original: named(row, output) } } : {}) })),
+        rows: (backward ? retained.reverse() : retained).map(projection.row),
         completeness: more ? { complete: false, reason: 'page', continuation: next } : { complete: true } } };
 }
 function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<DatabaseRelationStructureV1, 'columns' | 'primaryKey'>): SqliteCompiledStatement {
@@ -315,9 +313,11 @@ function readCell(query: SqliteQuery, input: DatabaseCellReadInputV1): DatabaseO
     const definition = metadata.columns.find(column => column.name === input.column); if (!definition) invalid('unknown_column');
     const statement: SqliteCompiledStatement = { text: '', values: [] };
     const key = input.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(statement, item.value)}`);
-    const bytes = `CAST(${quoteSqliteIdentifier(input.column)} AS BLOB)`;
+    const column = quoteSqliteIdentifier(input.column);
     statement.values.push(input.range.offset + 1, input.range.length);
-    statement.text = `SELECT substr(${bytes},?${statement.values.length - 1},?${statement.values.length}),length(${bytes}),typeof(${quoteSqliteIdentifier(input.column)}) FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')}`;
+    statement.text = `WITH cell(bytes, storage) AS MATERIALIZED (
+        SELECT CAST(${column} AS BLOB),typeof(${column}) FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')}
+    ) SELECT substr(bytes,?${statement.values.length - 1},?${statement.values.length}),length(bytes),storage FROM cell`;
     const row = query(statement).rows[0]; if (!row) unavailable('row_missing');
     if (row[0] === null) return { ok: true, operation: input.operation, value: { type: 'null' }, completeness: { complete: true } };
     // SQLite's actual storage class can differ from the declared affinity.
@@ -326,8 +326,9 @@ function readCell(query: SqliteQuery, input: DatabaseCellReadInputV1): DatabaseO
     if (!(row[0] instanceof Uint8Array)) throw new Error('SQLite returned invalid binary data');
     let retained = Buffer.from(row[0]); let value = '';
     if (!binary) {
+        const decoder = new TextDecoder('utf-8', { fatal: true });
         for (;;) {
-            try { value = new TextDecoder('utf-8', { fatal: true }).decode(retained); break; }
+            try { value = decoder.decode(retained); break; }
             catch { if (!retained.length || (retained[0]! & 0xc0) === 0x80) invalid('invalid_cell_range_boundary'); retained = retained.subarray(0, retained.length - 1); }
         }
         if (!retained.length && Number(row[1]) > input.range.offset && input.range.length) invalid('cell_range_too_short_for_character');
