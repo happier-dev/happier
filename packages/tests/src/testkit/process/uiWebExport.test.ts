@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
-import { appendFile, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -232,6 +232,21 @@ describe('uiWebExport (cache clearing)', () => {
     expect(isWorkspacePrebuildInvocation(calls[1]?.[0])).toBe(false);
     expect(calls[1]?.[0]?.env?.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY)
       .toBe(resolve(testRepository.rootDir, 'export-inventory.js'));
+  });
+
+  it('launches export when Expo is installed only at the repository root', async () => {
+    const workspaceExpo = join(testRepository.rootDir, 'apps', 'ui', 'node_modules', 'expo');
+    const rootExpo = join(testRepository.rootDir, 'node_modules', 'expo');
+    await mkdir(join(rootExpo, '..'), { recursive: true });
+    await rename(workspaceExpo, rootExpo);
+    try {
+      await expect(startUiWebExport({
+        testDir: join(testRepository.rootDir, 'root-expo-run'),
+        env: { HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: 'root-expo' },
+      })).rejects.toThrow(/RUN_LOGGED_COMMAND_CALLED/);
+    } finally {
+      await rename(rootExpo, workspaceExpo);
+    }
   });
 
   it('still runs export preflight when the shared CLI dist build lock is active', async () => {

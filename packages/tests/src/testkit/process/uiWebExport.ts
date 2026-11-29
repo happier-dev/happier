@@ -22,10 +22,7 @@ import {
   ensureUiWebWorkspacePrebuild,
   isUiWebWorkspacePrebuildSharedCliDistBuildLockActiveError,
 } from './uiWebWorkspacePrebuild';
-
-function resolveExpoCliEntrypoint(workspaceRootDir: string): string {
-  return resolvePath(workspaceRootDir, 'node_modules', 'expo', 'bin', 'cli');
-}
+import { resolveExpoCliPath } from './expoCliPath';
 
 export function resolveUiWebExportRootDir(env: NodeJS.ProcessEnv = process.env): string {
   const rootDir = resolvePath(repoRootDir(), '.project', 'tmp', 'ui-web-export');
@@ -802,17 +799,17 @@ async function ensureUiWebExportBuilt(params: { testDir: string; env: NodeJS.Pro
               buildTimeoutTimer.unref();
             }
           });
-          const expoCliEntrypoint = resolveExpoCliEntrypoint(workspaceRootDir);
+          const expoCliEntrypoint = resolveExpoCliPath({ rootDir: repoRootDir(), uiWorkspaceDir: workspaceRootDir });
           if (!existsSync(expoCliEntrypoint)) {
             throw new Error(
               `expo CLI entrypoint not found at ${expoCliEntrypoint}. ` +
-                `Fix: ensure apps/ui dependencies are installed (the expo package must exist under apps/ui/node_modules).`,
+                `Fix: ensure the workspace dependencies are installed.`,
             );
           }
 
           const runPromise = runLoggedCommand({
             // Avoid `yarn expo ...` resolution: some installs omit workspace `.bin` shims, causing
-            // "Command \"expo\" not found" even though `apps/ui/node_modules/expo` exists.
+            // "Command \"expo\" not found" even though the Expo package is installed.
             command: process.execPath,
             args: [
               expoCliEntrypoint,
