@@ -52,9 +52,11 @@ export function actionPolicyAudienceContextV1(audience: ActionPolicyAudienceV1):
 }> {
   return audience === 'foreign_session_html' ? { surface: 'ui', callerSurface: audience } : { surface: audience };
 }
+export const ActionEnvironmentApprovalScopeV1Schema = lazyZodSchema(() =>
+  z.strictObject({ kind: z.literal('environment'), environmentId: z.string().check(z.minLength(1)) }));
 export const ActionApprovalScopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('machine'), machineId: z.string().check(z.minLength(1)) }),
-  z.strictObject({ kind: z.literal('environment'), environmentId: z.string().check(z.minLength(1)) }),
+  ActionEnvironmentApprovalScopeV1Schema,
 ]));
 export type ActionApprovalScopeV1 = z.infer<typeof ActionApprovalScopeV1Schema>;
 export const ActionScopedApprovalPreferenceV1Schema = lazyZodSchema(() => z.strictObject({

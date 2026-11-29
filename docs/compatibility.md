@@ -10333,7 +10333,12 @@ schema issue codes, paths and messages. An unreadable or invalid stored
 body/header is also invalid; it is not evidence of different approved content.
 The optional private V2 `requestInputDigest` binds original operands when the
 stored review projection omits live-only secrets. It is never clear lookup
-metadata. Built-in and contributed Action writers share this creation owner;
+metadata. Durable contributed Actions with an Environment approval scope store
+the admitted scope in the private `environmentApprovalScope` field. A stored
+null denotes admitted global scope. Replay consumes this value and verifies it
+against the approved fingerprint. Existing development receipts without the
+field remain readable and require a fresh approval for Environment-scoped
+replay. Built-in and contributed Action writers share this creation owner;
 historical V1 and origin-less target requests keep their existing reader and
 creation behavior. New deterministic approval ids use the UUID8/variant-a
 Account-scoped namespace. The create-only `idScope: { v: 1, sourceId }` contains

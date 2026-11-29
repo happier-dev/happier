@@ -47,8 +47,9 @@ describe('target Action approval decision custody', () => {
     let stored = TargetActionApprovalRequestV1Schema.parse({ ...replayable, requestedSurface: 'ui',
       replayPlacement: { serverId: 'home', machineId: 'machine', defaultSessionId: 'session' } });
     let effects = 0;
+    let artifactReads = 0;
     const decide = createTargetActionApprovalDecision({
-      read: async () => stored,
+      read: async () => { artifactReads += 1; return stored; },
       update: async ({ request }) => {
         const transition = admitTargetActionApprovalTransition(stored, request);
         if (transition.ok) stored = TargetActionApprovalRequestV1Schema.parse(request);
@@ -76,6 +77,7 @@ describe('target Action approval decision custody', () => {
     expect(stored.status).toBe('open');
     expect(effects).toBe(0);
     expect(await decide(args)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(artifactReads).toBe(2); // One initial read per decision. The successful write already returned its outcome.
     expect(stored).toMatchObject({ status: 'executed', decision: { kind: 'approve', decidingAccountId: 'alice' } });
     expect(await decide(args)).toMatchObject({ ok: true, result: { status: 'executed' } });
     expect(effects).toBe(1);

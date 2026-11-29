@@ -47,7 +47,7 @@ import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invoca
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { isSharedRequesterActionV1, readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { isSharedRequesterActionV1, readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -369,6 +369,7 @@ export async function executeContributedAction(params: Readonly<{
   expectedExecutionRouting?: PluginMachineExecutionRoutingV1;
   /** Exact daemon placement re-read from a durable target-Action approval subject. */
   expectedApprovalReplayPlacement?: TargetActionApprovalReplayPlacementV1;
+  approvedEnvironmentScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
   /** Host-private receiving installation identity for daemon approval replay. */
   approvalReplayInstallationId?: string;
   /**
@@ -578,12 +579,10 @@ export async function executeContributedAction(params: Readonly<{
       ),
     };
   }
-  const scopedActionsSettings = params.actionsSettings;
-  const actionSettingsProvider = scopedActionsSettings
-    ? { getActionsSettings: () => scopedActionsSettings }
-    : createActionSettingsProvider();
-  const accountActionsSettings = actionSettingsProvider.getActionsSettings();
-  const profiledActionsSettings = resolveProfiledActionsSettingsV1(accountActionsSettings,
+  const replayingApproval = params.expectedApprovalReplayPlacement !== undefined;
+  const accountActionsSettings = replayingApproval ? undefined
+    : params.actionsSettings ?? createActionSettingsProvider().getActionsSettings();
+  const profiledActionsSettings = accountActionsSettings && resolveProfiledActionsSettingsV1(accountActionsSettings,
     params.approvalContext?.approvalProfileId, {
       boundProfile: params.approvalContext?.approvalProfile ?? null,
       approvalProfileTeamOrGroupDerived: params.approvalContext?.approvalProfileTeamOrGroupDerived,
@@ -600,7 +599,7 @@ export async function executeContributedAction(params: Readonly<{
     && actionSurface === 'plugin' && presentsOwnUiReview;
   // An admitted review finishes after a later Off (next natural boundary). An own
   // press child is checked on its own surface and as that UI press.
-  const settingsUnavailable = hasAdmittedReview ? null
+  const settingsUnavailable = hasAdmittedReview || !profiledActionsSettings ? null
     : checkContributedActionSettingsAvailability({ action, surface: actionSurface,
       actionsSettings: profiledActionsSettings })
     ?? (ownPressChild ? checkContributedActionSettingsAvailability({ action, surface: 'ui',
@@ -1136,8 +1135,8 @@ export async function executeContributedAction(params: Readonly<{
       ...(replayPlacement ? { replayPlacement } : {}),
       ...(params.expectedApprovalReplayPlacement === undefined
         ? {}
-        : { requireCurrentIntent: true as const }),
-      ...(contributedActionSettingsId === null
+        : { requireCurrentIntent: true as const, approvedEnvironmentScope: params.approvedEnvironmentScope }),
+      ...(contributedActionSettingsId === null || !accountActionsSettings || !profiledActionsSettings
         ? {}
         : {
           isApprovalRequiredByActionSettings: (manifestDefault: boolean, parsedInput?: unknown,

@@ -11,7 +11,7 @@ import { classifyApprovalExecutionOriginCurrentness } from '@happier-dev/protoco
 import { restoreApprovalAutomaticContextV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { projectTargetActionApprovalInvocationV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { projectTargetActionApprovalInvocationV1, StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { createTargetActionApprovalDecision, buildTargetActionApprovalDecisionResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ActionOperationCredentialUseV1Schema, projectActionFailureCauseV1, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -169,7 +169,11 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
     } finally { await prepared?.dispose?.(); }
   };
   return createTargetActionApprovalDecision({
-    read: artifactId => targetActionApprovals.targetActionApprovalsGet({ artifactId }),
+    read: async (artifactId, initialRead) => {
+      if (!initialRead) return targetActionApprovals.targetActionApprovalsGet({ artifactId });
+      const retained = StoredTargetActionApprovalRequestV1Schema.safeParse(initialRead.request);
+      return retained.success ? retained.data : null;
+    },
     update: args => targetActionApprovals.targetActionApprovalsUpdate(args),
     now,
     hasLiveInvocation: artifactId => getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId) > 0,
@@ -372,6 +376,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               actionId: buildQualifiedPluginContributionKey(action),
               input: approved.input,
               expectedApprovalReplayPlacement: replayPlacement,
+              approvedEnvironmentScope: approved.environmentApprovalScope,
               ...(installationIdentity ? { approvalReplayInstallationId: installationIdentity.installationId } : {}),
               // The decision owner already claimed this Ask. The gate binds
               // its stored fingerprint to the operands about to execute.

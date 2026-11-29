@@ -53,6 +53,7 @@ function subject(request: TargetActionApprovalRequestV1): unknown {
     sourceCustody: request.sourceCustody,
     policyFingerprint: request.policyFingerprint,
     subjectFingerprint: request.subjectFingerprint,
+    environmentApprovalScope: request.environmentApprovalScope,
     replayPlacement: request.replayPlacement,
     executionOriginV1: request.executionOriginV1,
     requesterConfirmation: request.requesterConfirmation,

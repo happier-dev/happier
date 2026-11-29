@@ -148,7 +148,9 @@ import { executeContributedAction } from '@/plugins/runtime/invocation/actions/e
 import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { resolveApprovalRequestApproveAdmission } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createCommittedContributedActionInvoker, createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { buildWorkflowActionContext } from '@/daemon/workflows/daemonRuntime';
 import { projectOccurrenceBoundExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
@@ -2697,6 +2699,90 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       }
     },
   );
+
+  it.each(['approved-scope', 'changed-scope', 'session-requester'] as const)(
+    'replays a durable Database Workbench Ask with one Environment scope read (%s)', async scenario => {
+    const source = scenario === 'session-requester' ? createSharedBotContributedContext('session') : null;
+    const originalAuthorization = source?.context.externalActionExecutionAuthorization;
+    const authorization = originalAuthorization ? ExternalActionExecutionAuthorizationV1Schema.parse({
+      ...originalAuthorization, binding: { ...originalAuthorization.binding, custodianAccountId: 'machine-owner' },
+    }) : undefined;
+    const action = parseQualifiedPluginActionId(DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1)!;
+    const { environment } = createDeploymentEnvironmentDetailV1();
+    const input = { target: { kind: 'deployment_service', environment: { serverId: environment.serverId,
+      environmentId: environment.id, projectSourceId: environment.projectSourceId }, deploymentId: 'deployment',
+      targetLinkId: 'link', serviceId: 'postgres', database: 'app' } };
+    const effects: unknown[] = [];
+    let actionSeed: PluginActionsServiceSeed | undefined;
+    const readEnvironment = vi.fn(async () => ({ ok: true, environment, targetLinks: [] }));
+    const runtime = createExternalActionRuntime('global', action.pluginId, undefined,
+      undefined, undefined, seed => { actionSeed = seed; }, undefined, 'writesRemote', undefined, {
+        localId: action.localId, surfaces: ['cli', 'agent'], approvalScope: 'environment',
+        resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(readEnvironment),
+        onInput: value => effects.push(value),
+      });
+    const acquireRuntimeRegistryLease = async (): Promise<PluginRuntimeRegistryLease> => ({
+      registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {},
+    });
+    const artifactId = 'database-read-access-approval';
+    let stored: TargetActionApprovalRequestV1 | null = null;
+    const read = vi.fn(async () => stored);
+    const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease,
+      requestCurrentIntent: createTargetActionCurrentIntentAdapter({
+        create: async request => { stored = TargetActionApprovalRequestV1Schema.parse(request); return { artifactId }; },
+        read,
+      }),
+    });
+    const replay = createDaemonExternalActionContributedApprovalReplay({
+      credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.signature`,
+        encryption: null }, acquireRuntimeRegistryLease,
+      isApprovalExecutionOriginCurrent: source?.isApprovalExecutionOriginCurrent ?? (async () => true),
+      ...(source ? { readInstallationIdentity: source.readInstallationIdentity,
+        prepareApprovalExecutionAuthorization: async ({ authorization: admitted }) => ({ authorization: admitted }),
+      } : {}),
+      targetActionApprovals: {
+        targetActionApprovalsGet: read,
+        targetActionApprovalsUpdate: async ({ request }) => {
+          stored = TargetActionApprovalRequestV1Schema.parse(request);
+          return { ok: true };
+        },
+      },
+    });
+    const executor = createActionExecutor({ invokeContributedAction: invoke, approvalsGet: read, targetActionApprovalReplay: replay });
+    const cliContext = { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+      serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: 'account-1',
+      executionRunTargetMachineId: 'machine-local' } as const;
+    const appContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: source ? 'alice' : 'account-1' } as const;
+    try {
+      const requestContext = source ? { ...source.context, externalActionExecutionAuthorization: authorization } : cliContext;
+      await expect(executor.execute('action.invoke', { action, input }, requestContext)).resolves.toMatchObject({
+        ok: true, result: { kind: 'approval_request_created', artifactId },
+      });
+      expect(readEnvironment).toHaveBeenCalledTimes(1);
+      if (scenario === 'changed-scope') {
+        stored = TargetActionApprovalRequestV1Schema.parse({ ...stored!,
+          environmentApprovalScope: { kind: 'environment', environmentId: 'other-environment' } });
+      }
+      read.mockClear();
+      const result = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, appContext);
+      if (scenario === 'changed-scope') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'plugin_action_current_intent_mismatch', effectAttempted: false });
+        expect(effects).toEqual([]);
+      } else {
+        expect(result).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(effects).toEqual([input]);
+        if (source) expect(actionSeed?.approvalContext).toMatchObject({
+          runtimeAccountId: 'alice', actionCaller: { kind: 'session', sessionId: 'bot-session' },
+          externalActionExecutionAuthorization: { binding: { accountId: 'alice', custodianAccountId: 'machine-owner' } },
+        });
+      }
+      expect(readEnvironment).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.dispose();
+    }
+  });
 
   it('asks the Person again when the same Ask-first write repeats after an approved replay', async () => {
     const pluginId = 'acme.cli-review';

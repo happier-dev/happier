@@ -71,6 +71,7 @@ function createTargetActionApprovalRequestCandidate(
     sourceCustody: action.sourceCustody,
     policyFingerprint: action.policyFingerprint,
     subjectFingerprint: fingerprint,
+    ...(liveOnly || action.environmentApprovalScope === undefined ? {} : { environmentApprovalScope: action.environmentApprovalScope }),
     ...(replayPlacement === undefined ? {} : { replayPlacement }),
     ...(retainedOrigin === undefined ? {} : { executionOriginV1: retainedOrigin }),
     ...(requesterConfirmation === undefined ? {} : { requesterConfirmation }),
@@ -183,6 +184,7 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
     if (!decidedRequest.success
       || decidedRequest.data.subjectFingerprint !== fingerprint
       || decidedRequest.data.qualifiedActionId !== request.qualifiedActionId
+      || !sameStrictJsonValue(decidedRequest.data.environmentApprovalScope, request.environmentApprovalScope)
       || decidedRequest.data.accountId !== request.accountId
       || decidedRequest.data.executionOriginV1?.accountId !== request.executionOriginV1?.accountId
       || !sameStrictJsonValue(settleTargetActionApprovalReplayInputs(decidedRequest.data).input,

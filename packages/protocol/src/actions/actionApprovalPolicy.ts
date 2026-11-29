@@ -43,7 +43,7 @@ export type ActionApprovalRoutingDecision = Readonly<{
   profile?: ApprovalProfileResolutionV1;
 }>;
 
-/** Host-private scope and live inheritance proved at admission; never persisted or caller-authored. */
+/** Host-private scope and inheritance proved at admission; never caller-authored. */
 export type ActionApprovalPolicyScopeV1 =
   | Extract<ActionApprovalScopeV1, { kind: 'machine' }>
   | (Extract<ActionApprovalScopeV1, { kind: 'environment' }> & Readonly<{ inheritedEnvironmentId?: string }>);

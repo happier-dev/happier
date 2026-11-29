@@ -11,6 +11,7 @@ import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedHexDigest } from '../../crypto/canonicalDigest.js';
 import { readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1 } from '../../actions/executor/deploymentRoleChild.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
+import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../../actions/actionApprovalPolicy.js';
 import type { CurrentIntentMismatchV1 } from '../../actions/executor/approvalReview.js';
 import type { JsonValue as StrictJsonValue } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -509,8 +510,8 @@ export type PluginActionPresentUserGatePolicy = Readonly<{
   approvalRequiredByActionSettings?: boolean;
   availability?: PluginActionPolicyInput['availability'];
   authorization: PluginActionPresentUserAuthorizationFacts;
-  /** Exact realm-owned facts not otherwise represented in the policy evaluator. */
-  fingerprintContext?: unknown;
+  /** Scope admitted by the host before presenting consent. */
+  environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
 }>;
 
 export type PluginActionPresentUserGateResolved<TAction> = Readonly<{
@@ -701,6 +702,8 @@ export function fingerprintPluginActionCurrentIntent(params: Readonly<{
       qualifiedId: params.policy.qualifiedId,
       inputPresent: params.input !== undefined,
       ...(params.input === undefined ? {} : { input: params.input }),
+      ...(params.policy.environmentApprovalScope === undefined ? {}
+        : { environmentApprovalScope: params.policy.environmentApprovalScope }),
     })],
   );
 }

@@ -14,6 +14,7 @@ import type { ActionExecutorContext, ApprovalExecutionOriginV1, ApprovalRequeste
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionHandlerInvocation } from '@happier-dev/plugin-sdk/actions';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
+import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 
 import {
   projectTargetActionPresentUserAuthorizationFacts,
@@ -43,6 +44,7 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   declaration?: object;
   accountId?: string;
   resourceId?: string;
+  environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
   /** Durable source authority for replay; live admission remains occurrence-fenced. */
   sourceCustody: PluginSourceCustodyV1;
   policyFingerprint: string;
@@ -254,6 +256,7 @@ export function resolvePresentUserGatePolicy(
       ? {}
       : { approvalRequiredByActionSettings: action.approvalRequiredByActionSettings }),
     ...(action.availability === undefined ? {} : { availability: action.availability }),
+    ...(action.environmentApprovalScope === undefined ? {} : { environmentApprovalScope: action.environmentApprovalScope }),
     authorization: Object.freeze(projectTargetActionPresentUserAuthorizationFacts(
       authorization,
       action.hostAccess.map((access) => ({

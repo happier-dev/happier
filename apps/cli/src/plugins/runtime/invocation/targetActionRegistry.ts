@@ -249,6 +249,7 @@ export type InvokeTargetActionParams = Readonly<{
     replayPlacement?: TargetActionApprovalReplayPlacementV1;
     /** Require consent for this admission even when the initial policy does not ask. */
     requireCurrentIntent?: true;
+    approvedEnvironmentScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
     /** Current host Action-settings policy for this exact qualified target Action. */
     isApprovalRequiredByActionSettings?: (manifestDefault: boolean, input?: unknown,
         environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1) => boolean;
@@ -1231,7 +1232,16 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             }
             beginDiagnosticScope(preparedInput.input);
             let environmentAdmission: ActionEnvironmentApprovalScopeAdmissionV1 | undefined;
-            if (indexed.registration.definition.approvalScope === 'environment') {
+            const environmentScoped = indexed.registration.definition.approvalScope === 'environment';
+            if (invocation.requireCurrentIntent) {
+                if (environmentScoped !== (invocation.approvedEnvironmentScope !== undefined)) {
+                    await complete();
+                    return { kind: 'settled', result: unavailable('approval_stale', 'approval_stale') };
+                }
+                if (invocation.approvedEnvironmentScope !== undefined) {
+                    environmentAdmission = { scope: invocation.approvedEnvironmentScope };
+                }
+            } else if (environmentScoped) {
                 const resolveEnvironment = invocation.resolveEnvironmentApprovalScope ?? params.resolveEnvironmentApprovalScope
                     ?? (async () => withActionFailureDiagnostic(
                         { ok: false as const, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' },
@@ -1244,7 +1254,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         actionId: formatQualifiedPluginActionId({ pluginId: invocation.pluginId, localId: invocation.localId }),
                         input: preparedInput.input,
                         context: { ...invocation.approvalContext, signal: lifetime.signal },
-                        phase: invocation.requireCurrentIntent ? 'replay' : 'prepare',
+                        phase: 'prepare',
                     });
                     if ('errorCode' in admitted) {
                         const diagnostic = readActionOutputDiagnostic(admitted);
@@ -1286,7 +1296,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 }) });
             }
             const subjects = projected.subjects;
-            if (automationPort && effectHookable && !invocation.readObservation
+            if (!invocation.requireCurrentIntent && automationPort && effectHookable && !invocation.readObservation
                 && invocation.approvalContext?.actionAutomationAdmission?.actionId !== qualifiedActionId) {
                 const selection = await automationPort.select({ actionId: qualifiedActionId, input: preparedInput.input, context,
                     ...(environmentAdmission?.scope ? { approvalScope: environmentAdmission.scope } : {}),
@@ -1353,6 +1363,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     })),
                     ...(availability ? { availability } : {}),
                     input: preparedInput.input,
+                    ...(environmentAdmission ? { environmentApprovalScope: environmentAdmission.scope } : {}),
                     secretInputPaths: registration.definition.secretInputPaths ?? [],
                     ...(registration.definition.secretInputLabels === undefined ? {} : {
                         secretInputLabels: registration.definition.secretInputLabels,

@@ -414,6 +414,28 @@ describe('createPluginActionInvocation', () => {
       : { status: 'unavailable', code: 'plugin_action_current_intent_rejected' });
   });
 
+  it('refuses consent for a different admitted Environment scope with identical operands', async () => {
+    const args = { input: { title: 'ship it' }, surface: 'cli', invocationSurface: 'cli', requireCurrentIntent: true } as const;
+    const resolve = (environmentId: string) => {
+      const resolved = currentIntentResolution();
+      return { ...resolved, policy: { ...resolved.policy, surfaces: ['cli'],
+        environmentApprovalScope: { kind: 'environment' as const, environmentId },
+      } };
+    };
+    let fingerprint = '';
+    const original = createPluginActionPresentUserGate({ resolve: () => resolve('environment-a'),
+      requestCurrentIntent: async request => {
+        fingerprint = request.fingerprint;
+        return { status: 'deferred', artifactId: 'approval' };
+      } });
+    await expect(original.admit(args)).resolves.toMatchObject({ status: 'deferred' });
+    const replay = createPluginActionPresentUserGate({ resolve: () => resolve('environment-b'),
+      requestCurrentIntent: async () => ({ status: 'approved', fingerprint, artifactId: 'approval' }) });
+    await expect(replay.admit(args)).resolves.toMatchObject({
+      status: 'unavailable', code: 'plugin_action_current_intent_mismatch',
+    });
+  });
+
   it.each(['exact', 'changed input', 'changed Action', 'serialized port'] as const)(
     'accepts only the existing private admitted Account operand: %s', async variant => {
       const input = { title: 'ship it' };

@@ -223,26 +223,33 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
     let approved = existing;
     if (existing.status === 'open') {
       const approvedAtMs = nextTimestamp(existing);
-      const persistenceFailure = await persist({ ...existing, status: 'approved', updatedAtMs: approvedAtMs,
-        decision: { kind: 'approve', decidedAtMs: approvedAtMs, ...decisionAttribution } }, true);
-      let persisted: TargetActionApprovalRequestV1 | null;
-      try { persisted = await deps.read(artifactId); }
-      // Consent may already be committed. Keep the Artifact recoverable; a
-      // later replay reuses this decision and claims execution before effects.
-      catch (error) { return withActionFailureCauseDiagnostic(failure('approval_context_unavailable'), error, 'target_action.approval.readback'); }
-      if (!persisted) return persistenceFailure ?? failure('approval_not_found');
-      // Account change delivery can resume the original invocation before the
-      // decision write returns. Its claim confirms consent without replay.
-      if (resolveApprovalExecutor(persisted).kind === 'live_invocation' && persisted.status === 'executing'
-        && persisted.decision?.kind === 'approve') return buildTargetActionApprovalDecisionResult(persisted);
-      if ((persisted.status === 'executed' || persisted.status === 'failed' || persisted.status === 'outcome_unknown') && persisted.decision?.kind === 'approve') {
-        return buildTargetActionApprovalDecisionResult(persisted);
+      approved = { ...existing, status: 'approved', updatedAtMs: approvedAtMs,
+        decision: { kind: 'approve', decidedAtMs: approvedAtMs, ...decisionAttribution } };
+      const persistenceFailure = await persist(approved, true);
+      if (persistenceFailure) {
+        // A competing write or lost acknowledgment can leave consent committed.
+        // Read the winner only on this recovery path.
+        let persisted: TargetActionApprovalRequestV1 | null;
+        try { persisted = await deps.read(artifactId); }
+        catch { return persistenceFailure; }
+        if (persisted?.decision?.kind !== 'approve') return persistenceFailure;
+        if ((resolveApprovalExecutor(persisted).kind === 'live_invocation' && persisted.status === 'executing')
+          || persisted.status === 'executed' || persisted.status === 'failed' || persisted.status === 'outcome_unknown') {
+          return buildTargetActionApprovalDecisionResult(persisted);
+        }
+        if (persisted.status !== 'approved') return persistenceFailure;
+        approved = persisted;
       }
-      if (persisted.status !== 'approved' || persisted.decision?.kind !== 'approve') return persistenceFailure ?? failure('approval_not_open');
-      approved = persisted;
     }
     if (resolveApprovalExecutor(approved).kind === 'live_invocation') {
       const settleUnavailable = async () => {
+        // A live invocation can claim the Artifact before this process observes delivery.
+        // Recover its result before attempting to settle the missing waiter.
+        const observed = await deps.read(artifactId).catch(() => null);
+        if (observed?.decision?.kind === 'approve' && (observed.status === 'executing'
+          || observed.status === 'executed' || observed.status === 'failed' || observed.status === 'outcome_unknown')) {
+          return buildTargetActionApprovalDecisionResult(observed);
+        }
         const failedAtMs = nextTimestamp(approved);
         const failed: TargetActionApprovalRequestV1 = { ...approved, status: 'failed', updatedAtMs: failedAtMs,
           execution: { executedAtMs: failedAtMs, ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false } };
