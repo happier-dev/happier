@@ -27,6 +27,7 @@ import { useLocalSettingMutable } from '@/sync/store/hooks';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -146,7 +147,12 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const selectedDiscoverSourceTitle = state.selectedDiscoverSourceId === null
         ? null
         : state.discoverSources.find((source) => source.id === state.selectedDiscoverSourceId)?.title ?? null;
-    const noTarget = state.administrationTargetSelection.state.kind === 'unselected';
+    const targetSelection = state.administrationTargetSelection;
+    const noTarget = targetSelection.state.kind === 'unselected';
+    const needsMachine = activeView === 'installed'
+        && noTarget
+        && targetSelection.activeAccountInventoryStatus === 'idle'
+        && targetSelection.candidates.length === 0;
 
     // `?view=browse` (the listing page's breadcrumb, a deep link, the Plugins column) opens the Browse
     // view, and `?view=installed` (the Plugins column) the Installed one.
@@ -284,12 +290,17 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
             actions={(
                 <>
                 {host === 'app' ? <StoreProjectScopeChip /> : null}
-                <MachineAdministrationTargetSelector
-                    presentation="chip"
-                    selection={state.administrationTargetSelection}
-                    testIDPrefix="settings.plugins.administration.target"
-                    groupTitle={t('settingsPlugins.administrationMachineTitle')}
-                />
+                {needsMachine ? (
+                    <RoundButton testID="settings.plugins.addMachine" title={t('settings.addMachine')}
+                        leading={<AddGlyph />} onPress={() => router.push(MACHINES_ADD_ROUTE)} />
+                ) : (
+                    <MachineAdministrationTargetSelector
+                        presentation="chip"
+                        selection={targetSelection}
+                        testIDPrefix="settings.plugins.administration.target"
+                        groupTitle={t('settingsPlugins.administrationMachineTitle')}
+                    />
+                )}
                 {/* Adding installs on the chosen Machine: until one is chosen the chip is the page's one ask. */}
                 {noTarget ? null : <RoundButton testID="settings.plugins.add" title={t('common.add')}
                     leading={<AddGlyph />}
@@ -445,6 +456,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                         )}
                         footer={pageFooter}
                         collectionState={installedCollectionState}
+                        noTargetMessage={needsMachine ? t('settingsPlugins.targetSelection.noMachine') : undefined}
                         installedPlugins={visibleInstalledPlugins}
                         presentation={presentation}
                         selectedPluginId={openItem?.kind === 'installed' && paneOpen ? openItem.pluginId : null}

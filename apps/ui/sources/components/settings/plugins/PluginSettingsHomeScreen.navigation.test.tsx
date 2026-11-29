@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     installedPluginsRead: true,
     // A chosen Machine by default; the no-Machine page is its own case.
     targetChosen: true,
+    emptyMachineInventory: false,
     activeView: 'installed' as 'installed' | 'discover',
     setActiveView: vi.fn(),
     pluginActionApproval: { approvalId: null, approvalPending: false, serverId: null, approvalSummary: null } as {
@@ -66,7 +67,7 @@ vi.mock('./model/usePluginSettingsScreenState', () => ({
         pluginActionApproval: mocks.pluginActionApproval,
         administrationTargetSelection: mocks.targetChosen
             ? { state: { kind: 'online' }, candidates: [], selectedTarget: { serverIdentityId: 'server-a', machineId: 'machine-a' }, canExecute: true, resolveExecutionTarget: () => null }
-            : { state: { kind: 'unselected' }, candidates: [], selectedTarget: null, canExecute: false, resolveExecutionTarget: () => null },
+            : { state: { kind: 'unselected' }, candidates: [], activeAccountInventoryStatus: mocks.emptyMachineInventory ? 'idle' : 'loading', selectedTarget: null, canExecute: false, resolveExecutionTarget: () => null },
         installedPlugins: mocks.installedPlugins,
         installedPluginById: new Map(),
         canRefreshInstalledPlugins: true,
@@ -184,6 +185,7 @@ describe('Settings > Plugins information architecture', () => {
         mocks.installedPlugins = [];
         mocks.installedPluginsRead = true;
         mocks.targetChosen = true;
+        mocks.emptyMachineInventory = false;
         mocks.pluginActionApproval = { approvalId: null, approvalPending: false, serverId: null, approvalSummary: null };
         mocks.setActiveView.mockClear();
         if (!routerMock.value) throw new Error('Router boundary must be installed');
@@ -224,6 +226,15 @@ describe('Settings > Plugins information architecture', () => {
         expect(screen.findByTestId('settings.plugins.add')).toBeNull();
         // The Machine chip stays: it is the one thing the page asks for.
         expect(screen.findAll((node) => String(node.type) === 'MachineAdministrationTargetSelector')).toHaveLength(1);
+    });
+
+    it('opens Add a machine from Settings Plugins when the machine inventory is empty', async () => {
+        mocks.targetChosen = false;
+        mocks.emptyMachineInventory = true;
+        const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        await act(async () => { screen.pressByTestId('settings.plugins.addMachine'); });
+        expect(routerMock.value?.spies.push).toHaveBeenCalledWith('/settings/machines/add');
+        expect(screen.findAll((node) => String(node.type) === 'MachineAdministrationTargetSelector')).toHaveLength(0);
     });
 
     it('projects an unselected administration target as noTarget while the installed snapshot is unread', async () => {

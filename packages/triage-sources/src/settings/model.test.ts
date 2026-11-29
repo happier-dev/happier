@@ -241,6 +241,7 @@ describe('the source settings discovery model', () => {
       status: 'error',
       code: 'plugin_action_failed',
       message: 'The daemon is unavailable.',
+      authoredMessage: 'The daemon is unavailable.',
       retryable: true,
     })).toEqual({ kind: 'unreachable',
       failure: { class: 'transient', code: 'plugin_action_failed', retryable: true }, message: 'The daemon is unavailable.' });

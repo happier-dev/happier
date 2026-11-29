@@ -3363,6 +3363,7 @@ function useInstalledProviderNames(): readonly string[] {
 
 function ConversationsEmptyPage(props: Readonly<{
   connections: readonly ChannelsConnection[];
+  providerActionsUnavailableReason?: string;
   onConnectBot: () => void;
   onLink: () => void;
   t: Translate;
@@ -3370,6 +3371,9 @@ function ConversationsEmptyPage(props: Readonly<{
   const { t } = props;
   const providerNames = useInstalledProviderNames();
   const bots = props.connections.filter((connection) => connection.deletionState === 'none');
+  const unavailablePrimary = props.providerActionsUnavailableReason === undefined
+    ? undefined
+    : <Text tone="secondary" value={props.providerActionsUnavailableReason} />;
   if (bots.length === 0) {
     return (
       <EmptyState
@@ -3385,7 +3389,7 @@ function ConversationsEmptyPage(props: Readonly<{
           'plugins.channels.page.noBotsLinkDescription',
           'Link a chat, a mailbox, a channel or an issue to a session. People there can ask the agent for help and get its replies, without installing Happier.',
         )}
-        action={(
+        action={unavailablePrimary ?? (
           <Button
             testID="channels-page-connect-bot"
             variant="primary"
@@ -3407,7 +3411,7 @@ function ConversationsEmptyPage(props: Readonly<{
             bot: connectionLabel(bots[0]!),
           })
           : t('plugins.channels.page.noConversationsDescription', 'Your bots are connected. Choose a chat and the session it should talk to.')}
-        action={(
+        action={unavailablePrimary ?? (
           <Button
             testID="channels-page-link"
             variant="primary"
@@ -8614,6 +8618,8 @@ type BindingsContentProps = Readonly<{
   /** The Account's bots, for the conversation's Bot section and the empty states. */
   connections: readonly ChannelsConnection[];
   connectionsState: 'loading' | 'error' | 'ready';
+  /** The Account-local branch supplies its settled reason in place of the empty page's primary. */
+  providerActionsUnavailableReason?: string;
   /** Present when this mount can run the connection test (the daemon serves it). */
   connectionTest?: Readonly<{ resource: ResourcePresentation; onRefresh: () => void }>;
   bindingCreateContent?: React.ReactElement;
@@ -8831,6 +8837,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
       return (
         <ConversationsEmptyPage
           connections={props.connections}
+          providerActionsUnavailableReason={props.providerActionsUnavailableReason}
           onConnectBot={() => navigation.openSettings()}
           onLink={navigation.openLink}
           t={props.t}
@@ -9724,6 +9731,9 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
       onRefresh={refreshPage}
       operation={operation}
       location={location}
+      providerActionsUnavailableReason={props.machineUnavailableReason ?? t(
+        'plugins.channels.surface.providerActionsUnavailableTitle', 'Provider actions need your selected machine',
+      )}
       connections={channels.sortedConnections}
       connectionsState={channels.connectionState}
       bindingCreateContent={(

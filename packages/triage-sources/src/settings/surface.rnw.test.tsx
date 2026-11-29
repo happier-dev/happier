@@ -250,6 +250,19 @@ it.each(['plugin_manifest_invalid', 'credential_reconnect_required'])(
     await expect(page.getByText('availability-read-17')).resolves.toBeDefined();
   });
 
+it('shows the mounted execution refusal when a Machine cannot answer discovery', async () => {
+  const reason = 'Add a machine to run this operation.';
+  const code = 'host_api_method_unavailable:executeAction';
+  const page = await mountSettings(createHarness({ discovery: async () => {
+    throw new PluginError({ code: 'unavailable', message: reason, retryable: false,
+      diagnostics: [{ code, severity: 'error' }], details: { requestId: 'discovery-read-17' } });
+  } }));
+  await expect(page.getByText(reason)).resolves.toBeDefined();
+  await pressControl(page, 'Details');
+  await expect(page.getByText(`${code} retryable=false`)).resolves.toBeDefined();
+  await expect(page.getByText('discovery-read-17')).resolves.toBeDefined();
+});
+
 afterEach(async () => {
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });

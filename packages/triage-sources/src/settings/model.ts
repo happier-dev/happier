@@ -346,7 +346,7 @@ export function readTriageSourceDiscovery(
   if (execution.status === 'outcomeUnknown') return { kind: 'outcomeUnknown' };
   if (execution.status === 'error') {
     return { kind: 'unreachable',
-      failure: projectTriageSourceReadFailureV1(execution, execution.code, execution.code), message: execution.message };
+      failure: projectTriageSourceReadFailureV1(execution, execution.code, execution.code), message: execution.authoredMessage ?? null };
   }
 
   const parsed = TriageListInstancesResultV1Schema.safeParse(execution.result);

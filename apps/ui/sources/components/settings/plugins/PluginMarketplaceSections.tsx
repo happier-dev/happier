@@ -95,6 +95,7 @@ export type PluginsCollectionPresentation = 'grid' | 'list';
  */
 export function InstalledPluginsSection(props: Readonly<{
     collectionState: PluginsCollectionState;
+    noTargetMessage?: string;
     /** The plugins the search and filter leave visible. */
     installedPlugins: readonly InstalledPluginEntry[];
     presentation: PluginsCollectionPresentation;
@@ -178,7 +179,7 @@ export function InstalledPluginsSection(props: Readonly<{
                     <ItemGroup>
                         <Item
                             testID="settings.plugins.marketplace.installed.noTarget"
-                            title={t('settingsPlugins.surfaces.chooseMachineInstalled')}
+                            title={props.noTargetMessage ?? t('settingsPlugins.surfaces.chooseMachineInstalled')}
                             mode="info"
                             showChevron={false}
                         />

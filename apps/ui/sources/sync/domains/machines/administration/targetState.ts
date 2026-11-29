@@ -31,14 +31,14 @@ export const readMachineAdministrationTargetFacts: MachineInventoryFactsSelector
 
 /**
  * Before any choice is stored, only what automatic selection reads: whether a Home has none, one or
- * several online Machines, and which one when it is the only one. Labels, content and a flip that
- * keeps two or more online are not inputs.
+ * several online Machines, which one when it is the only one, and whether the inventory is empty for
+ * add-Machine recovery. Labels, content and a flip that keeps two or more online are not inputs.
  */
 export const MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND: MachineInventoryFactsDemand = Object.freeze({
     select: (machine, scope, nowMs) => resolveFleetMachineAvailability(scope, machine, nowMs) === 'online' ? [machine.id] : [],
     summarize: (machineFacts) => {
         const online = machineFacts.flat();
-        return [Math.min(online.length, 2), online.length === 1 ? online[0] : null];
+        return [machineFacts.length === 0, Math.min(online.length, 2), online.length === 1 ? online[0] : null];
     },
 });
 
