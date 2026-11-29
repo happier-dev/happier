@@ -148,23 +148,6 @@ describe('registerHappierMcpBuiltInTools', () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  it('shares immutable registration metadata across Sessions with the same field context', () => {
-    const registeredTitle = (sessionId: string) => {
-      const inventory = prepareHappierMcpToolInventory({
-        sessionId,
-        inventory: createHappierToolInventory({
-          surface: 'agent', actionsSettings: null, pluginToolCatalog: [],
-        }),
-      });
-      const registration = inventory.registrations.find(({ tool }) => tool.name === 'change_title');
-      if (!registration) throw new Error('Missing the built-in Session title tool');
-      return registration.meta;
-    };
-    const metadata = ['first', 'second', 'third'].map(registeredTitle);
-    expect(new Set(metadata).size).toBe(1);
-    expect(Object.isFrozen(metadata[0])).toBe(true);
-  });
-
   it('does not reproject registered tool schemas after the first tools/list request', async () => {
     const tool = { name: 'schema_projection_cost', title: 'Schema projection cost', description: 'Fixture',
       inputSchema: z.object({}), outputSchema: z.object({ ok: z.boolean() }) };

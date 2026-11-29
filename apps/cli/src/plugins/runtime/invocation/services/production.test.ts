@@ -41,7 +41,6 @@ import { createPluginActionCallerMaterializationFixture } from './actionCaller.t
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createStablePluginMcpHost } from './mcp';
 import { createProductionPluginInvocationServiceOwners } from './production';
-import { createStableRetainedPluginResourcesOwner } from './resources';
 import { createPluginInvocationServiceBinding } from './factory';
 import { createUnavailablePluginServices } from './unavailable';
 import type { StablePluginResourcesOwner } from './resources';
@@ -1006,54 +1005,6 @@ describe('production invocation service owners', () => {
         );
         expect(retainedResolver).toHaveBeenCalledOnce();
         expect(currentResolver).not.toHaveBeenCalled();
-    });
-
-    it('releases retained runner resources and storage at each Session lifetime', async () => {
-        const rootPath = await mkdtemp(join(tmpdir(), 'happier-session-invocation-scope-'));
-        const pluginId = 'acme.runner';
-        const owners = createProductionPluginInvocationServiceOwners({
-            loggerSink: { write: () => {} },
-            storagePaths: resolvePluginStorePaths({ happyHomeDir: rootPath }),
-        });
-        const controllers = [new AbortController(), new AbortController()];
-        try {
-            await writeFile(join(rootPath, 'prompt.txt'), 'owned resource');
-            const sessions = await Promise.all(controllers.map(async (controller, index) => {
-                const resources = await createStableRetainedPluginResourcesOwner({
-                    sourceIdentity: 'shared-source',
-                    pluginId,
-                    rootPath,
-                    declarations: [{ id: 'prompt', kind: 'prompt', contentType: 'text/plain', path: 'prompt.txt' }],
-                });
-                const services = owners.createOperationServices({
-                    plugin: { id: pluginId, version: '1.0.0' },
-                    contribution: { id: 'agent', qualifiedId: `${pluginId}/agents/agent` },
-                    occurrenceId: 'shared-occurrence',
-                    correlationId: `correlation-${index}`,
-                    surface: 'agent',
-                    session: { id: `session-${index}` },
-                    signal: controller.signal,
-                    isOccurrenceCurrent: () => !controller.signal.aborted,
-                }, {
-                    filesystemRoots: { pluginData: rootPath, workspace: rootPath, projects: new Map() },
-                    hostAccessRequests: [],
-                    resources,
-                    retainedRunnerLifetime: controller.signal,
-                });
-                return { resources, services };
-            }));
-            const [first, second] = sessions;
-            await first.services.storage.ephemeral.set('owner', 'first');
-            await expect(second.services.storage.ephemeral.get('owner')).resolves.toBeNull();
-            expect(first.resources.hasPlugin(pluginId)).toBe(true);
-            controllers[0].abort();
-            expect(first.resources.hasPlugin(pluginId)).toBe(false);
-            expect(second.resources.hasPlugin(pluginId)).toBe(true);
-        } finally {
-            controllers.forEach(controller => controller.abort());
-            await owners.dispose();
-            await rm(rootPath, { recursive: true, force: true });
-        }
     });
 
     it('retires same-label operation resource owners by exact plugin identity', async () => {

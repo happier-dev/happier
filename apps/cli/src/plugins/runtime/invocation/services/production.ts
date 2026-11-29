@@ -139,7 +139,6 @@ type PluginOperationServicesInput = Readonly<{
         PluginInvocationEventsHost['declarationsByPluginId'];
     activePluginIds?: PluginInvocationEventsHost['activePluginIds'];
     resources?: StablePluginResourcesOwner | null;
-    retainedRunnerLifetime?: AbortSignal;
     httpBinding?: StablePluginHttpBindingPolicy;
     notificationCategories?: readonly NotificationCategoryDeclaration[];
     managedProviderRuntime?: ManagedProviderRuntimeOperationBinding;
@@ -522,7 +521,6 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             activePluginIds?:
                 PluginInvocationEventsHost['activePluginIds'];
             resources?: StablePluginResourcesOwner | null;
-            invocationLocalEphemeralStorage?: true;
             httpBinding?: StablePluginHttpBindingPolicy;
             notificationCategories?:
                 readonly NotificationCategoryDeclaration[];
@@ -717,12 +715,10 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 ? { secrets: operationSecretsHost }
                 : {}),
             ...(params?.storagePaths ? { storagePaths: params.storagePaths } : {}),
-            ...(overrides?.invocationLocalEphemeralStorage ? {} : {
-                resolveEphemeralStorageScope: (seed: PluginInvocationServicesSeed) => retainInvocationGenerationScope(
-                    seed.occurrenceId,
-                    seed.plugin.id,
-                ).ephemeralStorage,
-            }),
+            resolveEphemeralStorageScope: (seed) => retainInvocationGenerationScope(
+                seed.occurrenceId,
+                seed.plugin.id,
+            ).ephemeralStorage,
             ...(params?.daemonDatabase ? { daemonDatabase: params.daemonDatabase } : {}),
             ...(params?.accountStorage ? { accountStorage: params.accountStorage } : {}),
             ...(params?.now ? { now: params.now } : {}),
@@ -798,16 +794,14 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         });
         const baseBinding = policy.serviceBinding;
         const binding = baseBinding;
-        const retainedRunnerLifetime = operation.retainedRunnerLifetime;
-        retainedRunnerLifetime?.throwIfAborted();
-        if (!retainedRunnerLifetime) {
-            retainResourceGeneration(
-                'resources' in operation ? operation.resources : params?.resources,
-                currentSeed.occurrenceId,
-                currentSeed.plugin.id,
-            );
-            retainInvocationGenerationScope(currentSeed.occurrenceId, currentSeed.plugin.id);
-        }
+        retainResourceGeneration(
+            'resources' in operation
+                ? operation.resources
+                : params?.resources,
+            currentSeed.occurrenceId,
+            currentSeed.plugin.id,
+        );
+        retainInvocationGenerationScope(currentSeed.occurrenceId, currentSeed.plugin.id);
         const diagnosticScope = {
             pluginId: currentSeed.plugin.id,
             occurrenceId: currentSeed.occurrenceId,
@@ -840,10 +834,9 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                     ...(operation.activePluginIds
                         ? { activePluginIds: operation.activePluginIds }
                         : {}),
-                    ...(retainedRunnerLifetime || 'resources' in operation
+                    ...('resources' in operation
                         ? { resources: operation.resources ?? null }
                         : {}),
-                    ...(retainedRunnerLifetime ? { invocationLocalEphemeralStorage: true } : {}),
                     ...(operation.httpBinding
                         ? { httpBinding: operation.httpBinding }
                         : {}),
@@ -870,13 +863,6 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                         : {}),
                 },
             )(currentSeed, binding);
-            if (retainedRunnerLifetime && operation.resources) {
-                const resources = operation.resources;
-                const retireResources = () => resources.retirePlugin(currentSeed.plugin.id);
-                if (retainedRunnerLifetime.aborted) retireResources();
-                retainedRunnerLifetime.throwIfAborted();
-                retainedRunnerLifetime.addEventListener('abort', retireResources, { once: true });
-            }
             return { services, binding, seed: currentSeed, hostAccess: policy.hostAccess };
         } catch (error) {
             secretRedactor.completeInvocation(diagnosticScope);

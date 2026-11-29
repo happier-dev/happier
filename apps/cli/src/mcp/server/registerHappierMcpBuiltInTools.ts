@@ -199,12 +199,6 @@ function readBrowserResultMedia(value: unknown): readonly BrowserScreenshotMedia
     return [...references.values()];
 }
 
-// Static tool definitions are already shared by the catalog. Key the wire
-// metadata by their projected schema so each Session still gets its own field context.
-const staticRegistrationMetadata = new WeakMap<
-    HappierBuiltInToolDefinition, WeakMap<z.ZodMiniType, McpToolRegistrationMetadata>
->();
-
 /** Bind presentation schemas once for the exact Session and admitted inventory. */
 export function prepareHappierMcpToolInventory(params: Readonly<{
     inventory: HappierToolInventory;
@@ -216,34 +210,19 @@ export function prepareHappierMcpToolInventory(params: Readonly<{
     const registrations = params.inventory.tools.flatMap(tool => {
         try {
             const actionId = params.inventory.actionToolNameToId.get(tool.name) ?? null;
-            const inputSchema = toMcpToolInputSchema({
-                actionId, inputSchema: tool.inputSchema, sessionId: params.sessionId,
-                sessionMachineId: params.sessionMachineId, sessionRootPath: params.sessionRootPath,
-                sessionWorkspace: params.sessionWorkspace, contextualDefaults: tool.contextualDefaults,
-            });
-            const cached = staticRegistrationMetadata.get(tool);
-            const shared = cached?.get(inputSchema);
-            if (shared) return [{ tool, actionId, meta: shared }];
-
             const pluginToolMcpMeta = buildPluginToolMcpMeta(tool);
             const annotations = resolveMcpToolAnnotations(tool);
             const meta = {
                 description: tool.description,
                 title: tool.title,
-                inputSchema,
+                inputSchema: toMcpToolInputSchema({
+                    actionId, inputSchema: tool.inputSchema, sessionId: params.sessionId,
+                    sessionMachineId: params.sessionMachineId, sessionRootPath: params.sessionRootPath,
+                    sessionWorkspace: params.sessionWorkspace, contextualDefaults: tool.contextualDefaults,
+                }),
                 ...(annotations === undefined ? {} : { annotations }),
                 ...(pluginToolMcpMeta === undefined ? {} : { _meta: pluginToolMcpMeta }),
             };
-            if (!tool.toolId) {
-                const entries = cached ?? new WeakMap<z.ZodMiniType, McpToolRegistrationMetadata>();
-                const immutable = Object.freeze({
-                    ...meta,
-                    ...(annotations === undefined ? {} : { annotations: Object.freeze({ ...annotations }) }),
-                });
-                entries.set(inputSchema, immutable);
-                staticRegistrationMetadata.set(tool, entries);
-                return [{ tool, actionId, meta: immutable }];
-            }
             return [{ tool, actionId, meta }];
         } catch (error) {
             // Match contribution projection policy: a malformed plugin entry
