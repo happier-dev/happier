@@ -897,6 +897,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.session.cancel'
     | 'plugins.channels.session.composerChip'
     | 'plugins.channels.session.composerChipAttention'
+    | 'plugins.channels.session.conversationsCount'
     | 'plugins.channels.session.emptyDescription'
     | 'plugins.channels.session.emptyInviteLinkDescription'
     | 'plugins.channels.session.emptyInviteTitle'
@@ -915,6 +916,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.session.loadingTitle'
     | 'plugins.channels.session.needsYouCount'
     | 'plugins.channels.session.offlineReason'
+    | 'plugins.channels.session.oneConversation'
     | 'plugins.channels.session.openChannels'
     | 'plugins.channels.session.openInChannels'
     | 'plugins.channels.session.openInChannelsUnavailable'
@@ -4006,6 +4008,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.bulk.noApplicableActions'
     | 'plugins.triage.surface.bulk.noEntriesAvailable'
     | 'plugins.triage.surface.bulk.oneSession'
+    | 'plugins.triage.surface.bulk.pin'
     | 'plugins.triage.surface.bulk.preparedWorkspaceUnsupported'
     | 'plugins.triage.surface.bulk.profileMissing'
     | 'plugins.triage.surface.bulk.profileUnavailable'
@@ -4021,6 +4024,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.bulk.settled'
     | 'plugins.triage.surface.bulk.sharedPlacementIncompatible'
     | 'plugins.triage.surface.bulk.starting'
+    | 'plugins.triage.surface.bulk.unpin'
+    | 'plugins.triage.surface.bulk.updatingPins'
     | 'plugins.triage.surface.close'
     | 'plugins.triage.surface.column.age'
     | 'plugins.triage.surface.column.agent'
@@ -5740,6 +5745,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.session.cancel",
   "plugins.channels.session.composerChip",
   "plugins.channels.session.composerChipAttention",
+  "plugins.channels.session.conversationsCount",
   "plugins.channels.session.emptyDescription",
   "plugins.channels.session.emptyInviteLinkDescription",
   "plugins.channels.session.emptyInviteTitle",
@@ -5758,6 +5764,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.session.loadingTitle",
   "plugins.channels.session.needsYouCount",
   "plugins.channels.session.offlineReason",
+  "plugins.channels.session.oneConversation",
   "plugins.channels.session.openChannels",
   "plugins.channels.session.openInChannels",
   "plugins.channels.session.openInChannelsUnavailable",
@@ -8849,6 +8856,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.bulk.noApplicableActions",
   "plugins.triage.surface.bulk.noEntriesAvailable",
   "plugins.triage.surface.bulk.oneSession",
+  "plugins.triage.surface.bulk.pin",
   "plugins.triage.surface.bulk.preparedWorkspaceUnsupported",
   "plugins.triage.surface.bulk.profileMissing",
   "plugins.triage.surface.bulk.profileUnavailable",
@@ -8864,6 +8872,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.bulk.settled",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible",
   "plugins.triage.surface.bulk.starting",
+  "plugins.triage.surface.bulk.unpin",
+  "plugins.triage.surface.bulk.updatingPins",
   "plugins.triage.surface.close",
   "plugins.triage.surface.column.age",
   "plugins.triage.surface.column.agent",
