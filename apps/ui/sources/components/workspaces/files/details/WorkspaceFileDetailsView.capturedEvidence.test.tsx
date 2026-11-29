@@ -51,7 +51,7 @@ describe('captured File evidence page', () => {
             success: true, comparison, metadata: { sourceKey: comparison.id, source: comparison.source } } : undefined });
         const context = await captureLazyActionAccountContext(fixture.scope.serverId);
         const records = createReviewRecordPortV1(context.homeHubArtifactTransport);
-        const round = await records.start({ reviewId, title: 'Captured phone Review', subjectKind: 'comparison',
+        const { reviewRound: round } = await records.start({ reviewId, title: 'Captured phone Review', subjectKind: 'comparison',
             sourceKind: 'direct', reviewerIds: [], startedAt: 1 });
         await records.settle({ ...round, outcome: 'completed', finishedAt: 2, runs: [] });
         const page = <SurfaceStateSizeProvider size="phone"><WorkspaceFileDetailsView scopeId="captured-file:review-context"

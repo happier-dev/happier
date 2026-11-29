@@ -94,7 +94,7 @@ it('delivers another Account decision to mounted plain and encrypted Review view
         const reviewId = randomUUID();
         let screen: Awaited<ReturnType<typeof fixture.render>> | undefined;
         try {
-            const round = await records.start({ reviewId, title: 'Shared decision publication', subjectKind: 'repository',
+            const { reviewRound: round } = await records.start({ reviewId, title: 'Shared decision publication', subjectKind: 'repository',
                 sourceKind: 'direct', reviewerIds: [], startedAt: Date.now() });
             await records.settle({ ...round, outcome: 'completed', finishedAt: Date.now(), runs: [] });
             // This owner also prepares the real recipient envelope after the grant.

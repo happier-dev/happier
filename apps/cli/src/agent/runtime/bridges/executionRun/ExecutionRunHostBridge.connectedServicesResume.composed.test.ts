@@ -312,9 +312,9 @@ else if (args[0] === 'review') {
         const credentials = artifactBoundary?.credentials ?? { token: 'review-retention-fixture', encryption: null };
         const records = artifactBoundary ? createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
           createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' }))) : null;
-        const reviewRound = isCodeRabbit ? await records!.start({ reviewId: 'coderabbit-privacy-review',
+        const reviewRound = isCodeRabbit ? (await records!.start({ reviewId: 'coderabbit-privacy-review',
           title: 'Review changed input', subjectKind: 'comparison', sourceKind: 'direct',
-          reviewerIds: [engine!.agent.id], startedAt: Date.now() }) : undefined;
+          reviewerIds: [engine!.agent.id], startedAt: Date.now() })).reviewRound : undefined;
         if (isCodeRabbit) {
           const home = createSessionTranscriptHomeStub();
           const activity = createSessionRuntimeActivityHomeStub({ machineId: 'fixture-machine' });

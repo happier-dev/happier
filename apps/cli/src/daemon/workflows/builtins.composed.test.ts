@@ -587,7 +587,8 @@ function harness(fixtures: Fixtures = {}) {
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
     executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
     admitReview: (reviewInput: ReviewStartInput) => reviewRecords.start({ reviewId: 'review', title: 'Review',
-      subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: reviewReviewerIdsForStartV1(reviewInput), startedAt: 1 }),
+      subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: reviewReviewerIdsForStartV1(reviewInput), startedAt: 1 })
+      .then(({ reviewRound }) => reviewRound),
     runAccepted: async (snapshot: Awaited<ReturnType<typeof accepted>>, origin = true, runId = 'builtin-run') => {
       retainSnapshot(runId, snapshot);
       return coordinator().run({ ...snapshot, runId, ...(origin ? { originSessionId: 'origin' } : {}) });

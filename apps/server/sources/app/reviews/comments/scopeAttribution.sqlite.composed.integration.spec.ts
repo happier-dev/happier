@@ -280,7 +280,8 @@ it('preserves the actual human dismissal and revision through native Stop and a 
                 scope: { workspace: { machineId, path: native.directory } }, execute, reviewRecords: records });
             const reviewId = randomUUID();
             const start = (newRound = false) => records.start({ reviewId, title: 'Native cancellation and retry',
-                subjectKind: 'repository', sourceKind: 'direct', reviewerIds: ['clawpatch'], startedAt: Date.now(), newRound });
+                subjectKind: 'repository', sourceKind: 'direct', reviewerIds: ['clawpatch'], startedAt: Date.now(), newRound })
+                .then(({ reviewRound }) => reviewRound);
             const runFor = (binding: Awaited<ReturnType<typeof start>>, runId: string): ExecutionRunState => ({
                     runId, callId: runId, sidechainId: runId, sessionId: null, depth: 0,
                     intent: 'review', backendTarget: target, backendId: resolveExecutionRunRuntimeBackendId(target),
@@ -359,7 +360,7 @@ it('shows authorized Hunt history counts without inheriting another Review human
                 await execute('reviews.comments.get', { reviewId, commentId })).comment;
             const persist = async (findings: typeof repeated[], workflow = workflowId, ports = { records, comments }) => {
                 const reviewId = randomUUID(), runId = randomUUID();
-                const binding = await ports.records.start({ reviewId, title: 'Security sweep', subjectKind: 'repository',
+                const { reviewRound: binding } = await ports.records.start({ reviewId, title: 'Security sweep', subjectKind: 'repository',
                     sourceKind: 'workflow', workflowId: workflow, workflowRunId: runId, reviewerIds: ['reviewer'], startedAt: Date.now() });
                 const run: ExecutionRunState = { runId, callId: runId, sidechainId: runId, sessionId: null, depth: 0,
                     intent: 'review', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
@@ -524,7 +525,7 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
             const artifacts = createCredentialedAccountArtifactStore({ token, encryption: null });
             const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(artifacts));
             const reviewId = randomUUID();
-            const materialize = async (writer: typeof writers[number], binding: Awaited<ReturnType<typeof records.start>>, localId: string, settle = true) => {
+            const materialize = async (writer: typeof writers[number], binding: Awaited<ReturnType<typeof records.start>>['reviewRound'], localId: string, settle = true) => {
                 const execute = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token, encryption: null },
                     resolvePrincipalSigningContext: async () => ({ machineId: writer.machineId, installationId: writer.installationId,
                         privateKeyBase64Url: Buffer.from(writer.keyPair.secretKey).toString('base64url') }) });
@@ -551,7 +552,8 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
                 return result.comments[0]!.comment;
             };
             const start = (id: string, newRound = false) => records.start({ reviewId: id, title: 'One canonical finding',
-                subjectKind: 'repository', sourceKind: 'direct', reviewerIds: ['reviewer'], startedAt: Date.now(), newRound });
+                subjectKind: 'repository', sourceKind: 'direct', reviewerIds: ['reviewer'], startedAt: Date.now(), newRound })
+                .then(({ reviewRound }) => reviewRound);
             const first = await start(reviewId);
             const initial = await materialize(writers[0]!, first, 'first-local-id', false);
             const readPersisted = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token, encryption: null } });
