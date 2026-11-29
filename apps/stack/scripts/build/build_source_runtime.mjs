@@ -427,8 +427,10 @@ async function readSourceRetentionStack(stackBaseDir) {
   const references = [];
   if (pending && isPidAlive(pending.pid)) references.push(...(pending.preparationDirs ?? []), pending.preparationDir);
   const selections = readSourceSelectionPaths(stackBaseDir);
-  // An unsettled reload may still restart the incumbent revision it replaced.
-  references.push(...readSourceSelectionRollbackPaths(stackBaseDir));
+  const pinsSelections = active || pendingSourceSelectionAwaitsActivation(pending);
+  // A live reload or pending activation may restart its incumbent. An
+  // abandoned rollback record on an inactive Stack is no longer a holder.
+  if (pinsSelections) references.push(...readSourceSelectionRollbackPaths(stackBaseDir));
   if (active && [state?.ownerPid, state?.processes?.daemonPid, ...(state?.processes?.daemonPids ?? [])].some(isPidAlive)) {
     references.push(...sourceRecordReferencePaths(state?.sourceRuntimeLaunch));
   }
@@ -440,7 +442,6 @@ async function readSourceRetentionStack(stackBaseDir) {
   // reload's selection awaits activation (owner ruling 2026-11-15, growth
   // fixes): a stopped Stack with no pending selection releases it, and its
   // next start treats a reclaimed selection as absent.
-  const pinsSelections = active || pendingSourceSelectionAwaitsActivation(pending);
   return { state, pending, active, references: [...references, ...selections],
     sharedReferences: pinsSelections ? [...references, ...selections] : references };
 }

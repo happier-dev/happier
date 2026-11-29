@@ -165,6 +165,8 @@ test('a stale state with remote services and a recycled PID releases its selecti
     const liveSelected = await completedBundle(stacksRoot, 'live-selected', Date.now() - 40000);
     const liveRollback = await completedBundle(stacksRoot, 'live-rollback', Date.now() - 30000);
     const staleSelected = await completedBundle(stacksRoot, 'stale-selected', Date.now() - 20000);
+    const staleRollback = await completedBundle(stacksRoot, 'stale-rollback', Date.now() - 25000);
+    const activatingRollback = await completedBundle(stacksRoot, 'activating-rollback', Date.now() - 25000);
     await completedBundle(stacksRoot, 'newest');
     const live = join(stacksRoot, 'agent-qa-live');
     const stale = join(stacksRoot, 'agent-qa-stale');
@@ -181,6 +183,13 @@ test('a stale state with remote services and a recycled PID releases its selecti
       startedAt: new Date().toISOString(),
       remoteTargets: { nl3: { services: { server: true, daemon: true }, runtimeMode: 'source-snapshot' } } }));
     await writeFile(join(stale, 'source-runtime/selected-server.json'), JSON.stringify({ entrypoint: staleSelected.entrypoint }));
+    await writeFile(join(stale, 'source-runtime/rollback.json'),
+      JSON.stringify({ selections: { server: { entrypoint: staleRollback.entrypoint } } }));
+    const activating = join(stacksRoot, 'agent-qa-activating');
+    await mkdir(join(activating, 'source-runtime'), { recursive: true });
+    await writeFile(join(activating, 'source-runtime/start.pending.json'), JSON.stringify({ phase: 'selected' }));
+    await writeFile(join(activating, 'source-runtime/rollback.json'),
+      JSON.stringify({ selections: { server: { entrypoint: activatingRollback.entrypoint } } }));
     // Process command discovery is the OS boundary; retain the real pin and liveness owners.
     const readdir = fs.promises.readdir;
     t.mock.method(fs.promises, 'readdir', async (path, ...args) =>
@@ -190,7 +199,7 @@ test('a stale state with remote services and a recycled PID releases its selecti
     const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
     const remaining = (await fs.promises.readdir(join(stacksRoot, 'source-bundles'))).filter(name => name.startsWith('runtime-')).sort();
-    assert.deepEqual(remaining, ['runtime-live-rollback', 'runtime-live-selected', 'runtime-newest']);
+    assert.deepEqual(remaining, ['runtime-activating-rollback', 'runtime-live-rollback', 'runtime-live-selected', 'runtime-newest']);
     assert.equal(existsSync(staleSelected.directory), false);
   });
 
