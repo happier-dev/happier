@@ -14,6 +14,10 @@ const readCommittedRow = vi.hoisted(() => vi.fn());
 
 vi.mock("@/storage/db", () => ({ db: { $transaction: transaction,
     userKVStore: { findUnique: readCommittedRow } } }));
+vi.mock(import("@/storage/prisma"), async importOriginal => {
+    const prisma = await importOriginal();
+    return { ...prisma, getActivePrismaRuntime: () => prisma.prismaRuntime };
+});
 
 type StoredRow = Readonly<{
     key: string;
@@ -65,6 +69,12 @@ function createTx(options: Readonly<{
     const tx = {
         __afterTxCallbacks: [],
         $executeRawUnsafe: vi.fn(async () => 1),
+        $queryRaw: vi.fn(async ({ values: [key, accountId] }: { values: [string, string] }) => {
+            if (accountId !== "account-1") return [];
+            const row = rows.get(key);
+            return [{ ...account, version: row?.version ?? null, value: row?.value ?? null,
+                createdAt: row ? new Date(0) : null }];
+        }),
         $queryRawUnsafe: vi.fn(async () => [{ id: "account-1" }]),
         account: {
             findUnique: vi.fn(async () => account),

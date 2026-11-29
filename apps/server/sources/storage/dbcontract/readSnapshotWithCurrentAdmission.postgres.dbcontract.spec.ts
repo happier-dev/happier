@@ -8,7 +8,7 @@ import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
 import { readPluginAccountStorage } from "@/app/kv/pluginAccountStorage";
 import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
 import { buildPluginAccountStoragePhysicalKey, encodeAccountScopedKvJson } from "@/app/kv/accountScopedKv";
-import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
+import { createDbMaintenanceClient, db, getDbProviderFromEnv, initDbPostgres, onDbClientQuery } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { createDiscussion } from "@/app/discussions/mutations";
@@ -320,7 +320,32 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         }
     });
 
-    it("captures the Account mode and plugin row coherently without predicate locks", async () => {
+    it("reads the opaque plugin row and Account mode in one statement", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const client = await createDbMaintenanceClient("postgres", undefined, { log: [{ emit: "event", level: "query" }] });
+        const statements: string[] = [];
+        onDbClientQuery(client, ({ query }) => statements.push(query));
+        const { $transaction, $queryRaw } = db;
+        try {
+            db.$transaction = client.$transaction.bind(client);
+            db.$queryRaw = client.$queryRaw.bind(client);
+            const input = { accountId: account.id, pluginId: "example.snapshot" };
+            const envelope = { t: "plain", v: { v: 1, values: {} } } as const;
+            await db.userKVStore.create({ data: {
+                accountId: account.id, key: buildPluginAccountStoragePhysicalKey(input.pluginId),
+                value: privacyKit.decodeBase64(encodeAccountScopedKvJson(envelope)!), version: 0,
+            } });
+            expect(await readPluginAccountStorage(input)).toEqual({ status: "present", revision: 0, envelope });
+            expect(statements).toHaveLength(1);
+        } finally {
+            db.$transaction = $transaction;
+            db.$queryRaw = $queryRaw;
+            await client.$disconnect();
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
+    it("reads committed plugin content while a replacement is uncommitted", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const input = { accountId: account.id, pluginId: "example.snapshot" };
         const key = buildPluginAccountStoragePhysicalKey(input.pluginId);
@@ -332,46 +357,24 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         await db.userKVStore.create({ data: { accountId: account.id, key, value: privacyKit.decodeBase64(beforeValue), version: 0 } });
         let release!: () => void;
         const released = new Promise<void>(resolve => { release = resolve; });
-        let ready!: (pid: number) => void;
-        const started = new Promise<number>(resolve => { ready = resolve; });
+        let ready!: () => void;
+        const started = new Promise<void>(resolve => { ready = resolve; });
         const writer = inTx(async tx => {
-            // The real reader captures Account mode before selecting the row.
-            // Hold that second relation until a new version has committed.
-            await tx.$executeRaw`LOCK TABLE "UserKVStore" IN ACCESS EXCLUSIVE MODE`;
             await tx.userKVStore.update({ where: { accountId_key: { accountId: account.id, key } },
                 data: { value: privacyKit.decodeBase64(afterValue), version: 1 } });
-            const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
-            ready(pid);
+            ready();
             await released;
         }, { isolationLevel: "Serializable" });
         const writerOutcome = Promise.allSettled([writer]);
-        let reader: ReturnType<typeof readPluginAccountStorage> | undefined;
         try {
-            const writerPid = await Promise.race([started, writer.then(() => { throw new Error("Writer exited before rendezvous"); })]);
-            let settled = false;
-            reader = readPluginAccountStorage(input);
-            const readerOutcome = Promise.allSettled([reader]).finally(() => { settled = true; });
-            let readerPid: number | undefined;
-            while (!settled) {
-                const blocked = await db.$queryRaw<Array<{ pid: number }>>`
-                    SELECT pid FROM pg_stat_activity WHERE datname = current_database()
-                    AND application_name = ${applicationName}
-                    AND ${writerPid} = ANY(pg_blocking_pids(pid))
-                `;
-                if (blocked[0]) { readerPid = blocked[0].pid; break; }
-            }
-            expect(readerPid).toBeDefined();
-            const locks = await predicateLocks(readerPid!);
+            await Promise.race([started, writer.then(() => { throw new Error("Writer exited before rendezvous"); })]);
+            expect(await readPluginAccountStorage(input)).toEqual({ status: "present", revision: 0, envelope: before });
             release();
             await writer;
-            expect(await reader).toEqual({ status: "present", revision: 0, envelope: before });
-            await readerOutcome;
             expect(await readPluginAccountStorage(input)).toEqual({ status: "present", revision: 1, envelope: after });
-            expect(locks).toBe(0);
         } finally {
             release();
             await writerOutcome;
-            if (reader) await Promise.allSettled([reader]);
             await db.account.delete({ where: { id: account.id } });
         }
     });

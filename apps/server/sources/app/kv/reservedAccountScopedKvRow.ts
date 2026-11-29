@@ -4,6 +4,7 @@ import {
 } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 import type { AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
@@ -104,6 +105,14 @@ type AccountScope =
         reason: AccountEncryptionInconsistencyReason;
     }>;
 
+type AccountEncryptionRow = Parameters<typeof deriveAccountEncryptionCurrentnessFromRow>[0];
+type ReservedKvReadRow = Readonly<{ version: number; value: Uint8Array | null; createdAt: Date }>;
+type ReservedKvReadInput<TEnvelope, TCandidate> = Readonly<{
+    accountId: string;
+    physicalKey: string;
+    domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
+}>;
+
 class ReservedAccountScopedKvRowError extends Error {
     constructor(readonly status: "account-mode-mismatch" | "invalid-stored-content") {
         super(status);
@@ -164,8 +173,11 @@ async function resolveAccountScopeInTx(
             contentPublicKeySig: true,
         },
     });
-    if (!account) return { status: "account-not-found" };
+    return resolveAccountScope(account);
+}
 
+function resolveAccountScope(account: AccountEncryptionRow | null): AccountScope {
+    if (!account) return { status: "account-not-found" };
     const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
     return currentness.status === "ready"
         ? { status: "ready", mode: currentness.currentness.encryptionMode }
@@ -174,11 +186,7 @@ async function resolveAccountScopeInTx(
 
 export async function readReservedAccountScopedKvRowInTx<TEnvelope, TCandidate = TEnvelope>(
     tx: Tx,
-    input: Readonly<{
-        accountId: string;
-        physicalKey: string;
-        domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>;
-    }>,
+    input: ReservedKvReadInput<TEnvelope, TCandidate>,
 ): Promise<ReservedAccountScopedKvRowReadResult<TEnvelope>> {
     const scope = await resolveAccountScopeInTx(tx, input.accountId);
     if (scope.status !== "ready") return scope;
@@ -189,13 +197,46 @@ export async function readReservedAccountScopedKvRowInTx<TEnvelope, TCandidate =
         },
         select: { version: true, value: true, createdAt: true },
     });
+    return projectReservedKvRead(scope, row, input.domain);
+}
+
+/** Standalone singleton reads capture Account mode and the opaque row in one snapshot. */
+export async function readReservedAccountScopedKvRowInSnapshot<TEnvelope, TCandidate = TEnvelope>(
+    tx: Tx,
+    input: ReservedKvReadInput<TEnvelope, TCandidate>,
+): Promise<ReservedAccountScopedKvRowReadResult<TEnvelope>> {
+    const prisma = getActivePrismaRuntime();
+    const quote = getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "`" : '"';
+    const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
+    const [row] = await tx.$queryRaw<Array<AccountEncryptionRow & (
+        ReservedKvReadRow | Readonly<{ version: null; value: null; createdAt: null }>
+    )>>(prisma.sql`
+        SELECT a.${identifier("encryptionMode")}, a.${identifier("publicKey")},
+            a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")},
+            kv.${identifier("version")}, kv.${identifier("value")}, kv.${identifier("createdAt")}
+        FROM ${identifier("Account")} a
+        LEFT JOIN ${identifier("UserKVStore")} kv
+            ON kv.${identifier("accountId")} = a.${identifier("id")}
+            AND kv.${identifier("key")} = ${input.physicalKey}
+        WHERE a.${identifier("id")} = ${input.accountId}
+    `);
+    const scope = resolveAccountScope(row ?? null);
+    if (scope.status !== "ready") return scope;
+    return projectReservedKvRead(scope, row && row.version !== null ? row : null, input.domain);
+}
+
+function projectReservedKvRead<TEnvelope, TCandidate>(
+    scope: Extract<AccountScope, { status: "ready" }>,
+    row: ReservedKvReadRow | null,
+    domain: ReservedAccountScopedKvRowDomain<TEnvelope, TCandidate>,
+): ReservedAccountScopedKvRowReadResult<TEnvelope> {
     if (row === null) return { status: "absent" };
     if (row.value === null) return { status: "deleted", revision: row.version };
 
-    const parsed = decodeStoredEnvelope(row.value, input.domain);
+    const parsed = decodeStoredEnvelope(row.value, domain);
     if (parsed === null) return { status: "invalid-stored-content" };
-    const envelope = input.domain.restoreStoredFacts?.(parsed, row) ?? parsed;
-    if (!envelopeMatchesMode(envelope, scope.mode, input.domain)) {
+    const envelope = domain.restoreStoredFacts?.(parsed, row) ?? parsed;
+    if (!envelopeMatchesMode(envelope, scope.mode, domain)) {
         return { status: "account-mode-mismatch" };
     }
     return { status: "present", revision: row.version, envelope };
