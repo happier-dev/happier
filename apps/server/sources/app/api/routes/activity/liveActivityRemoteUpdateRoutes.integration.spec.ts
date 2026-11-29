@@ -506,11 +506,17 @@ describe("liveActivityRemoteUpdateRoutes (integration)", () => {
             expect(registration.statusCode).toBe(200);
         }
 
-        const payload = createPayload({ transportMode: "background_wake_best_effort" });
-        payload.contentState.title = "PRIVATE-TITLE";
-        payload.contentState.subtitle = "PRIVATE-SUBTITLE";
-        payload.contentState.previewText = "PRIVATE-MESSAGE";
-        payload.contentState.statusText = "PRIVATE-STATUS";
+        const basePayload = createPayload({ transportMode: "background_wake_best_effort" });
+        const payload = {
+            ...basePayload,
+            contentState: {
+                ...basePayload.contentState,
+                title: "PRIVATE-TITLE",
+                subtitle: "PRIVATE-SUBTITLE",
+                previewText: "PRIVATE-MESSAGE",
+                statusText: "PRIVATE-STATUS",
+            },
+        };
         const response = await app.inject({ method: "POST", url: "/v1/live-activity-remote-updates", headers, payload });
         expect(response.statusCode).toBe(200);
         expect(response.json().deliveries).toEqual(devices.map(() => expect.objectContaining({ status: "sent_best_effort" })));
