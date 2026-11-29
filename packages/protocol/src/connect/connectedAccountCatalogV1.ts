@@ -22,6 +22,7 @@ export type ConnectedAccountCatalogSnapshotV1 = Readonly<{ status: 'loading' }>
     record: ConnectedAccountCatalogRecordV1; diagnostics: readonly ConnectedAccountCatalogDiagnosticV1[] }>
   | Readonly<{ status: 'ready'; record: ConnectedAccountCatalogRecordV1; revision: number; cleanup?: ConnectedAccountCatalogSourceCleanupV1 }>;
 export type ConnectedAccountCatalogSourceCutoverV1 = Readonly<{
+  cleanup?: 'after-initialization';
   readSourceSnapshot(input: Readonly<{ purpose: 'initialization' | 'cleanup' }>):
     Promise<Readonly<{ raw: Readonly<Record<string, unknown>>; version: number;
       purposeDefaultAgents?: readonly AgentConnectedAccountPurposeMigrationDescriptor[] | null }>>;
@@ -91,6 +92,7 @@ export async function loadConnectedAccountCatalogV1(input: LoadInput): Promise<C
   if (destination.status === 'unavailable' || destination.status === 'partial') return destination;
   if (!input.transfer) return destination.status === 'absent' ? { status: 'unavailable', reason: 'authority-not-confirmed' } : destination;
   if (destination.status === 'ready') {
+    if (input.transfer.cleanup === 'after-initialization') return destination;
     await input.onReadyBeforeCleanup?.(destination);
     if (input.hasPendingCleanup?.()) return destination;
   }

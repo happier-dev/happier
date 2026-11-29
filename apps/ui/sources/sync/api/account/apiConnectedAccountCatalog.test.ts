@@ -77,7 +77,7 @@ describe('Connected configuration Account transport', () => {
         expect(home.requests.some(request => request.path.includes('/materials') || request.path.includes('/promote'))).toBe(false);
     });
 
-    it.each(['active', 'absent-empty', 'absent-legacy', 'active-maintenance'] as const)(
+    it.each(['active', 'absent-empty', 'absent-admitted-settings', 'absent-stale-settings', 'absent-legacy', 'active-maintenance'] as const)(
         'bounds a current catalog read to its destination while retaining real source maintenance (%s)', async initial => {
         const accountId = `current-config-${initial}`;
         const sourceValue = { v: 1 as const, entries: [] };
@@ -127,6 +127,11 @@ describe('Connected configuration Account transport', () => {
         }
         const before = home.requests.length;
         const scope = { serverId, accountId };
+        if (initial === 'absent-admitted-settings' || initial === 'absent-stale-settings') {
+            const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+            const version = initial === 'absent-admitted-settings' ? settingsVersion : settingsVersion - 1;
+            retainAccountSettingsRawSnapshot(scope, version, raw);
+        }
         await withConnectedAccountCatalogAccount(scope, undefined, async context => {
             const first = initial === 'active-maintenance'
                 ? await readConnectedAccountCatalogInContext(context, 'configurations')
@@ -140,8 +145,13 @@ describe('Connected configuration Account transport', () => {
             }
         });
         const requests = home.requests.slice(before);
+        const destinationMethods = requests.filter(request => request.path === destination).map(request => request.method);
+        if (initial === 'active') expect(destinationMethods).toEqual(['GET', 'GET']);
+        const absentWithoutLegacy = initial.startsWith('absent') && initial !== 'absent-legacy';
+        if (absentWithoutLegacy) expect(destinationMethods).toEqual(['GET', 'POST', 'GET']);
+        if (initial === 'absent-legacy') expect(destinationMethods.slice(0, 3)).toEqual(['GET', 'POST', 'GET']);
         const history = requests.filter(request => request.path.startsWith('/v2/account/settings/history'));
-        if (initial === 'active' || initial === 'absent-empty') {
+        if (initial === 'active' || absentWithoutLegacy) {
             expect(history.map(request => request.path)).toEqual([]);
             expect(requests.filter(request => request.path.startsWith('/v1/account/entity-rows/') && request.path !== destination)).toEqual([]);
         } else {
@@ -149,7 +159,9 @@ describe('Connected configuration Account transport', () => {
             expect(history.filter(request => request.path.endsWith('/mutate'))).toHaveLength(25);
             expect(raw).toEqual({ preferredLanguage: 'de' });
         }
-        if (initial === 'active') expect(requests.filter(request => request.path === '/v2/account/settings')).toEqual([]);
+        const settingsReads = requests.filter(request => request.method === 'GET' && request.path === '/v2/account/settings');
+        if (initial === 'active' || initial === 'absent-admitted-settings') expect(settingsReads).toHaveLength(0);
+        if (initial === 'absent-stale-settings') expect(settingsReads).toHaveLength(1);
     });
 
     it.each(['current', 'maintenance'] as const)('re-admits an opened catalog before its early publication when revocation precedes the socket event (%s)', async intent => {

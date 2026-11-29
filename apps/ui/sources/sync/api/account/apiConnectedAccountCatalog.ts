@@ -89,7 +89,7 @@ export type ConnectedAccountCatalogSourceAdmission = Readonly<{ sourceMachineId?
 async function readConnectedAccountCatalogWithAdmissionInContext(context: ConnectedAccountCatalogAccountContext,
     key: ConnectedAccountCatalogKeyV1, signal: AbortSignal | undefined,
     publication: ConnectedAccountCatalogReadPublication | null,
-    sourceAdmission?: ConnectedAccountCatalogSourceAdmission, fresh = false): Promise<ConnectedAccountCatalogSnapshotV1> {
+    sourceAdmission?: ConnectedAccountCatalogSourceAdmission, cleanup?: 'after-initialization'): Promise<ConnectedAccountCatalogSnapshotV1> {
     try {
         return await admit(context, 'identity', async (mode, material) => {
             const project = async (catalog: ConnectedAccountCatalogSnapshotV1): Promise<ConnectedAccountCatalogSnapshotV1> => {
@@ -99,13 +99,16 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                 return current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' };
             };
             let emptySourceInitialization = false;
+            let publishedEarly = false;
             const catalog = await loadConnectedAccountCatalogV1({ key, mode, material, signal,
-                readRow: () => readConnectedAccountCatalogRowInContext(context, key, signal, { fresh: fresh || publication !== null }),
+                readRow: () => readConnectedAccountCatalogRowInContext(context, key, signal, { fresh: publication !== null }),
                 ...(publication?.onReady ? { onReadyBeforeCleanup: async catalog => {
                     publication.onReady!(await project(catalog), context.accountLifetime.isCurrent);
+                    publishedEarly = true;
                 } } : {}),
                 ...(key === 'purposes' ? { hasPendingCleanup: publication?.hasPendingCleanup } : {}),
                 ...(publication === null ? {} : { transfer: {
+                    cleanup,
                     readSourceSnapshot: async ({ purpose }) => {
                         const readSource = async () => {
                             const { encryption } = await context.resolveAccountEncryption();
@@ -114,11 +117,9 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                             context.assertCurrent();
                             return { raw: source.raw ?? {}, version: source.version };
                         };
-                        let source = key === 'purposes'
-                            ? await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId }, {
-                                credentials: context.credentials, request: context.request, signal, readBaseline: readSource,
-                            })
-                            : await readSource();
+                        let source = await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId }, {
+                            credentials: context.credentials, request: context.request, signal, readBaseline: readSource,
+                        });
                         context.assertCurrent();
                         emptySourceInitialization = key === 'configurations' && purpose === 'initialization'
                             && !Object.hasOwn(source.raw, CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1.configurations);
@@ -172,7 +173,11 @@ async function readConnectedAccountCatalogWithAdmissionInContext(context: Connec
                     }),
                 } }),
             });
-            return project(catalog);
+            const result = await project(catalog);
+            if (cleanup === 'after-initialization' && !publishedEarly) {
+                publication?.onReady?.(result, context.accountLifetime.isCurrent);
+            }
+            return result;
         });
     } catch (error) { return failure(error, signal); }
 }
@@ -188,16 +193,11 @@ export function readConnectedAccountCatalogInContext(context: ConnectedAccountCa
     return readConnectedAccountCatalogWithAdmissionInContext(context, key, signal, publication ?? {}, sourceAdmission);
 }
 /** Current readers and edits share row authority; only actual absence activates the source owner. */
-export async function readConnectedAccountCatalogForMutationInContext(context: ConnectedAccountCatalogAccountContext,
+export function readConnectedAccountCatalogForMutationInContext(context: ConnectedAccountCatalogAccountContext,
     key: ConnectedAccountCatalogKeyV1, signal?: AbortSignal,
     publication?: ConnectedAccountCatalogReadPublication,
     sourceAdmission?: ConnectedAccountCatalogSourceAdmission): Promise<ConnectedAccountCatalogSnapshotV1> {
-    const admitted = await readConnectedAccountCatalogWithAdmissionInContext(context, key, signal, null, undefined, true);
-    if (admitted.status === 'unavailable' && admitted.reason === 'authority-not-confirmed') {
-        return readConnectedAccountCatalogInContext(context, key, signal, publication, sourceAdmission);
-    }
-    publication?.onReady?.(admitted, context.accountLifetime.isCurrent);
-    return admitted;
+    return readConnectedAccountCatalogWithAdmissionInContext(context, key, signal, publication ?? {}, sourceAdmission, 'after-initialization');
 }
 export async function readConnectedAccountCatalog(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1,
     signal?: AbortSignal, assertCapturedAccountCurrent?: () => void,
