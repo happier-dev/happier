@@ -163,6 +163,8 @@ Before changing production behavior:
 
 - `docs/**` owns internal technical and product-architecture documentation: protocols, canonical owners, data flows, compatibility, persistence, encryption, deployment internals, and contributor-facing architecture.
 - `apps/docs/content/docs/**` owns published documentation for users, operators, self-hosters, providers, and public contributors.
+- `apps/website/**` owns the public showcase of every user-facing feature. A change that adds, removes, renames, or materially changes a user-facing capability updates its website feature page and use cases (`apps/website`) in the same coherent change, or the handoff names the page and why no update was needed. Website claims follow product truth like docs; never claim a feature the source does not have.
+- A UI change that alters a captured screen names the stale website/docs captures in its handoff; the capture route recaptures them in batches (per release or on request). Generated website data (`pnpm --filter @happier-dev/website run generated:finite`) must pass when Actions, shortcuts, or workflow starters change.
 - A behavior or contract change updates every materially affected canonical documentation page in the same coherent change, or the handoff explains why no documentation change was needed.
 - Canonical-page search, verification of documented behavior against code and release channel, and release-status labelling live in `.agents/skills/happier-docs` §3 (moved there verbatim).
 

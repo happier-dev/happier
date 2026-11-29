@@ -1884,6 +1884,7 @@ jobs:
               - 'packages/**/src/**'
               - 'packages/plugin-sdk/scripts/**'
               - 'packages/plugin-sdk/package.json'
+              - 'apps/website/**'
               - 'scripts/workspaces/**'
               - 'apps/stack/scripts/utils/proc/**'
               - 'turbo.json'
@@ -1905,9 +1906,9 @@ jobs:
         with:
           args: --frozen-lockfile
 
-      - name: Check generated public Action contract
+      - name: Check generated public Action contract and website data
         if: inputs.select_jobs_explicitly || steps.changes.outputs.action_dtos == 'true'
-        run: pnpm exec turbo run generated:finite --filter=@happier-dev/plugin-sdk
+        run: pnpm exec turbo run generated:finite --filter=@happier-dev/plugin-sdk --filter=@happier-dev/website
 
   process-identity-windows:
     if: ${{ !inputs.select_jobs_explicitly || inputs.run_shared_packages }}
