@@ -3,6 +3,7 @@ import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode, t
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 import { createSocketConnectionSupervisor } from '@/sync/runtime/connectivity/createSocketConnectionSupervisor';
+import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import {
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     buildAccountStoredContentCompatibilitySocketAuthV1,
@@ -87,7 +88,7 @@ type PoolEntry = {
     sessionId: string | null;
     sessionConsumption: { controller: AbortController; result: Promise<void>; admitted: boolean } | null;
     connectedListeners: Set<() => void>;
-    liveRecovery: ReturnType<typeof createSocketConnectionSupervisor> | null;
+    cancelLiveRecovery: (() => void) | null;
     inUseCount: number;
     connectInFlight: { result: Promise<void>; controller: AbortController; waiters: number; progress: { phase: ScopedRpcSocketConnectionPhase } } | null;
     idleDisconnectTimer: ReturnType<typeof setTimeout> | null;
@@ -215,15 +216,15 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
     const disconnectEntrySocket = async (entry: PoolEntry): Promise<void> => {
         try {
             await entry.transport.disconnect({ intentional: true });
-        } catch {
-            // Teardown still owns releasing reachability and carrier custody.
+        } catch (error) {
+            console.warn('[scoped-rpc] Failed to disconnect pooled socket', error);
         }
     };
 
     const stopLiveRecovery = (entry: PoolEntry): void => {
-        const recovery = entry.liveRecovery;
-        entry.liveRecovery = null;
-        if (recovery) void recovery.stop();
+        const cancel = entry.cancelLiveRecovery;
+        entry.cancelLiveRecovery = null;
+        cancel?.();
     };
 
     const stopEntrySocket = (entry: PoolEntry, remove: boolean, failure?: unknown): Promise<void> => {
@@ -339,7 +340,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             sessionId,
             sessionConsumption: null,
             connectedListeners: new Set(),
-            liveRecovery: null,
+            cancelLiveRecovery: null,
             inUseCount: 0,
             connectInFlight: null,
             idleDisconnectTimer: null,
@@ -389,6 +390,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
     };
 
     const ensureConnected = async (entry: PoolEntry, deadlineAt: number, callerSignal?: AbortSignal): Promise<void> => {
+        if (callerSignal?.aborted) throw createSocketRpcAbortError();
         if (deadlineAt <= deps.now()) throw new ScopedRpcSocketConnectionTimeoutError('reachability-start');
         if (isEntryReady(entry)) return;
         if (!entry.connectInFlight) {
@@ -472,7 +474,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             });
         } finally {
             connection.waiters -= 1;
-            if (entry.connectInFlight === connection && connection.waiters === 0 && !isEntryReady(entry) && !entry.liveRecovery) {
+            if (entry.connectInFlight === connection && connection.waiters === 0 && !isEntryReady(entry) && !signal.aborted) {
                 // No caller still owns a dial budget. A retained stream may keep
                 // the entry alive, but must not retain a stalled handshake for
                 // every later RPC. Reset through this same pool connection owner;
@@ -627,12 +629,30 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                 const callback = () => listener();
                 connectedListeners.set(listener, callback);
                 entry.connectedListeners.add(callback);
-                if (entry.liveRecovery) return;
-                entry.liveRecovery = createSocketConnectionSupervisor({
-                    // The entry lends the single-flight dial to the supervisor and owns socket/carrier teardown.
-                    createTransport: () => ({ ...entry.transport, disconnect: async () => {}, destroy: async () => {} }),
+                if (entry.cancelLiveRecovery) return;
+                const controller = new AbortController();
+                const recovery = createSocketConnectionSupervisor({
+                    // The supervisor schedules retries. The pool owns dialing,
+                    // session admission, and the socket/carrier lifetime.
+                    createTransport: () => ({
+                        ...entry.transport,
+                        connect: () => ensureConnected(entry, deps.now() + SERVER_PEER_LIVENESS_WINDOW_MS, controller.signal),
+                        isConnected: () => isEntryReady(entry),
+                        onConnected: listener => entry.transport.onConnected(() => {
+                            if (isEntryReady(entry)) listener();
+                        }),
+                        onError: listener => entry.transport.onError(error => {
+                            if (isEntryReady(entry)) listener(error);
+                        }),
+                        disconnect: async () => {},
+                        destroy: async () => {},
+                    }),
                 });
-                fireAndForget(entry.liveRecovery.start(), { tag: 'scoped-rpc-live-recovery' });
+                entry.cancelLiveRecovery = () => {
+                    controller.abort();
+                    fireAndForget(recovery.stop(), { tag: 'scoped-rpc-stop-live-recovery' });
+                };
+                fireAndForget(recovery.start(), { tag: 'scoped-rpc-live-recovery' });
             },
             off: (event: string, listener: (...args: any[]) => void) => {
                 if (event === 'connect') removeConnectedListener(listener);

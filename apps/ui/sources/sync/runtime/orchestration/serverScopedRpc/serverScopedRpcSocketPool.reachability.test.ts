@@ -1,3 +1,4 @@
+import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
@@ -9,6 +10,7 @@ import {
     setServerReachabilityNetworkAllowed,
     subscribeServerReachabilityState,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { createServerScopedRpcSocketPool } from './serverScopedRpcSocketPool';
 
 afterEach(async () => {
@@ -165,6 +167,44 @@ describe('scoped socket pool with real reachability admission', () => {
             recovered.disconnect();
             stream.disconnect();
         } finally { respond?.(Response.json({ ok: true })); await pool.stopAll(); unsubscribe(); }
+    });
+
+    it('shares a bounded reconnect with a retained listener and recovers from a silent handshake', async () => {
+        vi.useFakeTimers();
+        const scope = { serverUrl: 'https://observed-reconnect.example.test', token: 'test-token', timeoutMs: 1000 };
+        setRuntimeFetch(async () => Response.json({ ok: true }));
+        const transport = createSocketIoBoundaryStub();
+        const pool = createServerScopedRpcSocketPool({ createSocket: () => transport.socket });
+        try {
+            const stream = await pool.acquire(scope);
+            const onConnect = vi.fn();
+            stream.on('connect', onConnect);
+            transport.trigger('disconnect', 'transport close');
+            let stalledAttempt = false;
+            transport.socket.connect.mockImplementation(() => {
+                if (transport.socket.active) return;
+                transport.socket.active = true;
+                if (stalledAttempt) transport.trigger('connect');
+                stalledAttempt = true;
+            });
+            const retryDelay = DEFAULT_MANAGED_CONNECTION_POLICY.initialFastRetryDelayMs;
+            await vi.advanceTimersByTimeAsync(retryDelay);
+            expect(stalledAttempt).toBe(true);
+
+            const expired = pool.acquire(scope).then(() => null, (error: unknown) => error);
+            await vi.advanceTimersByTimeAsync(scope.timeoutMs);
+            expect(await expired).toMatchObject({ code: 'MACHINE_RPC_TIMEOUT', connectionPhase: 'socket-connect' });
+            expect(transport.socket.active).toBe(true);
+            expect(onConnect).not.toHaveBeenCalled();
+
+            await vi.advanceTimersByTimeAsync(SERVER_PEER_LIVENESS_WINDOW_MS + DEFAULT_MANAGED_CONNECTION_POLICY.backoffMaxMs);
+            expect(stream.connected).toBe(true);
+            expect(onConnect).toHaveBeenCalledOnce();
+            const recovered = await pool.acquire(scope);
+            expect(recovered.connected).toBe(true);
+            recovered.disconnect();
+            stream.disconnect();
+        } finally { await pool.stopAll(); }
     });
 
     it('acquires a fresh connection in the same page after background retirement interrupts a dial', async () => {
