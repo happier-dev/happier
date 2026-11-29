@@ -1703,9 +1703,12 @@ Unconfirmed publication, uncertain worktree effects, and Account row submission
 retain `outcomeUnknown` rather than authorizing replay. Open's existing redacting
 file logger records failed and uncertain settlements, including the underlying
 materialization error. Forge throttling stays `REMOTE_RATE_LIMITED` through SCM,
-Open and its retained draft, with `retryNotBeforeMs` only when supplied by the
-forge and a connect-account hint for anonymous requests. The person retries with
-a new explicit Open; there is no automatic retry. Compact Open pages expose the
+Open and its retained draft. GitHub repository discovery retains the HTTP status
+and provider cause for permission refusals and throttles. A forbidden response
+with `Retry-After` alone stays `REMOTE_REJECTED`. An anonymous quota refusal can
+suggest connecting GitHub. An identified secondary throttle gives a retry time
+without that prompt.
+The person retries with a new explicit Open. Compact Open pages expose the
 same cancellation path as desktop Cancel through the canonical page header,
 returning to the origin while retaining draft choices. These source contracts
 do not certify the loaded daemon.

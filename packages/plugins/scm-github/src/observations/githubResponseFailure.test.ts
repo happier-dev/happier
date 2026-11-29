@@ -118,7 +118,7 @@ describe('GitHub response failure classification', () => {
       1_000,
     )).toEqual({
       class: 'rateLimit',
-      code: GITHUB_RESPONSE_FAILURE_CODE.secondaryRateLimited,
+      code: GITHUB_RESPONSE_FAILURE_CODE.rateLimited,
       retryNotBeforeMs: 61_000,
     });
     // GitHub documents a spammed content-creation 422 as secondary rate

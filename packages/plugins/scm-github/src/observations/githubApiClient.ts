@@ -372,7 +372,7 @@ function hasGithubThrottleMessage(facts: GithubResponseFactsV1): boolean {
   return facts.messages.some((message) => GITHUB_THROTTLE_MESSAGE_PATTERN.test(message));
 }
 
-function isGithubSecondaryRateLimitResponse(facts: GithubResponseFactsV1): boolean {
+export function isGithubSecondaryRateLimitResponse(facts: GithubResponseFactsV1): boolean {
   if (facts.status !== 403 && facts.status !== 429) return false;
   return hasGithubThrottleMessage(facts);
 }
@@ -687,7 +687,6 @@ export function isGithubRateLimited(facts: GithubResponseFactsV1): boolean {
   const remaining = readTriageResponseHeaderV1(facts.headers, 'x-ratelimit-remaining');
   return facts.status === 429
     || remaining === '0'
-    || readTriageResponseHeaderV1(facts.headers, 'retry-after') !== null
     || isGithubSecondaryRateLimitResponse(facts);
 }
 

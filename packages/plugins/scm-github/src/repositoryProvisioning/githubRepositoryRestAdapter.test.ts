@@ -34,6 +34,26 @@ function jsonResponse(body: unknown, init?: Readonly<{
 }
 
 describe('GitHub REST repository provisioning adapter', () => {
+  it('preserves a forbidden clone response with a Retry-After header and remaining quota', async () => {
+    const adapter = createGithubRepositoryProvisioningAdapter({ restAdapter: mod.createGithubRepositoryRestAdapter({
+      fetcher: async (url, init) => {
+        expect(url).toBe('https://api.github.com/repos/octocat/Hello-World');
+        expect(new Headers(init?.headers).has('authorization')).toBe(false);
+        return jsonResponse({ message: 'Resource not accessible by integration' }, { status: 403, headers: {
+          'x-ratelimit-resource': 'core', 'x-ratelimit-remaining': '3703', 'retry-after': '60',
+          'x-accepted-github-permissions': 'metadata=read',
+        } });
+      },
+    }) });
+    await expect(adapter.describeCloneTargets({ provider: githubProvider,
+      repository: { nameWithOwner: 'octocat/Hello-World' },
+      runtimeServices: { resolveScmHostingTokenMaterialization: async () => ({ kind: 'missing', reason: 'account_unbound' }) },
+    })).rejects.toMatchObject({
+      errorCode: 'REMOTE_REJECTED', remediation: undefined, retryNotBeforeMs: undefined,
+      failureCause: { errorCode: 'insufficient_scope', httpStatus: 403 },
+    });
+  });
+
   it.each(['public', 'private', 'missing'] as const)('uses anonymous metadata after native login absence for a %s clone', async visibility => {
     const adapter = createGithubRepositoryProvisioningAdapter({ restAdapter: mod.createGithubRepositoryRestAdapter({
       fetcher: async (_url, init) => {
@@ -509,29 +529,37 @@ describe('GitHub REST repository provisioning adapter', () => {
     })).rejects.toMatchObject({
       errorCode: 'REMOTE_RATE_LIMITED',
       retryNotBeforeMs: 1900000000000,
+      remediation: { kind: 'retry' },
+      failureCause: { errorCode: 'github_rate_limited', httpStatus: 403 },
     });
   });
 
-  it('classifies a secondary-limit GitHub 403 with a Retry-After instruction as a backend limit', async () => {
+  it.each([403, 429])('preserves a GitHub %s secondary throttle with core quota remaining', async status => {
     const adapter = mod.createGithubRepositoryRestAdapter({
-      resolveToken: async () => ({ kind: 'available', token: 'redacted-test-token' }),
-      fetcher: async () => jsonResponse({
-        message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',
-      }, {
-        status: 403,
-        statusText: 'Forbidden',
-        headers: { 'Retry-After': '60' },
-      }),
+      fetcher: async (_url, init) => {
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer redacted-test-token');
+        return jsonResponse({
+          message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',
+        }, {
+          status,
+          headers: { 'Retry-After': '60', 'X-RateLimit-Remaining': '3703' },
+        });
+      },
     });
 
-    await expect(adapter.getRepository({
+    const result = adapter.getRepositoryForClone({
       provider: githubProvider,
       owner: 'happier-dev',
       repositoryName: 'happier',
-    })).rejects.toMatchObject({
+      runtimeServices: { resolveScmHostingTokenMaterialization: async () => ({ kind: 'available', token: 'redacted-test-token' }) },
+    });
+    await expect(result).rejects.toMatchObject({
       errorCode: 'REMOTE_RATE_LIMITED',
       retryNotBeforeMs: expect.any(Number),
+      remediation: { kind: 'retry' },
+      failureCause: { errorCode: 'github_secondary_rate_limited', httpStatus: status },
     });
+    await expect(result).rejects.not.toHaveProperty('remediation.action');
   });
 
   it('treats a GitHub 410 as an unreachable repository rather than a generic command failure', async () => {

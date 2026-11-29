@@ -23,6 +23,7 @@ import { readGithubDecodedResponseFacts, type GithubApiMethodV1 } from '../obser
 import { requestGithubAccountForgeJsonV1 } from '../observations/githubForgeHttpFetcher.js';
 import {
   classifyGithubResponseFacts,
+  GITHUB_RESPONSE_FAILURE_CODE,
   isGithubInaccessibleResourceFailure,
 } from '../observations/githubResponseFailure.js';
 
@@ -133,7 +134,7 @@ function repoPath(input: Readonly<{ owner: string; repositoryName: string }>): s
  * how a throttled `403` came to be reported as a permanent remote rejection with
  * no retry instruction, even though GitHub had said exactly when to come back.
  */
-function mapGithubRepositoryRestError(context: ScmForgeHttpErrorContext, anonymous = false): Error {
+function mapGithubRepositoryRestError(context: ScmForgeHttpErrorContext, anonymous: boolean): Error {
   const now = Date.now();
   const failure = classifyGithubResponseFacts(
     readGithubDecodedResponseFacts({
@@ -143,16 +144,19 @@ function mapGithubRepositoryRestError(context: ScmForgeHttpErrorContext, anonymo
     }),
     now,
   );
+  const failureCause = { phase: 'scm.repository_rest', errorClass: 'Error' as const,
+    errorCode: failure.code, httpStatus: context.status };
   switch (failure.class) {
     case 'rateLimit': {
-      throw createGithubRepositoryRateLimitedError(failure.retryNotBeforeMs, anonymous);
+      throw createGithubRepositoryRateLimitedError(failure.retryNotBeforeMs, failureCause,
+        anonymous && failure.code !== GITHUB_RESPONSE_FAILURE_CODE.secondaryRateLimited);
     }
     case 'authentication':
       throw createGithubRepositoryAuthRequiredError(
         'GitHub rejected the credential. Reconnect the selected GitHub account or sign in with GitHub CLI on this machine.',
         'scm.repository_auth.http_authentication', context.status);
     case 'permission':
-      throw createGithubRepositoryRemoteRejectedError('GitHub REST request was forbidden');
+      throw createGithubRepositoryRemoteRejectedError('GitHub REST request was forbidden', failureCause);
     case 'unsupportedContract':
       if (isAlreadyExistsValidationError(context.body)) {
         throw createGithubRepositoryAlreadyExistsError();

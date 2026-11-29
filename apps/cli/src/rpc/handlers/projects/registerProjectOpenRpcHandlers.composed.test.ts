@@ -680,12 +680,15 @@ describe('Project Open RPC', () => {
         webUrl: 'https://github.com/octocat/Hello-World', cloneUrl: 'https://github.com/octocat/Hello-World' }, protocol: 'https' } } satisfies ProjectSourceV1;
     // GitHub HTTP and Git's remote are the system boundaries; discovery, dispatch,
     // clone/publication, Source admission and Account row acceptance remain real.
-    let rateLimited: 'timed' | 'unhinted' | null = null;
+    let remoteRefusal: 'forbidden' | 'timed' | 'unhinted' | null = null;
     const retryAt = Math.ceil(Date.now() / 1000) * 1000 + 3600_000;
     const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
       expect(new Headers(init?.headers).has('Authorization')).toBe(false);
-      if (rateLimited) return { ok: false, status: 403, statusText: 'Forbidden',
-        headers: new Headers({ 'x-ratelimit-remaining': '0', ...(rateLimited === 'timed'
+      if (remoteRefusal === 'forbidden') return new Response(JSON.stringify({ message: 'Resource not accessible by integration' }), {
+        status: 403, headers: { 'x-ratelimit-remaining': '3703', 'retry-after': '60', 'x-accepted-github-permissions': 'metadata=read' },
+      });
+      if (remoteRefusal) return { ok: false, status: 403, statusText: 'Forbidden',
+        headers: new Headers({ 'x-ratelimit-remaining': '0', ...(remoteRefusal === 'timed'
           ? { 'x-ratelimit-reset': String(retryAt / 1000) } : {}) }),
         json: async () => ({ message: 'API rate limit exceeded' }), text: async (): Promise<string> => '' };
       const repository = { full_name: 'octocat/Hello-World',
@@ -807,26 +810,33 @@ describe('Project Open RPC', () => {
       const noBackend = register(RPC_METHODS.PROJECTS_OPEN, { ...runtime, registry: createScmBackendRegistry([]) });
       expect(await noBackend(input, context)).toMatchObject({ kind: 'refused', code: 'FEATURE_UNSUPPORTED', effectAttempted: false,
         failureCause: { phase: 'projects.open', errorClass: 'Error' } });
+      remoteRefusal = 'forbidden';
+      const { result: forbidden } = await observeOpen(input, 'forbidden-with-retry-after');
+      expect(forbidden).toMatchObject({ kind: 'refused', code: 'REMOTE_REJECTED', effectAttempted: false,
+        failureCause: { phase: 'scm.repository_rest', errorCode: 'insufficient_scope', httpStatus: 403 } });
+      expect(forbidden).not.toHaveProperty('remediation');
+      expect(forbidden).not.toHaveProperty('retryNotBeforeMs');
+      const rateLimitCause = { phase: 'scm.repository_rest', errorClass: 'Error', errorCode: 'github_rate_limited', httpStatus: 403 };
       for (const limit of ['timed', 'unhinted'] as const) {
-        rateLimited = limit;
+        remoteRefusal = limit;
         const { result: refusal, operation } = await observeOpen(input, `rate-limit-${limit}`);
         expect.soft(operation).toMatchObject({ kind: 'found', operation: { state: 'failed', error: {
           errorCode: 'REMOTE_RATE_LIMITED',
-          failureCause: { phase: 'projects.open', errorClass: 'Error', errorCode: 'REMOTE_RATE_LIMITED', httpStatus: null },
+          failureCause: rateLimitCause,
           details: { kind: 'refused', code: 'REMOTE_RATE_LIMITED', effectAttempted: false,
             retryNotBeforeMs: limit === 'timed' ? retryAt : expect.any(Number),
             remediation: { kind: 'retry', action: 'connect_github' } },
         } } });
         expect.soft(publicSettlement(input, refusal)).toMatchObject({ status: 'failed', execution: {
           ok: false, errorCode: 'REMOTE_RATE_LIMITED', effectAttempted: false,
-          failureCause: { phase: 'projects.open', errorClass: 'Error', errorCode: 'REMOTE_RATE_LIMITED', httpStatus: null },
+          failureCause: rateLimitCause,
           details: { kind: 'refused', code: 'REMOTE_RATE_LIMITED', effectAttempted: false,
             retryNotBeforeMs: limit === 'timed' ? retryAt : expect.any(Number),
             remediation: { kind: 'retry', action: 'connect_github' } },
         } });
         expect.soft(refusal).toEqual({ kind: 'refused', code: 'REMOTE_RATE_LIMITED',
           effectAttempted: false,
-          failureCause: { phase: 'projects.open', errorClass: 'Error', errorCode: 'REMOTE_RATE_LIMITED', httpStatus: null },
+          failureCause: rateLimitCause,
           retryNotBeforeMs: limit === 'timed' ? retryAt : expect.any(Number),
           remediation: { kind: 'retry', action: 'connect_github' } });
         const parsed = OpenProjectResultV1Schema.parse(refusal);
@@ -836,7 +846,7 @@ describe('Project Open RPC', () => {
         // Let the real GitHub owner release its throttle before the next scenario.
         if (parsed.kind === 'refused' && parsed.retryNotBeforeMs !== undefined) clock.mockReturnValue(parsed.retryNotBeforeMs);
       }
-      rateLimited = null;
+      remoteRefusal = null;
       scope.patch({ GIT_CONFIG_KEY_0: `url.${join(root, 'absent.git')}.insteadOf` });
       expect(await handler(input, context)).toMatchObject({ kind: 'refused' });
       await expect(access(join(root, 'checkout'))).rejects.toMatchObject({ code: 'ENOENT' });

@@ -4,6 +4,7 @@ import { readTriageResponseHeaderV1, MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1, pr
 import { isBoundedInvocationDeadline, TriageSourceAuthorizationErrorV1 } from '@happier-dev/triage-sources/runtime';
 
 import {
+  isGithubSecondaryRateLimitResponse,
   readGithubApiResponseFacts,
   readGithubContentCreationThrottleRetryAfterMs,
   readGithubRateLimitRetryAfterMs,
@@ -134,9 +135,9 @@ function classifyGithubResponseStatus(facts: GithubResponseFactsV1, nowMs: numbe
   if (retryAfterMs !== null) {
     return Object.freeze({
       class: 'rateLimit',
-      code: facts.status === 429
-        ? GITHUB_RESPONSE_FAILURE_CODE.rateLimited
-        : GITHUB_RESPONSE_FAILURE_CODE.secondaryRateLimited,
+      code: facts.status === 422 || isGithubSecondaryRateLimitResponse(facts)
+        ? GITHUB_RESPONSE_FAILURE_CODE.secondaryRateLimited
+        : GITHUB_RESPONSE_FAILURE_CODE.rateLimited,
       retryNotBeforeMs: nowMs + retryAfterMs,
     });
   }

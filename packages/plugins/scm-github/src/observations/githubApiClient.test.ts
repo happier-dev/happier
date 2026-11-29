@@ -204,7 +204,8 @@ describe('account request ownership', () => {
     let finishShorter!: (value: typeof ok) => void;
     const older = requestOwner.request({ url: `${input.url}/older` }, { transport: () => new Promise<typeof ok>((resolve) => { finish = resolve; }) });
     const shorter = requestOwner.request({ url: `${input.url}/shorter` }, { transport: () => new Promise<typeof ok>((resolve) => { finishShorter = resolve; }) });
-    const transport = vi.fn(async () => ({ ...ok, status: 403, headers: { 'retry-after': '120' } }));
+    const transport = vi.fn(async () => ({ status: 403, headers: { 'retry-after': '120' },
+      body: new TextEncoder().encode(JSON.stringify({ message: 'You have exceeded a secondary rate limit.' })) }));
     await requestOwner.request(input, { transport });
     finishShorter({ ...ok, status: 429, headers: { 'retry-after': '30' } });
     await shorter;

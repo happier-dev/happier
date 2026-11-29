@@ -53,8 +53,9 @@ export function createGithubRepositoryCommandFailedError(
 
 export function createGithubRepositoryRemoteRejectedError(
   message = 'GitHub repository operation was rejected',
+  failureCause?: ProvisioningFailure['failureCause'],
 ): GithubRepositoryProvisioningError {
-  return new GithubRepositoryProvisioningError(message, SCM_OPERATION_ERROR_CODES.REMOTE_REJECTED);
+  return new GithubRepositoryProvisioningError(message, SCM_OPERATION_ERROR_CODES.REMOTE_REJECTED, { failureCause });
 }
 
 export function createGithubRepositoryAlreadyExistsError(
@@ -68,13 +69,14 @@ export function createGithubRepositoryAlreadyExistsError(
  */
 export function createGithubRepositoryRateLimitedError(
   retryNotBeforeMs: number | undefined,
-  anonymous = false,
+  failureCause: NonNullable<ProvisioningFailure['failureCause']>,
+  offerConnection: boolean,
 ): GithubRepositoryProvisioningError {
   return new GithubRepositoryProvisioningError(
     describeGithubRateLimitFailure(retryNotBeforeMs),
     SCM_OPERATION_ERROR_CODES.REMOTE_RATE_LIMITED,
-    { ...(retryNotBeforeMs !== undefined ? { retryNotBeforeMs } : {}),
-      remediation: { kind: 'retry', ...(anonymous ? { action: 'connect_github' } : {}) } },
+    { ...(retryNotBeforeMs !== undefined ? { retryNotBeforeMs } : {}), failureCause,
+      remediation: { kind: 'retry', ...(offerConnection ? { action: 'connect_github' } : {}) } },
   );
 }
 
