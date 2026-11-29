@@ -163,10 +163,16 @@ async function inventoryFor(accountId: string, io: MachineDaemonPresenceSocketSe
         machineIds: pools.flatMap(pool => pool.members.map(member => member.machineId)) });
 }
 
-async function publishMachinePoolChangedInTx(tx: Tx, pool: StoredPool, previous?: StoredPool): Promise<void> {
+async function publishMachinePoolChangedInTx(
+    tx: Tx,
+    pool: StoredPool,
+    previous?: StoredPool,
+): Promise<void> {
     const accountIds = [...new Set([
         ...await readMachinePoolPublicationAudienceInTx(tx, pool),
-        ...(previous ? await readMachinePoolPublicationAudienceInTx(tx, previous) : []),
+        ...(previous && (previous.teamId !== pool.teamId || previous.accountId !== pool.accountId)
+            ? await readMachinePoolPublicationAudienceInTx(tx, previous)
+            : []),
     ])];
     await markAccountsChanged(tx, { accountIds, kind: 'machinePool', entityId: pool.id });
 }
@@ -271,9 +277,10 @@ export async function createMachinePool(params: Readonly<{
     let stored: StoredPool;
     try {
         const result = await inTx(async (tx) => {
-            await acquireAccountChangePublicationLocksInTx(tx, await readMachinePoolPublicationAudienceInTx(tx, {
+            const lockAudience = await readMachinePoolPublicationAudienceInTx(tx, {
                 accountId: params.accountId, teamId: params.input.audience?.kind === 'team' ? params.input.audience.teamId : null,
-            }), { includeSingleAccount: true });
+            });
+            await acquireAccountChangePublicationLocksInTx(tx, lockAudience, { includeSingleAccount: true });
             const existing = await tx.machinePool.findUnique({ where: { id: params.input.poolId }, ...poolAggregate });
             if (existing) return { kind: "collision" as const };
             if (!await canSetMachinePoolAudienceInTx(tx, params, params.input.audience)) return { kind: 'not_found' as const };
@@ -339,11 +346,16 @@ export async function updateMachinePool(params: Readonly<{
     const result = await inTx(async (tx) => {
         const current = await readOwnedPool(tx, params.accountId, params.input.poolId);
         if (!current) return { kind: "not_found" as const };
-        await acquireAccountChangePublicationLocksInTx(tx, [
+        const nextTeamId = params.input.audience === undefined
+            ? current.teamId
+            : params.input.audience.kind === 'team' ? params.input.audience.teamId : null;
+        const lockAudience = [...new Set([
             ...await readMachinePoolPublicationAudienceInTx(tx, current),
-            ...await readMachinePoolPublicationAudienceInTx(tx, { accountId: params.accountId,
-                teamId: params.input.audience?.kind === 'team' ? params.input.audience.teamId : null }),
-        ], { includeSingleAccount: true });
+            ...(nextTeamId && nextTeamId !== current.teamId
+                ? await readMachinePoolPublicationAudienceInTx(tx, { accountId: params.accountId, teamId: nextTeamId })
+                : []),
+        ])];
+        await acquireAccountChangePublicationLocksInTx(tx, lockAudience, { includeSingleAccount: true });
         if (params.input.audience?.kind === 'team' && params.input.audience.teamId !== current.teamId
             && !await canSetMachinePoolAudienceInTx(tx, params, params.input.audience)) return { kind: 'not_found' as const };
         const labels = await prepareMachinePoolPrivateLabelsForWriteInTx({

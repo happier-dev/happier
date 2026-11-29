@@ -272,6 +272,24 @@ function createControlEnvelope(
     };
 }
 
+// Fixed JSON structural overhead for a relayed frame envelope (keys, punctuation,
+// version/sequence/timestamp/payloadSizeBytes numeric fields), avoiding per-frame JSON.stringify.
+const FRAME_ENVELOPE_FIXED_JSON_OVERHEAD_BYTES = 305;
+
+function estimateFrameEnvelopeBytes(
+    envelope: MachineLiveStreamRelayEnvelopeV1,
+    frame: MachineLiveStreamFrameV1,
+    stateViewerSocketId?: string,
+): number {
+    const encodedPayloadBytes = frame.payload.t === 'plain' ? frame.payload.v.length : frame.payload.c.length;
+    const viewerSocketIdLen = Math.max(envelope.viewerSocketId?.length ?? 0, stateViewerSocketId?.length ?? 0);
+    return FRAME_ENVELOPE_FIXED_JSON_OVERHEAD_BYTES
+        + 6 * (envelope.sourceMachineId.length + envelope.targetMachineId.length + viewerSocketIdLen + frame.streamId.length)
+        + frame.payloadKind.length
+        + frame.payloadEncoding.length
+        + Math.max(encodedPayloadBytes, getFrameBytes(frame));
+}
+
 function getFrameBytes(frame: MachineLiveStreamFrameV1): number {
     // The wire schema verifies this against decoded plain/encrypted bytes at ingress.
     return frame.payloadSizeBytes;
@@ -1275,7 +1293,7 @@ export function machineLiveStreamRelayHandler(
                 return;
             }
             const nowMs = ctx.nowMs?.() ?? Date.now();
-            if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') > socketMaxHttpBufferSize) {
+            if (estimateFrameEnvelopeBytes(envelope, envelope.message.frame, state.viewerSocketId) > socketMaxHttpBufferSize) {
                 closeCapExceeded(streamKey, state, envelope.message.frame, 'socket_message_bytes_exceeded');
                 return;
             }

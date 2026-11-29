@@ -161,13 +161,25 @@ type SessionActionRpcSourceBinding = Readonly<{
 
 /** Current persisted half of the already-admitted publisher source proof. */
 async function readCurrentSessionActionRpcSourceBindingInTx(tx: Tx, params: SessionActionRpcSourceBinding): Promise<SessionMachineBindingState> {
-    const machine = await tx.machine.findUnique({ where: { id: params.machineId }, select: {
-        installationId: true, kind: true, revokedAt: true, replacedByMachineId: true,
-    } });
-    if (classifyMachineAvailabilityState(machine) !== 'available'
-        || machine?.kind === 'ephemeral_session_runner' || machine?.installationId !== params.installationId) return "missing";
-    const state = await readCurrentSessionScopedMachineAccessStateInTx({ tx, accountId: params.accountId,
-        machineId: params.machineId, sessionId: params.sourceSessionId, lockAuthority: params.lockAuthority });
+    let state: SessionMachineBindingState;
+    if (params.lockAuthority) {
+        const machine = await tx.machine.findUnique({ where: { id: params.machineId }, select: {
+            installationId: true, kind: true, revokedAt: true, replacedByMachineId: true,
+        } });
+        if (classifyMachineAvailabilityState(machine) !== 'available'
+            || machine?.kind === 'ephemeral_session_runner' || machine?.installationId !== params.installationId) return "missing";
+        state = await readCurrentSessionScopedMachineAccessStateInTx({ tx, accountId: params.accountId,
+            machineId: params.machineId, sessionId: params.sourceSessionId, lockAuthority: params.lockAuthority });
+    } else {
+        const currentFacts = await readCurrentSessionScopedMachineAccessFactsInTx({
+            tx, accountId: params.accountId, machineId: params.machineId, sessionId: params.sourceSessionId,
+        });
+        if (!currentFacts || classifyMachineAvailabilityState(currentFacts.machine) !== 'available'
+            || currentFacts.machine.kind === 'ephemeral_session_runner'
+            || currentFacts.machine.installationId !== params.installationId) return "missing";
+        state = await readCurrentSessionScopedMachineAccessStateInTx({ tx, accountId: params.accountId,
+            machineId: params.machineId, sessionId: params.sourceSessionId, currentFacts });
+    }
     if (state !== "available") return state;
     if (params.targetSessionId && params.targetSessionId !== params.sourceSessionId) {
         const target = await tx.session.findUnique({ where: { id: params.targetSessionId }, select: { accountId: true } });
@@ -190,8 +202,8 @@ export async function readCurrentSessionActionRpcSourceBinding(params: Installed
     const state = await readCurrentSessionActionRpcSourceBindingInTx(db, params);
     if (state !== "available") return state;
     try {
-        if (await params.resolveCurrentSessionMachine({ accountId: params.accountId, sessionId: params.sourceSessionId }) !== params.machineId) return "missing";
-        return await readCurrentSessionActionRpcSourceBindingInTx(db, params);
+        return await params.resolveCurrentSessionMachine({ accountId: params.accountId, sessionId: params.sourceSessionId }) === params.machineId
+            ? "available" : "missing";
     } catch { return "missing"; }
 }
 
@@ -251,7 +263,7 @@ export async function resolveSessionScopedSocketBinding(params: Readonly<{
     }
 
     const startedAt = Date.now();
-    const accessKey = await db.accessKey.findUnique({
+    const rawAccessKey = await db.accessKey.findUnique({
             where: {
                 accountId_machineId_sessionId: {
                     accountId: params.userId,
@@ -264,20 +276,25 @@ export async function resolveSessionScopedSocketBinding(params: Readonly<{
                 session: {
                     select: {
                         active: true,
+                        accountId: true,
+                        originKind: true,
+                        originRunId: true,
                     },
                 },
                 machine: {
-                    select: {
-                        revokedAt: true,
-                        replacedByMachineId: true,
-                    },
+                    select: withMachineContentSelect(buildMachineAdmissionFactsSelect(params.userId)),
                 },
             },
         });
+    const accessKey = rawAccessKey && { ...rawAccessKey, machine: decodeMachineStoredContent(rawAccessKey.machine) };
+    const bindingFacts = accessKey && typeof accessKey.session?.accountId === "string"
+        && Array.isArray((accessKey.machine as { grants?: unknown } | null)?.grants)
+        ? accessKey
+        : undefined;
     if (
         !accessKey
         || classifyMachineAvailabilityState(accessKey.machine) !== "available"
-        || await readSessionMachineBindingStateInTx(db, { accountId: params.userId, sessionId, machineId }) !== "available"
+        || await readSessionMachineBindingStateInTx(db, { accountId: params.userId, sessionId, machineId }, bindingFacts) !== "available"
     ) {
         observeSessionScopedBindingStage({
             stage: "machine_access_key_lookup",

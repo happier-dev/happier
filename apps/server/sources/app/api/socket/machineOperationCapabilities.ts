@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
-import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
+import { readMachineAdmissionFactsInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { log } from '@/utils/logging/log';
 import { acquireMachinePublicationLocksInTx, hasCurrentMachineSocketInstallation, resolveMachineScopedPayloadMachineId } from './machinePublication';
@@ -71,17 +71,11 @@ async function readMachineCapabilitiesPublicationInTx(tx: Tx, input: Readonly<{
     isCurrent?: () => Promise<boolean>;
 }>) {
     if (input.isCurrent && !await input.isCurrent()) return { kind: 'unavailable' as const };
-    const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId });
-    if (admission.kind !== 'admitted' || admission.custodianAccountId !== input.accountId
-        || !hasCurrentMachineSocketInstallation(input.socket, admission.installationId)) {
-        return { kind: 'unavailable' as const };
-    }
-    const machine = await tx.machine.findFirst({
-        where: { accountId: admission.custodianAccountId, id: input.machineId, installationId: admission.installationId },
-        select: { operationProtocolCapabilities: true, operationProtocolCapabilitiesRevision: true,
-            revokedAt: true, replacedByMachineId: true },
-    });
-    if (!machine || classifyMachineAvailabilityState(machine) !== 'available') {
+    const machine = await readMachineAdmissionFactsInTx(tx, { actorAccountId: input.accountId, machineId: input.machineId });
+    const admission = await resolveMachineAdmissionFromFactsInTx(tx, machine, { actorAccountId: input.accountId, machineId: input.machineId });
+    if (!machine || admission.kind !== 'admitted' || admission.custodianAccountId !== input.accountId
+        || !hasCurrentMachineSocketInstallation(input.socket, admission.installationId)
+        || classifyMachineAvailabilityState(machine) !== 'available') {
         return { kind: 'unavailable' as const };
     }
     const stored = machine.operationProtocolCapabilities;
@@ -124,16 +118,13 @@ export function registerMachineOperationCapabilitiesHandler(accountId: string, s
             const readPublication = (tx: Tx) => readMachineCapabilitiesPublicationInTx(tx, {
                 accountId, machineId, socket, publication: parsed.data, isCurrent: options.isCurrent,
             });
-            let observed = await inReadSnapshot(readPublication, { transactionClass: 'machine-operation-capabilities-read' });
-            if (observed.kind === 'unchanged') {
-                if (!socket.connected) {
+            const observed = await inReadSnapshot(readPublication, { transactionClass: 'machine-operation-capabilities-read' });
+            if (observed.kind !== 'change_required') {
+                if (observed.kind === 'unchanged' && !socket.connected) {
                     callback?.({ v: 1, result: 'error', code: 'machine_unavailable' });
                     socket.disconnect(true);
                     return;
                 }
-                observed = await inReadSnapshot(readPublication, { transactionClass: 'machine-operation-capabilities-read' });
-            }
-            if (observed.kind !== 'change_required') {
                 callback?.(observed.kind === 'unchanged'
                     ? { v: 1, result: 'success', revision: observed.revision }
                     : { v: 1, result: 'error', code: 'machine_unavailable' });

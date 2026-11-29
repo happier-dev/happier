@@ -3,7 +3,7 @@ import type { Socket } from 'socket.io';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { MachineUpdateStateRequestSchema, type MachineUpdateStateResponse } from '@happier-dev/protocol/machines/metadataUpdate';
 import { machineUpdateMatchesStoredMode, machineStoredContentMatchesAccountMode } from '@happier-dev/protocol/machines/machineStoredContent';
-import { resolveMachineAdmissionInTx, resolveMachineAccessForActorsInTx } from '@/app/machines/machineAccess';
+import { readMachineAdmissionFactsInTx, resolveMachineAdmissionFromFactsInTx, resolveMachineAccessForActorsInTx } from '@/app/machines/machineAccess';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { recordMachineAliveInTx } from '@/app/presence/presenceRecorder';
 import { readMachineDevcontainerChildInTx } from '@/app/machines/managed/managedRows';
@@ -14,6 +14,7 @@ import { serializeMachineKeyBasis } from '@/app/machines/machineSerialization';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { log } from '@/utils/logging/log';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
+import { getDbProviderFromEnv } from '@/storage/prisma';
 import { acquireMachinePublicationLocksInTx, resolveMachineScopedPayloadMachineId, hasCurrentMachineSocketInstallation, encodedMachineEnvelope, readMarkedMachineSocketUpgradeRequired, isSafePlainMachinePublication, publishMachineAliveObservation } from './machinePublication';
 
 export function registerMachineDaemonStateHandler(userId: string, socket: Socket): void {
@@ -39,32 +40,13 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
             }
             const response = (value: MachineUpdateStateResponse) => ({ kind: 'response' as const, value });
             const readContent = async (tx: Tx) => {
-                const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: userId, machineId });
-                if (admission.kind !== 'admitted'
+                const machine = await readMachineAdmissionFactsInTx(tx, { actorAccountId: userId, machineId });
+                const admission = await resolveMachineAdmissionFromFactsInTx(tx, machine, { actorAccountId: userId, machineId });
+                if (!machine
+                    || admission.kind !== 'admitted'
                     || admission.custodianAccountId !== userId
                     || !hasCurrentMachineSocketInstallation(socket, admission.installationId)) {
                     return response({ result: 'error', message: 'Forbidden' });
-                }
-                const machine = await tx.machine.findFirst({
-                    where: { accountId: admission.custodianAccountId, id: machineId, installationId: admission.installationId },
-                    select: withMachineContentSelect({
-                        id: true,
-                        accountId: true,
-                        kind: true,
-                        daemonStateVersion: true,
-                        metadataVersion: true,
-                        daemonState: true,
-                        metadata: true,
-                        dataEncryptionKey: true,
-                        installationId: true,
-                        revokedAt: true,
-                        replacedByMachineId: true,
-                        active: true,
-                        lastActiveAt: true,
-                    }),
-                }).then(decodeMachineStoredContent);
-                if (!machine) {
-                    return response({ result: 'error', message: 'Machine not found' });
                 }
                 const machineState = classifyMachineAvailabilityState(machine);
                 if (machineState === "revoked") {
@@ -153,11 +135,15 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
 
                 const daemonStateUpdate = { value: daemonState, version: expectedVersion + 1 };
                 const child = await readMachineDevcontainerChildInTx(tx, machineId);
-                const recipientAccess = await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: recipientAccountIds });
-                const publications = await markAccountsChanged(tx, { accountIds: recipientAccountIds, kind: 'machine', entityId: machineId });
+                const recipientAccess = child
+                    ? await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: recipientAccountIds })
+                    : null;
+                // This Machine's own socket receives the write below as `update-machine`.
+                const publications = await markAccountsChanged(tx, { accountIds: recipientAccountIds, kind: 'machine', entityId: machineId,
+                    machineSocketReceivesUpdate: true });
                 for (const cursor of publications) {
                     const accountId = cursor.accountId;
-                    const access = recipientAccess.get(accountId);
+                    const access = recipientAccess?.get(accountId);
                     const devcontainerChild = access?.accessState === 'ready' ? child : null;
                     afterTx(tx, () => {
                         const updatePayload = buildUpdateMachineUpdate(
@@ -186,7 +172,11 @@ export function registerMachineDaemonStateHandler(userId: string, socket: Socket
                 const guestAccountIds = observed.machine.active ? [] :
                     await readManagedWakeControllerPublicationAccountIdsInTx(tx, [machineId]);
                 const recipientAccountIds = await acquireMachinePublicationLocksInTx(tx, machineId, guestAccountIds);
-                const current = await readContent(tx);
+                // SQLite already serializes writers inside `inTx`, so `observed` cannot go stale across lock acquisition.
+                // PostgreSQL/MySQL ReadCommitted re-reads after taking the publication fence.
+                const current = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
+                    ? observed
+                    : await readContent(tx);
                 if (current.kind !== 'change_required') {
                     acknowledgeRead(tx, current);
                     return null;

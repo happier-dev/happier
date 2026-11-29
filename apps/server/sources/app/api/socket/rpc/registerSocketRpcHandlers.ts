@@ -1393,7 +1393,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
             if (reverseClientContinuation && (!appClientContinuation
                     && readMachineScopedSocketMachineId(params.socket) !== method.slice(0, reverseAutomationSeparator)
-                    || !await isMachineScopedRpcMethodAvailable({ userId: params.userId, method }))) {
+                    || appClientContinuation && !await isMachineScopedRpcMethodAvailable({ userId: params.userId, method }))) {
                 // Daemons and present-user Apps continue their admitted Action
                 // through a registered App in the same Account.
                 callback?.(buildForbiddenRpcResponse());
@@ -1653,8 +1653,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
             // A Machine socket also hosts Can-use members' Sessions. Its Session
             // Action RPC acts as the source Session's Account, admitted once by
             // the source binding below; the host's own evidence never travels.
+            const rawInboundAuthorization = (data as { authorization?: unknown } | undefined)?.authorization;
+            const parsedInboundAuthorization = rawInboundAuthorization === undefined
+                ? null : parseSocketRpcAuthorizationContext(rawInboundAuthorization);
             const sessionActionAuthorization = !archiveSigner && !verifiedExternalAction && !workspaceSyncSourceRouting
-                ? parseSocketRpcAuthorizationContext((data as { authorization?: unknown } | undefined)?.authorization) : null;
+                ? parsedInboundAuthorization : null;
             const hostedMemberAccountId = sessionActionAuthorization?.kind === 'session.action'
                 ? await readHostedMemberSessionActionAccountId(params.userId, sessionActionAuthorization.origin.caller.sessionId) : null;
             const actorAccountId = archiveSigner?.custodianAccountId ?? verifiedExternalAction?.principal.accountId
@@ -1676,13 +1679,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }
                 : readSessionAccessAuthenticationFromSocket(params.socket);
 
-            const inboundAuthorization = (data as { authorization?: unknown } | undefined)?.authorization;
+            const inboundAuthorization = rawInboundAuthorization;
             if (inboundAuthorization && typeof inboundAuthorization === 'object'
                 && 'kind' in inboundAuthorization && inboundAuthorization.kind === 'session.browser') {
                 callback?.(buildForbiddenRpcResponse()); return;
             }
             const browserCapability = resolveSessionBrowserRpcCapabilityV1(method.slice(method.indexOf(':') + 1));
-            const browserSelector = browserCapability ? parseSocketRpcAuthorizationContext(inboundAuthorization) : null;
+            const browserSelector = browserCapability ? parsedInboundAuthorization : null;
             if (browserCapability && browserSelector
                 && (browserSelector.kind === 'session.read' || browserSelector.kind === 'session.write')) {
                 if (requestAuthentication.authority !== 'present_user' || viewer || verifiedExternalAction) {
@@ -1729,7 +1732,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
             if (rawSessionAuthorization && typeof rawSessionAuthorization === "object"
                 && "kind" in rawSessionAuthorization && rawSessionAuthorization.kind === "session.action") {
-                const parsed = parseSocketRpcAuthorizationContext(rawSessionAuthorization);
+                const parsed = parsedInboundAuthorization;
                 if (parsed?.kind !== "session.action"
                     || (workspaceSyncSourceRouting
                         ? parsed.sessionId !== workspaceSyncSourceRouting.sourceSessionId
@@ -1896,24 +1899,23 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     callback?.(buildForbiddenRpcResponse());
                     return;
                 }
-                const admissions: ScmWorkEvidenceAdmission['admissions'] = [];
-                for (const sessionId of new Set(selector.data.sessionIds)) {
-                    const decision = await admitSessionRpc({ actorAccountId, credentialAccountId: params.userId,
-                        sessionId, rule: sessionAuthorization, authentication: sessionRequestAuthentication,
-                        tokenAuthentication: requestAuthentication, viewerPrincipal: viewer?.principal,
-                        io: params.io, presence: params.sessionPublisherPresence });
-                    admissions.push(decision.status === 'allowed'
-                        ? { kind: 'session.write', sessionId }
-                        : { kind: 'refused', sessionId, errorCode: buildSessionAccessRpcRefusal(decision.status).errorCode });
-                }
+                const admissions: ScmWorkEvidenceAdmission['admissions'] = await Promise.all(
+                    [...new Set(selector.data.sessionIds)].map(async sessionId => {
+                        const decision = await admitSessionRpc({ actorAccountId, credentialAccountId: params.userId,
+                            sessionId, rule: sessionAuthorization, authentication: sessionRequestAuthentication,
+                            tokenAuthentication: requestAuthentication, viewerPrincipal: viewer?.principal,
+                            io: params.io, presence: params.sessionPublisherPresence });
+                        return decision.status === 'allowed'
+                            ? { kind: 'session.write' as const, sessionId }
+                            : { kind: 'refused' as const, sessionId, errorCode: buildSessionAccessRpcRefusal(decision.status).errorCode };
+                    }),
+                );
                 authorization = { kind: 'scm.workEvidence.admitted', admissions };
             } else if (sessionAuthorization
                 && (sessionAuthorization.optionalSessionScope !== true || rawSessionAuthorization !== undefined)) {
                 const separatorIndex = method.lastIndexOf(":");
-                const rawAuthorization = (data as { authorization?: unknown } | undefined)?.authorization;
-                const suppliedAuthorization = parseSocketRpcAuthorizationContext(
-                    rawAuthorization,
-                );
+                const rawAuthorization = rawInboundAuthorization;
+                const suppliedAuthorization = parsedInboundAuthorization;
                 const sessionId = sessionAuthorization.routeToSessionOwnerDaemon
                     ? (separatorIndex > 0 ? method.slice(0, separatorIndex) : null)
                     : sessionAuthorization.serverMintedContext === "session.read"
@@ -2354,6 +2356,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 machineAdmissionGuard = createCurrentMachineAdmissionTargetGuard(admitted);
             } else if (machinePrefix && sessionWriteTargetUserId === null && !sourceKeyPreparationTargetGuard) {
                 const machine = detachedMachine ?? await readMachineAdmissionFactsInTx(db, { actorAccountId, machineId: machinePrefix });
+                if (reverseClientContinuation && (!machine || machine.accountId !== params.userId || classifyMachineAvailabilityState(machine) !== 'available')) {
+                    callback?.(buildForbiddenRpcResponse()); return;
+                }
                 const rpcMethod = method.slice(method.indexOf(':') + 1);
                 const requester: MachineOperationRequesterContext = { callerAuthority: requestAuthentication.authority,
                     sessionActionOrigin, ...(verifiedExternalAction ? { executionBinding: verifiedExternalAction.binding } : {}) };
@@ -2791,25 +2796,29 @@ export function registerSocketRpcHandlers(params: Readonly<{
         const methods = [...ownedMethods];
         ownedMethods.clear();
         writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
+        const availabilityRooms = new Set<string>();
         for (const method of methods) {
             recordRpcUnregistration(method);
-            await Promise.resolve(params.socket.leave(buildRpcMethodRoom({ userId: params.userId, method }))).catch((error: unknown) => {
-                log({ module: "websocket-rpc", level: "error" }, `Error leaving rpc room on disconnect: ${error}`);
-            });
             const availability = parseMachineScopedRpcMethod(method);
             if (availability) {
-                await Promise.resolve(params.socket.leave(buildMachineRpcAvailabilityRoom({
+                availabilityRooms.add(buildMachineRpcAvailabilityRoom({
                     userId: params.userId, machineId: availability.machineId,
-                }))).catch((error: unknown) => {
-                    log({ module: "websocket-rpc", level: "error" }, `Error leaving rpc availability room on disconnect: ${error}`);
-                });
+                }));
             }
-            await emitMachineScopedRpcUnregisteredWhenUnavailable({
-                userId: params.userId,
-                io: params.io,
-                method,
-            });
         }
+        await Promise.all([
+            ...methods.map(method => Promise.resolve(params.socket.leave(buildRpcMethodRoom({ userId: params.userId, method }))).catch((error: unknown) => {
+                log({ module: "websocket-rpc", level: "error" }, `Error leaving rpc room on disconnect: ${error}`);
+            })),
+            ...[...availabilityRooms].map(room => Promise.resolve(params.socket.leave(room)).catch((error: unknown) => {
+                log({ module: "websocket-rpc", level: "error" }, `Error leaving rpc availability room on disconnect: ${error}`);
+            })),
+        ]);
+        await Promise.all(methods.map(method => emitMachineScopedRpcUnregisteredWhenUnavailable({
+            userId: params.userId,
+            io: params.io,
+            method,
+        })));
     });
 
     void hydrateMachineScopedRpcAvailabilityForSocket(params).catch((error) => {

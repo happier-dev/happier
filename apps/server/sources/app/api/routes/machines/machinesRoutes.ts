@@ -781,6 +781,7 @@ export function machinesRoutes(app: Fastify) {
                     contentPublicKeyFingerprint: resolvedContentPublicKeyFingerprint,
                     replacementReason: automaticReplacementReason,
                     declarationBodies,
+                    registrationAccountsAcquired: true,
                     ...registrationCredential,
                     });
                     return { ...registered, machine: await serializeMachineRowForRequestInTx(tx, registered.machine, request, accountMode) };

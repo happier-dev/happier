@@ -56,7 +56,8 @@ import { readMachineDevcontainerChildInTx } from '@/app/machines/managed/managed
 import { publishManagedGuestActivityAvailable } from '@/app/machines/managed/managedGuestActivity';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, UsageSourcesInvalidationV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import {
-    resolveMachineAccessInTx,
+    readMachineAdmissionFactsInTx,
+    resolveMachineAccessFromFactsInTx,
     resolveMachineAccessForActorsInTx,
     resolveCurrentMachineRecipientAccountIdsInTx,
 } from "@/app/machines/machineAccess";
@@ -927,25 +928,10 @@ export function machineUpdateHandler(
                 const recipientAccountIds = await acquireMachinePublicationLocksInTx(tx, machineId);
                 // Metadata is an offline content edit, not installation execution admission.
                 // The canonical access owner keeps a legacy owner's nullable installation valid.
-                const admission = await resolveMachineAccessInTx(tx, { actorAccountId: userId, machineId });
-                if (!admission || admission.role !== 'manage' || admission.accessState !== 'ready') {
+                const machine = await readMachineAdmissionFactsInTx(tx, { actorAccountId: userId, machineId });
+                const admission = await resolveMachineAccessFromFactsInTx(tx, machine, userId);
+                if (!machine || !admission || admission.role !== 'manage' || admission.accessState !== 'ready') {
                     afterTx(tx, () => callback?.({ result: 'error', message: 'Forbidden' }));
-                    return null;
-                }
-                const machine = await tx.machine.findFirst({
-                    where: { accountId: admission.custodianAccountId, id: machineId, installationId: admission.installationId },
-                    select: withMachineContentSelect({
-                        metadataVersion: true,
-                        daemonStateVersion: true,
-                        metadata: true,
-                        dataEncryptionKey: true,
-                        installationId: true,
-                        revokedAt: true,
-                        replacedByMachineId: true,
-                    }),
-                }).then(decodeMachineStoredContent);
-                if (!machine) {
-                    afterTx(tx, () => callback?.({ result: 'error', message: 'Machine not found' }));
                     return null;
                 }
                 const machineState = classifyMachineAvailabilityState(machine);
@@ -1030,11 +1016,15 @@ export function machineUpdateHandler(
 
                 const metadataUpdate = { value: metadata, version: expectedVersion + 1 };
                 const child = await readMachineDevcontainerChildInTx(tx, machineId);
-                const recipientAccess = await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: recipientAccountIds });
-                const publications = await markAccountsChanged(tx, { accountIds: recipientAccountIds, kind: 'machine', entityId: machineId });
+                const recipientAccess = child
+                    ? await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: recipientAccountIds })
+                    : null;
+                // This Machine's own socket receives the write below as `update-machine`.
+                const publications = await markAccountsChanged(tx, { accountIds: recipientAccountIds, kind: 'machine', entityId: machineId,
+                    machineSocketReceivesUpdate: true });
                 for (const cursor of publications) {
                     const accountId = cursor.accountId;
-                    const access = recipientAccess.get(accountId);
+                    const access = recipientAccess?.get(accountId);
                     const devcontainerChild = access?.accessState === 'ready' ? child : null;
                     afterTx(tx, () => {
                         const updatePayload = buildUpdateMachineUpdate(machineId, cursor.resolveCursor(), randomKeyNaked(12), metadataUpdate, undefined, {

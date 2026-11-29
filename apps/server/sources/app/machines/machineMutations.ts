@@ -180,6 +180,7 @@ export async function createMachineWithInstallationIdentityInTx(
         replacementReason: string;
         managedEnrollment?: MachineEnrollmentCorrelationV1;
         declarationBodies?: ManagedDeclarationBodies;
+        registrationAccountsAcquired?: boolean;
         signInId?: string;
     }>,
 ): Promise<Readonly<{
@@ -188,7 +189,9 @@ export async function createMachineWithInstallationIdentityInTx(
     }>;
     machineReplacement: MachineRegistrationReplacementResult | null;
 }>> {
-    const declarationBodies = await acquireMachineRegistrationAccountsInTx(tx, params);
+    const declarationBodies = params.registrationAccountsAcquired
+        ? params.declarationBodies
+        : await acquireMachineRegistrationAccountsInTx(tx, params);
     // Persistent registration must recheck Account mode in its creation transaction;
     // Runner content is admitted separately against its signed activation facts.
     if (isPersistentMachine(params)) {
@@ -253,11 +256,13 @@ export async function createMachineWithInstallationIdentityInTx(
         : null;
 
     if (params.managedEnrollment) await linkMachineEnrollmentInTx(tx, params.managedEnrollment, params.accountId, machine.id, declarationBodies, params.signInId);
-    const [enrolled] = await withManagedWakeAvailabilityInTx(tx, [await tx.machine.findUniqueOrThrow({ where: { id: machine.id }, select: {
-        managedResource: true,
-    } })]);
-    const child = await readMachineDevcontainerChildInTx(tx, machine.id);
-    const access = await resolveMachineAccessInTx(tx, { actorAccountId: params.accountId, machineId: machine.id });
+    const [enrolled] = params.managedEnrollment
+        ? await withManagedWakeAvailabilityInTx(tx, [await tx.machine.findUniqueOrThrow({ where: { id: machine.id }, select: {
+            managedResource: true,
+        } })])
+        : [{ managedResource: null, managedWakeAvailability: undefined }];
+    const child = params.managedEnrollment ? await readMachineDevcontainerChildInTx(tx, machine.id) : null;
+    const access = child ? await resolveMachineAccessInTx(tx, { actorAccountId: params.accountId, machineId: machine.id }) : null;
     const devcontainerChild = access?.accessState === 'ready' ? child : null;
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,

@@ -62,7 +62,7 @@ const MACHINE_RESOURCE_FACTS_SELECT = {
         id: true, kind: true, accountId: true, metadata: true, metadataVersion: true,
         managedResource: { select: { custodianAccountId: true, controllerMachineId: true, observation: true } },
         daemonState: true, daemonStateVersion: true, dataEncryptionKey: true,
-        installationId: true, active: true, revokedAt: true, replacedByMachineId: true,
+        installationId: true, active: true, lastActiveAt: true, revokedAt: true, replacedByMachineId: true,
         operationProtocolCapabilities: true, operationProtocolCapabilitiesRevision: true,
         account: { select: { ...ACCOUNT_DISPLAY_PROFILE_SELECT, encryptionMode: true, status: true } },
     } as const;
@@ -205,14 +205,22 @@ export async function listMachineCandidatesInTx(
         tx.teamMembership.findMany({ where: { accountId: actorAccountId }, select: { teamId: true } }),
         tx.teamGroupMembership.findMany({ where: { teamMembership: { accountId: actorAccountId } }, select: { teamGroupId: true } }),
     ]);
-    const teams: { machineId: string }[] = [];
-    const groups: { machineId: string }[] = [];
-    for (const ids of portableQueryChunks({ values: memberships.map(member => member.teamId), bindingsPerValue: 1, fixedBindings: 1 })) {
-        teams.push(...await tx.machineGrant.findMany({ where: { principalKind: 'team', teamId: { in: [...ids] } }, select: { machineId: true } }));
-    }
-    for (const ids of portableQueryChunks({ values: groupMemberships.map(member => member.teamGroupId), bindingsPerValue: 1, fixedBindings: 1 })) {
-        groups.push(...await tx.machineGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { machineId: true } }));
-    }
+    const [teams, groups] = await Promise.all([
+        (async () => {
+            const out: { machineId: string }[] = [];
+            for (const ids of portableQueryChunks({ values: memberships.map(member => member.teamId), bindingsPerValue: 1, fixedBindings: 1 })) {
+                out.push(...await tx.machineGrant.findMany({ where: { principalKind: 'team', teamId: { in: [...ids] } }, select: { machineId: true } }));
+            }
+            return out;
+        })(),
+        (async () => {
+            const out: { machineId: string }[] = [];
+            for (const ids of portableQueryChunks({ values: groupMemberships.map(member => member.teamGroupId), bindingsPerValue: 1, fixedBindings: 1 })) {
+                out.push(...await tx.machineGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { machineId: true } }));
+            }
+            return out;
+        })(),
+    ]);
     return expandMachineIdsWithManagedGuestsInTx(tx,
         [...owned.map(row => row.id), ...direct.map(row => row.machineId), ...teams.map(row => row.machineId), ...groups.map(row => row.machineId)]);
 }
@@ -399,6 +407,16 @@ export async function resolveMachineAccessInTx(tx: Tx, input: MachineActor): Pro
     const access = await resolveMachineAccessForActorsInTx(tx, { machineId: input.machineId, actorAccountIds: [input.actorAccountId] });
     return access.get(input.actorAccountId) ?? null;
 }
+export async function resolveMachineAccessFromFactsInTx(
+    tx: Tx,
+    row: MachineAdmissionFacts | null,
+    actorAccountId: string,
+): Promise<MachineAccessFacts | null> {
+    if (!row) return null;
+    const facts = { ...row, ...projectResourceGrantRows(row.grants) };
+    const roles = (await machineRolesInTx(tx, [facts], [actorAccountId])).get(facts.id);
+    return accessFromFactsInTx(tx, facts, actorAccountId, undefined, roles?.get(actorAccountId) ?? null);
+}
 export async function resolveMachineAccess(input: MachineActor) { return inTx(tx => resolveMachineAccessInTx(tx, input)); }
 export async function readAccessibleMachineAccessInTx(tx: Tx, input: MachineActor): Promise<AccessibleMachineAccessV1 | null> {
     const openings = await readAccessibleMachineOpeningsInTx(tx, { actorAccountId: input.actorAccountId, machineIds: [input.machineId] });
@@ -455,9 +473,29 @@ async function readMachineFactsInTx(tx: Tx, actorAccountId: string, machineIds: 
     }
     const foreignIds = rows.filter(row => row.accountId !== actorAccountId).map(row => row.id);
     if (foreignIds.length > 0) {
-        for (const ids of portableQueryChunks({ values: foreignIds, bindingsPerValue: 1, fixedBindings: 15 })) {
-            const foreignRows = await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: withMachineContentSelect(buildMachineAdmissionFactsSelect(actorAccountId)) }).then(decodeMachineStoredContent);
-            for (const row of foreignRows) result.set(row.id, row);
+        if (typeof tx.machineGrant?.findMany === 'function') {
+            const grantSelection = machineAccessGrantRelationsSelect(actorAccountId).grants;
+            const grantsByMachineId = new Map<string, MachineAdmissionFacts['grants']>();
+            for (const ids of portableQueryChunks({ values: foreignIds, bindingsPerValue: 1, fixedBindings: 15 })) {
+                const grants = await tx.machineGrant.findMany({
+                    where: { ...grantSelection.where, machineId: { in: [...ids] } },
+                    select: { ...grantSelection.select, machineId: true },
+                });
+                for (const grant of grants) {
+                    const { machineId, ...grantFacts } = grant;
+                    const list = grantsByMachineId.get(machineId);
+                    if (list) list.push(grantFacts);
+                    else grantsByMachineId.set(machineId, [grantFacts]);
+                }
+            }
+            for (const row of rows) if (row.accountId !== actorAccountId) {
+                result.set(row.id, { ...row, grants: grantsByMachineId.get(row.id) ?? [] });
+            }
+        } else {
+            for (const ids of portableQueryChunks({ values: foreignIds, bindingsPerValue: 1, fixedBindings: 15 })) {
+                const foreignRows = await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: withMachineContentSelect(buildMachineAdmissionFactsSelect(actorAccountId)) }).then(decodeMachineStoredContent);
+                for (const row of foreignRows) result.set(row.id, row);
+            }
         }
     }
     return result;
@@ -538,13 +576,15 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: Readonly<
         && opening.access.role === 'manage'
         && opening.access.resourceMode === 'e2ee' && opening.access.accessState === 'ready'
         && classifyMachineAvailabilityState(opening.machine) === 'available') : [];
-    const recipientWork = await readMachineRecipientWorkInTx(tx, { actorAccountId: input.actorAccountId,
-        ownerFingerprints: new Map(managed.map(({ machine }) => [machine.id, machine.dataEncryptionKey
-            ? computeMachineOwnerEnvelopeFingerprintV1(machine.dataEncryptionKey) : null])) });
-    for (const opening of managed) {
-        const work = recipientWork.get(opening.machine.id);
-        opening.recipientWorkPending = work?.recipients.some(isMachineRecipientWorkPending) ?? false;
-        opening.recipientWorkCursor = work?.cursor ?? 0;
+    if (managed.length > 0) {
+        const recipientWork = await readMachineRecipientWorkInTx(tx, { actorAccountId: input.actorAccountId,
+            ownerFingerprints: new Map(managed.map(({ machine }) => [machine.id, machine.dataEncryptionKey
+                ? computeMachineOwnerEnvelopeFingerprintV1(machine.dataEncryptionKey) : null])) });
+        for (const opening of managed) {
+            const work = recipientWork.get(opening.machine.id);
+            opening.recipientWorkPending = work?.recipients.some(isMachineRecipientWorkPending) ?? false;
+            opening.recipientWorkCursor = work?.cursor ?? 0;
+        }
     }
     return result;
 }
@@ -831,11 +871,14 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor): 
         }) };
 }
 
+async function isManagerFromFactsInTx(tx: Tx, row: MachineFacts, actorAccountId: string): Promise<boolean> {
+    const access = await accessFromFactsInTx(tx, row, actorAccountId);
+    return access?.role === 'manage' && resourceContentMatchesMode(row, access.encryptionMode)
+        && classifyMachineAvailabilityState(row) === 'available';
+}
 async function managerInTx(tx: Tx, input: MachineActor) {
     const row = await readFactsInTx(tx, input.machineId);
-    const access = row && await accessFromFactsInTx(tx, row, input.actorAccountId);
-    return row && access?.role === 'manage' && resourceContentMatchesMode(row, access.encryptionMode)
-        && classifyMachineAvailabilityState(row) === 'available' ? row : null;
+    return row && await isManagerFromFactsInTx(tx, row, input.actorAccountId) ? row : null;
 }
 /** Key-holder Manage for the envelope census and commit: one access derivation, and the caller key comes from its recipient material. */
 async function managerAccessInTx(tx: Tx, input: MachineActor, options: Readonly<{ requireCurrentKeyHolder?: boolean }> = {}) {
@@ -954,7 +997,7 @@ export async function removeMachineAccessGrantInTx(tx: Tx, input: MachineActor &
     const self = principal.kind === 'account' && principal.accountId === input.actorAccountId;
     if (input.leave && !self) return refusal('access_denied');
     if (principal.kind === 'account' && principal.accountId === row.accountId) return refusal('custodian_protected');
-    if (!self && !await managerInTx(tx, input)) return refusal('access_denied');
+    if (!self && !await isManagerFromFactsInTx(tx, row, input.actorAccountId)) return refusal('access_denied');
     if (principal.kind === 'group') {
         const group = await tx.teamGroup.findUnique({ where: { id: principal.groupId }, select: { teamId: true } });
         if (!group || group.teamId !== principal.teamId) return refusal('principal_not_found');

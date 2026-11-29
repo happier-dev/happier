@@ -1,6 +1,6 @@
 import { MachineTransferSendEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { readMachineAvailabilityState } from '@/app/machines/machineStateGuards';
+import { readMachineAvailabilityStates } from '@/app/machines/machineStateGuards';
 import { Server, Socket } from 'socket.io';
 
 import {
@@ -124,7 +124,11 @@ export function machineTransferHandler(
       return;
     }
 
-    const sourceState = await readMachineAvailabilityState({ accountId: userId, machineId: sourceMachineId });
+    const states = await readMachineAvailabilityStates({
+      accountId: userId,
+      machineIds: [sourceMachineId, parsed.data.targetMachineId],
+    });
+    const sourceState = states.get(sourceMachineId) ?? 'missing';
     if (sourceState === 'revoked' || sourceState === 'replaced' || sourceState === 'missing') {
       socket.emit(SOCKET_RPC_EVENTS.ERROR, {
         type: 'machine-transfer',
@@ -133,7 +137,7 @@ export function machineTransferHandler(
       return;
     }
 
-    const targetState = await readMachineAvailabilityState({ accountId: userId, machineId: parsed.data.targetMachineId });
+    const targetState = states.get(parsed.data.targetMachineId) ?? 'missing';
     if (targetState === 'revoked' || targetState === 'replaced' || targetState === 'missing') {
       socket.emit(SOCKET_RPC_EVENTS.ERROR, {
         type: 'machine-transfer',

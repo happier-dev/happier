@@ -25,7 +25,7 @@ import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plu
 import { pluginJsonValuesEqual } from "@happier-dev/protocol/plugins/actions/protocol-composable-schema";
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
-import { resolveCurrentMachineRecipientAccountIdsInTx, resolveMachineAccessInTx } from "@/app/machines/machineAccess";
+import { resolveCurrentMachineRecipientAccountIdsInTx, resolveMachineAccessForActorsInTx } from "@/app/machines/machineAccess";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { isMachineOperationSupportedForRequester, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
@@ -790,18 +790,25 @@ export async function invalidateManagedMachineInTx(tx: Tx, row: StoredManagedMac
         const enrollmentReferences = new Map(observedMachines.map(machine => [machine.id, serializeManagedMachineRef(machine)]));
         const [beforeWakeProjection, currentWakeProjection] = await withManagedWakeAvailabilityInTx(tx,
             [{ managedResource: row }, { managedResource: fresh }]);
+        const machineIdList = [...machineIds];
+        const [childrenByMachineId, audiencesByMachineId] = machineIdList.length > 0
+            ? await Promise.all([
+                readMachineDevcontainerChildrenInTx(tx, machineIdList),
+                readMachineAudienceAccountIdsForMachinesInTx(tx, machineIdList),
+            ])
+            : [new Map<string, DevcontainerChildProjectionV1 | null>(), new Map<string, string[]>()];
         const children: Array<{ machineId: string; child: Awaited<ReturnType<typeof readMachineDevcontainerChildInTx>>;
             managedMachineRef?: ReturnType<typeof serializeManagedMachineRef>;
             managedInputRuntime: ReturnType<typeof serializeManagedInputRuntime>; accountIds: string[] }> = [];
         for (const machineId of machineIds) {
-            const child = await readMachineDevcontainerChildInTx(tx, machineId);
+            const child = childrenByMachineId.get(machineId) ?? null;
             const before = row.enrolledMachineId === machineId ? previous : null;
             const beforeWake = serializeManagedInputRuntime({ id: machineId, ...beforeWakeProjection });
             const managedInputRuntime = serializeManagedInputRuntime({ id: machineId, ...currentWakeProjection });
             if (!enrollmentReferences.has(machineId) && pluginJsonValuesEqual(beforeWake, managedInputRuntime)
                 && managedDevcontainerChildProjectionsEqualV1(before ?? undefined, child ?? undefined)) continue;
             children.push({ machineId, child, managedInputRuntime, ...(enrollmentReferences.has(machineId) ? { managedMachineRef: enrollmentReferences.get(machineId) } : {}),
-                accountIds: await resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId) });
+                accountIds: audiencesByMachineId.get(machineId) ?? [] });
         }
         return { accountIds: [...resourceAccountIds, ...children.flatMap(child => child.accountIds)], controllerAccountIds, resourceAccountIds,
             controllerReplaced: fresh !== null && fresh.controllerMachineId !== row.controllerMachineId, children };
@@ -814,9 +821,12 @@ export async function invalidateManagedMachineInTx(tx: Tx, row: StoredManagedMac
     });
     for (const { machineId, child, managedMachineRef, managedInputRuntime, accountIds: childAccountIds } of children) {
         const cursors = await markAccountsChanged(tx, { accountIds: childAccountIds, kind: 'machine', entityId: machineId });
+        const recipientAccess = child
+            ? await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: cursors.map(publication => publication.accountId) })
+            : null;
         for (const publication of cursors) {
             const { accountId } = publication;
-            const access = await resolveMachineAccessInTx(tx, { actorAccountId: accountId, machineId });
+            const access = recipientAccess?.get(accountId);
             const devcontainerChild = access?.accessState === 'ready' ? child : null;
             afterTx(tx, () => eventRouter.emitUpdate({ userId: accountId,
                 payload: buildUpdateMachineUpdate(machineId, publication.resolveCursor(), randomKeyNaked(12), undefined, undefined, {

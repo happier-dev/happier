@@ -166,6 +166,7 @@ export async function readMachineRecipientWorkInTx(tx: Tx, input: Readonly<{
     ownerFingerprints: ReadonlyMap<string, string | null>;
 }>): Promise<ReadonlyMap<string, RecipientWork>> {
     const result = new Map<string, RecipientWork>();
+    if (input.ownerFingerprints.size === 0) return result;
     const readinessFor = createAccountRecipientEnvelopeReadinessReadScope();
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     // One binding per selected ID, plus Account and change-kind equalities.

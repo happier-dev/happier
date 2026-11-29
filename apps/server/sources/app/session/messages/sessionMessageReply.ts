@@ -26,7 +26,7 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
 import { SessionInputAdmissionReceiptV1Schema, deriveWorkflowSessionInputLocalIdV2, type SessionInputWorkflowV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
+import { resolveMachineAdmissionInTx, resolveMachineAdmissionsInTx } from '@/app/machines/machineAccess';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { Prisma } from '@prisma/client';
@@ -217,12 +217,13 @@ async function writeOriginal(tx: Tx, original: Original, progress: SessionMessag
                             if (!await isSessionInputReplySourceCurrentInTx(tx, requesterAccountId, progress, undefined,
                                 { requesterAccountId, sessionId: original.sessionId })) return [];
                             const candidates = await tx.machine.findMany({ where: { accountId: requesterAccountId }, select: { id: true } });
-                            const admitted = [];
-                            for (const candidate of candidates) {
-                                const machine = await resolveMachineAdmissionInTx(tx, { actorAccountId: requesterAccountId, machineId: candidate.id });
-                                if (machine.kind === 'admitted') admitted.push(machine);
-                            }
-                            return admitted;
+                            const admissions = await resolveMachineAdmissionsInTx(tx, {
+                                actorAccountId: requesterAccountId,
+                                machineIds: candidates.map(candidate => candidate.id),
+                            });
+                            return [...admissions.values()].filter(
+                                (machine): machine is Extract<typeof machine, { kind: 'admitted' }> => machine.kind === 'admitted',
+                            );
                         });
                         for (const machine of machines) await eventRouter.emitEphemeral({ userId: machine.custodianAccountId,
                             payload, recipientFilter: { type: 'machine-only', machineId: machine.machineId } });
@@ -268,9 +269,10 @@ export async function isSessionMessageReplyMachineCurrentInTx(tx: Tx, params: Re
 
 export async function listSessionMessageRepliesPendingForMachineInTx(tx: Tx, params: Readonly<{
     accountId: string; machineId: string; after?: { sessionId: string; localId: string }; authentication: SessionAccessAuthentication;
+    machineVerified?: boolean;
 }>): Promise<SessionMessageReplyMachinePendingPageV1> {
     const empty = { v: 1 as const, entries: [], nextAfter: null };
-    if (!await isSessionMessageReplyMachineCurrentInTx(tx, params)) return empty;
+    if (!params.machineVerified && !await isSessionMessageReplyMachineCurrentInTx(tx, params)) return empty;
     const originals = await listOriginalReplyKeysInTx(tx, { machineId: params.machineId, accountId: params.accountId }, params.after);
     const entries: SessionMessageReplyMachinePendingPageV1['entries'] = [];
     const replies = await readSessionMessageRepliesInTx(tx, { ...params, recoveryMachineId: params.machineId,

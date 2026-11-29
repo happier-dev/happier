@@ -294,7 +294,7 @@ describe('Machine current access (real SQLite)', () => {
             ]);
             expect(observed.reads.filter(read => read === 'account.findUnique')).toHaveLength(1);
             expect(observed.reads.filter(read => read === 'machineKeyEnvelope.findMany')).toHaveLength(1);
-            expect(observed.reads.filter(read => read === 'machine.findMany')).toHaveLength(2);
+            expect(observed.reads.filter(read => read === 'machine.findMany')).toHaveLength(1);
         });
     });
 
@@ -1104,7 +1104,7 @@ describe('Machine current access (real SQLite)', () => {
             const value = await access.resolveMachineAdmissionInTx(observed.tx, { ...actor, rpcMethod: RPC_METHODS.BASH });
             return { value, reads: observed.reads };
         });
-        expect(admitted).toMatchObject({ value: { kind: 'admitted' }, reads: ['machine.findMany', 'machine.findMany'] });
+        expect(admitted).toMatchObject({ value: { kind: 'admitted' }, reads: ['machine.findMany'] });
         await db.machine.update({ where: { id: f.machine.id }, data: {
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [2] }, sessionSpawn: { protocolVersions: [1] } },
         } });

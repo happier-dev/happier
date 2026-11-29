@@ -83,7 +83,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             return Reflect.apply(target, receiver, args);
         } });
         try {
-            const readsPerRequest = relationship === 'owner' ? 1 : 2;
+            const readsPerRequest = 1;
             for (let index = 0; index < 16; index++) {
                 expect(await call()).toHaveBeenCalledWith({ ok: true, result: { status: 'ready' } });
                 expect(reads).toBe((index + 1) * readsPerRequest);

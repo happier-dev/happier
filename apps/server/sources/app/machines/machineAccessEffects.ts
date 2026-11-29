@@ -115,9 +115,18 @@ export async function applyMachineAccessImpactsInTx(
     }
     if (beforeByMachine.size === 0) return { changedAccountIds: [], revokedAccountIds: [] };
 
+    const machineIds = [...beforeByMachine.keys()];
     const accountIds = [...new Set([...beforeByMachine.values()].flatMap(before => [...before.keys()]))];
-    const after = await readMachineAccessProjectionsInTx(tx, [...beforeByMachine.keys()], accountIds);
-    const managers = await readMachineManageRecipientsInTx(tx, [...beforeByMachine.keys()]);
+    const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds);
+    const allAccountIds = [...new Set([...accountIds, ...[...audiences.values()].flat()])];
+    const graph = await readMachineRoleGraphForMachinesInTx(tx, machineIds, allAccountIds);
+    const sources = new Map([...graph].map(([id, row]) => [id, contributions(row)]));
+    const roles = projectMachineRoles(graph, allAccountIds, sources);
+    const after = new Map(machineIds.map(machineId => [machineId, new Map(accountIds.map(accountId => [accountId, {
+        role: roles.get(machineId)?.get(accountId) ?? null,
+        sources: new Set((sources.get(machineId) ?? []).filter(source => source.accountIds.includes(accountId)).map(source => source.principal)),
+    }]))]));
+    const managers = new Map([...audiences].map(([id, recipients]) => [id, recipients.filter(accountId => roles.get(id)?.get(accountId) === 'manage')]));
     const changedAccountIds = new Set<string>();
     const revokedAccountIds = new Set<string>();
     const publications: Array<{ machineId: string; changed: Set<string>; revoked: Set<string>; manageLost: Set<string> }> = [];

@@ -42,6 +42,20 @@ export async function readMachineAvailabilityState(params: Readonly<{
     return classifyMachineAvailabilityState(machine);
 }
 
+export async function readMachineAvailabilityStates(params: Readonly<{
+    accountId: string;
+    machineIds: readonly string[];
+}>): Promise<ReadonlyMap<string, MachineAvailabilityState>> {
+    const uniqueIds = [...new Set(params.machineIds)];
+    if (uniqueIds.length === 0) return new Map();
+    const machines = await db.machine.findMany({
+        where: { accountId: params.accountId, id: { in: uniqueIds } },
+        select: { id: true, revokedAt: true, replacedByMachineId: true },
+    });
+    const byId = new Map(machines.map(machine => [machine.id, machine]));
+    return new Map(uniqueIds.map(id => [id, classifyMachineAvailabilityState(byId.get(id) ?? null)]));
+}
+
 /**
  * Reads the sole server-visible current daemon Iroh identity. The authenticated
  * Machine socket replaces this complete projection and the server assigns its

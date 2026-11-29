@@ -4,14 +4,14 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { createFakeSocket, getSocketHandler } from '../testkit/socketHarness';
 
-const machineFindFirst = vi.fn(async (): Promise<{ revokedAt: Date | null; replacedByMachineId: string | null }> => ({
-  revokedAt: null,
-  replacedByMachineId: null,
-}));
+const machineFindMany = vi.fn(async (args?: { where?: { id?: { in?: string[] } } }): Promise<Array<{ id: string; revokedAt: Date | null; replacedByMachineId: string | null }>> => {
+  const ids = args?.where?.id?.in ?? ['machine-source', 'machine-target'];
+  return ids.map(id => ({ id, revokedAt: null, replacedByMachineId: null }));
+});
 vi.mock("@/storage/db", () => ({
   db: {
     machine: {
-      findFirst: machineFindFirst,
+      findMany: machineFindMany,
     },
   },
 }));
@@ -19,7 +19,10 @@ vi.mock("@/storage/db", () => ({
 describe('machineTransferHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    machineFindFirst.mockResolvedValue({ revokedAt: null, replacedByMachineId: null });
+    machineFindMany.mockImplementation(async (args?: { where?: { id?: { in?: string[] } } }) => {
+      const ids = args?.where?.id?.in ?? ['machine-source', 'machine-target'];
+      return ids.map(id => ({ id, revokedAt: null, replacedByMachineId: null }));
+    });
   });
 
   afterEach(() => {
@@ -65,7 +68,10 @@ describe('machineTransferHandler', () => {
 
   it('rejects server-routed transfer envelopes from replaced source machines', async () => {
     const { machineTransferHandler } = await import('./machineTransferHandler');
-    machineFindFirst.mockResolvedValueOnce({ revokedAt: null, replacedByMachineId: 'machine-current' });
+    machineFindMany.mockResolvedValueOnce([
+      { id: 'machine-source', revokedAt: null, replacedByMachineId: 'machine-current' },
+      { id: 'machine-target', revokedAt: null, replacedByMachineId: null },
+    ]);
     const emit = vi.fn();
     const to = vi.fn(() => ({ emit }));
     const socketEmit = vi.fn();
@@ -88,9 +94,9 @@ describe('machineTransferHandler', () => {
       },
     });
 
-    expect(machineFindFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: { accountId: 'user-1', id: 'machine-source' },
-      select: { revokedAt: true, replacedByMachineId: true },
+    expect(machineFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { accountId: 'user-1', id: { in: ['machine-source', 'machine-target'] } },
+      select: { id: true, revokedAt: true, replacedByMachineId: true },
     }));
     expect(to).not.toHaveBeenCalled();
     expect(socketEmit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, {
@@ -101,9 +107,10 @@ describe('machineTransferHandler', () => {
 
   it('rejects server-routed transfer envelopes to replaced target machines', async () => {
     const { machineTransferHandler } = await import('./machineTransferHandler');
-    machineFindFirst
-      .mockResolvedValueOnce({ revokedAt: null, replacedByMachineId: null })
-      .mockResolvedValueOnce({ revokedAt: null, replacedByMachineId: 'machine-current' });
+    machineFindMany.mockResolvedValueOnce([
+      { id: 'machine-source', revokedAt: null, replacedByMachineId: null },
+      { id: 'machine-target', revokedAt: null, replacedByMachineId: 'machine-current' },
+    ]);
     const emit = vi.fn();
     const to = vi.fn(() => ({ emit }));
     const socketEmit = vi.fn();
@@ -126,13 +133,9 @@ describe('machineTransferHandler', () => {
       },
     });
 
-    expect(machineFindFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: { accountId: 'user-1', id: 'machine-source' },
-      select: { revokedAt: true, replacedByMachineId: true },
-    }));
-    expect(machineFindFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: { accountId: 'user-1', id: 'machine-target' },
-      select: { revokedAt: true, replacedByMachineId: true },
+    expect(machineFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { accountId: 'user-1', id: { in: ['machine-source', 'machine-target'] } },
+      select: { id: true, revokedAt: true, replacedByMachineId: true },
     }));
     expect(to).not.toHaveBeenCalled();
     expect(socketEmit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, {
