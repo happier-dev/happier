@@ -1061,4 +1061,24 @@ describe('Tasks through a separately authored source and registered aggregate Ac
             expect(rows.rows[0]?.revision).toBe(1);
         });
     });
+
+    it('links session, originError, and originReview together on create without colliding on the same user-mark row', async () => {
+        await withExternalTaskSource(async ({ aggregate }) => {
+            const originReview = { reviewId: 'review-selected', findingIds: ['finding-1', 'finding-2'] };
+            const result = await aggregate.invokeAction('tasks/create-v1', {
+                v: 1, source, sourceInstanceId: instanceId, kindId: 'issue', fields: { title: 'Both origins' },
+                linkSession: 'task-session', originError, originReview,
+            }, { surface: 'agent' });
+            expect(result).toMatchObject({
+                kind: 'createdAndLinkAttempted',
+                sessionLink: 'linked',
+                originErrorLink: 'linked',
+                reviewLink: 'linked',
+            });
+            expect(await aggregate.invokeAction('tasks/read-origin-error-v1', { v: 1, entryRef }, { surface: 'agent' }))
+                .toEqual({ v: 1, originError });
+            expect(await aggregate.invokeAction('tasks/read-origin-review-v1', { v: 1, entryRef }, { surface: 'agent' }))
+                .toEqual({ v: 1, originReview });
+        });
+    });
 });
