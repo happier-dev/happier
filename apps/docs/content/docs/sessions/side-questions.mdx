@@ -7,8 +7,9 @@ Use a side question to clarify what the Agent is doing while the main turn conti
 
 ## Availability
 
-Side questions are in unreleased 0.3 development builds. They need a reachable
-session Machine and a ready Agent to answer.
+Side questions are in unreleased 0.3 development builds. They need Subagents
+enabled on the session's Home, a reachable Machine, and an Agent that is ready
+to answer.
 
 ## Ask and use an answer
 
@@ -28,9 +29,10 @@ in-progress question from its own panel.
 The panel shows whether the answer starts from a fork of this conversation,
 a replay of recent conversation, or an empty conversation. **Same as this session**
 can use a native fork when the Agent, model and session support it. A different
-Agent or model uses replayed context. **Side questions** settings let you choose
-who answers, whether it can use tools, and how much context to replay. Reading
-further back requires tools and **Can read the full transcript**.
+Agent or model uses replayed context. In **Settings → Sessions → Resume and handoff**,
+look under **Side questions** to choose who answers, whether it can use tools,
+and how much context to replay. Reading further back requires tools and
+**Can read the full transcript**.
 
 ## Related
 

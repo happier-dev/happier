@@ -140,9 +140,12 @@ What to expect:
 
 ## Mobile behavior
 
-On mobile/native clients, Happier renders the terminal through an embedded WebView terminal surface.
+On mobile, Happier can use an embedded WebView terminal. Unreleased 0.3 builds
+can also use GhosttyKit on iOS or Termux on Android when the Home enables the
+corresponding native renderer and the installed app supports it. The terminal
+uses the WebView when the native renderer is unavailable.
 
-That gives you:
+The mobile terminal gives you:
 
 - live terminal input and output,
 - resize handling,

@@ -45,8 +45,9 @@ Keep that wrapper; a bare definition or YAML is not the document format.
 Before starting, check out the intended commit on the target Machine at the
 target Project directory. `repo_file` reads the file from that Machine's HEAD commit;
 the CI runner's checkout is not uploaded. The Run freezes the accepted definition
-and records the requested path and immutable commit. Uncommitted file edits are
-excluded, so commit your Workflow changes before starting a new Run.
+and records the requested path and immutable commit. Keep the file present
+inside the target Project checkout. Uncommitted edits are excluded from the
+Run, so commit your Workflow changes before starting a new Run.
 
 ## Start and observe the Run
 

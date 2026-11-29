@@ -1,0 +1,67 @@
+---
+title: OpenTelemetry insights
+description: Inspect requests, logs, metrics, and database queries from development and deployed apps.
+---
+
+Open **Telemetry** to inspect a slow route, follow a trace to its logs, or
+check whether a deployment changed your app's latency or error rate.
+
+## Availability
+
+This guide describes unreleased 0.3 development. Use matching components with
+Deployments and the Telemetry plugin available. For a deployed app you need a
+collector Machine that the app can reach and an app configured to export
+OpenTelemetry over HTTP. For a worktree, use [local capture](/organize/projects-and-worktrees#databases-and-telemetry)
+to inspect the selected checkout's requests and database queries.
+
+## Connect the app and verify data
+
+1. Open the Environment's **Telemetry** tab and set up its collector. Use the
+   [deployment setup](/extras/deploy-an-app#production-telemetry-in-development)
+   to pick a supported route and enable the signals you need.
+2. If the app needs instrumentation, choose **Add telemetry to this app** to
+   open an editable Session brief. Review the brief before sending it to an
+   Agent. Keep the ingest token in server-side configuration when reporting
+   [browser exceptions](/extras/deploy-an-app#verify-browser-exception-capture).
+3. Redeploy to apply exporter settings, then exercise an instrumented route.
+   **Waiting for first data** means the selected collector has yet to retain
+   a sample. When data arrives, check its service, version and time.
+
+The collector accepts OTLP over HTTP as protobuf or JSON, with optional gzip.
+Enable **Metrics**, **Exceptions**, or **App LLM cost** in the Environment if you
+need those views. What they show depends on what your app emits and the collector
+retains.
+
+## Investigate a slow or failing request
+
+Open a route under **Endpoints** and select a retained trace. Inspect its spans
+and linked logs. Captured database spans can show repeated query shapes for a
+request when the instrumentation emits them. Use **Metrics** to check runtime
+and traffic measurements for the selected period, or **LLM calls** to inspect
+model activity reported by the app. Enable **Exceptions** to see grouped issues
+in **PRs & Issues**, then open an occurrence to read the captured stack.
+
+To keep watch on a route, [add a Key flow check](/extras/deploy-an-app#check-an-endpoint-with-a-key-flow).
+For deployments, **Compare each deploy with the one before** opens a Workflow
+draft for the selected Environment. Choose the service, measure, observation
+window and regression threshold. Save and arm the Workflow to compare retained
+measurements after successful deploys. It can start the diagnosis Session you
+configured when the comparison finds a regression.
+
+To keep a view at hand, add **App vitals**, **Metric**, or **Slowest routes**
+from **Telemetry** in the widget picker.
+
+## Where data is retained
+
+The collector Machine holds retained traces, logs and raw exception occurrences.
+PRs & Issues keeps an Account issue summary so you can still see the issue when
+the collector is unavailable. The collector masks known secret patterns and
+normalizes supported SQL. Keep credentials and sensitive application data out
+of exports. [Sampling and retention settings](/extras/deploy-an-app#production-telemetry-in-development)
+affect which traces are still available when you investigate.
+
+## Related
+
+- [Deploy an app on your Machine](/extras/deploy-an-app)
+- [Database Workbench](/extras/database-workbench)
+- [Monitor deployed services](/extras/monitoring)

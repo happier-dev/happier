@@ -21,9 +21,9 @@ development-only behavior, not released availability.
 Open **Artifacts** in the app navigation. Search matches titles; **Kind** narrows
 the collection, and **Sort** orders it by recently updated, recently created,
 title or **Largest first**. Each artifact shows the space it takes on the Home:
-its current version, the versions it keeps and its files. An artifact the Home
-has not measured yet shows a dash and sorts last. Choose **Grid** for previews or
-**List** for a compact view. Happier remembers that choice on the device.
+its current version, retained versions and files. An artifact the Home
+has not measured yet shows a dash and sorts last. Choose **Grid** for previews,
+**List** for a compact view, or **Folders** to browse your folder tree. Happier remembers that choice on the device.
 
 On a wide screen, a document opens beside the collection. On a phone, it opens
 as its own page. Prompts, Boards, Workflows, Roles and launch profiles open in
@@ -86,13 +86,29 @@ Choose **New document**, enter a title and content, then **Save**. Use **Edit**
 on the document to change it later. If you cancel with unsaved changes, Happier
 asks before discarding them.
 
+In a Session, ask an Agent with access to `artifact.create` to save a plan or
+report as a document. For a file in its workspace, it can use
+`artifact.publish_from_file`. Review any approval before the save proceeds.
+If you want others to see the result, grant access from the saved Artifact's
+**Share** controls or review a separate sharing request.
+
+To copy a file yourself, open **Files** in a Session or Project and choose
+**Save as Artifact…** from the file's menu. Check the title and audience, then
+choose **Save as Artifact**. The copy starts private, with the source Team
+available when Happier can verify it. For a folder, choose its HTML entry
+page to save the folder as one HTML Artifact. Saving leaves the workspace
+unchanged. If the copy succeeds and sharing fails, retry sharing from the
+save dialog or open the Artifact and share it there.
+
 ## Passage comments and proposed edits in development
 
 The unreleased 0.3 Actions can discuss prose Docs through a
 [Home Discussion](/accounts/session-sharing#home-discussions-03-development).
 They require current Doc access; posting also checks the Discussion's access
 and whether its audience may receive the passage. The Conversations feature
-must be enabled for comments and proposals.
+must be enabled for comments and proposals. Passage comments apply to prose
+Docs. Select the passage to start a thread. If the text changes, the thread
+keeps its original quote and can be reattached to a new selection.
 
 Use `doc.read` to read the current text and revision, `doc.comment.reply` to
 comment or reply, and `doc.edit.propose` to save a proposed change with its
@@ -144,7 +160,10 @@ The recipient must already have access. Granting Account or Team access does
 not make the artifact public. See [Sharing and Teams](/accounts/session-sharing) for
 the surrounding Account and Team model.
 
-Public links disclose stored content to anyone who has the link. In the
+Public links disclose stored content to anyone who has the link. For an
+eligible document, open **Share** and use **Public link**. You can set an
+expiration or open limit, require consent, review link activity, or turn the
+link off. In the
 **unreleased 0.3 development version**, an isolated share domain is preferred.
 When it is unavailable, the Home owner can enable **Allow public links on this
 hostname** in **Home administration → Reach**. This default-off setting needs a
@@ -166,6 +185,13 @@ Public viewers never receive authenticated Actions or Resources.
 If link creation fails, the saved Artifact stays unchanged. Retry from its
 **Share** controls; you do not need to save another copy. An unconfirmed
 network-off restriction is reported as an unknown outcome, not a usable link.
+
+## Download a copy
+
+Download supported document files to the device you are using. The
+`artifact.export` Action can also write a binary document to the invoking
+Session's workspace. Prompt documents download as Markdown. Existing
+workspace files require explicit approval to overwrite.
 
 ## Storage and failed saves
 

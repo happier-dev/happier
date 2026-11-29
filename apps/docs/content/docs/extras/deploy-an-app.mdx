@@ -65,8 +65,10 @@ setup, not a live quote.
 ## Connect Vercel for deployments
 
 In unreleased 0.3 development source, connect Vercel by signing in through a
-configured Home or by supplying a personal access token. Select the Vercel team
-in Happier. When you choose an existing target, select the project to link.
+configured Home or by supplying a personal access token. Follow the
+[Vercel connection steps](/plugins/services/auth-connected-services#vercel-deployment-connections-in-development)
+to choose the team and project scope. When you choose an existing deployment
+target, select the project to link.
 For Sandbox creation, also select a project on the Connected Account. A
 team-only Sandbox check returns `vercel_project_required` with an account link
 to [choose a project](/plugins/services/auth-connected-services#choose-a-project-for-vercel-sandboxes).
@@ -142,16 +144,16 @@ Live validation of the Railway deployment and database journeys remains pending.
 - Permission to manage the Project and deploy on the selected Machine.
 - Docker Engine, Compose, and Buildx available to the daemon user on that Machine,
   including permission to access Docker. Buildx is needed even for image-only deployments.
-- For a public address: a hostname you control and an ingress route. Direct public
-  ingress needs ports 80 and 443 available to Happier's Caddy proxy; Tunnel ingress
-  is the alternative when another proxy owns those ports.
+- For a public address: an ingress route and, for a custom domain, a hostname
+  you control. Direct public ingress needs ports 80 and 443 available to Happier's
+  Caddy proxy. Tunnel ingress is an option when another proxy owns those ports.
 - For the backup steps: a deployed PostgreSQL database, S3-compatible backup storage,
   and Saved Secrets for its access key ID, secret access key, and repository password.
   Keep the repository password available for recovery.
 
-The backup and restore example below is PostgreSQL. Do not assume another
-database has the same support merely because it appears in the Store.
-MySQL backup and restore are not supported yet.
+The backup and in-place restore example below uses PostgreSQL. Supported
+managed MySQL and MariaDB deployments follow the
+[fresh database restore](/extras/deploy-an-app#restore-mysql-or-mariadb) flow.
 
 ## 1. Set up the Machine
 
@@ -160,10 +162,15 @@ Home. In the desktop app, use **Setup wizard** → **Set up this computer** for 
 local computer, or **Add machine over SSH** from the Machines settings screen
 for another computer.
 
-Wait until the Machine is online before choosing it for deployment. On the
-Machine, check that the daemon user can run `docker compose version` and
-`docker buildx version`. If deployment preparation offers a Machine setup review,
-read and apply the proposed setup before continuing.
+Wait until the Machine is online before choosing it for deployment. To prepare
+a Machine you manage, open **Machines**, select it, and open **Setup**. Choose
+a setup recipe, such as **Docker Engine**, or apply a Machine Preset. The
+review shows the proposed changes before they run. The recipes you can use
+depend on the Machine and its runtime.
+
+On the Machine, check that the daemon user can run `docker compose version`
+and `docker buildx version`. If deployment preparation offers a Machine setup
+review, read and apply the proposed setup before continuing.
 
 ## 2. Create and deploy an Environment
 
@@ -224,10 +231,13 @@ Choose the repository and base ref, controller, and the data and Domain options
 for preview Environments. The source status shows whether the configured trigger
 uses webhook delivery or checkpointed pull.
 
-Review the proposed head before deploying changes from a fork. Fork previews
-use their own data and bindings. A preview can start with an empty database
-where the template offers that choice. See [Saved Secret bindings](/plugins/services/secrets)
-for how integrations carry references into a later approved operation.
+When you create a preview template, fork previews start **Off**. If the
+template offers **Approve each commit**, you can admit fork previews one
+reviewed head commit at a time. Fork previews start without the parent
+Environment's data or secret bindings. For eligible non-fork previews, choose
+the data option your template offers, such as an empty database.
+See [Saved Secret bindings](/plugins/services/secrets) for how integrations
+carry references into a later approved operation.
 
 In **PRs & Issues**, open the pull request to see its preview, serving commit,
 and deployment receipt. GitHub can show a successful deployment status even
@@ -299,7 +309,8 @@ removing an export require separate live verification.
 
 ## Production telemetry in development
 
-Use [Monitoring](/extras/monitoring) for saved service checks, and
+Use [OpenTelemetry insights](/extras/telemetry) to investigate collected
+telemetry, [Monitoring](/extras/monitoring) for saved service checks, and
 [Database Workbench](/extras/database-workbench) to inspect the database behind a deployment.
 
 The unreleased telemetry integration connects an app that already exports
@@ -454,12 +465,16 @@ Missing prices leave the check **Unknown**.
 
 ## 3. Add a Domain
 
-Open the Environment's **Domains** tab and choose **Add domain**. Enter the
-hostname, select the service that should receive traffic, and enter that service's
-**Container port**. Set a path only if the address should route a particular path.
-For a native service, enter the **Outside check** path and its **Expected HTTP
-status**. Use the app's readiness endpoint and the status it actually returns.
-Review the ingress choice and submit the change. Complete any approval the app requests.
+Open the Environment's **Domains** tab and choose **Add domain**. Select the
+service that should receive traffic and enter its **Container port**. Enter a
+hostname, or choose **Generate temporary address** when offered. A generated
+`sslip.io` hostname is public and contains the observed ingress IP. If no
+public IPv4 is available, enter a hostname you control or try a tunnel.
+
+Use **Advanced** when you need path routing, a redirect, basic authentication
+or a custom **Outside check**. For a custom check, use the app's readiness
+path and its actual **Expected HTTP status**. Review the ingress choice before
+submitting the change. Complete any approval the app requests.
 
 Direct public routing needs DNS pointing at the serving Machine and reachable
 ports 80/443. If Caddy cannot bind a public port, free the port only when you own
@@ -509,10 +524,24 @@ database service to copy. Save, then choose the Saved Secrets for **Access key I
 **Secret access key**, and **Repository password**. Supply a **Session token** only
 if your storage requires one.
 
+Other destination options can include a folder on the deployment Machine,
+an SFTP server or **Another Machine**. The setup form shows the fields and
+credentials for the selected destination. A backup on the deployment Machine's
+own disk shares that disk's failure risk.
+
 Use **Test** to check the destination, then run **Back up now** and wait for its
 completed result. Open **Verify backup**, select the new snapshot, and use
-**Manifest read-back** to read back its manifest and payload. Verification does
-not restore the database. Check the recent backup history before relying on it.
+**Manifest read-back** to read back its manifest and payload. This checks the
+backup before a restore. Check the recent backup history before relying on it.
+
+To schedule backups, choose **Turn on** under **Nightly backups** and review
+the schedule. The Workflow backs up the configured data, verifies each
+returned snapshot, then applies the selected retention policy. To rehearse a
+restore, open the **Restore Drill** Workflow starter and select the exact
+snapshot, an existing isolated Environment, and a read-only query for checking
+the recovered data. Save and schedule the Workflow when those choices are in
+place. The drill stops the isolated Environment's services after the run and
+keeps the Environment for the next drill.
 
 <Callout title="Storage evidence">
 The development backup → daemon restart → restore journey passed with PostgreSQL
@@ -523,8 +552,9 @@ and perform a restore rehearsal before relying on it for important data.
 
 ## 5. Restore the database
 
-Restoring replaces the database's current data. Choose a time when the app can
-be interrupted, and make sure the selected backup is the one you intend to use.
+The PostgreSQL restore below replaces the database's current data. Choose a
+time when the app can be interrupted, and make sure the selected backup is the
+one you intend to use.
 
 1. Open **Restore a backup** and select an available restore point. A snapshot
    marked as unavailable cannot be restored from this screen.
@@ -538,6 +568,16 @@ be interrupted, and make sure the selected backup is the one you intend to use.
 In the tested development journey, a fresh backup remained selectable after the
 executing daemon restarted, and restore returned the original PostgreSQL rows.
 This does not establish recovery from lost backup records or damaged storage.
+
+### Restore MySQL or MariaDB
+
+A supported MySQL or MariaDB service on your own Machine can take a logical
+backup. In **Restore a backup**, select a backup run that offers **New private
+database**, then choose **Check backup**. After reviewing the source backup
+and new destination, choose **Restore backup**. Happier restores and verifies
+the data in a new private database. Existing apps keep their database
+connections. Check the restored database before deciding whether to change an
+app's connection. This flow uses a recorded backup from the same Environment.
 
 ## When something needs attention
 
@@ -559,6 +599,7 @@ This does not establish recovery from lost backup records or damaged storage.
 
 - [Onboarding](/getting-started/onboarding) — connect a Machine to your Home.
 - [Connected services](/accounts/connected-services) — manage service connections.
+- [Database Workbench](/extras/database-workbench) — inspect and query a database.
 - [Self-hosting](/self-hosting) — operate the Happier server itself.
 
 ## Deploy a Machine folder with an Action

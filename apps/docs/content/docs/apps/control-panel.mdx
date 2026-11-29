@@ -260,6 +260,27 @@ storage charges. Same-Machine recovery and complete cleanup still need qualifica
 against an authorized Vercel resource. See
 [Vercel persistence and deletion](https://vercel.com/docs/sandbox/concepts/persistent-sandboxes#delete-a-sandbox).
 
+### Computer control and screen capture in 0.3 development
+
+On a connected **Machine** you manage, open **Computer control**. Enable a
+provider and choose **Make default** if it should handle Computer Use on that
+Machine. Happier checks the provider on the Machine and offers a retry if
+installation fails. Available windows, displays and controls depend on the
+provider, operating system and permissions.
+
+When a Session asks to use a computer, review the selected window or display
+and the requested access. In **Share window**, choose **See it** to share
+screenshots, or **See and use it** to allow input under the Session's approval
+policy. Window sharing currently requires a supported Linux desktop. Use the
+picker on the same Machine as the Session.
+
+On a supported desktop app, open **Screen capture** in desktop settings to
+change the capture and recording shortcuts, choose where captures are saved
+and check any permissions your OS requires. A capture shortcut can be
+unavailable on your platform. Control a Machine from the app where the
+Machine's provider supports it, and use the desktop app on your own computer
+for its native capture shortcuts.
+
 ### Local self-hosted Relay runtime
 
 If you are running a self-hosted Relay locally, the app can also manage the local Relay runtime:

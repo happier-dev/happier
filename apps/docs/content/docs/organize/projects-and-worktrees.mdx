@@ -82,11 +82,26 @@ and diffs, and search the checkout. Text search uses ripgrep (`rg`) in the
 workspace. Open the Project's **Shell** to run commands from the remote
 checkout. These tools can run before you start an Agent session.
 
-Start **New session** from the remote Project with its checkout selected to
-run the Agent on the server in that folder. Edits are made in place. To work
-in a copy, choose **Open this branch on another machine** from the checkout
-selector and create a copy on the controller. Open the copied checkout and
-start the session there.
+Start **New session** from the remote Project with its checkout selected.
+Open **Where it runs**. **In** the workspace is the default and runs the Agent
+in the workspace's own files. To run on the controller, pick a mode under
+**On [Machine], in a copy**:
+
+- **Copy once** includes uncommitted changes and leaves ignored files behind.
+  The Agent's changes stay in the copy until you choose what to bring back.
+- **Git clone** checks out the repository and branch without the remote
+  workspace's local changes.
+- **Keep in sync one way** keeps bringing edits from the remote workspace into
+  the controller's copy.
+- **Two-way sync** sends the Agent's edits and deletions to the remote workspace
+  while the Session runs. Review files that change on both sides.
+
+For a **Copy once** Session, choose **Bring back…** on a turn's changed-files
+card. Review the diffs, select what to return, then choose **Apply** with the
+displayed file count. Files that changed in both places keep the original
+version until you explicitly choose **Use the sandbox’s** for that file.
+Commits, Git settings, hooks and ignored files stay in the copy. If the copy's
+original baseline is unavailable, Happier shows the diff for manual application.
 
 ### Start, reconnect or forget
 

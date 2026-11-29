@@ -8,8 +8,9 @@ Use Database Workbench to inspect the database behind a checkout or deployment.
 ## Availability
 
 This guide describes unreleased 0.3 development with the Database plugin
-available on the Machine. The operations offered depend on the database engine,
-target, and your access. Supported targets can use PostgreSQL, MySQL or SQLite.
+available on the Machine. Workbench includes PostgreSQL, MySQL and SQLite.
+Enabled plugins can contribute other database engines, with their own supported
+operations. Check the operations shown for your selected database and login.
 
 ## Select a database
 
@@ -30,15 +31,33 @@ parameters. SQL history is kept on the current device for that target.
 Stage edits and review the proposed changes before choosing **Apply**. If a row
 changed meanwhile, reload its current values or take the edit back. For a deployed
 database, check the target Environment and whether a backup and writer login
-are available. An Agent uses the database's configured agent access level.
+are available.
+
+## Set access for Agents
+
+Open **Read only** or **Can edit**, choose an **Agents** level and save. A
+discovered worktree database starts at **Read and write (asks first)**. A manually
+connected database starts at **Read**. The Machine stores the choice for each
+of these targets.
+
+For a deployed database, an Environment manager sets the Agent level and who can
+edit under [Database access](/organize/projects-and-worktrees#databases-and-telemetry).
+An Agent can use only the intersection of the person's access and the configured
+Agent level. **Read and write (no approval)** still honors stricter Action
+approval policy. A deployed database also needs a working write login for edits.
 
 ## Investigate queries
 
-Supported PostgreSQL targets show statement statistics and activity in
-**Insights**. Local capture can show statements associated with a worktree
-request and flag likely N+1 queries. Use [index suggestions](/organize/projects-and-worktrees#check-for-index-suggestions)
-when the database and query qualify. To inspect requests and exceptions from
-a deployed app, configure [production telemetry](/extras/deploy-an-app#production-telemetry-in-development).
+In **Insights**, use **Statements** and **Activity** where the selected target
+and login expose them. **Findings** surfaces observations from that database.
+For a worktree with capture enabled, **Queries** shows captured statements. Open
+the associated request to inspect suspected N+1 queries.
+
+Use [index suggestions](/organize/projects-and-worktrees#check-for-index-suggestions)
+with a qualifying statement on a direct PostgreSQL 16 or later connection
+with HypoPG. The estimates describe a hypothetical index and leave the database's
+indexes intact. Use [OpenTelemetry insights](/extras/telemetry) for requests and
+exceptions from an instrumented app.
 
 ## Related
 

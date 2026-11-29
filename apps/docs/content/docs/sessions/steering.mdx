@@ -22,17 +22,18 @@ The main session composer's **Stop run** control follows the active agent's turn
 
 ## Busy-session send policy
 
-In the app, open:
+In the app, open **Settings → Sessions → Composer and sending** and choose **While the agent is working**:
 
-1. **Settings**
-2. **Session**
-3. **Message sending**
-4. **When the agent is busy (steer-capable)**
+- **Steer** (default): add your message to the active turn when it can accept input. If steering is unavailable, the message waits in Pending.
+- **Queue**: keep the message in Pending; it is sent after the turn.
+- **Interrupt**: stop the current turn, then send.
 
-You can choose:
+Some messages need a separate choice. If a slash command or a permission change
+cannot apply mid-turn, the composer can ask you to **Queue for after turn** or
+**Interrupt & send now**. When supported, it can also apply the change and steer
+or steer with the current settings.
 
-- **Steer immediately**: send immediately and steer the active turn.
-- **Server pending**: store message in pending queue first.
+See [Pending queue](/sessions/pending-queue#message-sending-settings) for details.
 
 ## Execution-run delivery modes
 

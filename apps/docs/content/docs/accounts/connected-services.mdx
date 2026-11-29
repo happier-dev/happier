@@ -390,10 +390,10 @@ a success notification, and replaying the same receipt does not send another one
 
 ## Choosing accounts on a swap
 
-For the upcoming 0.3 default, new pools start with automatic switching enabled.
-Open the pool's **Behavior** controls to turn it off when you want to choose
-accounts yourself. A switch still needs an eligible account and a reason allowed
-by the pool's policy. Check the saved policy on a pool you already created.
+In 0.3 development, automatic switching is on by default for new pools, with
+early switching at 15% quota remaining. Existing pools keep their saved settings.
+Open the pool's **Behavior** controls to turn automatic switching off. A switch
+still needs an eligible account and a reason allowed by the pool's policy.
 
 In 0.3 development, a confirmed reauthentication failure on a pool's active
 account triggers its existing automatic-switch policy. When automatic switching

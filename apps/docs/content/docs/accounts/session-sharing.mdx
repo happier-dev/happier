@@ -27,9 +27,10 @@ available wherever session sharing is on, and a Home with session sharing turned
 off closes it too. It uses the same access authority as direct sharing. This is development-channel behavior, not a stable-release
 availability claim.
 
-Machine sharing is separate, incomplete 0.3 development work and has not shipped.
-A Session share does not grant general access to its computer, and Machine access
-alone does not share somebody else's Sessions or credentials.
+Machine sharing is unreleased 0.3 development behavior. Session access and
+Machine access use separate grants. Sharing the Machine gives a recipient a
+place to run their own work. Access to another person's Session transcript or
+Account credentials requires separate authorization.
 
 In unreleased 0.3 development, a Machine **Can use** grant also lets you run
 Workflows and schedules there. The Run and schedule review names the Machine
@@ -138,6 +139,18 @@ The development Machine work summary is a separate, content-free view for the
 owner or someone with current Manage access. It shows people and active-work
 counts, not Session links, messages, prompts or terminal output. Unavailable or
 stale information is not evidence that the Machine is idle.
+
+## Share a Machine (0.3 development)
+
+Open **Machines** and choose the Machine. From its menu, choose **Share…**,
+or open **Security**, then **Sharing**. In **Who has access**, find the person,
+Team or Group and use the row to set **Can use** or **Can manage**. Read the
+execution placement shown in the sharing review. Use **Can manage** for someone
+you trust to administer the Machine and change its access.
+
+To withdraw a grant, open the recipient's row and review its removal. A person
+who still has access through another grant, such as a Team they belong to, can
+keep using the Machine.
 
 ## Share reusable work (0.3 development)
 

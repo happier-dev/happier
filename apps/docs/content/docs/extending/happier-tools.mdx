@@ -204,7 +204,12 @@ User guide: [Inbox and approvals](/sessions/inbox-and-approvals)
 
 Happier no longer needs to stuff a huge fixed action catalog into every prompt.
 
-Instead, agents can discover actions on demand.
+Instead, Agents can discover Actions on demand. Search **Settings → Actions**
+to find the Actions you can configure in the app. In the CLI, use
+`happier actions search` to find an Action and `happier actions get` with its ID
+to see its typed inputs. In an MCP client connected to `happier mcp serve`,
+use `action_spec_search` and `action_spec_get` for the Actions available on that
+surface.
 
 The built-in discovery flow is:
 

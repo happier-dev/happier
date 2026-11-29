@@ -37,6 +37,11 @@ On desktop, the app is intended to be the main control panel for your Happier se
 
 This keeps Relay choice, account context, background-service state, and machine setup visible in one place instead of spreading the flow across separate CLI steps.
 
+In unreleased 0.3 development builds, the desktop notch shows work and requests
+beside your other apps. See [Notch preferences](/organize/attention-surfaces#notch-preferences)
+to choose its position and visibility, and [Session windows](/organize/attention-surfaces#session-windows)
+to open a conversation in a separate window on a supported desktop.
+
 User guides:
 
 - [Setup wizard](/apps/setup-wizard)
@@ -62,7 +67,12 @@ Happier supports push notifications for:
 - permission requests
 - action requests that need a human answer
 
-On iOS and Android, permission/action-request notifications can also expose action buttons and route you back into the correct session, including multi-server flows.
+On iOS and Android, permission and action-request notifications can offer
+buttons that reopen the correct Session, including on another saved Home.
+In unreleased 0.3 development builds, live **Allow** and **Deny** can respond
+in the background on Android and equipped iOS builds when background
+registration is available. iOS requires device authentication. **Answer**
+opens the Session so you can respond in context.
 
 See [Notifications](/extras/notifications-setup) for setup/self-hosting notes and [Notification routing](/extras/notifications-routing) for the exact in-app behavior.
 

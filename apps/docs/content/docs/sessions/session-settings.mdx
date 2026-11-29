@@ -5,28 +5,13 @@ description: Configure session behavior, permissions, transcript presentation, a
 
 The **Session** settings screen controls how Happier sessions behave in the app.
 
-Recent versions split the advanced controls into focused sub-screens so the root page stays easier to scan:
-
-- **Permissions**
-- **Session handoff**
-- **Transcript**
-- **Tool Rendering**
-
-The root session settings screen keeps the most common session-wide controls in one place and links to the more detailed sections when needed.
-
 ## Where to find it
 
-Open:
-
-1. **Settings**
-2. **Session**
-
-From there, use the dedicated entries to open:
-
-- **Permissions**
-- **Session handoff**
-- **Transcript**
-- **Tool Rendering**
+In 0.3 development, open **Settings** and find **Sessions & behavior**. Open
+**Sessions** for session list settings, new session defaults, and links to
+**Composer and sending**, **Limits and usage**, **Resume and handoff**, and
+**Runtime and terminal**. The same Settings group also has **Permissions**,
+**Session handoff**, **Transcript**, and **Tool rendering**.
 
 ## What stays on the main Session screen
 
@@ -537,15 +522,11 @@ In the 0.3 development version, **Link agent names in messages** is on by defaul
 
 Some transcript-related defaults, such as transcript-storage defaults for new sessions, are still backend-aware. That means a built-in backend and a configured ACP backend can have different default behavior.
 
-## Tool Rendering screen
+## Tool rendering screen
 
-The **Tool Rendering** screen controls how tool calls appear in the transcript.
-
-It contains:
-
-- default tool-detail behavior
-- per-tool overrides
-- separate overrides for the expanded/full view
+Set the default detail under **Tool calls** in **Settings → Transcript**.
+Open **Tool detail overrides** there, or **Tool rendering** from Settings, to
+set separate overrides for individual tools in collapsed and expanded views.
 
 This is useful when you want different defaults for tools like:
 
