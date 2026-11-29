@@ -5,7 +5,11 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { projectRuntimeAccountRowsInput, type ProjectRuntimeAccountAccess } from '@/workspaces/projectAccountRows';
 import { readProjectRuntimeAdmissionRefusal, type ProjectFiniteActionRuntime } from './projectFiniteAction';
-import { resolveProjectSetupAcceptedWorkspace, type ProjectSetupAcceptedAssociation } from './projectSetupAcceptedWorkspace';
+import {
+    resolveProjectSetupAcceptedWorkspace,
+    resolveProjectSetupAcceptedWorkspaceWithOrganization,
+    type ProjectSetupAcceptedAssociation,
+} from './projectSetupAcceptedWorkspace';
 import { inspectProjectSetup, type ProjectSetupInspection } from './projectSetupPreparation';
 import { resolveProjectRequesterSecretInputs } from './projectSetupRequesterInputs';
 import { readProjectEffectiveDefinition, type PendingProjectSharedSetupInput } from './projectEffectiveDefinition';
@@ -105,12 +109,12 @@ export async function readProjectEffectiveDefinitionFromRuntime(input: Readonly<
     const signal = input.context.signal ? AbortSignal.any([ingress.signal, input.context.signal]) : ingress.signal;
     const refusal = await readProjectRuntimeAdmissionRefusal(runtime, { ...ingress, signal });
     if (refusal) throw Object.assign(new Error(refusal.errorCode), { code: refusal.errorCode });
-    const association = await resolveProjectSetupAcceptedWorkspace({ address: workspace,
-        ...projectRuntimeAccountRowsInput(runtime), serverId: workspace.serverId,
-        serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal });
     const account = projectRuntimeAccountRowsInput(runtime);
-    const acceptedSetup = await readAcceptedProjectSetupForProject({ account, project: association.project,
+    const { association, organization } = await resolveProjectSetupAcceptedWorkspaceWithOrganization({ address: workspace,
+        ...account, serverId: workspace.serverId,
         serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal });
+    const acceptedSetup = await readAcceptedProjectSetupForProject({ account, project: association.project,
+        serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal, organization });
     if (acceptedSetup.kind === 'unavailable') throw Object.assign(new Error(acceptedSetup.code), { code: acceptedSetup.code });
     const sourceId = input.reviewSharedSetup?.sourceId ?? association.workspace.source?.sourceId;
     let publishedSetup: PublishedProjectSetupRead | undefined;

@@ -134,4 +134,65 @@ describe('processOwnershipRuntime root observation boundary', () => {
         await expect(runtime.resolveSnapshot({ status: 'ok', capturedAtMs: 1000, logicalCpus: 1, rows: [] }))
             .resolves.toEqual({ status: 'unavailable', reason: 'read_failed' });
     });
+
+    it('reads cwd only for listening PIDs when input.listeners is wired and fields omit cwd', async () => {
+        const listenerPid = process.pid + 10;
+        const otherPids = Array.from({ length: 20 }, (_, index) => process.pid + 20 + index);
+        const procfs = localServiceProcfsFixture([
+            { pid: listenerPid, cwd: '/workspace/demo' },
+            ...otherPids.map(pid => ({ pid, cwd: '/workspace/other' })),
+        ]);
+        const cwdReads: string[] = [];
+        let activeListeners: Array<{ pid?: number; port: number }> = [];
+        const runtime = createProcessOwnershipRuntime({
+            daemonScopeKey: '123456789abc',
+            platform: 'linux',
+            listeners: () => activeListeners.map(item => ({
+                pid: item.pid,
+                protocol: 'tcp' as const,
+                host: '127.0.0.1',
+                port: item.port,
+            })),
+            censusDependencies: {
+                platform: 'linux',
+                linuxBoundary: {
+                    ...procfs,
+                    readlink: async path => {
+                        if (path.endsWith('/cwd')) cwdReads.push(path);
+                        return procfs.readlink(path);
+                    },
+                },
+            },
+            listRoots: snapshot => listHappierProcessRoots({
+                snapshot,
+                platform: 'linux',
+                daemonScopeKey: '123456789abc',
+                trackedSessions: [{
+                    pid: process.pid,
+                    happySessionId: 'session-1',
+                    processStartTimeMs: snapshot.rows.find(row => row.pid === process.pid)!.start.startTimeMs,
+                }],
+            }),
+        });
+
+        // 0 listeners -> 0 /cwd reads.
+        const noListenerRead = await runtime.readOwners({
+            freshness: 'fresh',
+            fields: ['cgroup', 'ownershipEnvironment'],
+        });
+        expect(noListenerRead.status).toBe('ok');
+        expect(cwdReads).toEqual([]);
+
+        // 1 listener -> only that 1 listening PID has /cwd read.
+        activeListeners = [{ pid: listenerPid, port: 3000 }];
+        const oneListenerRead = await runtime.readOwners({
+            freshness: 'fresh',
+            fields: ['cgroup', 'ownershipEnvironment'],
+        });
+        expect(oneListenerRead.status).toBe('ok');
+        expect(cwdReads).toEqual([`/proc/${listenerPid}/cwd`]);
+        if (oneListenerRead.status !== 'ok') throw new Error('expected ok');
+        expect(oneListenerRead.snapshot.rows.find(row => row.pid === listenerPid)?.cwd).toBe('/workspace/demo');
+        expect(oneListenerRead.snapshot.rows.find(row => row.pid === otherPids[0])?.cwd).toBeUndefined();
+    });
 });

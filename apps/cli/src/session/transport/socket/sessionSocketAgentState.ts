@@ -3,6 +3,7 @@ import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1 } fro
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { createSessionScopedSocket, createSessionScopedSocketConnection, createUserScopedSocketConnection } from '@/api/session/sockets';
+import { acquireSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
@@ -22,45 +23,122 @@ export function observeSessionSocketEvents(
   opts: { token: string; sessionId?: string; serverUrl?: string; scope?: 'user' },
   handlers: { onUpdate?: (value: unknown) => void; onEphemeral?: (value: unknown) => void; onConnected?: () => void; onError: (error: unknown) => void },
 ): Readonly<{ dispose: () => Promise<void> }> {
-  const supervisor = createManagedConnectionSupervisor({
-    ...DEFAULT_MANAGED_CONNECTION_POLICY,
-    createTransport: () => {
-      const connection = (() => {
-        if (opts.scope === 'user') return createUserScopedSocketConnection(opts);
-        if (!opts.sessionId) throw new Error('session_observation_id_required');
-        return createSessionScopedSocketConnection({ ...opts, sessionId: opts.sessionId });
-      })();
+  const startSupervisedObservation = (triggerReconnectHooksOnInitialConnect: boolean): Readonly<{ dispose: () => Promise<void> }> => {
+    let triggeredInitialReconnectHooks = false;
+    const supervisor = createManagedConnectionSupervisor({
+      ...DEFAULT_MANAGED_CONNECTION_POLICY,
+      createTransport: () => {
+        const connection = (() => {
+          if (opts.scope === 'user') return createUserScopedSocketConnection(opts);
+          if (!opts.sessionId) throw new Error('session_observation_id_required');
+          return createSessionScopedSocketConnection({ ...opts, sessionId: opts.sessionId });
+        })();
+        const update = (value: unknown) => {
+          const parsed = UpdateContainerSchema.safeParse(value);
+          if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token,
+            serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), body: parsed.data.body });
+          handlers.onUpdate?.(value);
+        };
+        const ephemeral = (value: unknown) => handlers.onEphemeral?.(value);
+        connection.socket.on('update', update);
+        connection.socket.on('ephemeral', ephemeral);
+        // Also consume connect directly so every reconnection invalidates a reader's baseline.
+        const connected = () => handlers.onConnected?.();
+        connection.socket.on('connect', connected);
+        return { ...connection.transport, destroy: async () => {
+          connection.socket.off('update', update);
+          connection.socket.off('ephemeral', ephemeral);
+          connection.socket.off('connect', connected);
+          await connection.transport.destroy();
+        } };
+      },
+      probeReadiness: async () => ({ status: 'ready' }),
+      onConnected: ({ state }) => {
+        if (state.lastDisconnectedAt !== null || (triggerReconnectHooksOnInitialConnect && !triggeredInitialReconnectHooks)) {
+          triggeredInitialReconnectHooks = true;
+          reconnectCliActionAutomationsV1({ token: opts.token,
+            serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl() });
+        }
+      },
+      classifyTransportErrorToProbeResult,
+      onAuthFailed: ({ probe }) => handlers.onError(createAuthenticationHttpStatusError(
+        probe.statusCode === 403 ? 403 : 401, 'Session observation authentication failed',
+      )),
+    });
+    void supervisor.start().catch(handlers.onError);
+    return { dispose: () => supervisor.stop() };
+  };
+
+  if (opts.scope === 'user') {
+    const shared = acquireSharedUserScopedSocket({
+      token: opts.token,
+      ...(opts.serverUrl ? { serverUrl: opts.serverUrl } : {}),
+    });
+    if (shared) {
+      const { socket } = shared.entry.connection;
+      let disposed = false;
+      let fallback: Readonly<{ dispose: () => Promise<void> }> | null = null;
+      const serverHttpBaseUrl = opts.serverUrl ?? resolveServerHttpBaseUrl();
       const update = (value: unknown) => {
+        if (disposed || fallback) return;
         const parsed = UpdateContainerSchema.safeParse(value);
-        if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token,
-          serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), body: parsed.data.body });
+        if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token, serverHttpBaseUrl, body: parsed.data.body });
         handlers.onUpdate?.(value);
       };
-      const ephemeral = (value: unknown) => handlers.onEphemeral?.(value);
-      connection.socket.on('update', update);
-      connection.socket.on('ephemeral', ephemeral);
-      // Also consume connect directly so every reconnection invalidates a reader's baseline.
-      const connected = () => handlers.onConnected?.();
-      connection.socket.on('connect', connected);
-      return { ...connection.transport, destroy: async () => {
-        connection.socket.off('update', update);
-        connection.socket.off('ephemeral', ephemeral);
-        connection.socket.off('connect', connected);
-        await connection.transport.destroy();
-      } };
-    },
-    probeReadiness: async () => ({ status: 'ready' }),
-    onConnected: ({ state }) => {
-      if (state.lastDisconnectedAt !== null) reconnectCliActionAutomationsV1({ token: opts.token,
-        serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl() });
-    },
-    classifyTransportErrorToProbeResult,
-    onAuthFailed: ({ probe }) => handlers.onError(createAuthenticationHttpStatusError(
-      probe.statusCode === 403 ? 403 : 401, 'Session observation authentication failed',
-    )),
-  });
-  void supervisor.start().catch(handlers.onError);
-  return { dispose: () => supervisor.stop() };
+      const ephemeral = (value: unknown) => {
+        if (disposed || fallback) return;
+        handlers.onEphemeral?.(value);
+      };
+      const connected = () => {
+        if (disposed || fallback) return;
+        handlers.onConnected?.();
+      };
+      const detachSharedListeners = () => {
+        socket.off('update', update);
+        socket.off('ephemeral', ephemeral);
+        socket.off('connect', connected);
+        socket.off('disconnect', disconnected);
+      };
+      const handoffToSupervisor = (wasPreviouslyConnected: boolean) => {
+        if (disposed || fallback) return;
+        detachSharedListeners();
+        shared.evictIfCurrent();
+        fallback = startSupervisedObservation(wasPreviouslyConnected);
+      };
+      const disconnected = () => {
+        handoffToSupervisor(true);
+      };
+      socket.on('update', update);
+      socket.on('ephemeral', ephemeral);
+      socket.on('connect', connected);
+      socket.on('disconnect', disconnected);
+      if (socket.connected) {
+        queueMicrotask(() => { if (!disposed && !fallback) handlers.onConnected?.(); });
+      }
+      void shared.entry.connected.catch((error: unknown) => {
+        if (disposed || fallback) return;
+        const probe = classifyTransportErrorToProbeResult(error);
+        if (probe?.status === 'auth_failed') {
+          detachSharedListeners();
+          handlers.onError(createAuthenticationHttpStatusError(
+            probe.statusCode === 403 ? 403 : 401, 'Session observation authentication failed',
+          ));
+          return;
+        }
+        // Transient initial connect error on the shared socket: seamlessly hand
+        // off to the managed connection supervisor rather than failing an active wait.
+        handoffToSupervisor(false);
+      });
+      return {
+        dispose: async () => {
+          disposed = true;
+          detachSharedListeners();
+          if (fallback) await fallback.dispose();
+        },
+      };
+    }
+  }
+  return startSupervisedObservation(false);
 }
 
 /** Transport invalidation only. Readers retain authority over every wait predicate. */

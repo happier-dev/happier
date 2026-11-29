@@ -1,10 +1,10 @@
-import { lstatSync } from 'node:fs';
+import { lstatSync, readlinkSync } from 'node:fs';
 import { readdir, readlink } from 'node:fs/promises';
 import { cpus } from 'node:os';
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import type { ProcessCustodySamplingExecFile } from '@/subprocess/supervision/processCustody';
 import { createLinuxCensusReader, DAEMON_OWNERSHIP_ENVIRONMENT_VARIABLE_KEYS, type LinuxCensusBoundary } from './linux';
-import { readLinuxProcFile } from './linuxProcfs';
+import { readLinuxProcFile, readLinuxProcFileSync } from './linuxProcfs';
 import { decodeHelperCensus } from './decodeHelperCensus';
 import { ancestorsOf, descendantsOf, indexCensus } from '../tree/processTree';
 
@@ -55,6 +55,8 @@ export type ProcessCensusInput = Readonly<{
     commandRoots?: readonly number[];
     /** Linux: optional UID pre-filter for full-host procfs scans; omitted scans all host UIDs. */
     allowedUids?: ReadonlySet<number>;
+    /** Optional targeted PIDs that require cwd even when `fields` omits `'cwd'` (e.g. listening sockets). */
+    cwdPids?: readonly number[];
 }>;
 export type ProcessCensusExecFile = ProcessCustodySamplingExecFile;
 export type ProcessCensusDependencies = Readonly<{
@@ -68,7 +70,14 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
     const inFlight = new Map<string, Promise<ProcessCensusSnapshot>>();
     const platform = dependencies.platform ?? process.platform;
     const selfPid = dependencies.selfPid ?? process.pid;
-    const readLinux = createLinuxCensusReader(dependencies.linuxBoundary ?? { readFile: readLinuxProcFile, readdir, readlink, lstatSync });
+    const readLinux = createLinuxCensusReader(dependencies.linuxBoundary ?? {
+        readFile: readLinuxProcFile,
+        readFileSync: readLinuxProcFileSync,
+        readdir,
+        readlink,
+        readlinkSync,
+        lstatSync,
+    });
     async function observeNativeCensus<T>(capturedAtMs: number, operation: () => Promise<T>): Promise<T> {
         const startedAtMs = Date.now();
         try { return await operation(); }
@@ -111,15 +120,19 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
                     fields: input.fields, commandRoots: input.commandRoots, includeAncestors: input.includeAncestors,
                     includeDescendants: input.includeDescendants,
                     ...(input.allowedUids ? { allowedUids: input.allowedUids } : {}),
+                    ...(input.cwdPids ? { cwdPids: input.cwdPids } : {}),
                 });
                 snapshot = requested ? await read() : await observeNativeCensus(capturedAtMs, read);
             } else if (platform === 'darwin' || platform === 'win32') {
+                const helperFields = input.fields?.length && input.cwdPids?.length && !input.fields.includes('cwd')
+                    ? [...input.fields, 'cwd' as const]
+                    : input.fields;
                 const result = await invokeNative({ command: 'process-census', sampledAt: capturedAtMs, args: [
                     `--caller-pid=${selfPid}`, `--scope=${input.scope ?? 'own_principal'}`,
                     ...(requested && !input.includeDescendants ? [`--pids=${[...new Set([...requested, selfPid])].join(',')}`] : []),
                     ...(input.includeAncestors ? ['--include-ancestors=true'] : []),
-                    ...(input.fields?.length === 0 ? ['--identity-only=true'] : []),
-                    ...(input.fields?.length ? [`--fields=${[...new Set(input.fields)].join(',')}`] : []),
+                    ...(helperFields?.length === 0 ? ['--identity-only=true'] : []),
+                    ...(helperFields?.length ? [`--fields=${[...new Set(helperFields)].join(',')}`] : []),
                     ...verifiedJobNames.map(name => `--job=${name}`),
                 ] });
                 if (result.state === 'unavailable') return { status: 'unavailable', reason: result.reason === 'helper_missing' ? 'helper_missing' : 'read_failed' };
@@ -161,7 +174,8 @@ export function createProcessCensusReader(dependencies: ProcessCensusDependencie
             input.fields ? [...new Set(input.fields)].sort() : null,
             input.commandRoots ? [...new Set(input.commandRoots)].sort((a, b) => a - b) : null, input.includeAncestors === true,
             input.includeDescendants === true,
-            input.allowedUids ? [...input.allowedUids].sort((a, b) => a - b) : null]);
+            input.allowedUids ? [...input.allowedUids].sort((a, b) => a - b) : null,
+            input.cwdPids ? [...new Set(input.cwdPids)].sort((a, b) => a - b) : null]);
         const current = inFlight.get(key);
         if (current) return current;
         const pending = capture(input).finally(() => { if (inFlight.get(key) === pending) inFlight.delete(key); });

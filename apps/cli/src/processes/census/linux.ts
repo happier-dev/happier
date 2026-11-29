@@ -15,6 +15,10 @@ export type LinuxCensusBoundary = Readonly<{
     readlink(path: string): Promise<string>;
     /** Optional synchronous UID probe for /proc/<pid> directory pre-filtering. */
     lstatSync?(path: string): Readonly<{ uid: number }>;
+    /** Optional synchronous procfs file reader used in event-loop-yielding chunks to bypass libuv threadpool saturation. */
+    readFileSync?(path: string, encoding?: 'utf8'): string | Buffer;
+    /** Optional synchronous symlink reader paired with readFileSync for chunked procfs reads. */
+    readlinkSync?(path: string): string;
 }>;
 
 function isProcessGone(error: unknown): boolean {
@@ -45,6 +49,10 @@ function decodePageSize(auxv: Buffer): number | null {
 // hosts do not flood libuv's threadpool or exhaust file descriptors while
 // concurrent daemon RPCs are in flight.
 const LINUX_PROCFS_READ_CONCURRENCY = 64;
+// Chunk synchronous procfs reads into 64-PID slices yielding via setImmediate
+// between slices so virtual kernel reads bypass libuv threadpool saturation
+// while keeping each event-loop tick under a few milliseconds.
+const LINUX_PROCFS_SYNC_CHUNK_SIZE = 64;
 
 async function mapWithConcurrency<T, R>(
     items: readonly T[],
@@ -65,18 +73,47 @@ async function mapWithConcurrency<T, R>(
     return results;
 }
 
+async function mapInSyncChunks<T, R>(
+    items: readonly T[],
+    chunkSize: number,
+    worker: (item: T) => R,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    const size = Math.max(1, chunkSize);
+    for (let offset = 0; offset < items.length; offset += size) {
+        if (offset > 0) await new Promise<void>(resolve => setImmediate(resolve));
+        const end = Math.min(offset + size, items.length);
+        for (let index = offset; index < end; index++) {
+            results[index] = worker(items[index]!);
+        }
+    }
+    return results;
+}
+
 type LinuxCensusInput = Readonly<{
     selfPid: number; pids?: readonly number[]; scope?: 'own_principal' | 'all'; capturedAtMs: number; logicalCpus: number;
     fields?: readonly ProcessCensusField[]; commandRoots?: readonly number[]; includeAncestors?: boolean; includeDescendants?: boolean;
     /** Optional Linux procfs UID pre-filter; when supplied, /proc/<pid> is filtered by lstatSync().uid before opening procfs files. */
     allowedUids?: ReadonlySet<number>;
+    /** Optional targeted PIDs that require cwd even when `fields` omits `'cwd'` (e.g. listening sockets). */
+    cwdPids?: readonly number[];
 }>;
 
-function readOwnershipFields(environ: string | undefined) {
+const HAPPIER_ENV_PREFIX_BYTES = Buffer.from('HAPPIER_', 'utf8');
+
+function readOwnershipFields(rawEnviron: string | Buffer | undefined) {
     let ownerTag: string | undefined;
     let environment: Record<string, string> | undefined;
+    if (rawEnviron === undefined) return { ownerTag, ownershipEnvironment: environment };
+    if (Buffer.isBuffer(rawEnviron)) {
+        if (!rawEnviron.includes(HAPPIER_ENV_PREFIX_BYTES)) return { ownerTag, ownershipEnvironment: environment };
+    } else if (!rawEnviron.includes('HAPPIER_')) {
+        return { ownerTag, ownershipEnvironment: environment };
+    }
+    const environ = Buffer.isBuffer(rawEnviron) ? rawEnviron.toString('utf8') : rawEnviron;
     // Read the fresh environment without splitting or retaining unrelated values.
-    for (let cursor = 0; environ !== undefined && cursor < environ.length;) {
+    for (let cursor = 0; cursor < environ.length;) {
         const terminator = environ.indexOf('\0', cursor);
         const end = terminator < 0 ? environ.length : terminator;
         const separator = environ.indexOf('=', cursor);
@@ -100,6 +137,9 @@ function readOwnershipFields(environ: string | undefined) {
 export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
     const root = (boundary.procRoot ?? '/proc').replace(/\/+$/u, '');
     const text = async (path: string) => String(await boundary.readFile(path, 'utf8'));
+    const readFileSync = boundary.readFileSync;
+    const readlinkSync = boundary.readlinkSync;
+    const textSync = readFileSync ? (path: string) => String(readFileSync(path, 'utf8')) : undefined;
     // AT_PAGESZ belongs to this reader's process, not any observed PID. Failed
     // observations are retried; command, credentials and containment stay fresh.
     let pageSizeObservation: Promise<number | null> | undefined;
@@ -109,10 +149,13 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
     return async (input: LinuxCensusInput): Promise<ProcessCensusSnapshot> => {
         const { selfPid } = input;
         const wants = (field: ProcessCensusField) => input.fields === undefined || input.fields.includes(field);
-        const selfStatus = await text(`${root}/${selfPid}/status`).catch(() => '');
+        const selfStatus = textSync
+            ? (() => { try { return textSync(`${root}/${selfPid}/status`); } catch { return ''; } })()
+            : await text(`${root}/${selfPid}/status`).catch(() => '');
         const selfUid = boundary.daemonUserId ?? /^Uid:\s+(\d+)/mu.exec(selfStatus)?.[1];
         const pageSize = wants('memory') ? await readPageSize() : null;
         let pids: number[];
+        const lstatUidByPid = new Map<number, string>();
         if (input.pids) {
             pids = [...new Set([...input.pids, selfPid])];
         } else {
@@ -123,7 +166,13 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 pids = rawPids.filter((pid) => {
                     if (pid === selfPid) return true;
                     try {
-                        return allowedUids.has(lstatSync(`${root}/${pid}`).uid);
+                        const uid = lstatSync(`${root}/${pid}`).uid;
+                        if (!allowedUids.has(uid)) return false;
+                        // Non-root /proc/<pid> owner UID is the kernel's effective UID.
+                        // Root UID (0) can also appear on non-dumpable non-root processes,
+                        // so keep /proc/<pid>/status as the fallback whenever uid === 0.
+                        if (uid > 0) lstatUidByPid.set(pid, String(uid));
+                        return true;
                     } catch (error) {
                         if (isProcessGone(error) || isProcessAccessDenied(error)) return false;
                         // Fail open on unexpected errors so a live survivor is never hidden.
@@ -135,37 +184,12 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
             }
         }
         const partial: Array<{ pid: number; missing: string[] }> = [];
-        const readRow = async (pid: number): Promise<ProcessCensusRow | null> => {
-            const base = `${root}/${pid}`;
-            const missing: string[] = [];
-            let stat: string;
-            let status: string | undefined = selfStatus;
-            if (pid === selfPid) {
-                try { stat = await text(`${base}/stat`); }
-                catch (error) {
-                    if (!isProcessGone(error)) partial.push({ pid, missing: ['start'] });
-                    return null;
-                }
-            } else {
-                const [statResult, statusResult] = await Promise.allSettled([
-                    text(`${base}/stat`),
-                    text(`${base}/status`),
-                ]);
-                if (statResult.status === 'rejected') {
-                    if (!isProcessGone(statResult.reason)) partial.push({ pid, missing: ['start'] });
-                    return null;
-                }
-                stat = statResult.value;
-                if (statusResult.status === 'fulfilled') {
-                    status = statusResult.value;
-                } else {
-                    // The generation can exit while stat/status are read. A vanished status
-                    // is absence, not a live row with an unverifiable principal.
-                    if (isProcessGone(statusResult.reason)) return null;
-                    missing.push('status');
-                    status = undefined;
-                }
-            }
+        const buildRow = (
+            pid: number,
+            stat: string,
+            uid: string | undefined,
+            missing: string[],
+        ): ProcessCensusRow | null => {
             const end = stat.lastIndexOf(')');
             const parsed = parseLinuxProcStat(stat);
             if (end < 0 || parsed === null || parsed.fields.length < 22) {
@@ -173,7 +197,6 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
                 return null;
             }
             const { fields, startTicks, startTimeMs } = parsed;
-            const uid = status === undefined ? undefined : /^Uid:\s+(\d+)/mu.exec(status)?.[1];
             if (uid === undefined && !missing.includes('status')) missing.push('principal');
             const principal = uid === undefined ? null : { kind: 'uid' as const, value: uid };
             const number = (index: number) => /^-?\d+$/u.test(fields[index] ?? '') ? Number(fields[index]) : NaN;
@@ -195,16 +218,82 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
             const foregroundGroup = Number.isSafeInteger(tpgid) && tpgid > 0 ? tpgid : undefined;
             const native = `linux-proc:${startTicks}`;
             const name = stat.slice(stat.indexOf('(') + 1, end);
-            const row: ProcessCensusRow = {
+            return {
                 pid, ppid: parent, ...(group !== undefined ? { pgid: group } : {}),
                 ...(session !== undefined ? { sessionId: session } : {}),
                 ...(foregroundGroup !== undefined ? { tpgid: foregroundGroup } : {}),
                 start: { startTimeMs, native }, principal, name, memory, cpuTimeUs, state,
             };
-            return row;
         };
-        const rows = (await mapWithConcurrency(pids, LINUX_PROCFS_READ_CONCURRENCY, readRow))
-            .filter((row): row is ProcessCensusRow => row !== null);
+        const readRowSync = (pid: number): ProcessCensusRow | null => {
+            const base = `${root}/${pid}`;
+            const missing: string[] = [];
+            let stat: string;
+            try { stat = textSync!(`${base}/stat`); }
+            catch (error) {
+                if (!isProcessGone(error)) partial.push({ pid, missing: ['start'] });
+                return null;
+            }
+            let uid: string | undefined;
+            if (pid === selfPid) {
+                uid = /^Uid:\s+(\d+)/mu.exec(selfStatus)?.[1];
+            } else {
+                const knownUid = lstatUidByPid.get(pid);
+                if (knownUid !== undefined) {
+                    uid = knownUid;
+                } else {
+                    try {
+                        const status = textSync!(`${base}/status`);
+                        uid = /^Uid:\s+(\d+)/mu.exec(status)?.[1];
+                    } catch (error) {
+                        if (isProcessGone(error)) return null;
+                        missing.push('status');
+                    }
+                }
+            }
+            return buildRow(pid, stat, uid, missing);
+        };
+        const readRow = async (pid: number): Promise<ProcessCensusRow | null> => {
+            if (textSync) return readRowSync(pid);
+            const base = `${root}/${pid}`;
+            const missing: string[] = [];
+            let stat: string;
+            let status: string | undefined = selfStatus;
+            const knownUid = pid === selfPid ? undefined : lstatUidByPid.get(pid);
+            if (pid === selfPid || knownUid !== undefined) {
+                try { stat = await text(`${base}/stat`); }
+                catch (error) {
+                    if (!isProcessGone(error)) partial.push({ pid, missing: ['start'] });
+                    return null;
+                }
+                const uid = knownUid !== undefined ? knownUid : /^Uid:\s+(\d+)/mu.exec(selfStatus)?.[1];
+                return buildRow(pid, stat, uid, missing);
+            }
+            const [statResult, statusResult] = await Promise.allSettled([
+                text(`${base}/stat`),
+                text(`${base}/status`),
+            ]);
+            if (statResult.status === 'rejected') {
+                if (!isProcessGone(statResult.reason)) partial.push({ pid, missing: ['start'] });
+                return null;
+            }
+            stat = statResult.value;
+            if (statusResult.status === 'fulfilled') {
+                status = statusResult.value;
+            } else {
+                // The generation can exit while stat/status are read. A vanished status
+                // is absence, not a live row with an unverifiable principal.
+                if (isProcessGone(statusResult.reason)) return null;
+                missing.push('status');
+                status = undefined;
+            }
+            const uid = status === undefined ? undefined : /^Uid:\s+(\d+)/mu.exec(status)?.[1];
+            return buildRow(pid, stat, uid, missing);
+        };
+        const rows = (textSync
+            ? await mapInSyncChunks(pids, LINUX_PROCFS_SYNC_CHUNK_SIZE, readRowSync)
+            : await mapWithConcurrency(pids, LINUX_PROCFS_READ_CONCURRENCY, readRow)
+        ).filter((row): row is ProcessCensusRow => row !== null);
         if (input.pids && input.includeDescendants) {
             const seen = new Set(pids);
             const observed = new Set(rows.map(row => row.pid));
@@ -264,34 +353,83 @@ export function createLinuxCensusReader(boundary: LinuxCensusBoundary) {
         const index = indexCensus(rows);
         const missingByPid = new Map(partial.map(item => [item.pid, item.missing]));
         const commandPids = input.commandRoots ? new Set(input.commandRoots.flatMap(pid => [pid, ...ancestorsOf(index, pid).map(row => row.pid)])) : null;
-        const enriched = await mapWithConcurrency(rows, LINUX_PROCFS_READ_CONCURRENCY, async row => {
-            const missing = missingByPid.get(row.pid) ?? [];
-            const own = row.principal?.value !== undefined && row.principal.value === selfUid;
-            const readCgroup = input.scope !== 'own_principal' || own || row.principal === null || selfUid === undefined;
-            const command = own && (!commandPids || commandPids.has(row.pid));
-            async function optional(field: ProcessCensusField, name: string, requested: boolean, link = false) {
-                if (!requested || !wants(field)) return undefined;
-                try { return link ? await boundary.readlink(`${root}/${row.pid}/${name}`) : await text(`${root}/${row.pid}/${name}`); }
-                catch { missing.push(name); return undefined; }
-            }
-            const [cgroup, cmdline, cwd, executablePath, environ] = await Promise.all([
-                optional('cgroup', 'cgroup', readCgroup), optional('argv', 'cmdline', command),
-                optional('cwd', 'cwd', command, true), optional('executablePath', 'exe', command, true),
-                optional('ownershipEnvironment', 'environ', own),
-            ]);
-            const { ownerTag, ownershipEnvironment } = readOwnershipFields(environ);
-            const cgroupPath = /^0::(.*)$/mu.exec(cgroup ?? '')?.[1] || undefined;
-            if (wants('cgroup') && cgroup !== undefined && cgroupPath === undefined) missing.push('cgroup');
-            const argv = cmdline?.split('\0').filter((value, index, values) => index < values.length - 1 || value !== '');
+        const cwdPids = input.cwdPids?.length ? new Set(input.cwdPids) : null;
+        const finishEnrichedRow = (
+            row: ProcessCensusRow,
+            missing: string[],
+            values: Readonly<{
+                cgroup?: string;
+                cmdline?: string;
+                cwd?: string;
+                executablePath?: string;
+                environ?: string | Buffer;
+            }>,
+        ): ProcessCensusRow => {
+            const { ownerTag, ownershipEnvironment } = readOwnershipFields(values.environ);
+            const cgroupPath = /^0::(.*)$/mu.exec(values.cgroup ?? '')?.[1] || undefined;
+            if (wants('cgroup') && values.cgroup !== undefined && cgroupPath === undefined) missing.push('cgroup');
+            const argv = values.cmdline?.split('\0').filter((value, index, values) => index < values.length - 1 || value !== '');
             if (missing.length && !missingByPid.has(row.pid)) partial.push({ pid: row.pid, missing });
             return { ...row,
                 ...(cgroupPath !== undefined ? { cgroup: cgroupPath } : {}),
                 ...(argv !== undefined ? { argv } : {}),
-                ...(cwd !== undefined ? { cwd } : {}), ...(executablePath !== undefined ? { executablePath } : {}),
+                ...(values.cwd !== undefined ? { cwd: values.cwd } : {}),
+                ...(values.executablePath !== undefined ? { executablePath: values.executablePath } : {}),
                 ...(ownerTag !== undefined ? { ownerTag } : {}),
                 ...(ownershipEnvironment !== undefined ? { ownershipEnvironment } : {}),
             };
-        });
+        };
+        const useSyncEnrichment = Boolean(readFileSync && (!wants('cwd') && !cwdPids && !wants('executablePath') || readlinkSync));
+        const enriched = useSyncEnrichment
+            ? await mapInSyncChunks(rows, LINUX_PROCFS_SYNC_CHUNK_SIZE, row => {
+                const missing = missingByPid.get(row.pid) ?? [];
+                const own = row.principal?.value !== undefined && row.principal.value === selfUid;
+                const readCgroup = input.scope !== 'own_principal' || own || row.principal === null || selfUid === undefined;
+                const command = own && (!commandPids || commandPids.has(row.pid));
+                const wantCwd = wants('cwd') || (cwdPids?.has(row.pid) === true);
+                const optionalTextSync = (enabled: boolean, name: string): string | undefined => {
+                    if (!enabled) return undefined;
+                    try { return textSync!(`${root}/${row.pid}/${name}`); }
+                    catch { missing.push(name); return undefined; }
+                };
+                const optionalLinkSync = (enabled: boolean, name: string): string | undefined => {
+                    if (!enabled) return undefined;
+                    try { return readlinkSync!(`${root}/${row.pid}/${name}`); }
+                    catch { missing.push(name); return undefined; }
+                };
+                const optionalRawSync = (enabled: boolean, name: string): string | Buffer | undefined => {
+                    if (!enabled) return undefined;
+                    try { return readFileSync!(`${root}/${row.pid}/${name}`); }
+                    catch { missing.push(name); return undefined; }
+                };
+                return finishEnrichedRow(row, missing, {
+                    cgroup: optionalTextSync(readCgroup && wants('cgroup'), 'cgroup'),
+                    cmdline: optionalTextSync(command && wants('argv'), 'cmdline'),
+                    cwd: optionalLinkSync(command && wantCwd, 'cwd'),
+                    executablePath: optionalLinkSync(command && wants('executablePath'), 'exe'),
+                    environ: optionalRawSync(own && wants('ownershipEnvironment'), 'environ'),
+                });
+            })
+            : await mapWithConcurrency(rows, LINUX_PROCFS_READ_CONCURRENCY, async row => {
+                const missing = missingByPid.get(row.pid) ?? [];
+                const own = row.principal?.value !== undefined && row.principal.value === selfUid;
+                const readCgroup = input.scope !== 'own_principal' || own || row.principal === null || selfUid === undefined;
+                const command = own && (!commandPids || commandPids.has(row.pid));
+                const wantCwd = wants('cwd') || (cwdPids?.has(row.pid) === true);
+                async function optional(enabled: boolean, name: string, link = false) {
+                    if (!enabled) return undefined;
+                    try { return link ? await boundary.readlink(`${root}/${row.pid}/${name}`) : await text(`${root}/${row.pid}/${name}`); }
+                    catch { missing.push(name); return undefined; }
+                }
+                const [cgroup, cmdline, cwd, executablePath, environ] = await Promise.all([
+                    optional(readCgroup && wants('cgroup'), 'cgroup'),
+                    optional(command && wants('argv'), 'cmdline'),
+                    optional(command && wantCwd, 'cwd', true),
+                    optional(command && wants('executablePath'), 'exe', true),
+                    optional(own && wants('ownershipEnvironment'), 'environ'),
+                ]);
+                return finishEnrichedRow(row, missing, { cgroup, cmdline, cwd, executablePath, environ });
+            });
         return { status: 'ok', capturedAtMs: input.capturedAtMs, logicalCpus: input.logicalCpus, rows: enriched,
             ...(partial.length ? { partial: partial.sort((a, b) => a.pid - b.pid) } : {}) };
     };

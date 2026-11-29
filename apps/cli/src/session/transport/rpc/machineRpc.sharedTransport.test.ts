@@ -40,6 +40,10 @@ function createMockSocket() {
     disconnect: vi.fn(() => { socket.connected = false; }),
     close: vi.fn(() => { socket.connected = false; closeCount++; }),
     emit: vi.fn(),
+    emitServerEvent: (event: string, ...args: unknown[]) => {
+      if (event === 'disconnect') socket.connected = false;
+      for (const listener of [...(listeners.get(event) ?? [])]) listener(...args);
+    },
     emitWithAck: vi.fn(async (event: string, payload: unknown) => {
       emitCalls.push({ event, payload });
       return { ok: true, result: { echoed: payload } };
@@ -67,7 +71,10 @@ vi.mock('axios', () => ({
   },
 }));
 
-import { callMachineRpc, readMachineRpcRequestDisposition, withSharedMachineRpcTransport } from './machineRpc';
+import { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition, withSharedMachineRpcTransport } from './machineRpc';
+import { acquireSharedUserScopedSocket, withSharedUserScopedSocket, withUserScopedRpcSocket } from './withUserScopedRpcSocket';
+import { observeAccountChanges } from '@/api/observeAccountChanges';
+import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 
 afterEach(() => {
   ioCalls.length = 0;
@@ -234,5 +241,181 @@ describe('withSharedMachineRpcTransport', () => {
 
     expect(ioCalls).toHaveLength(2);
     expect(createdSockets[0]!.close).toHaveBeenCalled();
+  });
+
+  it('shares ONE user-scoped Socket.IO connection across observeAccountChanges and requireCurrentMachine RPC on same (serverUrl, token), and NEVER shares across different tokens or servers', async () => {
+    const tokenA = `header.${Buffer.from(JSON.stringify({ sub: 'account-a', tokenEpoch: 1 })).toString('base64url')}.sig`;
+    const tokenB = `header.${Buffer.from(JSON.stringify({ sub: 'account-b', tokenEpoch: 1 })).toString('base64url')}.sig`;
+    installPlainMachineMock();
+
+    const changes: unknown[] = [];
+    const errors: unknown[] = [];
+
+    await withSharedMachineRpcTransport(async () => {
+      const sub = observeAccountChanges(
+        { token: tokenA, serverUrl: 'https://home.test', entityId: 'artifact-1' },
+        { onChange: change => changes.push(change ?? 'connected'), onError: err => errors.push(err) },
+      );
+
+      // Same (serverUrl, tokenA) + requireCurrentMachine: true (exact approval.request.decide path)
+      // MUST reuse the exact same user-scoped Socket.IO connection (2 WS -> 1 WS).
+      const replay = await callExactMachineRpc({
+        credentials: { token: tokenA, encryption: null },
+        serverUrl: 'https://home.test',
+        machineId: 'machine-1',
+        method: 'daemon.approval.request.replayApproved.v1',
+        request: { artifactId: 'artifact-1' },
+        requireCurrentMachine: true,
+        timeoutMs: null,
+      });
+      expect(replay).toMatchObject({ echoed: expect.objectContaining({ method: 'machine-1:daemon.approval.request.replayApproved.v1' }) });
+      expect(ioCalls).toHaveLength(1);
+
+      // Disposing observer removes only its listeners and does not tear down the shared socket before scope exit.
+      await sub.dispose();
+      expect(createdSockets[0]!.close).not.toHaveBeenCalled();
+
+      // Different token MUST open a distinct socket.
+      await callExactMachineRpc({
+        credentials: { token: tokenB, encryption: null },
+        serverUrl: 'https://home.test',
+        machineId: 'machine-1',
+        method: 'daemon.approval.request.replayApproved.v1',
+        request: { artifactId: 'artifact-1' },
+        requireCurrentMachine: true,
+        timeoutMs: null,
+      });
+      expect(ioCalls).toHaveLength(2);
+
+      // Different serverUrl MUST open a distinct socket.
+      await callExactMachineRpc({
+        credentials: { token: tokenA, encryption: null },
+        serverUrl: 'https://other-home.test',
+        machineId: 'machine-1',
+        method: 'daemon.approval.request.replayApproved.v1',
+        request: { artifactId: 'artifact-1' },
+        requireCurrentMachine: true,
+        timeoutMs: null,
+      });
+      expect(ioCalls).toHaveLength(3);
+    });
+
+    expect(errors).toEqual([]);
+    // Deterministic cleanup in finally closes every pooled socket.
+    expect(createdSockets.every(sock => sock.close.mock.calls.length > 0)).toBe(true);
+  });
+
+  it('never acquires or connects a shared socket when the caller signal is already aborted', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 1 })).toString('base64url')}.sig`;
+    installPlainMachineMock();
+    const aborted = new AbortController();
+    aborted.abort(new Error('already_aborted'));
+
+    await withSharedMachineRpcTransport(async () => {
+      await expect(withUserScopedRpcSocket({
+        token,
+        serverUrl: 'https://home.test',
+        connectTimeoutMs: 5_000,
+        signal: aborted.signal,
+      }, async () => 'unexpected')).rejects.toThrow('already_aborted');
+
+      await expect(callMachineRpc({
+        credentials: { token, encryption: null },
+        machineId: 'machine-1',
+        method: 'actionOperation.get.v2',
+        request: { operationId: 'op-aborted' },
+        serverUrl: 'https://home.test',
+        signal: aborted.signal,
+      })).rejects.toThrow('already_aborted');
+    });
+
+    expect(ioCalls).toHaveLength(0);
+    expect(createdSockets).toHaveLength(0);
+  });
+
+  it('closes the shared socket pool in finally so post-settlement detached callers receive null and leak 0 sockets', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 1 })).toString('base64url')}.sig`;
+    let releaseDetached!: () => void;
+    let detachedPromise!: Promise<void>;
+    let detachedResult: ReturnType<typeof acquireSharedUserScopedSocket> | 'unset' = 'unset';
+
+    await withSharedUserScopedSocket(async () => {
+      const gate = new Promise<void>(resolve => { releaseDetached = resolve; });
+      detachedPromise = gate.then(() => {
+        detachedResult = acquireSharedUserScopedSocket({ token, serverUrl: 'https://home.test' });
+      });
+    });
+
+    releaseDetached();
+    await detachedPromise;
+    expect(detachedResult).toBeNull();
+    expect(ioCalls).toHaveLength(0);
+    expect(createdSockets).toHaveLength(0);
+  });
+
+  it('falls back to supervised reconnection on transient disconnect or transient initial connect error during shared observeSessionSocketEvents', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 1 })).toString('base64url')}.sig`;
+    const connectedEvents: number[] = [];
+    const updates: unknown[] = [];
+    const errors: unknown[] = [];
+
+    await withSharedMachineRpcTransport(async () => {
+      const observer = observeSessionSocketEvents(
+        { token, serverUrl: 'https://home.test', scope: 'user' },
+        {
+          onConnected: () => connectedEvents.push(createdSockets.length),
+          onUpdate: (value) => updates.push(value),
+          onError: (err) => errors.push(err),
+        },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(createdSockets).toHaveLength(1);
+          expect(connectedEvents.length).toBeGreaterThanOrEqual(1);
+        });
+
+        // Simulate a mid-wait transient disconnect on the shared socket.
+        createdSockets[0]!.emitServerEvent('disconnect', 'transport close');
+
+        // Must hand off to supervised reconnection (creating socket #2), fire onConnected, and deliver updates.
+        await vi.waitFor(() => {
+          expect(createdSockets.length).toBeGreaterThanOrEqual(2);
+          expect(connectedEvents.length).toBeGreaterThanOrEqual(2);
+        });
+        createdSockets[1]!.emitServerEvent('update', { id: 'u1', seq: 1, createdAt: 1, body: { t: 'update-artifact', id: 'art-1' } });
+        expect(updates).toHaveLength(1);
+        expect(errors).toEqual([]);
+      } finally {
+        await observer.dispose();
+      }
+    });
+
+    // Also verify transient initial connect failure falls back to supervised reconnection instead of failing immediately.
+    ioCalls.length = 0;
+    createdSockets.length = 0;
+    connectedEvents.length = 0;
+    updates.length = 0;
+    errors.length = 0;
+    nextConnectError = new Error('ECONNRESET');
+
+    await withSharedMachineRpcTransport(async () => {
+      const observer = observeSessionSocketEvents(
+        { token, serverUrl: 'https://home.test', scope: 'user' },
+        {
+          onConnected: () => connectedEvents.push(createdSockets.length),
+          onUpdate: (value) => updates.push(value),
+          onError: (err) => errors.push(err),
+        },
+      );
+      try {
+        await vi.waitFor(() => {
+          expect(createdSockets.length).toBeGreaterThanOrEqual(2);
+          expect(connectedEvents.length).toBeGreaterThanOrEqual(1);
+        });
+        expect(errors).toEqual([]);
+      } finally {
+        await observer.dispose();
+      }
+    });
   });
 });

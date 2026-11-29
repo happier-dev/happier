@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createUserScopedSocketConnection } from '@/api/session/sockets';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { markRpcRequestDisposition, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -8,6 +10,112 @@ import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTr
 import { createAuthenticationHttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
 
 type RpcSocket = ReturnType<typeof createUserScopedSocketConnection>['socket'];
+
+export type SharedUserScopedSocketEntry = {
+  readonly key: string;
+  readonly connection: ReturnType<typeof createUserScopedSocketConnection>;
+  readonly connected: Promise<void>;
+  hasConnected: boolean;
+};
+
+type SharedUserScopedSocketPoolState = {
+  closed: boolean;
+  entries: Map<string, SharedUserScopedSocketEntry>;
+};
+
+const sharedUserScopedSocketStorage = new AsyncLocalStorage<SharedUserScopedSocketPoolState>();
+
+async function destroySharedUserScopedSocketEntry(entry: SharedUserScopedSocketEntry): Promise<void> {
+  try { await entry.connection.transport.destroy(); } catch { /* Preserve result. */ }
+  try { entry.connection.socket.close(); } catch { /* Preserve result. */ }
+}
+
+function sharedUserScopedSocketKey(params: Readonly<{
+  token: string;
+  authorityCeiling?: 'account_automation';
+  serverUrl?: string;
+}>): string {
+  const effectiveServerUrl = normalizeServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl());
+  return JSON.stringify([effectiveServerUrl, params.token, params.authorityCeiling ?? null]);
+}
+
+/**
+ * Scopes a user-scoped Socket.IO connection pool strictly to one composite CLI
+ * operation (e.g. approval.request.decide + deferred result observation), closing
+ * every pooled socket deterministically in `finally` with zero cross-token or
+ * cross-server sharing.
+ */
+export async function withSharedUserScopedSocket<R>(run: () => Promise<R>): Promise<R> {
+  const existing = sharedUserScopedSocketStorage.getStore();
+  if (existing && !existing.closed) return await run();
+  const pool: SharedUserScopedSocketPoolState = {
+    closed: false,
+    entries: new Map(),
+  };
+  try {
+    return await sharedUserScopedSocketStorage.run(pool, run);
+  } finally {
+    pool.closed = true;
+    const entries = [...pool.entries.values()];
+    pool.entries.clear();
+    await Promise.all(entries.map(destroySharedUserScopedSocketEntry));
+  }
+}
+
+export function acquireSharedUserScopedSocket(params: Readonly<{
+  token: string;
+  authorityCeiling?: 'account_automation';
+  serverUrl?: string;
+  connectTimeoutMs?: number;
+}>): Readonly<{ entry: SharedUserScopedSocketEntry; evictIfCurrent: () => void }> | null {
+  const pool = sharedUserScopedSocketStorage.getStore();
+  if (!pool || pool.closed) return null;
+  const key = sharedUserScopedSocketKey(params);
+  let entry = pool.entries.get(key);
+  if (entry && entry.hasConnected && !entry.connection.socket.connected) {
+    pool.entries.delete(key);
+    void destroySharedUserScopedSocketEntry(entry);
+    entry = undefined;
+  }
+  if (!entry) {
+    const effectiveServerUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
+    const connection = createUserScopedSocketConnection({
+      token: params.token,
+      ...(params.authorityCeiling ? { authorityCeiling: params.authorityCeiling } : {}),
+      serverUrl: effectiveServerUrl,
+      ...(params.connectTimeoutMs !== undefined ? { connectTimeoutMs: params.connectTimeoutMs } : {}),
+      clientPurpose: 'scoped-rpc',
+    });
+    let created!: SharedUserScopedSocketEntry;
+    const evict = () => {
+      if (pool.entries.get(key) === created) {
+        pool.entries.delete(key);
+        void destroySharedUserScopedSocketEntry(created);
+      }
+    };
+    const connected = connection.transport.connect().then(
+      () => { created.hasConnected = true; },
+      (error) => {
+        evict();
+        throw error;
+      },
+    );
+    void connected.catch(() => {});
+    created = { key, connection, connected, hasConnected: false };
+    entry = created;
+    pool.entries.set(key, entry);
+  }
+  const active = entry;
+  return {
+    entry: active,
+    evictIfCurrent: () => {
+      if (pool.entries.get(key) === active) {
+        pool.entries.delete(key);
+        void destroySharedUserScopedSocketEntry(active);
+      }
+    },
+  };
+}
 
 export type RpcObservationOptions = Readonly<{
   readRequest?: () => unknown;
@@ -147,6 +255,18 @@ export async function withUserScopedRpcSocket<R>(
       params.signal?.removeEventListener('abort', onAbort);
       abortCurrent();
       await supervisor.stop();
+    }
+  }
+  if (!params.signal?.aborted) {
+    const shared = acquireSharedUserScopedSocket({
+      token: params.token,
+      ...(params.authorityCeiling ? { authorityCeiling: params.authorityCeiling } : {}),
+      ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
+      connectTimeoutMs: params.connectTimeoutMs,
+    });
+    if (shared) {
+      const connect = () => awaitUserScopedRpcConnect(shared.entry.connected, params.signal);
+      return await runWithNotSentRpcDisposition(() => run(shared.entry.connection.socket, connect, params.signal));
     }
   }
   const connection = createUserScopedSocketConnection(connectionOptions);

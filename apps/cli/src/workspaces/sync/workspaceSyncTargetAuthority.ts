@@ -2064,7 +2064,9 @@ export function createWorkspaceSyncTargetAuthority(
     const recoveryDirectory = await requireResolutionDirectory();
     const records = await (dependencies.discoverConflictRecovery ?? discoverNativeConfinedWorkspaceSyncRecovery)({ recoveryDirectory });
     if (records.length === 0) {
-      await transientAccess?.assertCurrentAuthority();
+      // resolveRecoveryWorkspace already verified full requester custody,
+      // canonicalRoot, and current authority before touching disk; skip the
+      // redundant second assertCurrentAuthority() when nothing needs recovery.
       return { status: 'settled' };
     }
     const canonicalRoot = await realpath(workspace.rootPath);

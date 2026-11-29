@@ -46,10 +46,21 @@ export async function resolveAccountScopedArtifactIdV1<Artifact extends { access
     accountId: string; sourceId: string; read: (artifactId: string) => Promise<Artifact | null>;
 }>): Promise<Readonly<{ artifactId: string; idScope: ArtifactIdScopeV1 | undefined; artifact: Artifact | null }>> {
     const artifactId = deriveAccountScopedArtifactIdV1(input.accountId, input.sourceId);
-    const artifact = await input.read(artifactId);
     const idScope: ArtifactIdScopeV1 = { v: 1, sourceId: input.sourceId };
-    if (artifact) return { artifactId, idScope, artifact };
-    const legacy = await input.read(input.sourceId);
+    if (artifactId === input.sourceId) {
+        const artifact = await input.read(artifactId);
+        return { artifactId, idScope, artifact };
+    }
+    // Issue the canonical scoped lookup and legacy fallback lookup concurrently
+    // while retaining canonical-first precedence for both results and errors.
+    const [scopedOutcome, legacyOutcome] = await Promise.allSettled([
+        input.read(artifactId),
+        input.read(input.sourceId),
+    ]);
+    if (scopedOutcome.status === 'rejected') throw scopedOutcome.reason;
+    if (scopedOutcome.value) return { artifactId, idScope, artifact: scopedOutcome.value };
+    if (legacyOutcome.status === 'rejected') throw legacyOutcome.reason;
+    const legacy = legacyOutcome.value;
     return legacy?.access === 'owner'
         ? { artifactId: input.sourceId, idScope: undefined, artifact: legacy }
         : { artifactId, idScope, artifact: null };

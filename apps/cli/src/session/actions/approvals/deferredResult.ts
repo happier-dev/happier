@@ -7,6 +7,7 @@ import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema,
 import { ApprovalRequestGetResultV1Schema, type ApprovalRequestPublicRead } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { isArtifactReadUnavailable, readRecordedApprovalDecision } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { observeAccountChanges } from '@/api/observeAccountChanges';
+import { withSharedMachineRpcTransport } from '@/session/transport/rpc/machineRpc';
 
 /** For a deferred receipt, returning without a decision hands approval off to the app. */
 export type CliApprovalRequestedHandler = ((artifactId: string, signal: AbortSignal,
@@ -115,79 +116,81 @@ export async function consumeDeferredCliApprovalResult(result: ActionExecuteResu
   let stopped = false;
   let abortObservation: (() => void) | undefined;
   let refreshObservation: (() => void) | undefined;
-  try {
-    let localDecision: Promise<ActionExecuteResult> | undefined;
-    const notification = Promise.resolve().then(() => options.onApprovalRequested!(pending.data.artifactId, signal, decision => {
-      // The deciding call owns a live result. Its recorded observation can be
-      // published before that call returns, and cannot replace its custody.
-      localDecision = options.execute('approval.request.decide', { artifactId: pending.data.artifactId, decision },
-        { ...options.context, signal, actionRequestId: randomUUID() });
-      return localDecision;
-    }, async () => pending.data.accountErasure
-      ? { accountErasure: pending.data.accountErasure } : previewFromReceipt(await readReceipt())));
-    const observation = new Promise<ActionExecuteResult>((resolve, reject) => {
-      let reading = false;
-      let invalidated = false;
-      const invalidate = () => {
-        invalidated = true;
-        if (reading || stopped) return;
-        reading = true;
-        void (async () => {
-          try {
-            while (invalidated && !stopped) {
-              invalidated = false;
-              let receipt: Awaited<ReturnType<typeof readReceipt>>;
-              try { receipt = await readReceipt(); }
-              catch (error) {
-                if (isArtifactReadUnavailable(error)) continue;
-                throw error;
+  return await withSharedMachineRpcTransport(async () => {
+    try {
+      let localDecision: Promise<ActionExecuteResult> | undefined;
+      const notification = Promise.resolve().then(() => options.onApprovalRequested!(pending.data.artifactId, signal, decision => {
+        // The deciding call owns a live result. Its recorded observation can be
+        // published before that call returns, and cannot replace its custody.
+        localDecision = options.execute('approval.request.decide', { artifactId: pending.data.artifactId, decision },
+          { ...options.context, signal, actionRequestId: randomUUID() });
+        return localDecision;
+      }, async () => pending.data.accountErasure
+        ? { accountErasure: pending.data.accountErasure } : previewFromReceipt(await readReceipt())));
+      const observation = new Promise<ActionExecuteResult>((resolve, reject) => {
+        let reading = false;
+        let invalidated = false;
+        const invalidate = () => {
+          invalidated = true;
+          if (reading || stopped) return;
+          reading = true;
+          void (async () => {
+            try {
+              while (invalidated && !stopped) {
+                invalidated = false;
+                let receipt: Awaited<ReturnType<typeof readReceipt>>;
+                try { receipt = await readReceipt(); }
+                catch (error) {
+                  if (isArtifactReadUnavailable(error)) continue;
+                  throw error;
+                }
+                if (stopped) return;
+                // The prompt, cancellation and next push retain this wait. A
+                // failed projection neither approves nor settles the Action.
+                if (!receipt.ok) {
+                  if (isArtifactReadUnavailable(receipt)) continue;
+                  resolve(receipt); return;
+                }
+                const execution = readRecordedCliApprovalResult(receipt.request);
+                if (execution) { resolve(execution); return; }
               }
-              if (stopped) return;
-              // The prompt, cancellation and next push retain this wait. A
-              // failed projection neither approves nor settles the Action.
-              if (!receipt.ok) {
-                if (isArtifactReadUnavailable(receipt)) continue;
-                resolve(receipt); return;
-              }
-              const execution = readRecordedCliApprovalResult(receipt.request);
-              if (execution) { resolve(execution); return; }
+            } finally {
+              reading = false;
             }
-          } finally {
-            reading = false;
-          }
-        })().catch(reject);
-      };
-      refreshObservation = invalidate;
-      abortObservation = () => reject(signal.reason ?? new Error('approval_wait_aborted'));
-      signal.addEventListener('abort', abortObservation, { once: true });
-      if (signal.aborted) { abortObservation(); return; }
-      // Observe receipts only. Registering a live decision waiter here would
-      // claim the daemon's approved execution instead of collecting its result.
-      subscription = subscribeCliApprovalChanges({ token: options.token,
-        serverHttpBaseUrl: options.serverHttpBaseUrl, artifactId: pending.data.artifactId })(invalidate, reject);
-      invalidate();
-    });
-    const settled = await Promise.race([
-      notification.then(decision => ({ kind: 'notification' as const, decision })),
-      observation.then(execution => ({ kind: 'observation' as const, execution })),
-    ]);
-    if (settled.kind === 'observation' && !localDecision) return settled.execution;
-    const decision = settled.kind === 'observation' ? await localDecision! : settled.decision;
-    if (!decision) return result;
-    if (!decision.ok) return decision;
-    if (decision.result && typeof decision.result === 'object' && 'liveExecution' in decision.result) {
-      const live = ActionExecuteResultSchema.safeParse(decision.result.liveExecution);
-      if (live.success) return live.data;
+          })().catch(reject);
+        };
+        refreshObservation = invalidate;
+        abortObservation = () => reject(signal.reason ?? new Error('approval_wait_aborted'));
+        signal.addEventListener('abort', abortObservation, { once: true });
+        if (signal.aborted) { abortObservation(); return; }
+        // Observe receipts only. Registering a live decision waiter here would
+        // claim the daemon's approved execution instead of collecting its result.
+        subscription = subscribeCliApprovalChanges({ token: options.token,
+          serverHttpBaseUrl: options.serverHttpBaseUrl, artifactId: pending.data.artifactId })(invalidate, reject);
+        invalidate();
+      });
+      const settled = await Promise.race([
+        notification.then(decision => ({ kind: 'notification' as const, decision })),
+        observation.then(execution => ({ kind: 'observation' as const, execution })),
+      ]);
+      if (settled.kind === 'observation' && !localDecision) return settled.execution;
+      const decision = settled.kind === 'observation' ? await localDecision! : settled.decision;
+      if (!decision) return result;
+      if (!decision.ok) return decision;
+      if (decision.result && typeof decision.result === 'object' && 'liveExecution' in decision.result) {
+        const live = ActionExecuteResultSchema.safeParse(decision.result.liveExecution);
+        if (live.success) return live.data;
+      }
+      if (settled.kind === 'observation') return settled.execution;
+      // Decision completion is also a change signal: its terminal write may
+      // precede (or lose) the socket push after our initial open-state read.
+      refreshObservation?.();
+      return await observation;
+    } finally {
+      stopped = true;
+      if (abortObservation) signal.removeEventListener('abort', abortObservation);
+      lifetime.abort();
+      await subscription?.dispose();
     }
-    if (settled.kind === 'observation') return settled.execution;
-    // Decision completion is also a change signal: its terminal write may
-    // precede (or lose) the socket push after our initial open-state read.
-    refreshObservation?.();
-    return await observation;
-  } finally {
-    stopped = true;
-    if (abortObservation) signal.removeEventListener('abort', abortObservation);
-    lifetime.abort();
-    await subscription?.dispose();
-  }
+  });
 }

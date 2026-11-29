@@ -10,7 +10,7 @@ import type { ProjectSetupPreparationInput } from './projectSetupPreparation';
 import { projectRuntimeAccountRowsInput, type ProjectRuntimeAccountAccess } from '@/workspaces/projectAccountRows';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkspaceSyncPrepareBetweenResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import type { ProjectDefinitionInspectRead, ProjectDefinitionInspectOutput } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
+import type { ProjectDefinitionInspectRead, ProjectDefinitionInspectOutput, ProjectManifestInspectionSnapshot } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { ProjectSetupReadV1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceSyncWorkerTargetBasis } from '@/workspaces/sync/workspaceSyncPreparation';
@@ -36,7 +36,11 @@ import { authorizeResolvedProjectExecLaunchForHost, type ProjectNativeEffectCapt
 import { validatePath } from '@/rpc/handlers/pathSecurity';
 import { validateProjectComputeEnv } from '@happier-dev/protocol/workspaces/projectComputeEnvV1';
 import { getPathRemainderWithinBase, resolveSessionHandoffWorkspaceSessionPath } from '@/session/handoff/paths/sessionHandoffPathNormalization';
-import { resolveProjectSetupAcceptedWorkspace, type ProjectSetupAcceptedAssociation } from './projectSetupAcceptedWorkspace';
+import {
+    resolveProjectSetupAcceptedWorkspace,
+    resolveProjectSetupAcceptedWorkspaces,
+    type ProjectSetupAcceptedAssociation,
+} from './projectSetupAcceptedWorkspace';
 import { RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveHostRequesterAgentPlacementForHost, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -51,6 +55,7 @@ import { inspectProjectDefinitionExecutionFacts } from './projectDefinitionInspe
 import { selectProjectDefinitionRead } from './projectDefinitionRead';
 import { readProjectDefinitionFileBytes } from './nativeDefinitionFiles';
 import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
+import { readProjectManifest } from './projectManifestFile';
 import type { ProjectDotenvPreparation } from './projectDotenv';
 import { createProjectRuntimeDotenvPreparation, isProjectCheckoutReadAsMember, withProjectMemberWorkspaceSource } from './projectSetupReadiness';
 import { startProjectSetupAutostartServices } from './projectSetupAutostart';
@@ -383,13 +388,16 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 await assertNotCancelled();
                 return association;
             }
-            const [association, target] = await Promise.all([
-                resolveProjectSetupAcceptedWorkspace({ address: request.input.workspace,
-                    ...projectRuntimeAccountRowsInput(runtime), serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }),
-                resolveProjectSetupAcceptedWorkspace({ address: { serverId: workerBasis.target.serverId, workspaceId: workerBasis.target.id,
-                    machineId: workerBasis.target.machineId, rootPath: workerBasis.target.rootPath }, ...projectRuntimeAccountRowsInput(runtime),
-                    serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }),
-            ]);
+            if (!workerBasis.target.machineId) throw coded('project_workspace_changed');
+            const [association, target] = await resolveProjectSetupAcceptedWorkspaces({
+                addresses: [
+                    request.input.workspace,
+                    { serverId: workerBasis.target.serverId, workspaceId: workerBasis.target.id,
+                        machineId: workerBasis.target.machineId, rootPath: workerBasis.target.rootPath },
+                ],
+                ...projectRuntimeAccountRowsInput(runtime),
+                serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal,
+            });
             await assertNotCancelled();
             if (association.workspace.id !== workerBasis.source.id || association.workspace.machineId !== workerBasis.source.machineId
                 || association.workspace.rootPath !== workerBasis.source.rootPath || association.workspace.projectKey !== workerBasis.source.projectKey) throw coded('project_workspace_changed');
@@ -560,6 +568,17 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         let initialSourcePlacement: Awaited<ReturnType<typeof reviewSourcePlacement>>;
         let initialSourceDefinition: Awaited<ReturnType<typeof reviewSourcePlacement>>['sourceDefinition'];
         let initialSourceSetup: ProjectSetupReadV1 | undefined;
+        // Worker target resolution (projectRows + workspaceSync.list.v1) depends only
+        // on the already-admitted sourceAssociation. Overlap it with approval.source_inspection
+        // while keeping reviewSourcePlacement() refusal precedence intact.
+        const shouldPrefetchWorkerTarget = request.actionId !== 'projects.prepare'
+            && Boolean(runtime.resolveWorkerTarget && runtime.prepareDequeue)
+            && (request.input.choice?.kind === 'workers'
+                || (sourceAssociation.workspace.machineId !== runtime.machineId && request.input.choice?.kind !== 'primary'));
+        const prefetchedWorkerBasis = shouldPrefetchWorkerTarget
+            ? runtime.resolveWorkerTarget!({ source: sourceAssociation.workspace, signal })
+            : undefined;
+        void prefetchedWorkerBasis?.catch(() => {});
         try {
             const placement = await reviewSourcePlacement();
             initialSourcePlacement = placement;
@@ -589,7 +608,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             }
             try {
                 if (!runtime.resolveWorkerTarget || !runtime.prepareDequeue) return failure('workspace_sync_source_unavailable');
-                workerBasis = await runtime.resolveWorkerTarget({ source: sourceAssociation.workspace, signal });
+                workerBasis = await (prefetchedWorkerBasis ?? runtime.resolveWorkerTarget({ source: sourceAssociation.workspace, signal }));
                 await assertNotCancelled();
                 if (sourceAssociation.workspace.id !== workerBasis.source.id
                     || sourceAssociation.workspace.machineId !== workerBasis.source.machineId
@@ -845,6 +864,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             sourceReview?: Awaited<ReturnType<typeof reviewSourcePlacement>>,
             preloadedTargetDefinition?: Readonly<{ effectiveDefinition: NonNullable<typeof initialSourceDefinition['effectiveDefinition']>; acceptedSetup?: ProjectSetupReadV1 }>,
             preloadedAcceptedSetup?: ProjectSetupReadV1,
+            preloadedPolicyOutcome?: PromiseSettledResult<Awaited<ReturnType<typeof readExecutionPolicy>>>,
+            preloadedRepositorySnapshot?: ProjectManifestInspectionSnapshot,
         ) => stage('project.command.review', async (): Promise<Review> => {
             const definition = sourceReview?.sourceDefinition ?? initialSourceDefinition;
             if (!admittedTeardown) ({ secretEnvironment, environmentBindings } = await (admittedSecretInputs ??= stage('project.secret_environment.resolve', () => resolveProjectRequesterSecretInputs(runtime, {
@@ -857,6 +878,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             const targetDefinition = preloadedTargetDefinition ?? await readProjectEffectiveDefinition({ root: association.workspace.rootPath,
                 account: projectRuntimeAccountRowsInput(runtime), serverHttpBaseUrl: runtime.serverHttpBaseUrl,
                 project: association.project, signal: nativeExecutionSignal(),
+                ...(preloadedRepositorySnapshot ? { repositorySnapshot: preloadedRepositorySnapshot } : {}),
                 // A primary dequeue uses the same Project snapshot as its SOURCE placement;
                 // post-authorization review reuses the already-fetched acceptedSetup for the same Project
                 // while still re-reading the on-disk manifest fresh.
@@ -885,8 +907,14 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             } };
             // SOURCE placement and command preparation are one dequeue decision.
             // Final native admission and a consent wake still read fresh policy.
-            const policy = sourceReview && 'policy' in sourceReview && sourceReview.policy
-                ? sourceReview.policy : await readExecutionPolicy();
+            let policy: Awaited<ReturnType<typeof readExecutionPolicy>>;
+            if (preloadedPolicyOutcome) {
+                if (preloadedPolicyOutcome.status === 'rejected') throw preloadedPolicyOutcome.reason;
+                policy = preloadedPolicyOutcome.value;
+            } else {
+                policy = sourceReview && 'policy' in sourceReview && sourceReview.policy
+                    ? sourceReview.policy : await readExecutionPolicy();
+            }
             let command: PreparedProjectSetupCommand | undefined;
             let source: ProjectCommandSourceV1 | undefined;
             let execution: 'primary' | 'portable' = 'primary';
@@ -1279,13 +1307,28 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         } else return finish(failure('project_script_unavailable'));
                         try {
                             await assertNotCancelled();
-                            association = await resolveAccepted();
+                            // Post-native-authorization drift revalidation (f5a9e23332e):
+                            // run all three fresh reads concurrently (batched workspace-ref(s),
+                            // fresh execution policy, and fresh on-disk manifest), preserving
+                            // exact refusal precedence (workspace -> manifest/setup -> policy -> effect).
+                            const previousRootPath = association.workspace.rootPath;
+                            const [resolvedOutcome, policyOutcome, manifestOutcome] = await Promise.allSettled([
+                                resolveAccepted(),
+                                readExecutionPolicy(),
+                                readProjectManifest({ root: previousRootPath }),
+                            ]);
+                            if (resolvedOutcome.status === 'rejected') throw resolvedOutcome.reason;
+                            association = resolvedOutcome.value;
                             const reusableAcceptedSetup = afterSetup.invocation.acceptedSetup
                                 && afterSetup.invocation.plan.workspace.serverId === association.workspace.serverId
                                 && projectWorkspaceRefV1(afterSetup.invocation.plan.workspace).projectKey === association.project.projectId
                                 ? afterSetup.invocation.acceptedSetup
                                 : undefined;
-                            const final = await review(undefined, undefined, reusableAcceptedSetup);
+                            const preloadedRepositorySnapshot = association.workspace.rootPath === previousRootPath
+                                && manifestOutcome.status === 'fulfilled'
+                                ? manifestOutcome.value
+                                : undefined;
+                            const final = await review(undefined, undefined, reusableAcceptedSetup, policyOutcome, preloadedRepositorySnapshot);
                             if (final.kind === 'failed') return finish(final.result);
                             if (!unchanged(final.invocation)) return finish(failure('project_script_effect_changed', {
                                 kind: 'pendingApproval', code: 'project_script_effect_changed', reviewedEffectDigest: final.invocation.reviewedEffectDigest, reviewedEffect: final.invocation.reviewedEffect,

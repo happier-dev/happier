@@ -1,5 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
+import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -26,6 +27,26 @@ export type SessionConnectedAccountProcessEnvironmentInput = Readonly<{
   signal: AbortSignal;
 }>;
 export type SessionConnectedAccountProcessEnvironmentProducer = (input: SessionConnectedAccountProcessEnvironmentInput) => Promise<ConnectedAccountProcessEnvironmentMaterialization>;
+
+/**
+ * Checks whether an already-ready Connected Account purposes catalog binds any
+ * declared system-tool launch purpose (either direct account/group binding or
+ * team resource selection). Fails closed (`null`) whenever the catalog is
+ * absent, loading, or unavailable so callers keep the full materialization path.
+ */
+export function hasBoundDeclaredSystemToolLaunchPurposes(
+  catalog: ConnectedAccountCatalogSnapshotV1 | undefined,
+  declarations: ToolDeclarations,
+): boolean | null {
+  if (!declarations.length) return false;
+  if (!catalog || catalog.status !== 'ready' || catalog.record.key !== 'purposes') return null;
+  const declaredKeys = new Set(
+    declarations.flatMap(declaration => declaration.snapshot.authorizedPurposes.map(scope => qualifiedPurposeKey(scope.purpose))),
+  );
+  const { bindings, teamResourceSelections } = catalog.record.value;
+  return bindings.some(entry => declaredKeys.has(qualifiedPurposeKey(entry.purpose)))
+    || (teamResourceSelections?.some(entry => declaredKeys.has(qualifiedPurposeKey(entry.purpose))) ?? false);
+}
 
 /** Selection is captured once by the finite operation. Each actual child
  * process then acquires material through that same admitted purpose subject. */

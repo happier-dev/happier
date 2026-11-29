@@ -117,12 +117,32 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
     const managedListRead = args.homeId && explicitWorkerMachineId && !staticPrimaryOnly
       && !args.isCandidateOnlineNonManagedMachine?.(explicitWorkerMachineId)
       ? executeRead('machines.managed.list', { homeId: args.homeId }) : undefined;
+    // For explicit single-machine compute.exec on a known non-managed online worker,
+    // overlap projects.worker.status with projects.inspect + preferences.get while
+    // retaining 100% of SOURCE/preference refusal precedence and re-querying if the
+    // manifest specifies a larger workspace memoryDemand.
+    const initialInputMemoryDemand = 'memoryDemand' in parsed.data ? parsed.data.memoryDemand : undefined;
+    const prefetchedWorkerStatus = actionId === 'projects.compute.exec'
+      && explicitWorkerMachineId
+      && explicitWorkerMachineId === context.executionRunTargetMachineId
+      && choice?.kind === 'workers'
+      && choice.destination.kind === 'machine'
+      && !staticPrimaryOnly
+      && !managedListRead
+      ? executeRead('projects.worker.status', {
+        workspace: address,
+        destination: choice.destination,
+        purpose: 'finite',
+        ...(initialInputMemoryDemand ? { memoryDemand: initialInputMemoryDemand } : {}),
+      })
+      : undefined;
     // These independent reads share this invocation's captured authority. SOURCE
     // validation still owns refusal precedence; observe early Home rejections
     // until that validation decides whether their results are needed below.
     void preferenceRead.catch(() => {});
     void poolRead?.catch(() => {});
     void managedListRead?.catch(() => {});
+    void prefetchedWorkerStatus?.catch(() => {});
     const inspection = await inspectionRead;
     if (!inspection.ok) return inspection;
     const opened = ProjectDefinitionInspectOutputSchema.safeParse(inspection.result);
@@ -207,9 +227,14 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
           // Unsupported/denied managed reads cannot authorize wake. Ordinary
           // connected workers still use their existing discriminating status read.
         }
-        const status = await executeRead('projects.worker.status', { workspace: address, destination, purpose: 'finite',
-          ...(memoryDemand ? { memoryDemand } : {}),
-        });
+        const canReusePrefetchedStatus = prefetchedWorkerStatus !== undefined
+          && destination.machineId === explicitWorkerMachineId
+          && memoryDemand?.bytes === initialInputMemoryDemand?.bytes;
+        const status = await (canReusePrefetchedStatus
+          ? prefetchedWorkerStatus
+          : executeRead('projects.worker.status', { workspace: address, destination, purpose: 'finite',
+              ...(memoryDemand ? { memoryDemand } : {}),
+            }));
         if (!status.ok) return status;
         const worker = ProjectWorkerActionOutputSchemasV1['projects.worker.status'].safeParse(status.result);
         if (!worker.success || worker.data.eligible && (worker.data.candidate.serverId !== workspace.serverId

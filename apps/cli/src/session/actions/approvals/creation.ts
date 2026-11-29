@@ -319,7 +319,10 @@ export function createCliApprovalCreation(params: Readonly<{
         const res = await createApprovalRequestArtifact({ request, serverId,
           accountId: getAccountId(), newId: randomUUID,
           read: readOwnedArtifact,
-          create: async (artifactId, header, body, idScope) => { await accountArtifactStore.create({ artifactId, header, body, idScope }); },
+          create: async (artifactId, header, body, idScope) => {
+            const created = await accountArtifactStore.create({ artifactId, header, body, idScope, includeAcknowledgedContent: true });
+            return created.acknowledged;
+          },
         });
         await prepareRequesterRecipient(res.artifactId, request.v === 2 ? request.requesterConfirmation : undefined);
         return res;

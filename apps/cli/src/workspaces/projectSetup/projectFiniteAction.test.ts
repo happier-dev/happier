@@ -1106,7 +1106,9 @@ describe('authenticated finite Project Action owner', () => {
             expect.soft(h.get.mock.calls.slice(getCallsAtStart)).toEqual([]);
             expect.soft(phaseReads['project.placement.review']).toEqual([{ config: 1, project: 1 }]);
             expect.soft(phaseReads['project.primary.review']).toEqual([{ config: 0, project: 0 }]);
-            expect.soft(phaseReads['project.command.review']).toEqual([{ config: 0, project: 0 }, { config: 1, project: 0 }]);
+            // Post-native revalidation overlaps readExecutionPolicy() with project.workspace.resolve,
+            // so total config reads remain 2 while project.command.review no longer blocks sequentially on policy HTTP.
+            expect.soft(phaseReads['project.command.review']).toEqual([{ config: 0, project: 0 }, { config: 0, project: 0 }]);
             expect.soft(phaseReads['project.sync.prepare']).toEqual([{ config: 0, project: 0 }]);
             expect(requests.filter(path => path === '/v1/account/encryption')).toHaveLength(2);
             const stages = diagnostics.mock.calls.filter(([event]) => event === '[external-action-stage]')
@@ -4053,5 +4055,171 @@ describe('authenticated finite Project Action owner', () => {
         poolMembers = [{ machineId: 'other-worker', priorityTier: 0, enabled: true, state: 'connected' }];
         await expect(h.rpcInvoke('projects.compute.exec', { ...baseComputeInput, choice: autoChoice }, replayContext))
             .resolves.toMatchObject({ ok: false, errorCode: 'override_requires_review' });
+    });
+
+    it('overlaps worker resolveWorkerTarget with inspectSourceProjectManifest and batches post-setup.execute revalidation reads into 1 project-rows HTTP call overlapped with policy', async () => {
+        const h = await harness({ version: 1 }, 1, 'source-machine');
+        const target = await h.addWorkerTarget();
+        h.allowAdHoc();
+        Object.assign(h.runtime, { hostEnvironment: { PATH: ['/usr/bin', '/bin'].join(delimiter) } });
+
+        let releaseInspect!: () => void;
+        const inspectHeld = new Promise<void>(resolve => { releaseInspect = resolve; });
+        let workerTargetStartedWhileInspectHeld = false;
+        let inspectResolved = false;
+
+        const baseInspect = h.runtime.inspectSourceProjectManifest!;
+        const baseResolveWorkerTarget = h.runtime.resolveWorkerTarget!;
+        Object.assign(h.runtime, {
+            inspectSourceProjectManifest: async (input: Parameters<typeof baseInspect>[0]) => {
+                await inspectHeld;
+                inspectResolved = true;
+                return await baseInspect(input);
+            },
+            resolveWorkerTarget: async (input: Parameters<typeof baseResolveWorkerTarget>[0]) => {
+                if (!inspectResolved) workerTargetStartedWhileInspectHeld = true;
+                return await baseResolveWorkerTarget(input);
+            },
+        });
+
+        // Track post-native-authorization overlap between workspace-ref resolution and policy read.
+        let enteredAuthorization = false;
+        let policyStartedWhileWorkspaceResolveHeld = false;
+        let workspaceResolveCompletedAfterAuth = false;
+        let releasePostAuthRowRead!: () => void;
+        const postAuthRowReadHeld = new Promise<void>(resolve => { releasePostAuthRowRead = resolve; });
+        let postAuthProjectRowHttpCalls = 0;
+
+        Object.assign(h.runtime, {
+            agentIsolation: {
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+                qualifyNativeReadiness: async () => { enteredAuthorization = true; },
+            } satisfies HostAgentIsolationLaunchContext,
+        });
+
+        const basePostImpl = h.post.getMockImplementation()!;
+        h.post.mockImplementation(async (url, body, options) => {
+            if (enteredAuthorization && String(url).includes('/v1/account/project-rows/')) {
+                postAuthProjectRowHttpCalls += 1;
+                if (postAuthProjectRowHttpCalls === 1) {
+                    await postAuthRowReadHeld;
+                    workspaceResolveCompletedAfterAuth = true;
+                }
+            }
+            return await basePostImpl(url, body, options);
+        });
+
+        const baseResolveConfig = h.runtime.resolveWorkspaceExecutionConfig;
+        Object.assign(h.runtime, {
+            resolveWorkspaceExecutionConfig: async (
+                context: Parameters<typeof baseResolveConfig>[0],
+                ingress: Parameters<typeof baseResolveConfig>[1],
+                actionId: Parameters<typeof baseResolveConfig>[2],
+            ) => {
+                const client = await baseResolveConfig(context, ingress, actionId);
+                if (!client) return null;
+                return {
+                    ...client,
+                    get: async (input: Parameters<typeof client.get>[0]) => {
+                        if (enteredAuthorization && !workspaceResolveCompletedAfterAuth) {
+                            policyStartedWhileWorkspaceResolveHeld = true;
+                            releasePostAuthRowRead();
+                        }
+                        return await client.get(input);
+                    },
+                };
+            },
+        });
+
+        const pendingInvoke = h.rpcInvoke('projects.compute.exec', {
+            workspace: h.address,
+            executable: 'echo',
+            argv: ['ok'],
+            cwd: h.root,
+            choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } },
+        }, { ...h.context, transportRequestId: 'w5-overlap-batch-1' });
+
+        // Give microtasks a chance so concurrent resolveWorkerTarget starts while inspectSourceProjectManifest is held.
+        await new Promise(resolve => setTimeout(resolve, 25));
+        releaseInspect();
+
+        const accepted = await pendingInvoke;
+        expect(accepted).toMatchObject({ operation: { operationId: 'operation', domainRef: { workspaceRefId: target.id } } });
+        h.continueCopy();
+
+        // Safety timer in case post-auth policy didn't overlap (so RED fails on assertion instead of hanging!).
+        const unstick = setTimeout(() => releasePostAuthRowRead(), 200);
+        try {
+            await expect.poll(() => h.spawned.length).toBe(1);
+        } finally {
+            clearTimeout(unstick);
+            h.spawned[0]?.pty.exit(0);
+        }
+
+        // W5-6: resolveWorkerTarget started concurrently with inspectSourceProjectManifest.
+        expect(workerTargetStartedWhileInspectHeld).toBe(true);
+        // W5-5: post-setup.execute revalidation batched source+target workspace-ref into 1 HTTP call AND overlapped with readExecutionPolicy().
+        expect(postAuthProjectRowHttpCalls).toBe(1);
+        expect(policyStartedWhileWorkspaceResolveHeld).toBe(true);
+    });
+
+    it('preserves invalid_manifest precedence over concurrent policy-fetch refusal during post-native-authorization revalidation', async () => {
+        const h = await harness({ version: 1 });
+        h.allowAdHoc();
+
+        let enteredAuthorization = false;
+        Object.assign(h.runtime, {
+            agentIsolation: {
+                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+                qualifyNativeReadiness: async () => {
+                    if (enteredAuthorization) return;
+                    enteredAuthorization = true;
+                    // Corrupt on-disk manifest right before post-native-authorization revalidation.
+                    await writeFile(join(h.root, '.happier/project.json'), '{ invalid json');
+                },
+            } satisfies HostAgentIsolationLaunchContext,
+        });
+
+        const baseResolveConfig = h.runtime.resolveWorkspaceExecutionConfig;
+        Object.assign(h.runtime, {
+            resolveWorkspaceExecutionConfig: async (
+                context: Parameters<typeof baseResolveConfig>[0],
+                ingress: Parameters<typeof baseResolveConfig>[1],
+                actionId: Parameters<typeof baseResolveConfig>[2],
+            ) => {
+                const client = await baseResolveConfig(context, ingress, actionId);
+                if (!client) return null;
+                return {
+                    ...client,
+                    get: async (input: Parameters<typeof client.get>[0]) => {
+                        if (enteredAuthorization) {
+                            throw Object.assign(new Error('policy unavailable'), { code: 'project_worker_policy_unavailable' });
+                        }
+                        return await client.get(input);
+                    },
+                };
+            },
+        });
+
+        const accepted = await h.rpcInvoke('projects.compute.exec', {
+            workspace: h.address,
+            executable: '/installed/echo',
+            argv: ['ok'],
+            cwd: h.root,
+        }, { ...h.context, transportRequestId: 'w5-precedence-invalid-manifest-1' });
+        expect(accepted).toMatchObject({ operation: { operationId: 'operation', state: 'accepted' } });
+
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        try {
+            await Promise.race([h.firstSpawn, h.operationRuntime.runner.waitForTerminal(scope, 'operation')]);
+            expect(enteredAuthorization).toBe(true);
+            expect(h.spawned).toHaveLength(0);
+            expect(h.operationRuntime.store.get(scope, 'operation')).toMatchObject({
+                state: 'failed',
+                error: { errorCode: 'invalid_manifest' },
+            });
+        } finally {
+            h.spawned[0]?.pty.exit(0);
+        }
     });
 });

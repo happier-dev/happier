@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
-import { materializeSessionConnectedAccountProcessEnvironment, prepareFiniteConnectedAccountProcessEnvironment } from './processConnectedAccountEnvironment';
+import {
+  hasBoundDeclaredSystemToolLaunchPurposes,
+  materializeSessionConnectedAccountProcessEnvironment,
+  prepareFiniteConnectedAccountProcessEnvironment,
+} from './processConnectedAccountEnvironment';
 import { createActionPurposeBindingAdmission } from '../purposeBindings/teamDirectMaterialAdmission';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
@@ -93,5 +97,60 @@ describe('associated process Connected Account environment', () => {
       materializeAccount: async () => { throw new Error('Missing Session must not acquire defaults'); } });
     await expect(materializeSessionConnectedAccountProcessEnvironment({ runtime: { ...fixture.owner, owner: fixture.owner }, declarations,
       sessionId: 'missing', environment: {}, signal: new AbortController().signal })).rejects.toMatchObject({ code: 'credential_unavailable' });
+  });
+
+  it('detects zero bound declared system-tool purposes and fails closed when catalog is absent or non-ready', () => {
+    expect(hasBoundDeclaredSystemToolLaunchPurposes(undefined, declarations)).toBeNull();
+    expect(hasBoundDeclaredSystemToolLaunchPurposes({ status: 'loading' }, declarations)).toBeNull();
+    expect(hasBoundDeclaredSystemToolLaunchPurposes({ status: 'unavailable', reason: 'unreachable' }, declarations)).toBeNull();
+    expect(hasBoundDeclaredSystemToolLaunchPurposes({
+      status: 'ready',
+      revision: 1,
+      record: { key: 'purposes', value: { v: 1, bindings: [] } },
+    }, declarations)).toBe(false);
+    expect(hasBoundDeclaredSystemToolLaunchPurposes({
+      status: 'ready',
+      revision: 1,
+      record: {
+        key: 'purposes',
+        value: {
+          v: 1,
+          bindings: [{
+            purpose: { consumer: { pluginId: 'other.plugin', localId: 'cli' }, purpose: 'api' },
+            target: { kind: 'account', account: { service, accountId: 'unrelated' } },
+          }],
+        },
+      },
+    }, declarations)).toBe(false);
+    expect(hasBoundDeclaredSystemToolLaunchPurposes({
+      status: 'ready',
+      revision: 1,
+      record: {
+        key: 'purposes',
+        value: {
+          v: 1,
+          bindings: [{
+            purpose,
+            target: { kind: 'account', account: { service, accountId: 'bound' } },
+          }],
+        },
+      },
+    }, declarations)).toBe(true);
+    expect(hasBoundDeclaredSystemToolLaunchPurposes({
+      status: 'ready',
+      revision: 1,
+      record: {
+        key: 'purposes',
+        value: {
+          v: 1,
+          bindings: [],
+          teamResourceSelections: [{
+            purpose,
+            teamId: 'team',
+            selection: { source: 'team_resource', resourceId: 'res-1', deliveryMode: 'brokered' },
+          }],
+        },
+      },
+    }, declarations)).toBe(true);
   });
 });

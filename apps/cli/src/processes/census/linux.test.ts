@@ -305,4 +305,122 @@ describe('Linux census freshness', () => {
         if (unfiltered.status !== 'ok') throw new Error('expected ok');
         expect(unfiltered.rows).toHaveLength(4 + unrelatedPids.length);
     });
+
+    it('uses chunked setImmediate-yielding readFileSync, skips status when non-root lstatSync UID is known, respects cwdPids, and handles ENOENT/EACCES races', async () => {
+        const selfPid = 42;
+        const listenerPid = 500;
+        const setsidSurvivorPid = 501;
+        const memberPid = 502;
+        const vanishedStatPid = 503;
+        const deniedCgroupPid = 504;
+        const extraOwnPids = Array.from({ length: 140 }, (_, index) => 600 + index);
+        const unrelatedPids = Array.from({ length: 50 }, (_, index) => 3000 + index);
+        const allPids = [
+            selfPid, listenerPid, setsidSurvivorPid, memberPid,
+            vanishedStatPid, deniedCgroupPid, ...extraOwnPids, ...unrelatedPids,
+        ];
+        const uidByPid = new Map<number, number>([
+            [selfPid, 1000],
+            [listenerPid, 1000],
+            [setsidSurvivorPid, 1000],
+            [memberPid, 2401],
+            [vanishedStatPid, 1000],
+            [deniedCgroupPid, 1000],
+            ...extraOwnPids.map((pid): [number, number] => [pid, 1000]),
+            ...unrelatedPids.map((pid): [number, number] => [pid, 0]),
+        ]);
+        const asyncReads: string[] = [];
+        const syncReads: string[] = [];
+        const syncLinks: string[] = [];
+        let immediateYields = 0;
+        let stopCountingYields = false;
+        const scheduleYieldProbe = () => {
+            if (stopCountingYields) return;
+            setImmediate(() => {
+                if (stopCountingYields) return;
+                immediateYields += 1;
+                scheduleYieldProbe();
+            });
+        };
+
+        const reader = createLinuxCensusReader({
+            async readdir() { return allPids.map(String); },
+            lstatSync(path) {
+                const pid = Number(path.split('/')[2]);
+                const uid = uidByPid.get(pid);
+                if (uid === undefined) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+                return { uid };
+            },
+            async readFile(path) {
+                asyncReads.push(path);
+                if (path === `/proc/${selfPid}/status`) return 'Uid:\t1000\n';
+                throw Object.assign(new Error(`unexpected async readFile(${path})`), { code: 'ENOENT' });
+            },
+            async readlink(path) {
+                throw Object.assign(new Error(`unexpected async readlink(${path})`), { code: 'ENOENT' });
+            },
+            readFileSync(path, encoding) {
+                syncReads.push(path);
+                const match = /^\/proc\/(\d+)\//u.exec(path);
+                const pid = match ? Number(match[1]) : 0;
+                if (pid === vanishedStatPid && path.endsWith('/stat')) {
+                    throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+                }
+                if (pid === deniedCgroupPid && path.endsWith('/cgroup')) {
+                    throw Object.assign(new Error('denied'), { code: 'EACCES' });
+                }
+                if (path.endsWith('/stat')) return procStat(pid);
+                if (path.endsWith('/status')) return `Uid:\t${uidByPid.get(pid) ?? 1000}\n`;
+                if (path.endsWith('/cgroup')) return `0::/user.slice/pid-${pid}\n`;
+                if (path.endsWith('/environ')) {
+                    const content = pid === setsidSurvivorPid
+                        ? 'SECRET=abc\0HAPPIER_PROCESS_OWNER=v1.scope.terminal.t1\0HAPPIER_HOME_DIR=/home/h\0'
+                        : 'PATH=/usr/bin\0HOME=/home/user\0';
+                    return encoding === 'utf8' ? content : Buffer.from(content, 'utf8');
+                }
+                throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+            },
+            readlinkSync(path) {
+                syncLinks.push(path);
+                return '/workspace/app';
+            },
+        });
+
+        scheduleYieldProbe();
+        const result = await reader({
+            selfPid,
+            scope: 'all',
+            capturedAtMs: 5_000,
+            logicalCpus: 4,
+            fields: ['cgroup', 'ownershipEnvironment'],
+            allowedUids: new Set([1000, 2401]),
+            cwdPids: [listenerPid],
+        });
+        stopCountingYields = true;
+
+        expect(result.status).toBe('ok');
+        if (result.status !== 'ok') throw new Error('expected ok');
+        expect(result.rows.some(row => row.pid === vanishedStatPid)).toBe(false);
+        expect(result.rows.find(row => row.pid === setsidSurvivorPid)).toMatchObject({
+            ownerTag: 'v1.scope.terminal.t1',
+            ownershipEnvironment: { HAPPIER_HOME_DIR: '/home/h' },
+            cgroup: `/user.slice/pid-${setsidSurvivorPid}`,
+        });
+        expect(result.rows.find(row => row.pid === memberPid)).toMatchObject({
+            principal: { kind: 'uid', value: '2401' },
+            cgroup: `/user.slice/pid-${memberPid}`,
+        });
+        expect(result.rows.find(row => row.pid === listenerPid)?.cwd).toBe('/workspace/app');
+        expect(result.rows.find(row => row.pid === setsidSurvivorPid)?.cwd).toBeUndefined();
+        expect(result.partial).toContainEqual({ pid: deniedCgroupPid, missing: ['cgroup'] });
+
+        // Zero async readFile calls for per-PID procfs data (at most selfStatus fallback if needed).
+        expect(asyncReads.filter(path => path !== `/proc/${selfPid}/status`)).toEqual([]);
+        // Zero /status reads for non-self PIDs whose non-root UID was established by lstatSync.
+        expect(syncReads.filter(path => path.endsWith('/status') && path !== `/proc/${selfPid}/status`)).toEqual([]);
+        // Only listenerPid gets /cwd readlink.
+        expect(syncLinks).toEqual([`/proc/${listenerPid}/cwd`]);
+        // 145 PIDs across 64-PID sync chunks must yield to the event loop via setImmediate.
+        expect(immediateYields).toBeGreaterThanOrEqual(2);
+    });
 });

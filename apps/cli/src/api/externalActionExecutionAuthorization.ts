@@ -64,6 +64,7 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1, type RequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -3227,6 +3228,37 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
   }
 }
 
+type ReplayVerifiedExternalActionAuthorizationState = {
+  closed: boolean;
+  keys: Map<string, 'available' | 'consumed'>;
+};
+
+const replayVerifiedExternalActionAuthorizations = new AsyncLocalStorage<ReplayVerifiedExternalActionAuthorizationState>();
+
+/**
+ * Scopes a consume-once verification witness strictly to one approval-replay invocation
+ * so requester_prepare reuses the currentness check that approval.origin.currentness
+ * just completed without issuing a back-to-back duplicate verify HTTP round-trip.
+ */
+export async function withReplayVerifiedExternalActionAuthorization<T>(
+  run: () => Promise<T>,
+): Promise<T> {
+  const existing = replayVerifiedExternalActionAuthorizations.getStore();
+  if (existing && !existing.closed) return await run();
+  const state: ReplayVerifiedExternalActionAuthorizationState = {
+    closed: false,
+    keys: new Map(),
+  };
+  return await replayVerifiedExternalActionAuthorizations.run(state, async () => {
+    try {
+      return await run();
+    } finally {
+      state.closed = true;
+      state.keys.clear();
+    }
+  });
+}
+
 export async function verifyExternalActionExecutionAuthorizationCurrent(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   effectActionId: string;
@@ -3240,6 +3272,31 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
   onSessionSourceNotCurrent?: (failure: SignedHomeAuthorizationHttpError) => void;
   signal?: AbortSignal;
 }>): Promise<boolean> {
+  const replayWitnessState = replayVerifiedExternalActionAuthorizations.getStore();
+  const replayWitnessActive = replayWitnessState !== undefined && !replayWitnessState.closed;
+  const replayWitnessKey = replayWitnessActive
+    ? JSON.stringify([
+        input.serverHttpBaseUrl,
+        input.installationId,
+        input.effectActionId,
+        encodeExternalActionResolvedTargetV1(input.target),
+        input.authorization.token,
+        input.authorization.binding,
+        input.managedFiniteWakeTarget ?? null,
+        input.retainedDiscussionSource ?? null,
+      ])
+    : null;
+  if (
+    replayWitnessState
+    && !replayWitnessState.closed
+    && replayWitnessKey
+    && !input.signal?.aborted
+    && replayWitnessState.keys.get(replayWitnessKey) === 'available'
+  ) {
+    replayWitnessState.keys.set(replayWitnessKey, 'consumed');
+    traceExternalActionInnerStage('requester.root_verification.replay_witness_hit', {});
+    return true;
+  }
   const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(
     input.authorization.binding.actionId,
   );
@@ -3275,6 +3332,15 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
     }
     const parsed = ExternalActionExecutionAuthorizationVerifyResponseV1Schema.safeParse(response.data);
     if (!parsed.success) refuseExternalActionPhase('signed_root_http_response', input.authorization.binding.machineId, parsed.error);
+    if (
+      parsed.success
+      && replayWitnessState
+      && !replayWitnessState.closed
+      && replayWitnessKey
+      && !replayWitnessState.keys.has(replayWitnessKey)
+    ) {
+      replayWitnessState.keys.set(replayWitnessKey, 'available');
+    }
     return parsed.success;
   } catch (error) {
     if (error instanceof SignedHomeAuthorizationHttpError) {

@@ -141,17 +141,22 @@ export function createProcessOwnershipRuntime(input: Readonly<{
         const allowedUids = !scopedToPids && request.principalFilter === 'happier' && input.resolveAllowedUids
             ? await Promise.resolve().then(() => input.resolveAllowedUids!()).catch(() => undefined)
             : undefined;
-        const fields = request.fields && input.listeners && request.fields.length > 0 && !request.fields.includes('cwd')
-            ? [...request.fields, 'cwd' as const]
-            : request.fields;
+        const listeners = input.listeners?.();
+        const listenerPids = listeners
+            ? [...new Set(listeners.flatMap(item => item.pid === undefined ? [] : [item.pid]))]
+            : [];
+        const cwdPids = request.fields && request.fields.length > 0 && !request.fields.includes('cwd') && listenerPids.length > 0
+            ? listenerPids
+            : undefined;
         const snapshot = await observe('census_request', () => census({
-            freshness: request.freshness, scope: 'all', fields,
+            freshness: request.freshness, scope: 'all', fields: request.fields,
             ...(request.pids ? { pids: request.pids } : {}),
             ...(request.includeDescendants ? { includeDescendants: true } : {}),
             ...(allowedUids ? { allowedUids } : {}),
+            ...(cwdPids ? { cwdPids } : {}),
         }));
         if (snapshot.status !== 'ok') return snapshot;
-        return resolveSnapshot(snapshot, undefined, request, scopedToPids);
+        return resolveSnapshot(snapshot, listeners, request, scopedToPids);
     }
     return {
         resolveSnapshot,

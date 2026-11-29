@@ -66,9 +66,11 @@ import {
   type SocketRpcContent,
 } from '@happier-dev/sync-client';
 import {
+  acquireSharedUserScopedSocket,
   awaitUserScopedRpcConnect,
   readRpcObservation,
   runWithNotSentRpcDisposition,
+  withSharedUserScopedSocket,
   withUserScopedRpcSocket,
   type RpcObservationOptions,
 } from './withUserScopedRpcSocket';
@@ -94,18 +96,14 @@ export type MachineRpcRequestDisposition = RpcRequestDisposition;
 export const readMachineRpcRequestDisposition = readRpcRequestDisposition;
 const DEFAULT_MACHINE_RPC_TIMEOUT_MS = 20_000;
 
-type SharedMachineRpcConnection = {
-  readonly connection: ReturnType<typeof createUserScopedSocketConnection>;
-  readonly connected: Promise<void>;
+type SharedMachineRpcTargetEntry = {
   readonly target: Promise<Awaited<ReturnType<typeof resolveMachineRpcContentCodec>>>;
-  hasConnected: boolean;
 };
-const sharedMachineRpcTransportStorage = new AsyncLocalStorage<Map<string, SharedMachineRpcConnection>>();
-
-async function destroySharedMachineRpcConnection(entry: SharedMachineRpcConnection): Promise<void> {
-  try { await entry.connection.transport.destroy(); } catch { /* Preserve result. */ }
-  try { entry.connection.socket.close(); } catch { /* Preserve result. */ }
-}
+type SharedMachineRpcTransportPoolState = {
+  closed: boolean;
+  entries: Map<string, SharedMachineRpcTargetEntry>;
+};
+const sharedMachineRpcTransportStorage = new AsyncLocalStorage<SharedMachineRpcTransportPoolState>();
 
 function sharedCredentialsEncryptionDiscriminator(credentials: StoredCredentials): string {
   const encryption = credentials.encryption;
@@ -124,19 +122,24 @@ function sharedCredentialsEncryptionDiscriminator(credentials: StoredCredentials
 
 /**
  * Reuses one user-scoped socket and resolved machine codec across sequential
- * RPCs within a single composite Action invocation (such as operation lookup +
- * terminal byte read in projects.execution.output.read), then closes it on exit.
+ * RPCs and account-change observations within a single composite Action invocation,
+ * then closes every pooled socket deterministically on exit.
  */
 export async function withSharedMachineRpcTransport<R>(run: () => Promise<R>): Promise<R> {
-  const existing = sharedMachineRpcTransportStorage.getStore();
-  if (existing) return await run();
-  const pool = new Map<string, SharedMachineRpcConnection>();
-  try {
-    return await sharedMachineRpcTransportStorage.run(pool, run);
-  } finally {
-    await Promise.all([...pool.values()].map(destroySharedMachineRpcConnection));
-    pool.clear();
-  }
+  return await withSharedUserScopedSocket(async () => {
+    const existing = sharedMachineRpcTransportStorage.getStore();
+    if (existing && !existing.closed) return await run();
+    const pool: SharedMachineRpcTransportPoolState = {
+      closed: false,
+      entries: new Map(),
+    };
+    try {
+      return await sharedMachineRpcTransportStorage.run(pool, run);
+    } finally {
+      pool.closed = true;
+      pool.entries.clear();
+    }
+  });
 }
 
 type MachineRpcExternalAction = Readonly<{
@@ -648,59 +651,40 @@ export async function callExactMachineRpc(params: Readonly<{
         reusedTarget?: Promise<Awaited<ReturnType<typeof resolveMachineRpcContentCodec>>>,
       ) => Promise<R>,
     ): Promise<R> => {
-      if (sharedPool && sharedKey) {
-        let entry = sharedPool.get(sharedKey);
-        if (entry && entry.hasConnected && !entry.connection.socket.connected) {
-          sharedPool.delete(sharedKey);
-          void destroySharedMachineRpcConnection(entry);
-          entry = undefined;
-        }
-        if (!entry) {
-          const connection = createUserScopedSocketConnection({
-            token: params.credentials.token,
-            ...(params.authorityCeiling ? { authorityCeiling: params.authorityCeiling } : {}),
-            ...(effectiveServerUrl ? { serverUrl: effectiveServerUrl } : {}),
-            connectTimeoutMs,
-            clientPurpose: 'scoped-rpc',
-          });
-          let created!: SharedMachineRpcConnection;
-          const evictIfCurrent = () => {
-            if (sharedPool.get(sharedKey) === created) {
-              sharedPool.delete(sharedKey);
-              void destroySharedMachineRpcConnection(created);
-            }
-          };
-          const connected = connection.transport.connect().then(
-            () => { created.hasConnected = true; },
-            (error) => {
-              evictIfCurrent();
+      if (sharedPool && !sharedPool.closed && sharedKey && !signal?.aborted) {
+        const sharedSocket = acquireSharedUserScopedSocket({
+          token: params.credentials.token,
+          ...(params.authorityCeiling ? { authorityCeiling: params.authorityCeiling } : {}),
+          ...(effectiveServerUrl ? { serverUrl: effectiveServerUrl } : {}),
+          connectTimeoutMs,
+        });
+        if (sharedSocket) {
+          let targetEntry = sharedPool.entries.get(sharedKey);
+          if (!targetEntry) {
+            let created!: SharedMachineRpcTargetEntry;
+            const target = resolveMachineRpcContentCodec({
+              credentials: params.credentials,
+              method: params.method,
+              machineId,
+              serverUrl: effectiveServerUrl,
+              timeoutMs: remainingTimeoutMs() ?? setupTimeoutMs,
+              ...(signal ? { signal } : {}),
+            }).catch((error) => {
+              if (sharedPool.entries.get(sharedKey) === created) sharedPool.entries.delete(sharedKey);
               throw error;
-            },
-          );
-          void connected.catch(() => {});
-          const target = resolveMachineRpcContentCodec({
-            credentials: params.credentials,
-            method: params.method,
-            machineId,
-            serverUrl: effectiveServerUrl,
-            timeoutMs: remainingTimeoutMs() ?? setupTimeoutMs,
-            ...(signal ? { signal } : {}),
-          }).catch((error) => {
-            evictIfCurrent();
-            throw error;
-          });
-          void target.catch(() => {});
-          created = { connection, connected, target, hasConnected: false };
-          entry = created;
-          sharedPool.set(sharedKey, entry);
+            });
+            void target.catch(() => {});
+            created = { target };
+            targetEntry = created;
+            sharedPool.entries.set(sharedKey, targetEntry);
+          }
+          return runWithNotSentRpcDisposition(() => runner(
+            sharedSocket.entry.connection.socket,
+            () => awaitUserScopedRpcConnect(sharedSocket.entry.connected, signal),
+            signal,
+            targetEntry.target,
+          ));
         }
-        const active = entry;
-        return runWithNotSentRpcDisposition(() => runner(
-          active.connection.socket,
-          () => awaitUserScopedRpcConnect(active.connected, signal),
-          signal,
-          active.target,
-        ));
       }
       return withUserScopedRpcSocket({
         token: params.credentials.token,

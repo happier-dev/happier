@@ -584,3 +584,126 @@ it.skipIf(process.platform !== 'linux')('settles a requester source journal with
     } finally { await authority.releaseAllRetainedBootstraps(); await loan.release(); }
   });
 });
+
+it('verifies full requester custody before touching disk and avoids duplicate assertCurrentAuthority on empty recovery directory', async () => {
+  await withTempDir('workspace-sync-empty-recovery-authority-', async (fixture) => {
+    const sourceRoot = join(fixture, 'source');
+    const movedRoot = join(fixture, 'moved-source');
+    const resolutionDirectory = join(fixture, 'resolution');
+    await mkdir(sourceRoot);
+    await mkdir(movedRoot);
+    await mkdir(resolutionDirectory);
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: [] };
+    const relationship = {
+      v: 1 as const,
+      relationshipId: 'enabled-empty-recovery',
+      controllerMachineId: 'local',
+      alphaWorkspaceRefId: 'source',
+      betaWorkspaceRefId: 'target',
+      mode: 'keep_synced' as const,
+      enabled: true,
+      contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      provenance: {
+        kind: 'worker_clean_copy' as const,
+        sourceWorkspaceRefId: 'source',
+        targetWorkspaceRefId: 'target',
+      },
+    };
+    const makeRows = (rel = relationship, rootPath = sourceRoot): ActiveProjectAccountRowsSnapshot => ({
+      source: 'network',
+      accountMode: 'plain',
+      workspaceRefs: [
+        { id: 'source', serverId: 'home', machineId: 'local', rootPath, createdAtMs: 1 },
+        { id: 'target', serverId: 'home', machineId: 'remote', rootPath: '/remote/target', createdAtMs: 1 },
+      ],
+      relationships: [rel],
+      organizations: [],
+      rows: [],
+      graphRevision: 1,
+      loadedAtMs: 1,
+      scopeKey: 'requester',
+    });
+    let installedRows: ActiveProjectAccountRowsSnapshot | null = null;
+    let requesterRows: ActiveProjectAccountRowsSnapshot | null = makeRows();
+    let authorityChecks = 0;
+    let discoverCalls = 0;
+    const localResolutionEndpoint = {
+      relationship,
+      canonicalRoot: sourceRoot,
+      assertCurrentAuthority: async () => { authorityChecks += 1; },
+    };
+    const authority = createWorkspaceSyncTargetAuthority({
+      localServerId: 'home',
+      localMachineId: 'local',
+      getProjectSnapshot: () => installedRows,
+      resolutionMaterialDirectory: resolutionDirectory,
+      discoverConflictRecovery: async () => {
+        discoverCalls += 1;
+        return [];
+      },
+      callMachineRpc: async () => { throw new Error('No remote operation expected'); },
+    });
+    const request = { relationshipId: relationship.relationshipId, targetMachineId: 'local', targetWorkspaceRefId: 'source' };
+    try {
+      // Authorized empty-recovery call verifies custody exactly once (never 0, never 2).
+      expect(await authority.recoverConflictResolutionHere(request, undefined, {
+        localResolutionEndpoint,
+        getProjectSnapshot: () => requesterRows,
+      })).toEqual({ status: 'settled' });
+      expect(authorityChecks).toBe(1);
+      expect(discoverCalls).toBe(1);
+
+      // Missing requester rows MUST fail closed BEFORE touching disk.
+      requesterRows = null;
+      await expect(authority.recoverConflictResolutionHere(request, undefined, {
+        localResolutionEndpoint,
+        getProjectSnapshot: () => requesterRows,
+      })).rejects.toMatchObject({ code: 'project_account_rows_unavailable' });
+      expect(discoverCalls).toBe(1);
+
+      // Mismatched localResolutionEndpoint MUST fail closed BEFORE touching disk.
+      requesterRows = makeRows();
+      await expect(authority.recoverConflictResolutionHere(request, undefined, {
+        localResolutionEndpoint: {
+          ...localResolutionEndpoint,
+          relationship: { ...relationship, betaWorkspaceRefId: 'other-target' },
+        },
+        getProjectSnapshot: () => requesterRows,
+      })).rejects.toMatchObject({ code: 'relationship_not_ready' });
+      expect(discoverCalls).toBe(1);
+
+      // Moved canonical root MUST fail closed with root_changed BEFORE touching disk.
+      requesterRows = makeRows(relationship, movedRoot);
+      await expect(authority.recoverConflictResolutionHere(request, undefined, {
+        localResolutionEndpoint,
+        getProjectSnapshot: () => requesterRows,
+      })).rejects.toMatchObject({ code: 'root_changed' });
+      expect(discoverCalls).toBe(1);
+
+      // Disabled relationship without matching bootstrap custody MUST fail closed BEFORE touching disk.
+      const disabledRelationship = { ...relationship, enabled: false };
+      installedRows = makeRows(disabledRelationship, sourceRoot);
+      await expect(authority.recoverConflictResolutionHere(request, undefined, {
+        localResolutionEndpoint: null,
+      })).rejects.toMatchObject({ code: 'relationship_not_ready' });
+      expect(discoverCalls).toBe(1);
+
+      // Unauthorized caller (revoked/refused endpoint custody on requester rows) MUST fail closed BEFORE touching disk.
+      requesterRows = makeRows(relationship, sourceRoot);
+      await expect(authority.recoverConflictResolutionHere(request, undefined, {
+        localResolutionEndpoint: {
+          ...localResolutionEndpoint,
+          assertCurrentAuthority: async () => {
+            throw Object.assign(new Error('custody revoked'), { code: 'relationship_not_ready' });
+          },
+        },
+        getProjectSnapshot: () => requesterRows,
+      })).rejects.toMatchObject({ code: 'relationship_not_ready' });
+      expect(discoverCalls).toBe(1);
+    } finally {
+      await authority.releaseAllRetainedBootstraps();
+    }
+  });
+});

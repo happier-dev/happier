@@ -360,8 +360,13 @@ import type { DevicesRoleMachineRoutes } from '@/daemon/roles/devices/types';
 import type { ConnectedAccountDaemonRuntime } from '@/daemon/connectedServices/ConnectedAccountDaemonRuntime';
 import type { DaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { prepareRequesterOperationMaterial } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
-import { prepareFiniteConnectedAccountProcessEnvironment, type SessionConnectedAccountProcessEnvironmentProducer } from '@/daemon/connectedServices/materialize/processConnectedAccountEnvironment';
+import {
+    hasBoundDeclaredSystemToolLaunchPurposes,
+    prepareFiniteConnectedAccountProcessEnvironment,
+    type SessionConnectedAccountProcessEnvironmentProducer,
+} from '@/daemon/connectedServices/materialize/processConnectedAccountEnvironment';
 import { resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
+import { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import type { AgentProviderCatalogObservationService } from '@/providers/probe/agentCatalogObservation';
 
 import type { DaemonToServerEvents, ServerToDaemonEvents } from './machine/socketTypes';
@@ -1283,7 +1288,8 @@ export class ApiMachineClient {
         authorization?: import('@happier-dev/protocol').ExternalActionExecutionAuthorizationV1;
         sessionId?: string;
         requesterAccountId: string;
-        requesterMaterial?: Pick<Awaited<ReturnType<typeof prepareRequesterOperationMaterial>>, 'readRuntime'>;
+        requesterMaterial?: Pick<Awaited<ReturnType<typeof prepareRequesterOperationMaterial>>, 'readRuntime'>
+            & Partial<Pick<Awaited<ReturnType<typeof prepareRequesterOperationMaterial>>, 'operationContext'>>;
         operationId: string;
         actionId: import('@happier-dev/protocol/actions').ActionId;
         signal: AbortSignal;
@@ -1298,8 +1304,34 @@ export class ApiMachineClient {
         }
         const registry = pluginReloadController.getState().activeRegistry;
         const declarations = registry ? resolveSystemToolLaunchPurposeDeclarations(registry.contributes) : [];
-        if (!declarations.length) return { produce: async (environment: Readonly<Record<string, string>>) => ({ environment, secretValues: [] as readonly string[] }), dispose: async () => {} };
+        const noop = () => ({ produce: async (environment: Readonly<Record<string, string>>) => ({ environment, secretValues: [] as readonly string[] }), dispose: async () => {} });
+        if (!declarations.length) return noop();
         const account = readRequesterAccountActionContext(input.authorization);
+        const requesterOperationContext = input.requesterMaterial?.operationContext ?? account?.savedSecretOperationContext;
+        if (account && requesterOperationContext) {
+            // Fast-path: when the requester's already-admitted purposes catalog has
+            // 0 bound declared tool purposes (including team resource selections),
+            // skip prepareRequesterOperationMaterial + GET /v1/features/authenticated.
+            // Fails closed (falls through to the full path) whenever the catalog is
+            // absent/unavailable, any declared purpose is bound, or custody retired.
+            const snapshot = requesterOperationContext.readSnapshot();
+            let bound = hasBoundDeclaredSystemToolLaunchPurposes(snapshot?.connectedPurposeCatalog, declarations);
+            if (bound === false && await requesterOperationContext.isCurrent(input.signal)) {
+                return noop();
+            }
+            if (bound === null && snapshot) {
+                const catalog = await readActiveConnectedAccountCatalog({
+                    credentials: account.credentials,
+                    key: 'purposes',
+                    signal: input.signal,
+                    operationContext: requesterOperationContext,
+                });
+                bound = hasBoundDeclaredSystemToolLaunchPurposes(catalog, declarations);
+                if (bound === false && await requesterOperationContext.isCurrent(input.signal)) {
+                    return noop();
+                }
+            }
+        }
         const material = account && !input.requesterMaterial ? await prepareRequesterOperationMaterial({ requesterAccount: account,
             reloadController: pluginReloadController, signal: input.signal }) : undefined;
         try {
@@ -4765,13 +4797,13 @@ export class ApiMachineClient {
                 { code: 'workspace_sync_source_admission_unavailable' }), 'notSent');
         }
         const source = admitted.source;
-        const facts = await readWorkspaceSyncChildMachineFacts({ serverId,
+        const facts = preparation ? undefined : await readWorkspaceSyncChildMachineFacts({ serverId,
             serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, machineIds: [source.machineId], purpose: 'admitted_mapping',
             relationshipId: admitted.relationshipId,
             authorization, effectActionId: authorization.binding.actionId, signal: input.context.signal })
             .catch(error => { throw markRpcRequestDisposition(error, 'notSent'); });
-        const address = resolveWorkspaceSyncTransportAddress({ namespace: input.sourceWorkspace, childMachines: facts });
-        if (!preparation && (!address.ok || address.address.machineId !== input.machineId)) {
+        const address = facts ? resolveWorkspaceSyncTransportAddress({ namespace: input.sourceWorkspace, childMachines: facts }) : undefined;
+        if (!preparation && (!address?.ok || address.address.machineId !== input.machineId)) {
             throw markRpcRequestDisposition(Object.assign(new Error('Original Project SOURCE controller is unavailable'),
                 { code: 'peer_unavailable' }), 'notSent');
         }
@@ -4807,7 +4839,7 @@ export class ApiMachineClient {
                 machineId: input.machineId, context, credentials: input.credentials, request: input.request,
                 originalMachineId: this.machine.id, accountServerId: serverId, requireCurrentAdmission: true,
                 signedEffectActionId: authorization.binding.actionId, method: input.method ?? RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN,
-                ...(!preparation && address.ok && address.address.installationId ? { physicalEndpointInstallationId: address.address.installationId } : {}),
+                ...(!preparation && address?.ok && address.address.installationId ? { physicalEndpointInstallationId: address.address.installationId } : {}),
                 routing: { workspaceSyncSourceRouting }, signal: input.context.signal,
             });
             return preparation ? WorkspaceSyncPrepareBetweenResultV1Schema.parse(result) : ProjectOpenSyncMaterializationResultV1Schema.parse(result);

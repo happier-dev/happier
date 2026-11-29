@@ -462,4 +462,61 @@ describe('Project Action declaration placement ceiling', () => {
     expect(onlineHarness.reads).not.toContain('machines.managed.list');
     expect(onlineHarness.reads).toContain('projects.worker.status');
   });
+
+  it('speculatively overlaps projects.worker.status for projects.compute.exec only when explicitWorkerMachineId matches executionRunTargetMachineId', async () => {
+    const manifest: ProjectManifestV1 = { version: 1 };
+    const computeInput = { workspace, executable: '/usr/bin/tool', argv: [], cwd: '/repo', choice: exact };
+    const wrapAllowAdHoc = (base: ProjectPlacementActionExecutorV1): ProjectPlacementActionExecutorV1 => async (actionId, input) => {
+      const res = await base(actionId, input);
+      return actionId === 'projects.worker.preferences.get'
+        ? { ok: true, result: { status: 'ready', revision: 1, provenance: 'saved', preference: { enabled: true, destination: exact.destination, unavailable: 'fail', allowAdHoc: true, scriptOverrides: {} } } }
+        : res;
+    };
+
+    // 1. Pinned to matching executionRunTargetMachineId: projects.worker.status starts concurrently with projects.inspect.
+    const matched = sourceReads(manifest);
+    const matchedExec = wrapAllowAdHoc(matched.executeCanonicalAction);
+    let releaseMatchedInspect!: () => void;
+    const matchedInspectHeld = new Promise<void>(resolve => { releaseMatchedInspect = resolve; });
+    const pendingMatched = resolveProjectActionMachineV1({
+      actionId: 'projects.compute.exec',
+      input: computeInput,
+      context: { executionRunTargetMachineId: 'worker' },
+      createRequestKey: () => 'request',
+      executeCanonicalAction: async (actionId, input) => {
+        const res = matchedExec(actionId, input);
+        if (actionId === 'projects.inspect') await matchedInspectHeld;
+        return await res;
+      },
+    });
+    try {
+      expect(matched.reads).toContain('projects.worker.status');
+    } finally {
+      releaseMatchedInspect();
+    }
+    expect(await pendingMatched).toEqual({ ok: true, machineId: 'worker' });
+
+    // 2. Mismatched executionRunTargetMachineId: MUST NOT speculatively call projects.worker.status while projects.inspect is held.
+    const mismatched = sourceReads(manifest);
+    const mismatchedExec = wrapAllowAdHoc(mismatched.executeCanonicalAction);
+    let releaseMismatchedInspect!: () => void;
+    const mismatchedInspectHeld = new Promise<void>(resolve => { releaseMismatchedInspect = resolve; });
+    const pendingMismatched = resolveProjectActionMachineV1({
+      actionId: 'projects.compute.exec',
+      input: computeInput,
+      context: { executionRunTargetMachineId: 'other-worker' },
+      createRequestKey: () => 'request',
+      executeCanonicalAction: async (actionId, input) => {
+        const res = mismatchedExec(actionId, input);
+        if (actionId === 'projects.inspect') await mismatchedInspectHeld;
+        return await res;
+      },
+    });
+    try {
+      expect(mismatched.reads).not.toContain('projects.worker.status');
+    } finally {
+      releaseMismatchedInspect();
+    }
+    await pendingMismatched;
+  });
 });

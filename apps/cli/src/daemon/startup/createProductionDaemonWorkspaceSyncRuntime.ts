@@ -1470,14 +1470,36 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   };
   const currentRouteSnapshot = async (request: WorkspaceSyncPrepareBetweenRequestV1, signal?: AbortSignal, context?: RpcHandlerContext) => {
     await privateRecovery;
-    const snapshot = await timeWebLatencyPhase('workspaceSync.route.projectRows', () => readHandoffProjectSnapshot(signal, context));
-    if (isProjectPreparation(context)) await timeWebLatencyPhase('workspaceSync.route.originalInput',
+    const projectPreparation = isProjectPreparation(context);
+    const speculativeMachineIds = projectPreparation
+      ? [...new Set([
+          context?.workspaceSyncSourceRouting?.sourceMachineId,
+          context?.callerInputAuthorization?.binding.machineId,
+        ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0))]
+      : [];
+    const snapshotPromise = timeWebLatencyPhase('workspaceSync.route.projectRows', () => readHandoffProjectSnapshot(signal, context));
+    const speculativeChildMachinesPromise = speculativeMachineIds.length > 0
+      ? timeWebLatencyPhase('workspaceSync.route.endpointMachines',
+          () => readHandoffChildMachines(speculativeMachineIds, signal, context))
+      : undefined;
+    void speculativeChildMachinesPromise?.catch(() => {});
+    const snapshot = await snapshotPromise;
+    if (projectPreparation) await timeWebLatencyPhase('workspaceSync.route.originalInput',
       () => assertProjectPreparationInput(request, snapshot, context!));
     const serverId = semanticServerId;
     const workspaceRefs = snapshot.workspaceRefs.filter(ref => ref.serverId === serverId);
     const endpoints = workspaceRefs.filter(ref => ref.id === request.sourceWorkspaceRefId || ref.id === request.targetWorkspaceRefId);
-    const childMachines = await timeWebLatencyPhase('workspaceSync.route.endpointMachines',
-      () => readHandoffChildMachines(endpoints.map(ref => ref.machineId), signal, context));
+    const endpointMachineIds = [...new Set(
+      endpoints.map(ref => ref.machineId).filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+    )];
+    const speculativeSet = new Set(speculativeMachineIds);
+    const canReuseSpeculative = speculativeChildMachinesPromise !== undefined
+      && endpointMachineIds.length > 0
+      && endpointMachineIds.every(machineId => speculativeSet.has(machineId));
+    const childMachines = canReuseSpeculative
+      ? (await speculativeChildMachinesPromise).filter(fact => endpointMachineIds.includes(fact.machineId))
+      : await timeWebLatencyPhase('workspaceSync.route.endpointMachines',
+          () => readHandoffChildMachines(endpointMachineIds, signal, context));
     return {
       serverId,
       workspaceRefs,
