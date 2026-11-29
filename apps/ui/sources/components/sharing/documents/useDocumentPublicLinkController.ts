@@ -40,6 +40,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const mounted = React.useRef(true);
     const permitted = React.useRef(canManage);
     permitted.current = canManage;
+    const readable = React.useRef(enabled);
+    readable.current = enabled;
     const revision = React.useRef(0);
     const issued = React.useRef<ArtifactPublicLinkIssuedV1 | null>(null);
     const publication = React.useRef<StoredContentPublicShareV1 | null>(null);
@@ -53,6 +55,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
     }));
     const approval = useActionApprovalContinuation({ scopeKey, serverId: scope.serverId, onExecuted: () => {} });
     const isCurrent = React.useCallback(() => mounted.current && permitted.current, []);
+    const isReadCurrent = React.useCallback(() => mounted.current && readable.current, []);
     React.useEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; issued.current = null; publication.current = null; };
@@ -60,7 +63,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
     React.useEffect(() => { if (!canManage) issued.current = null; }, [canManage]);
 
     const apply = React.useCallback((value: StoredContentPublicShareV1 | null) => {
-        if (!isCurrent()) return;
+        if (!isReadCurrent()) return;
         const previous = publication.current;
         if (!value || issued.current?.shareId !== value.id
             || (previous?.id === value.id && (previous.updatedAt !== value.updatedAt || previous.createdAt !== value.createdAt))) {
@@ -68,14 +71,17 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         publication.current = value;
         setState({ publication: value, loaded: true, loading: false, error: false });
-    }, [isCurrent]);
+    }, [isReadCurrent]);
 
     const refreshRef = React.useRef<() => Promise<void>>(async () => {});
-    const request = React.useCallback(async (actionId: PublicLinkAction, payload: unknown, confirmed = false): Promise<unknown | null> => {
-        if (!isCurrent()) throw new HappyError(t('errors.permissionDenied'), false);
-        const result = await (confirmed ? execute.confirmed : execute)(actionId, payload, { surface: 'ui', authority: 'present_user',
+    const request = React.useCallback(async (actionId: PublicLinkAction, payload: unknown,
+        options: Readonly<{ confirmed?: boolean; readOnly?: boolean }> = {},
+    ): Promise<unknown | null> => {
+        const current = options.readOnly ? isReadCurrent : isCurrent;
+        if (!current()) throw new HappyError(t('errors.permissionDenied'), false);
+        const result = await (options.confirmed ? execute.confirmed : execute)(actionId, payload, { surface: 'ui', authority: 'present_user',
             serverId: scope.serverId, expectedAccountId: scope.accountId, actionRequestId: randomUUID() });
-        if (!isCurrent()) return null;
+        if (!current()) return null;
         if (!result.ok) throw createActionExecuteFailureError(result);
         const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
         if (pending.success) {
@@ -89,34 +95,35 @@ export function useDocumentPublicLinkController(input: Readonly<{
             return null;
         }
         return result.result;
-    }, [approval.requestApproval, execute, isCurrent, scope.serverId, scope.accountId]);
+    }, [approval.requestApproval, execute, isCurrent, isReadCurrent, scope.serverId, scope.accountId]);
 
     const openNetworkResource = React.useCallback((opened: ArtifactPublicNetworkOpenedV1) =>
         readArtifactPublicNetworkResource({ opened, scope }), [scope.serverId, scope.accountId]);
 
     const reload = React.useCallback(async () => {
-        if (!enabled || !isCurrent()) return;
+        if (!enabled || !isReadCurrent()) return;
         const reading = ++revision.current;
         setState(previous => ({ ...previous, loading: true, error: false, failure: undefined }));
         try {
             const [value, content] = await Promise.all([
-                request('artifact.public_link.list', { artifactId, ...(audience === 'signed_in' ? { audience } : {}) }),
-                visual ? request('artifact.get', { artifactId }) : Promise.resolve(null),
+                // The public-link Action reads scoped access and refuses non-owners before listing links.
+                request('artifact.public_link.list', { artifactId, ...(audience === 'signed_in' ? { audience } : {}) }, { readOnly: true }),
+                visual ? request('artifact.get', { artifactId }, { readOnly: true }) : Promise.resolve(null),
             ]);
-            if (!isCurrent() || reading !== revision.current || value === null) return;
+            if (!isReadCurrent() || reading !== revision.current || value === null) return;
             const response = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(value);
             if (visual) {
                 const opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(content).artifact;
                 if (!opened) throw new HappyError(t('session.collaboration.pane.linkLoadFailed'), false);
                 const resource = await openNetworkResource(opened);
-                if (!isCurrent() || reading !== revision.current) return;
+                if (!isReadCurrent() || reading !== revision.current) return;
                 setNetworkPolicy(resource.policy);
             }
             apply(response.publicShares.find(row => row.subject.kind === 'artifact' && row.subject.id === artifactId) ?? null);
         } catch (failure) {
-            if (isCurrent() && reading === revision.current) setState(previous => ({ ...previous, loading: false, error: true, failure }));
+            if (isReadCurrent() && reading === revision.current) setState(previous => ({ ...previous, loading: false, error: true, failure }));
         }
-    }, [apply, artifactId, audience, enabled, isCurrent, request, visual, openNetworkResource]);
+    }, [apply, artifactId, audience, enabled, isReadCurrent, request, visual, openNetworkResource]);
     refreshRef.current = reload;
     React.useEffect(() => { void reload(); }, [reload]);
 
@@ -137,7 +144,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         const value = await request('artifact.public_link.create', audience === 'signed_in' ? { artifactId, audience } : { artifactId,
             ...(options.expiresInDays ? { expiresAt: Date.now() + options.expiresInDays * 24 * 60 * 60 * 1000 } : {}),
             ...(options.maxUses ? { maxUses: options.maxUses } : {}), isConsentRequired: options.isConsentRequired,
-            ...(options.networkOff ? { networkOff: true } : {}) }, true);
+            ...(options.networkOff ? { networkOff: true } : {}) }, { confirmed: true });
         if (value === null || !isCurrent()) return null;
         const result = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(value);
         // Creation rotates the one-current share; the exact issued callback owns its new bearer.

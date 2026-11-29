@@ -40,10 +40,11 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         grants: controller.model.grants });
     const publicLinkEnabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: props.scope.serverId });
     const audience = props.kind === 'bot_template.v1' ? 'signed_in' : 'anonymous';
-    const canManagePublicLink = (audience === 'signed_in' || publicLinkEnabled) && getArtifactKindPolicyV1(props.kind, audience).publicLinkAllowed && controller.model.owner !== null
+    const publicLinkAllowed = (audience === 'signed_in' || publicLinkEnabled) && getArtifactKindPolicyV1(props.kind, audience).publicLinkAllowed;
+    const canManagePublicLink = publicLinkAllowed && controller.model.owner !== null
         && controller.model.editable && !controller.loading && !controller.issue && !controller.model.stale;
     const publicLink = useDocumentPublicLinkController({ artifactId: props.artifactId, scope: props.scope,
-        enabled: canManagePublicLink, canManage: canManagePublicLink, kind: props.kind, audience });
+        enabled: publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink, kind: props.kind, audience });
     const publicLinkState = publicLink.error ? t('common.error')
         : !publicLink.loaded ? t('common.loading') : t(publicLink.publication ? 'common.on' : 'common.off');
     const baseAdapter = createDocumentShareAdapter({

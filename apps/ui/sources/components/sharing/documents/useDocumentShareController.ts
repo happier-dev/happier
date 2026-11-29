@@ -130,6 +130,8 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     issue?: DocumentShareIssue;
     notice?: ShareUiReason;
     loading: boolean;
+    /** Initial link Actions establish owner access themselves, independently of roster/review completion. */
+    canLoadPublicLink: boolean;
     retryContent(): void;
     grants: readonly ArtifactAccessGrantRowV1[];
     /** The admitted roster's owner and grant principals, for sharing a linked document. */
@@ -453,6 +455,8 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         ...(state.issue || review.issue ? { issue: state.issue ?? review.issue } : {}),
         ...(notice ? { notice } : {}),
         loading: input !== null && (state.phase === 'initial' || review.phase === 'initial'),
+        canLoadPublicLink: input !== null && (state.phase === 'initial'
+            || state.phase === 'ready' && state.reviewedIdentity === identity && isOwner && !state.issue),
         retryContent: () => { void load(); void loadReview(); },
         grants,
         audience,

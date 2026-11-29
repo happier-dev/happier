@@ -91,6 +91,7 @@ const host = vi.hoisted(() => ({
     reviewedMissingAudience: undefined as readonly import('@happier-dev/protocol/teams/principal').PrincipalRefV1[] | undefined,
     rejectedReviewAccountId: null as string | null,
     grantGate: null as Promise<void> | null,
+    grantReadGate: null as Promise<void> | null,
     document: { header: {} as Record<string, unknown>, body: '' },
     publicShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     publicRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
@@ -330,6 +331,7 @@ async function serveHome(): Promise<void> {
                 }
                 return Response.json(storedArtifact(artifactId));
             }
+            if (request.method === 'GET' && host.grantReadGate) await host.grantReadGate;
             const input = request.body as any;
             host.requests.push({ method: request.method, ...(input ? { body: input } : {}) });
             if (host.grantStatus !== 200 && (host.grantFailureMethod === null || request.method === host.grantFailureMethod)) {
@@ -489,6 +491,55 @@ async function openLinkFailureDetails(screen: Awaited<ReturnType<typeof renderSc
 }
 
 describe('DocumentShareSheet', () => {
+    it('withdraws issued bearer custody on stale access and never recovers it from a later list', async () => {
+        const hook = await renderHook(({ enabled, canManage }) => useDocumentPublicLinkController({ artifactId: 'wf-1',
+            scope: { serverId: host.serverId, accountId: 'owner' }, enabled, canManage }),
+        { initialProps: { enabled: true, canManage: true } });
+        await settle();
+        await act(async () => { await hook.getCurrent().create(); });
+        expect(hook.getCurrent().shareUrl).toMatch(/#k=/);
+        const create = hook.getCurrent().create;
+        await hook.rerender({ enabled: false, canManage: false });
+        expect(hook.getCurrent().shareUrl).toBeNull();
+        await expect(create()).rejects.toThrow();
+        await hook.rerender({ enabled: true, canManage: true });
+        await settle();
+        expect(hook.getCurrent().shareUrl).toBeNull();
+        expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
+    });
+
+    it.each(['admin', 'edit', 'view'] as const)('refuses public-link reads before a held roster settles for %s', async access => {
+        const roster = createDeferred<void>();
+        host.grantReadGate = roster.promise;
+        host.access = access;
+        host.ownerAccountId = 'someone-else';
+        try {
+            const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+            await settle();
+            expect(host.publicRequests).toEqual([]);
+            await act(async () => { roster.resolve(); });
+            await settle();
+            expect(host.publicRequests).toEqual([]);
+            expect(screen.findByTestId('document-share-public-link')).toBeNull();
+        } finally { roster.resolve(); host.grantReadGate = null; }
+    });
+
+    it('loads authorized links while the grant roster is pending without admitting mutations', async () => {
+        const roster = createDeferred<void>();
+        host.grantReadGate = roster.promise;
+        try {
+            const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+            await settle();
+            expect(host.publicRequests.filter(request => request.method === 'GET')).toHaveLength(1);
+            expect(screen.findByTestId('session-public-link-create')).toBeNull();
+            expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
+            await act(async () => { roster.resolve(); });
+            await settle();
+            await screen.pressByTestIdAsync('document-share-public-link');
+            expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
+        } finally { roster.resolve(); host.grantReadGate = null; }
+    });
+
     it('keeps default saves independent of sharing refusal and preserves None versus inheritance', async () => {
         const group = { kind: 'group' as const, teamId: 'payments', groupId: 'release' };
         host.document = { header: { kind: 'approval-profile.v1', name: 'Release' },
