@@ -25,7 +25,7 @@ type Ports = Readonly<{
     database: string;
     signal: AbortSignal;
     readEndpoint(): Promise<DeploymentDatabaseEndpointV1>;
-    readBinding(role: Role): Promise<string | undefined>;
+    prepareBinding(role: Role): (() => Promise<string | undefined>) | undefined;
     readSavedSecret(secret: Secret): Promise<string>;
     saveSecret(value: string): Promise<Secret>;
     setBinding(secret: Secret): Promise<void>;
@@ -94,21 +94,25 @@ export function createManagedReadAccessForHost(ports: Ports) {
         ports.signal.throwIfAborted();
         return refuse('read_role_invalid');
     };
+    const openBound = async (role: Role) => {
+        const missingBinding = role === 'write' ? 'write_connection_setup_required' : 'read_role_setup_required';
+        const readBinding = ports.prepareBinding(role);
+        if (!readBinding) return refuse(missingBinding);
+        const binding = readBinding();
+        const endpoint = readEndpoint();
+        // The binding retains refusal priority even if endpoint discovery fails first.
+        void endpoint.catch(() => {});
+        const login = await binding;
+        if (!login) return refuse(missingBinding);
+        const selected = await endpoint;
+        const connection = role === 'write' ? await open(selected, login, 'write') : await checked(selected, login);
+        return { connection, reported: selected.reported };
+    };
 
     return {
-        async openRead() {
-            const login = await ports.readBinding('readOnlyPassword');
-            if (!login) return refuse('read_role_setup_required');
-            const selected = await readEndpoint();
-            return { connection: await checked(selected, login), reported: selected.reported };
-        },
+        openRead: () => openBound('readOnlyPassword'),
         /** Workbench writes reach the same declared endpoint and trust; only the login's credentials are used. */
-        async openWrite() {
-            const login = await ports.readBinding('write');
-            if (!login) return refuse('write_connection_setup_required');
-            const selected = await readEndpoint();
-            return { connection: await open(selected, login, 'write'), reported: selected.reported };
-        },
+        openWrite: () => openBound('write'),
         async attach(secret: Secret): Promise<Configured> {
             const selected = await readEndpoint();
             const connection = await checked(selected, await ports.readSavedSecret(secret));
@@ -119,7 +123,7 @@ export function createManagedReadAccessForHost(ports: Ports) {
         async create(request: Omit<Extract<DatabaseReadAccessCreateInputV1, { mode: 'preview' }>, 'target'>
             | Omit<Extract<DatabaseReadAccessCreateInputV1, { mode: 'apply' }>, 'target'>): Promise<DatabaseReadAccessSetupResultV1> {
             const selected = await readEndpoint();
-            const login = await ports.readBinding('write');
+            const login = await ports.prepareBinding('write')?.();
             if (!login) return refuse('write_connection_setup_required');
             const writer = await open(selected, login, 'write');
             const role = request.mode === 'preview' ? generateDatabaseReadRoleName() : request.role;

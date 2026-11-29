@@ -18,7 +18,8 @@ function fixture() {
         setupReadRole: vi.fn(async (): Promise<DatabaseReadRoleSetupResult> => ({ ok: true, password: 'fixture-generated' })) };
     const ports = { engine: 'postgresql' as const, database: 'app', signal: new AbortController().signal,
         readEndpoint: vi.fn(async () => endpoint),
-        readBinding: vi.fn(async (role: 'readOnlyPassword' | 'write') => role === 'write' ? writeLogin : undefined),
+        prepareBinding: vi.fn((role: 'readOnlyPassword' | 'write'): (() => Promise<string | undefined>) | undefined =>
+            role === 'write' ? async () => writeLogin : undefined),
         readSavedSecret: vi.fn(async () => readLogin), saveSecret: vi.fn(async () => secretRef),
         setBinding: vi.fn(async () => {}),
         open: vi.fn(async (..._args: Parameters<Parameters<typeof createManagedReadAccessForHost>[0]['open']>) => connection) };
@@ -26,10 +27,25 @@ function fixture() {
 }
 
 describe('managed read-access setup', () => {
+    it.each(['read', 'write'] as const)('starts the provider endpoint read while acquiring the %s binding', async role => {
+        const { access, connection, ports } = fixture();
+        let finishBinding!: (login: string) => void;
+        const pending = new Promise<string>(resolve => { finishBinding = resolve; });
+        ports.prepareBinding.mockReturnValueOnce(() => pending);
+        const opening = role === 'read' ? access.openRead() : access.openWrite();
+        const endpointReadsWhileBinding = ports.readEndpoint.mock.calls.length;
+        finishBinding(role === 'read' ? readLogin : writeLogin);
+        await expect(opening).resolves.toMatchObject({ connection });
+        expect(ports.open.mock.calls.map(call => call.at(4))).toEqual([role]);
+        expect(endpointReadsWhileBinding).toBe(1);
+    });
+
     it('refuses reads with both setup choices before opening a connection or fetching a writer', async () => {
         const { access, ports } = fixture();
+        ports.readEndpoint.mockRejectedValueOnce(new PluginError({ code: 'database_public_networking_required' }));
         await expect(access.openRead()).rejects.toMatchObject({ code: 'read_role_setup_required' });
-        expect(ports.readBinding.mock.calls).toEqual([['readOnlyPassword']]);
+        expect(ports.prepareBinding.mock.calls).toEqual([['readOnlyPassword']]);
+        expect(ports.readEndpoint).not.toHaveBeenCalled();
         expect(ports.open).not.toHaveBeenCalled();
     });
 

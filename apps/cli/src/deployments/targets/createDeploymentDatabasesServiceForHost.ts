@@ -178,14 +178,15 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             providerEnvironment: selected.providerEnvironment,
             ...(selected.selected.content.repositoryAccess ? { repositoryAccess: selected.selected.content.repositoryAccess } : {}),
             ...(selected.selected.content.preparedNative ? { preparedNative: selected.selected.content.preparedNative } : {}) };
+        const readDataRole = createManagedDataRoleSecretReaderForHost({ host, environment: detail,
+            access: open?.access, database: open?.database, engine: selected.engine,
+            query: { targetLinkId: selected.target.targetLinkId, expectedRevision: detail.environment.revision }, context: admission.context });
         const seed: PluginInvocationServicesSeed = { ...input.seed,
             plugin: { id: contribution.pluginId, version: contribution.pluginVersion ?? activation.manifest.version },
             contribution: { id: contribution.definition.id, qualifiedId: `${contribution.pluginId}/deploymentTargets/${contribution.definition.id}` },
             occurrenceId: registration.occurrenceId, sourceCustody: input.readCurrentSourceCustody?.(contribution.pluginId) ?? undefined,
             deploymentDatabases: undefined, actionInput: undefined, isOccurrenceCurrent: isCurrent,
-            readDataRole: createManagedDataRoleSecretReaderForHost({ host, environment: detail,
-                access: open?.access, database: open?.database, engine: selected.engine,
-                query: { targetLinkId: selected.target.targetLinkId, expectedRevision: detail.environment.revision }, context: admission.context }) };
+            readDataRole };
         const diagnostic = { pluginId: contribution.pluginId, occurrenceId: seed.occurrenceId, correlationId: seed.correlationId };
         const dispose = () => { lease.dispose(); input.completeDiagnosticScope?.(diagnostic); };
         try {
@@ -200,7 +201,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 ...accountInvocation,
                 services: Object.freeze({ ...accountInvocation.services, databaseEngines: services.databaseEngines }),
             }) : accountInvocation;
-            return { runtime, invocation, preparation, placement: admission.placement, dispose };
+            return { runtime, invocation, preparation, placement: admission.placement, readDataRole, dispose };
         } catch (error) { dispose(); throw error; }
     };
 
@@ -261,14 +262,16 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         return createManagedReadAccessForHost({
             engine, database: target.database, signal,
             readEndpoint: () => endpoint.call(bound.runtime, { preparation: bound.preparation, target }, bound.invocation),
-            async readBinding(role) {
-                const reader = bound.invocation.services.secrets.readDataRole;
-                if (!reader) return refuse('deployment_target_role_unavailable');
-                try { return await reader({ role, signal }); }
-                catch (error) {
+            prepareBinding(role) {
+                if (!bound.invocation.services.secrets.readDataRole) return refuse('deployment_target_role_unavailable');
+                const refuseMissingReadRole = (error: unknown) => {
                     if (role === 'readOnlyPassword' && isPluginError(error) && error.code === 'secret_missing') return undefined;
                     throw error;
-                }
+                };
+                try {
+                    const materialize = bound.readDataRole.prepare({ role, signal });
+                    return () => materialize().catch(refuseMissingReadRole);
+                } catch (error) { return refuseMissingReadRole(error); }
             },
             async readSavedSecret(secret) {
                 const { ref, resourceRevision } = secret;

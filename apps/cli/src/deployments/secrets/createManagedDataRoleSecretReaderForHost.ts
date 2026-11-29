@@ -37,8 +37,8 @@ export function createManagedDataRoleSecretReaderForHost(input: Readonly<{
     access?: DatabaseOperationClassV1;
     engine: string;
     database?: string;
-}>): NonNullable<SecretsService['readDataRole']> {
-    return async (options) => {
+}>) {
+    const prepare = (options: Parameters<NonNullable<SecretsService['readDataRole']>>[0]) => {
         const signal = options?.signal ?? input.context.signal ?? new AbortController().signal;
         signal.throwIfAborted();
         const role = options?.role ?? 'readOnlyPassword';
@@ -49,31 +49,35 @@ export function createManagedDataRoleSecretReaderForHost(input: Readonly<{
         const installation = readInstallationIdentityIfExistsSync();
         if (!installation || input.host.installationId !== installation.installationId) return missing();
 
-        const admission = await readEnvironmentDataRoleLaunchAdmissionForHost({ credentials: input.host.credentials,
-            serverId: input.host.serverId, serverHttpBaseUrl: input.host.serverHttpBaseUrl,
-            environmentId: input.environment.environment.id, targetLinkId: input.query.targetLinkId,
-            machineId: input.host.machineId, installationId: installation.installationId,
-            expectedRevision: input.query.expectedRevision, ...(role === 'write' ? { role } : {}), context: input.context, signal });
-        let seed: Uint8Array | undefined;
-        let prepared: Awaited<ReturnType<typeof prepareEnvironmentSecretBindingsForLaunch>> | undefined;
-        try {
-            seed = decodeBase64(installation.privateKey, 'base64url').slice(0, 32);
-            prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: input.environment.environment.id,
-                machineId: input.host.machineId, installationId: installation.installationId, installationPrivateSeed: seed,
-                bindings: input.environment.content.bindings, grants: admission.grants, use,
-                assertCurrent: admission.assertCurrent });
-            const value = prepared.operationalValues.get(environmentSecretBindingIdentityV1(use)) ?? missing();
-            if (role === 'write') {
-                const selected = parseDatabaseConnectionUrl(value);
-                if (selected.engine !== input.engine || selected.database !== input.database) {
-                    throw new PluginError({ code: 'target_mismatch' });
+        return async () => {
+            const admission = await readEnvironmentDataRoleLaunchAdmissionForHost({ credentials: input.host.credentials,
+                serverId: input.host.serverId, serverHttpBaseUrl: input.host.serverHttpBaseUrl,
+                environmentId: input.environment.environment.id, targetLinkId: input.query.targetLinkId,
+                machineId: input.host.machineId, installationId: installation.installationId,
+                expectedRevision: input.query.expectedRevision, ...(role === 'write' ? { role } : {}), context: input.context, signal });
+            let seed: Uint8Array | undefined;
+            let prepared: Awaited<ReturnType<typeof prepareEnvironmentSecretBindingsForLaunch>> | undefined;
+            try {
+                seed = decodeBase64(installation.privateKey, 'base64url').slice(0, 32);
+                prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: input.environment.environment.id,
+                    machineId: input.host.machineId, installationId: installation.installationId, installationPrivateSeed: seed,
+                    bindings: input.environment.content.bindings, grants: admission.grants, use,
+                    assertCurrent: admission.assertCurrent });
+                const value = prepared.operationalValues.get(environmentSecretBindingIdentityV1(use)) ?? missing();
+                if (role === 'write') {
+                    const selected = parseDatabaseConnectionUrl(value);
+                    if (selected.engine !== input.engine || selected.database !== input.database) {
+                        throw new PluginError({ code: 'target_mismatch' });
+                    }
                 }
+                return value;
+            } finally {
+                seed?.fill(0);
+                prepared?.dispose();
+                await admission.release?.();
             }
-            return value;
-        } finally {
-            seed?.fill(0);
-            prepared?.dispose();
-            await admission.release?.();
-        }
+        };
     };
+    const read: NonNullable<SecretsService['readDataRole']> = async options => prepare(options)();
+    return Object.assign(read, { prepare });
 }
