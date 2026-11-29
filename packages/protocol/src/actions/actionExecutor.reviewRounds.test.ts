@@ -227,6 +227,16 @@ describe('Review round preparation', () => {
     expect((await records.read(admitted.reviewId))?.title).toBe(expectedTitle);
   });
 
+  it.each(['report', 'fix'] as const)('reads the settled Review only when consumed by %s', then => {
+    const reviewInput = ReviewStartInputSchema.parse({ sessionId: 'selected-session', scope: 'repository',
+      instructions: 'Review.', then, reviewers: [{ kind: 'engine', engineId: 'codex' }] });
+    const built = buildReviewStepsWorkflowV1(reviewInput, { reviewId: 'review', roundOrdinal: 1 });
+    expect(built.definition.blocks.filter(block => block.kind === 'action' && block.actionId === 'review.get'))
+      .toHaveLength(then === 'fix' ? 1 : 0);
+    expect(built.definition.finalOutput).toMatchObject({ kind: 'result',
+      producer: { blockId: then === 'fix' ? 'review-result' : 'settle' } });
+  });
+
   it('admits a detached native reviewer without claiming the source Session as its execution target', async () => {
     const reviewInput = ReviewStartInputSchema.parse({ sessionId: 'selected-session', scope: 'repository',
       instructions: 'Review the selected repository.', then: 'fix', reviewers: [{ kind: 'engine', engineId: 'codex' }] });
