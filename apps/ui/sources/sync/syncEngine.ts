@@ -73,7 +73,7 @@ import {
 } from './domains/state/storage';
 
 import type { ApiEphemeralActivityUpdate, ApiUpdateContainer } from './api/types/apiTypes';
-import { applySessionListLatestMessage, consumeSessionListLatestMessageUpdate, isSessionListLatestMessageDemandCurrent,
+import { applySessionListLatestMessage, prepareSessionListLatestMessageUpdate, isSessionListLatestMessageDemandCurrent,
     replaceSessionListLatestMessageViewport } from './runtime/sessionListLatestMessage';
 import { readSessionBatchForAuthority } from './runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import {
@@ -14320,10 +14320,6 @@ class Sync {
         const sourceServerId = context.serverId;
         const shouldContinue = context.shouldContinue;
         const parsedUpdate = context.parsedUpdate ?? parseUpdateContainer(update);
-        if (!this.embedSessionScope && !context.sessionId && parsedUpdate) {
-            const preview = consumeSessionListLatestMessageUpdate(parsedUpdate.body, sourceServerId, context.encryption, shouldContinue);
-            if (preview) await preview;
-        }
         if (!this.embedSessionScope && !context.sessionId && shouldContinue()
             && parsedUpdate && socketRequiresSessionMetadataUpgradeDiscovery(parsedUpdate.body)) {
             this.metadataUpgradeDiscovery.invalidate();
@@ -14443,14 +14439,17 @@ class Sync {
             onTaskLifecycleEvent: (sessionId, event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
             log,
         };
-        if (parsedUpdate) await handleUpdateContainer({ ...callbacks, updateData: parsedUpdate });
+        if (parsedUpdate) await handleUpdateContainer({
+            ...callbacks,
+            updateData: parsedUpdate,
+            onSessionListMessage: this.embedSessionScope ? undefined
+                : prepareSessionListLatestMessageUpdate(parsedUpdate.body, sourceServerId, context.encryption, shouldContinue),
+        });
     }
 
     async consumeSessionRealtimeUpdateForHome(input: SessionRealtimeHomeScope & Readonly<{ update: ApiUpdateContainer }>): Promise<void> {
         if (!input.isCurrent() || this.embedSessionScope) return;
         const body = input.update.body;
-        const preview = consumeSessionListLatestMessageUpdate(body, input.serverId, input.encryption, input.isCurrent);
-        if (preview) await preview;
         if (body.t === 'update-session' && (body.metadata != null || body.ownerMetadata != null || body.metadataDocument === 'omitted')) {
             const sessionId = body.id;
             if (body.metadataDocument === 'omitted') await this.applySocketUpdateForScope(input.update, {
@@ -14467,10 +14466,14 @@ class Sync {
         const hasExactCarrier = () => areServerProfileIdentifiersEquivalent(storage.getState().sessions[sessionId]?.serverId, input.serverId);
         // A retained exact-Home transcript still needs the canonical stale and
         // deferred markers, even when it no longer consumes full content.
-        if (!live && !hasExactCarrier()
-            && (body.t === 'update-session' || body.delivery === 'hint' || !resolveSessionScmMutationSignal(sessionId, input.serverId))) return;
-        // Opening/ACK owns missing shells. A later body never replaces another Home's carrier.
-        if (live && !hasExactCarrier()) return;
+        // Opening/ACK owns missing shells. A body arriving without the exact
+        // carrier can still update a visible list row through its preview owner.
+        if (!hasExactCarrier() && (live || body.t === 'update-session' || body.delivery === 'hint'
+            || !resolveSessionScmMutationSignal(sessionId, input.serverId))) {
+            const preview = prepareSessionListLatestMessageUpdate(body, input.serverId, input.encryption, input.isCurrent)?.();
+            if (preview) await preview;
+            return;
+        }
         await this.applySocketUpdateForScope(input.update, { serverId: input.serverId,
             encryption: input.encryption, credentials: input.credentials, sessionId, parsedUpdate: input.update,
             shouldContinue: () => input.isCurrent() && (!live || hasExactCarrier()),

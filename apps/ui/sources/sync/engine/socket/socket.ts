@@ -70,6 +70,7 @@ import { notifyScmDiffSummaryResultActivity } from '@/sync/ops/scmDiffSummary/re
 import { notifyTeamCredentialUsageChanged } from '@/sync/engine/teams/teamCredentialUsageChanges';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
+import type { SessionListLatestMessageUpdateConsumer } from '@/sync/runtime/sessionListLatestMessage';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
 import { classifySessionEventDelivery } from '@happier-dev/protocol/sessions';
 import { scmStatusSync } from '@/scm/scmStatusSync';
@@ -1274,6 +1275,7 @@ export async function handleSocketUpdate(params: {
 
 export async function handleUpdateContainer(params: {
     updateData: ApiUpdateContainer;
+    onSessionListMessage?: SessionListLatestMessageUpdateConsumer;
     encryption: Encryption | null;
     credentials?: AuthCredentials | null;
     readAccountMode?: () => Promise<'plain' | 'e2ee'>;
@@ -1319,6 +1321,7 @@ export async function handleUpdateContainer(params: {
 }): Promise<void> {
     const {
         updateData,
+        onSessionListMessage,
         encryption,
         settingsScope,
         sourceServerId,
@@ -1458,6 +1461,7 @@ export async function handleUpdateContainer(params: {
                 shouldContinue: shouldContinueMessage,
                 callbacks: messageApplyCallbacks,
             }),
+            onSessionListMessage,
             rawMessageNormalizationState: getSocketRawMessageNormalizationState(updateData.body.sid, sourceServerId),
             transcriptStreamSegmentAssembler: socketTranscriptStreamSegmentAssembler,
             isMutableToolCall: (sessionId, toolUseId) => storage.getState().isMutableToolCall(sessionId, toolUseId),
@@ -1537,6 +1541,7 @@ export async function handleUpdateContainer(params: {
             },
             sessionReceivedMessages,
             onNormalizedMessagesApplied: (sessionId, messages) => ingestWorkspaceMutationMessages(sessionId, messages, sourceServerId),
+            onSessionListMessage,
             rawMessageNormalizationState: getSocketRawMessageNormalizationState(updateData.body.sid, sourceServerId),
             transcriptStreamSegmentAssembler: socketTranscriptStreamSegmentAssembler,
             isMutableToolCall: (sessionId, toolUseId) => storage.getState().isMutableToolCall(sessionId, toolUseId),

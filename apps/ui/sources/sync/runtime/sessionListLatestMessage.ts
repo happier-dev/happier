@@ -1,4 +1,4 @@
-import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { isSessionListPreviewMessage, SESSION_LIST_PREVIEW_TEXT_LIMIT } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 
@@ -94,16 +94,17 @@ export function isSessionListLatestMessageDemandCurrent(demand: Demand): boolean
     return readDemand(demand.address) === demand;
 }
 
+function isNewerPreview(demand: Demand, message: SessionMessageV1): boolean {
+    const previous = demand.preview;
+    const revision = message.updatedAt ?? message.createdAt;
+    return !previous || message.seq > previous.seq || (message.seq === previous.seq && revision > previous.revision);
+}
+
 export async function applySessionListLatestMessage(
     demand: Demand, message: SessionMessageV1, encryption: Encryption | null, isCurrent: () => boolean,
 ): Promise<void> {
     const { address } = demand;
-    const revision = message.updatedAt ?? message.createdAt;
-    const canApply = () => {
-        if (!isCurrent() || !isSessionListLatestMessageDemandCurrent(demand)) return false;
-        const previous = demand.preview;
-        return !previous || message.seq > previous.seq || (message.seq === previous.seq && revision > previous.revision);
-    };
+    const canApply = () => isCurrent() && isSessionListLatestMessageDemandCurrent(demand) && isNewerPreview(demand, message);
     if (!canApply()) return;
     const row = readSessionListRowForServerId(readRegisteredStorageState()?.sessionListRowsByServerId, address.serverId, address.sessionId);
     if (!row?.encryptionMode) return;
@@ -111,20 +112,36 @@ export async function applySessionListLatestMessage(
     const opened = await readStoredSessionMessage({ message, sessionEncryptionMode: row.encryptionMode,
         decryptMessage: sessionEncryption ? value => sessionEncryption.decryptMessage(value) : undefined });
     if (!opened?.content || !canApply()) return;
-    const raw = normalizeRawMessage(opened.id, opened.localId, opened.createdAt, opened.content, { messageRole: opened.messageRole });
-    const body = raw?.role === 'user' ? raw.content.text : raw?.role === 'agent'
-        ? raw.content.flatMap(part => part.type === 'text' ? [part.text] : []).join(' ')
+    const normalized = normalizeRawMessage(opened.id, opened.localId, opened.createdAt, opened.content, { messageRole: opened.messageRole });
+    publishLatestMessage(demand, message, normalized);
+}
+
+function publishLatestMessage(demand: Demand, message: SessionMessageV1, normalized: NormalizedMessage | null): void {
+    const body = normalized?.role === 'user' ? normalized.content.text : normalized?.role === 'agent'
+        ? normalized.content.flatMap(part => part.type === 'text' ? [part.text] : []).join(' ')
         : '';
     const text = body.trim().slice(0, SESSION_LIST_PREVIEW_TEXT_LIMIT).replace(/\s+/gu, ' ') || null;
     const previousText = demand.preview?.text ?? null;
-    demand.preview = { seq: message.seq, revision, text };
-    if (text !== previousText) publishRowChange(sessionAddressKey(address));
+    demand.preview = { seq: message.seq, revision: message.updatedAt ?? message.createdAt, text };
+    if (text !== previousText) publishRowChange(sessionAddressKey(demand.address));
 }
 
-export function consumeSessionListLatestMessageUpdate(
+/** A transcript consumer supplies its opened result. A sidebar-only consumer can open a new row. */
+export type SessionListLatestMessageUpdateConsumer = (normalized?: NormalizedMessage | null) => void | Promise<void>;
+
+export function prepareSessionListLatestMessageUpdate(
     body: ApiUpdateContainer['body'], serverId: string, encryption: Encryption | null, isCurrent: () => boolean,
-): Promise<void> | undefined {
-    if (demands.size === 0 || (body.t !== 'new-message' && body.t !== 'message-updated') || body.delivery !== 'full') return;
+): SessionListLatestMessageUpdateConsumer | undefined {
+    if (demands.size === 0 || (body.t !== 'new-message' && body.t !== 'message-updated') || body.delivery === 'hint') return;
     const demand = readDemand({ serverId, sessionId: body.sid });
-    if (demand && isSessionListPreviewMessage(body.message)) return applySessionListLatestMessage(demand, body.message, encryption, isCurrent);
+    const { message } = body;
+    if (!demand || !isSessionListPreviewMessage(message) || !isNewerPreview(demand, message)) return;
+
+    return normalized => {
+        if (normalized === undefined) {
+            if (body.t === 'new-message') return applySessionListLatestMessage(demand, message, encryption, isCurrent);
+        } else if (isCurrent() && isSessionListLatestMessageDemandCurrent(demand) && isNewerPreview(demand, message)) {
+            publishLatestMessage(demand, message, normalized);
+        }
+    };
 }

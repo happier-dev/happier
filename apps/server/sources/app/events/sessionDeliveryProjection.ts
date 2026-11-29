@@ -101,10 +101,10 @@ export function projectSessionDeliveryForSocket(
                 return null;
             }
             const decision = classifySessionEventDelivery({ event: body.t, consumption: readSessionSocketConsumption(data, sessionId) });
-            const needsPreview = body.delivery === 'full' && consumesSessionLatestMessage(data, sessionId)
-                && isSessionListPreviewMessage(body.message as SessionMessageV1);
             const { append, ...fullBody } = body;
-            if (decision.delivery === 'hint' && !needsPreview && body.delivery === 'full') {
+            if (decision.delivery === 'hint' && body.delivery === 'full'
+                && !(body.t === 'new-message' && consumesSessionLatestMessage(data, sessionId)
+                    && isSessionListPreviewMessage(body.message as SessionMessageV1))) {
                 // Protected forwarding carries the canonical producer's already-serialized full row.
                 return projectOncePerDelivery(hintProjectionByDelivery, record, () => (
                     { ...record, body: { ...fullBody, delivery: 'hint', message: buildSessionMessageObservationFactsV1(body.message as SessionMessageV1) } }
@@ -113,7 +113,7 @@ export function projectSessionDeliveryForSocket(
             if (append !== undefined) {
                 // A revision's producer append: only what changed reaches a consumer that applies
                 // it against the named base; every other full-body consumer keeps the full row.
-                if (!needsPreview && appliesDurableMessageAppends(data) && isMessageUpdateAppend(append)) {
+                if (appliesDurableMessageAppends(data) && isMessageUpdateAppend(append)) {
                     const { base, content } = append;
                     return projectPayloadForSocket(data, { ...record, body: {
                         ...fullBody, delivery: 'delta', message: { ...(body.message as Record<string, unknown>), content }, base,

@@ -657,6 +657,133 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         }
     });
 
+    it('normalizes each visible foreground checkpoint once and projects the rebuilt append into its sidebar preview', async () => {
+        const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
+        const { readSessionListLatestMessage, replaceSessionListLatestMessageViewport } = await import('./runtime/sessionListLatestMessage');
+        const raw = await import('@happier-dev/session-core/raw');
+        const normalize = vi.spyOn(raw, 'normalizeRawMessage');
+        const normalizeInSequence = vi.spyOn(raw, 'normalizeRawMessageInSequence');
+        const appliedServer = getActiveServerSnapshot();
+        const { serverId } = appliedServer;
+        storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
+        const { sync } = await seedLoadedHistorySession();
+        const syncForTest = sync as unknown as {
+            appliedServerTarget: typeof appliedServer;
+            serverID: string;
+            handleUpdate: (update: import('./api/types/apiTypes').ApiUpdateContainer) => Promise<void>;
+        };
+        syncForTest.appliedServerTarget = appliedServer;
+        syncForTest.serverID = 'account-a';
+        storage.getState().applySessions([{ ...createSession(SESSION_ID, 20), serverId }]);
+        const address = { sessionId: SESSION_ID, serverId };
+        const viewport = 'foreground-preview';
+        replaceSessionListLatestMessageViewport(viewport, [address]);
+        markSessionSurfaceVisible(SESSION_ID, serverId);
+
+        const localId = 'sidebar-segment';
+        const revision = (text: string, updatedAt: number, baseLength?: number) => ({
+            ...plainTranscriptApiMessage('mm21', 21, '', updatedAt),
+            localId,
+            messageRole: 'agent' as const,
+            content: { t: 'plain' as const, v: {
+                role: 'agent',
+                content: { type: 'acp', provider: 'codex', data: { type: 'message', message: text } },
+                meta: {
+                    happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: localId, segmentState: 'streaming', updatedAtMs: updatedAt },
+                    ...(baseLength === undefined ? {} : { happierStreamAppendV1: { v: 1, localId, baseLength, length: baseLength + text.length } }),
+                },
+            } },
+        });
+        const deliver = (body: import('./api/types/apiTypes').ApiUpdateContainer['body'], seq: number) =>
+            sync.consumeSessionRealtimeUpdateForHome({
+                serverId, credentials: { token: 'hdr.eyJzdWIiOiJhY2NvdW50LWEifQ.sig' }, encryption: null, isCurrent: () => true,
+                update: { id: `preview-${seq}`, seq, createdAt: seq, body },
+            });
+        const normalizationCount = () => normalize.mock.calls.length + normalizeInSequence.mock.calls.length;
+        try {
+            await syncForTest.handleUpdate({ id: 'preview-21', seq: 21, createdAt: 21,
+                body: { t: 'new-message', sid: SESSION_ID, delivery: 'full', message: revision('Hello', 21) } });
+            expect(readSessionListLatestMessage(address)).toBe('Hello');
+            expect.soft(normalizationCount()).toBe(1);
+            normalize.mockClear();
+            normalizeInSequence.mockClear();
+            await deliver({ t: 'message-updated', sid: SESSION_ID, delivery: 'full', message: revision('Hello,', 22) }, 22);
+            expect(readSessionListLatestMessage(address)).toBe('Hello,');
+            expect.soft(normalizationCount()).toBe(1);
+            normalize.mockClear();
+            normalizeInSequence.mockClear();
+            await deliver({ t: 'message-updated', sid: SESSION_ID, delivery: 'delta', base: { updatedAt: 22, length: 6 },
+                message: revision(' world', 23, 6) }, 23);
+            expect(readStoredTranscriptText('mm21')).toBe('Hello, world');
+            expect(readSessionListLatestMessage(address)).toBe('Hello, world');
+            expect(normalizationCount()).toBe(1);
+            expect(requestMock).not.toHaveBeenCalled();
+        } finally {
+            normalize.mockRestore();
+            normalizeInSequence.mockRestore();
+            replaceSessionListLatestMessageViewport(viewport, []);
+            markSessionSurfaceHidden(SESSION_ID, serverId);
+            sync.resetMessageTransport();
+            sync.disconnectServer();
+        }
+    });
+
+    it('opens only the new-message preview for a sidebar-only row, including when an older server sends full revisions', async () => {
+        const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
+        const { Encryption } = await import('./encryption/encryption');
+        const { readSessionListLatestMessage, replaceSessionListLatestMessageViewport } = await import('./runtime/sessionListLatestMessage');
+        const raw = await import('@happier-dev/session-core/raw');
+        const normalize = vi.spyOn(raw, 'normalizeRawMessage');
+        const normalizeInSequence = vi.spyOn(raw, 'normalizeRawMessageInSequence');
+        const { serverId } = getActiveServerSnapshot();
+        storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
+        const { sync } = await seedLoadedHistorySession();
+        storage.getState().applySessions([{ ...createSession(SESSION_ID, 20), serverId, encryptionMode: 'e2ee' }]);
+        const address = { sessionId: SESSION_ID, serverId };
+        const viewport = 'sidebar-only-preview';
+        replaceSessionListLatestMessageViewport(viewport, [address]);
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        await encryption.initializeSessions(new Map([[SESSION_ID, new Uint8Array(32).fill(8)]]));
+        const cipher = encryption.getSessionEncryption(SESSION_ID)!;
+        const decrypt = vi.spyOn(cipher, 'decryptMessage');
+        const seal = async (text: string, updatedAt: number) => {
+            const message = plainTranscriptApiMessage('mm21', 21, text, updatedAt);
+            return { ...message, content: { t: 'encrypted' as const, c: await cipher.encryptRaw(message.content.v) } };
+        };
+        const deliver = (body: import('./api/types/apiTypes').ApiUpdateContainer['body'], seq: number) =>
+            sync.consumeSessionRealtimeUpdateForHome({
+                serverId, credentials: { token: 'hdr.eyJzdWIiOiJhY2NvdW50LWEifQ.sig' }, encryption, isCurrent: () => true,
+                update: { id: `sidebar-preview-${seq}`, seq, createdAt: seq, body },
+            });
+
+        try {
+            await deliver({ t: 'new-message', sid: SESSION_ID, delivery: 'full', message: await seal('New sidebar message', 21) }, 21);
+            expect(readSessionListLatestMessage(address)).toBe('New sidebar message');
+            expect(decrypt).toHaveBeenCalledTimes(1);
+            expect(normalize).toHaveBeenCalledTimes(1);
+            normalize.mockClear();
+            normalizeInSequence.mockClear();
+            decrypt.mockClear();
+
+            await deliver({ t: 'message-updated', sid: SESSION_ID, delivery: 'hint',
+                message: buildSessionMessageObservationFactsV1(await seal('Hidden checkpoint', 22)) }, 22);
+            await deliver({ t: 'message-updated', sid: SESSION_ID, delivery: 'full', message: await seal('Older server checkpoint', 23) }, 23);
+            expect.soft(decrypt).not.toHaveBeenCalled();
+            expect.soft(normalize).not.toHaveBeenCalled();
+            expect(normalizeInSequence).not.toHaveBeenCalled();
+            expect(readSessionListLatestMessage(address)).toBe('New sidebar message');
+            expect(readStoredTranscriptText('mm21')).toBeUndefined();
+            expect(requestMock).not.toHaveBeenCalled();
+        } finally {
+            normalize.mockRestore();
+            normalizeInSequence.mockRestore();
+            decrypt.mockRestore();
+            replaceSessionListLatestMessageViewport(viewport, []);
+            sync.resetMessageTransport();
+            sync.disconnectServer();
+        }
+    });
+
     it('marks a hidden secondary-Home materialized fixed-seq hint stale through the shared owner', async () => {
         const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
         const active = getActiveServerSnapshot();

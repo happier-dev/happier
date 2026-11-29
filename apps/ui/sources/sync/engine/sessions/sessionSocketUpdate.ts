@@ -7,6 +7,7 @@ import { buildMessageSessionProjectionPatch, type MessageSessionProjectionPatch 
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
 
+import type { SessionListLatestMessageUpdateConsumer } from '@/sync/runtime/sessionListLatestMessage';
 import { readStoredSessionMessage } from '@/sync/runtime/readStoredSessionContent';
 import { markStreamingMessagesAppliedForSessionUiTelemetry } from '@/sync/runtime/performance/sessionUiTelemetry';
 import { recordRealtimeFanoutSocketMessageRoute } from '@/sync/runtime/performance/realtimeFanoutTelemetry';
@@ -134,6 +135,7 @@ type HandleSessionMessageSocketUpdateParams = {
     transcriptStreamSegmentAssembler?: TranscriptStreamSegmentAssembler;
     enqueueMessages?: (sessionId: string, messages: NormalizedMessage[]) => void;
     onNormalizedMessagesApplied?: (sessionId: string, messages: NormalizedMessage[]) => void;
+    onSessionListMessage?: SessionListLatestMessageUpdateConsumer;
     rawMessageNormalizationState?: RawMessageNormalizationSequenceState;
     isMutableToolCall: (sessionId: string, toolUseId: string) => boolean;
     invalidateScmStatus: (sessionId: string) => void;
@@ -465,6 +467,10 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
         if (isHint && liveSegments) {
             onMessageGapDetected(sessionId, { prevMaterializedMaxSeq, messageSeq: normalizedMessageSeq });
         }
+        if (updateType === 'new-message' && !isHint) {
+            const preview = params.onSessionListMessage?.();
+            if (preview) await preview;
+        }
         return;
     }
 
@@ -725,6 +731,8 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                     invalidateScmStatus(sessionId);
                 }
             }
+
+            params.onSessionListMessage?.(lastMessage);
 
             if (
                 typeof messageSeq === 'number' &&

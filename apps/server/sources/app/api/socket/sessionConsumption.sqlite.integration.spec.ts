@@ -70,7 +70,7 @@ describe("Session consumption through authenticated Socket.IO registration and S
             await Promise.all(clients.filter(client => client.connected).map(client => client.timeout(7_500).emitWithAck("ping")));
         };
         const message = {
-            id: "message", seq: 1, localId: null, content: { t: "encrypted" as const, c: "private-content" },
+            id: "message", seq: 1, localId: "segment", content: { t: "encrypted" as const, c: "private-content" },
             createdAt: new Date(1), updatedAt: new Date(2),
         };
         const publish = async (accountId: string, revision = false) => eventRouter.emitUpdate({
@@ -80,11 +80,16 @@ describe("Session consumption through authenticated Socket.IO registration and S
         });
         try {
             const shown = await open(owner.id, "sync");
+            const foreground = await open(owner.id, "sync");
             const hidden = await open(owner.id, "sync");
             const unrelated = await open(stranger.id, "sync");
-            const declare = (client: ClientSocket, ids: string[]) => client.timeout(7_500).emitWithAck("session-consumption-replace",
-                { v: 1, liveSessionIds: [], durableSessionIds: [], latestMessageSessionIds: ids });
+            const declare = (client: ClientSocket, ids: string[], liveSessionIds: string[] = []) =>
+                client.timeout(7_500).emitWithAck("session-consumption-replace",
+                    { v: 1, liveSessionIds, durableSessionIds: [], latestMessageSessionIds: ids });
             expect(await declare(shown, [session.id, "missing"])).toMatchObject({ ok: true, latestMessageSessionIds: [session.id] });
+            expect(await declare(foreground, [session.id], [session.id])).toMatchObject({
+                ok: true, liveSessionIds: [session.id], latestMessageSessionIds: [session.id],
+            });
             expect(await declare(unrelated, [session.id])).toMatchObject({ ok: true, latestMessageSessionIds: [] });
             await publish(owner.id);
             await eventRouter.emitUpdate({ userId: owner.id,
@@ -103,6 +108,18 @@ describe("Session consumption through authenticated Socket.IO registration and S
             expect(updates.get(hidden)).toMatchObject([{ body: { delivery: "hint" } }, { body: { delivery: "hint" } }]);
             expect(updates.get(unrelated)).toEqual([]);
             expect(ticks.get(shown)).toEqual([]);
+            const append = { content: { t: "encrypted" as const, c: "sealed-append" }, base: { updatedAt: 2, length: 10 } };
+            await eventRouter.emitUpdate({ userId: owner.id,
+                payload: buildMessageUpdatedUpdate({ ...message, updatedAt: new Date(3) }, session.id, 3, crypto.randomUUID(), { append }),
+                recipientFilter: { type: "all-interested-in-session", sessionId: session.id } });
+            await settle();
+            const shownRevision = updates.get(shown)?.at(-1);
+            expect.soft(shownRevision).toMatchObject({ body: { t: "message-updated", delivery: "hint", message: { id: message.id } } });
+            expect.soft(shownRevision).not.toHaveProperty("body.message.content");
+            expect.soft(shownRevision).not.toHaveProperty("body.append");
+            expect(updates.get(foreground)?.at(-1)).toMatchObject({
+                body: { t: "message-updated", delivery: "delta", base: append.base, message: { content: append.content } },
+            });
             await declare(shown, []);
             await publish(owner.id, true);
             await settle();

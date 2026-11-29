@@ -100,7 +100,11 @@ Session Settings and the View menu offer the same Row details. Current work and
 Progress default on. Latest message defaults off. With Lines 2 or 3 and Latest
 message enabled, the list reads the latest main conversation message for visible
 Sessions in a batch, opens it through the existing transcript encryption
-owner, and updates the affected row from live messages. Compact rows and
+owner, and updates the affected row from live messages. A sidebar-only row
+uses the new-message push to update its preview without another read.
+Message revisions reach it as bodyless hints. An open transcript uses its
+normalized message, including rebuilt appends, to update the preview.
+Compact rows and
 the Follow census carry no message preview. Project, Machine and Branch inherit the retained
 context choice until set independently. Machine uses the Session's held
 reachability label and omits the Project group's baseline Machine. Pull request
