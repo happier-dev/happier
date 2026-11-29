@@ -27,7 +27,7 @@ import { t } from '@/text';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveActionExecutionFailureMessage, resolveTeardownPreviewUnavailableMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveLocalServiceOutput, type LocalServiceOutputRecovery } from '@/sync/domains/local/services/serviceFailure';
 import { isApprovalDecisionStale, presentApprovalFailure, presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
@@ -191,8 +191,10 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
     const missingSecrets = scope === 'deployment' && failure.errorCode === 'secret_missing'
         ? DeploymentMissingRequiredSecretsV1Schema.safeParse(failure.details) : null;
     const targetReason = scope === 'deployment'
-        && (failure.errorCode === 'target_unavailable' || cause?.errorCode === 'target_unavailable')
-        ? resolveActionExecutionFailureMessage(failure, '', { closedCodesOnly: true }) || null : null;
+        ? (failure.errorCode === 'target_unavailable' || cause?.errorCode === 'target_unavailable'
+            ? resolveActionExecutionFailureMessage(failure, '', { closedCodesOnly: true }) || null
+            : resolveTeardownPreviewUnavailableMessage(failure.errorCode, failure.error, cause))
+        : null;
     const stoppedSetupStep = failure.errorCode === 'machine_setup_setup_failed' && finiteCommand.success && finiteCommand.data.step !== undefined
         ? describeMachineSetupStoppedCommand(t('projects.scripts.setup.step', { n: finiteCommand.data.step + 1 }), finiteCommand.data)
         : null;

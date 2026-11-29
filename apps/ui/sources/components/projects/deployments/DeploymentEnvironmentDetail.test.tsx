@@ -2036,9 +2036,8 @@ describe('Project deployments page', () => {
         if (inventoryFailure && inventoryReads === 1) return inventoryFailure === 'transport'
           ? { ok: false, errorCode: 'machine_rpc_unavailable', error: 'machine_rpc_unavailable',
               failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null } }
-          : inventoryFailure === 'offline' ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
-              failureCause: { phase: 'deployment.teardown.preview', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null },
-              effectAttempted: false }
+          // Cut 61: the preview's rejected Error becomes action_failed, with target_unavailable as its reason.
+          : inventoryFailure === 'offline' ? { ok: false, errorCode: 'action_failed', error: 'target_unavailable' }
           : inventoryFailure === 'read' ? { ok: false, error: 'deployment_content_unavailable' }
             : { ok: false, errorCode: 'invalid_encrypted_envelope', error: 'invalid_encrypted_envelope', effectAttempted: false };
         if (inventoryFailure) return { ok: true, kind: 'preview', volumes: [] };
@@ -2110,6 +2109,10 @@ describe('Project deployments page', () => {
         expect(screen.getTextContent()).toContain(inventoryFailure === 'transport' ? 'machine_rpc_unavailable'
           : inventoryFailure === 'offline' ? 'target_unavailable'
           : inventoryFailure === 'read' ? 'deployment_content_unavailable' : 'invalid_encrypted_envelope');
+        if (inventoryFailure === 'offline') {
+          expect(screen.getTextContent()).toContain('action_failed');
+          expect(screen.getTextContent()).toContain('deployment.teardown.preview');
+        }
         if (inventoryFailure === 'transport') expect(screen.getTextContent()).toContain('ECONNREFUSED');
         expect(inventoryReads).toBe(1);
         if (detach) {

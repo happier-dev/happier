@@ -1,5 +1,4 @@
-import Fastify from 'fastify';
-import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { AutomationEventActionHttpPathsV1 } from '@happier-dev/protocol/automations/event';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -12,11 +11,12 @@ import { encryptString } from '@/modules/encrypt';
 import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { logger } from '@/utils/logging/log';
 
-import { enableAuthentication } from './enableAuthentication';
+import { registerAutomationEventRoutes } from '../routes/automations/registerAutomationEventRoutes';
+import { createAuthenticatedTestApp } from '../testkit/sqliteFastify';
 
 describe('authenticated request Account currentness', () => {
     let harness: LightSqliteHarness;
-    const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -26,7 +26,7 @@ describe('authenticated request Account currentness', () => {
             // A long positive TTL keeps the cache-hit count below deterministic on a slow host.
             env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '60000' },
         });
-        enableAuthentication(app);
+        registerAutomationEventRoutes(app);
         app.get('/private', { preHandler: app.authenticate }, async () => ({ ok: true }));
         await app.ready();
     });
@@ -155,6 +155,46 @@ describe('authenticated request Account currentness', () => {
         const response = await app.inject({ method: 'GET', url: '/private', headers });
         expect(response.statusCode).toBe(401);
         expect(response.json()).toEqual({ error: 'invalid_token' });
+    });
+
+    it('returns an authentication 401 to an erased Account reporting source status', async () => {
+        const { account, token } = await credential();
+        const headers = { authorization: `Bearer ${token}` };
+        const report = () => app.inject({
+            method: 'POST',
+            url: AutomationEventActionHttpPathsV1['automation.event.source.status.report'],
+            headers,
+            payload: {
+                v: 1,
+                caller: {
+                    pluginId: 'com.acme.github',
+                    occurrenceId: 'catalog-reconciliation',
+                    materialization: { machineId: 'machine-1', materializationId: 'materialization-1', pluginId: 'com.acme.github' },
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
+                },
+                input: {
+                    kind: 'catalogReconciliation',
+                    scope: { kind: 'checkpointedPull' },
+                    observedRevision: '7',
+                    adoptedRevision: '7',
+                    state: 'current',
+                    scanStartedAt: 1_723_247_200_000,
+                    nextRetryAt: null,
+                },
+            },
+        });
+
+        expect((await app.inject({ method: 'GET', url: '/private', headers })).statusCode).toBe(200);
+        // The live Account passes middleware. At the publisher boundary this unsigned report has a null 401 body.
+        const unsigned = await report();
+        expect(unsigned.statusCode).toBe(401);
+        expect(unsigned.json()).toBeNull();
+
+        await db.account.delete({ where: { id: account.id } });
+
+        const erased = await report();
+        expect(erased.statusCode).toBe(401);
+        expect(erased.json()).toEqual({ error: 'invalid_token' });
     });
 
     it('cannot reuse another Account credential as lifecycle evidence', async () => {

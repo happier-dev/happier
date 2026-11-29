@@ -1,5 +1,5 @@
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteResult, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { Modal } from '@/modal';
 import type { PluginUiActionFailureV1, PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -169,6 +169,17 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     return reason && remediation?.kind === 'retry' ? `${reason} ${t('errors.tryAgain')}` : reason;
 }
 
+/** Volume inventory can wrap the target refusal in action_failed and retain its reason in error. */
+export function resolveTeardownPreviewUnavailableMessage(
+    code: unknown, reason: unknown, cause: ActionFailureCauseV1 | null | undefined,
+): string | null {
+    if (cause?.phase !== 'deployment.teardown.preview') return null;
+    if (cause.errorCode === 'target_unavailable' || (code === 'action_failed' && reason === 'target_unavailable')) {
+        return resolveMachineAvailabilityReasonCopy('machine-unavailable');
+    }
+    return null;
+}
+
 /** Host code copy is the fallback when the author supplied no reason. */
 function readFailureFallbackMessage(record: Record<string, unknown>, options?: FailurePresentationOptions): string | null {
     const childSession = readSessionSpawnNewFailure(record);
@@ -335,16 +346,13 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (deploymentRefusal) return deploymentRefusal.remedy;
     // The Home refused the target Machine as offline (its admission's typed availability diagnostic, carried as the
     // HTTP refusal body or as the diagnostic itself): say so instead of a bare "Request failed."
-    if (code === 'target_unavailable') {
-        const details = asRecord(record.details);
-        const availabilityCopy = resolveMachineTargetUnavailableReasonCopy(details);
-        if (availabilityCopy) return availabilityCopy;
-        if (cause?.phase === 'deployment.teardown.preview' && cause.errorCode === 'target_unavailable') {
-            return resolveMachineAvailabilityReasonCopy('machine-unavailable');
-        }
-        // A Workflow start whose project folder the target Machine could not use (`workflow_workspace` refusal).
-        if (details?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
-    }
+    const targetDetails = code === 'target_unavailable' ? asRecord(record.details) : null;
+    const availabilityCopy = targetDetails && resolveMachineTargetUnavailableReasonCopy(targetDetails);
+    if (availabilityCopy) return availabilityCopy;
+    const teardownPreviewCopy = resolveTeardownPreviewUnavailableMessage(code, record.error, cause);
+    if (teardownPreviewCopy) return teardownPreviewCopy;
+    // A Workflow start whose project folder the target Machine could not use (`workflow_workspace` refusal).
+    if (targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
     if (options?.closedCodesOnly) return null;
     // An error text that only repeats its code ("target_unavailable") is not a sentence: the caller's fallback speaks.
     // A runtime refusal's error is its reason code, not a sentence.

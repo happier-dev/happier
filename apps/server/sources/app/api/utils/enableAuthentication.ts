@@ -97,12 +97,18 @@ function stampSessionRuntimePrincipal(
     request.authTokenAuthenticationEvidence = authenticationEvidence;
     request.sessionRuntimePrincipal = principal;
 }
+function sendAuthenticationFailure(reply: FastifyReply, error: string) {
+    // Authentication owns this response. A route's 401 schema can describe its own publisher refusal.
+    return reply.code(401).serializer(JSON.stringify).send({ error });
+}
+
 function sendInvalidConnectionCredentialFailure(request: FastifyRequest, reply: FastifyReply,
     authorizationRefusal?: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure) {
     const configuredError = request.routeOptions?.config?.connectionAuthFailureError;
     const error = configuredError === "authentication_failed" || configuredError === "invalid_token"
         ? configuredError
         : "invalid_token";
+    if (authorizationRefusal === undefined && failure === undefined) return sendAuthenticationFailure(reply, error);
     return reply.code(401).send({ error, ...(authorizationRefusal ? { authorizationRefusal } : {}),
         ...(failure?.details === undefined ? {} : { details: failure.details }),
         ...(failure?.failureCause === undefined ? {} : { failureCause: failure.failureCause }) });
@@ -318,7 +324,7 @@ export function enableAuthentication(app: Fastify) {
             if (request.routeOptions?.config?.connectionAuthFailureError === "invalid_token") {
                 return sendInvalidConnectionCredentialFailure(request, reply);
             }
-            return reply.code(401).send({ error: 'Missing authorization header' });
+            return sendAuthenticationFailure(reply, 'Missing authorization header');
         }
 
         // A pre-marker credential is an ordinary-Home compatibility input,

@@ -81,16 +81,11 @@ describe("enableAuthentication (defensive error handling)", () => {
         try {
             const app = Fastify({ logger: false }) as any;
             enableAuthentication(app);
-            await app.ready();
-
-            const reply = {
-                code: vi.fn(() => reply),
-                send: vi.fn(() => reply),
-            };
-            await app.authenticate(
-                { headers: {}, url: `/v1/auth/external/github/callback?code=${code}&state=${state}` },
-                reply,
-            );
+            const path = "/v1/auth/external/github/callback";
+            app.get(path, { preHandler: app.authenticate }, async () => ({ ok: true }));
+            const response = await app.inject({ method: "GET", url: `${path}?code=${code}&state=${state}` });
+            expect(response.statusCode).toBe(401);
+            expect(response.json()).toEqual({ error: "Missing authorization header" });
 
             const rendered = log.mock.calls.flat().map((value: unknown) => String(value)).join(" ");
             expect(rendered).not.toContain(code);
