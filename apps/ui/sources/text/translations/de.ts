@@ -20493,6 +20493,8 @@ settingsSession: {
               updatePreviewsOn: ({ environment }: { environment: string }) => `Vorschauen für ${environment} einschalten`,
               updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `Jeder neue Pull Request in ${repository} bekommt eine eigene Kopie auf ${machine}.`,
               updatePreviewsOff: ({ environment }: { environment: string }) => `Vorschauen für ${environment} ausschalten`,
+              approvePreviewsOn: "Vorschauen einschalten",
+              approvePreviewsOff: "Vorschauen ausschalten",
               updatePreviewsChanged: ({ environment }: { environment: string }) => `Ändern, wie Vorschauen von ${environment} erstellt werden`,
               previewsThisEnvironment: "diese Umgebung",
               previewCreate: "Vorschau",

@@ -20512,6 +20512,8 @@ settingsSession: {
           updatePreviewsOn: ({ environment }: { environment: string }) => `Ativar pré-visualizações para ${environment}`,
           updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `Cada novo pull request em ${repository} recebe sua própria cópia em ${machine}.`,
           updatePreviewsOff: ({ environment }: { environment: string }) => `Desativar pré-visualizações para ${environment}`,
+          approvePreviewsOn: "Ativar pré-visualizações",
+          approvePreviewsOff: "Desativar pré-visualizações",
           updatePreviewsChanged: ({ environment }: { environment: string }) => `Mudar como as pré-visualizações de ${environment} são criadas`,
           previewsThisEnvironment: "este ambiente",
           previewCreate: "Pré-visualização",

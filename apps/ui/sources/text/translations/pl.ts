@@ -20231,6 +20231,8 @@ settingsSession: {
           updatePreviewsOn: ({ environment }: { environment: string }) => `Włącz podglądy dla ${environment}`,
           updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `Każdy nowy pull request w ${repository} dostaje własną kopię na ${machine}.`,
           updatePreviewsOff: ({ environment }: { environment: string }) => `Wyłącz podglądy dla ${environment}`,
+          approvePreviewsOn: "Włącz podglądy",
+          approvePreviewsOff: "Wyłącz podglądy",
           updatePreviewsChanged: ({ environment }: { environment: string }) => `Zmień sposób tworzenia podglądów ${environment}`,
           previewsThisEnvironment: "to środowisko",
           previewCreate: "Podgląd",

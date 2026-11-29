@@ -186,7 +186,8 @@ function describeRemovalFields(removal: DeploymentRemovalReviewV1, names: Machin
       note: t('projects.deployments.review.removalDomainStops'),
     })),
     ...field('removal.data', t('projects.deployments.factData'), deleted.length ? deleted.join(', ')
-      : !kept.length && removal.placements?.length ? t('projects.deployments.factDataValue') : null, dataLine),
+      // The Keep/Delete reminder is for volumes the host did not list; an empty list has nothing to keep (R22-D7).
+      : removal.volumes === undefined && removal.placements?.length ? t('projects.deployments.factDataValue') : null, dataLine),
     ...field(REMOVAL_KEPT_PATH, t('projects.deployments.factData'), kept.join(', '), dataLine),
     ...volumes.map(({ name }, index) => ({ kind: 'value' as const, path: `removal.volumes.${index}`,
       title: t('projects.deployments.factData'), value: name, technical: true as const })),
@@ -474,6 +475,8 @@ export function describeDeploymentReviewDecision(
   approval: DeploymentReviewApproval | null,
   actionId: string | null,
   machine: string | null,
+  /** A teardown's Project, once read (`useDeploymentRemovalProjectName`): "Stop and remove field-guide-site Staging". */
+  projectName: string | null = null,
 ): DeploymentReviewDecision | null {
   if (!approval) return null;
   const { review } = approval;
@@ -500,7 +503,8 @@ export function describeDeploymentReviewDecision(
       approve: t('projects.deployments.review.decisionRemoveDomain', { hostname: subject.hostname }),
     };
     if (!review.environment) return null;
-    const removeOwn = t('projects.deployments.deleteConfirmRemove', { name: review.environment });
+    const removeOwn = t('projects.deployments.deleteConfirmRemove', {
+      name: deploymentEnvironmentSubject(projectName, review.environment) ?? review.environment });
     return { title: removeOwn, description: t('projects.deployments.review.consequence'), approve: removeOwn };
   }
   const { revision, environment } = review;
@@ -547,7 +551,20 @@ export function useDeploymentReviewDecision(
   serverId: string | null,
 ): DeploymentReviewDecision | null {
   const machine = useReviewMachineName(serverId, readSoleDeploymentReviewMachineId(approval));
-  return describeDeploymentReviewDecision(approval, actionId, machine);
+  const projectName = useRemovalProjectName(approval, serverId);
+  return describeDeploymentReviewDecision(approval, actionId, machine, projectName);
+}
+
+function useRemovalProjectName(approval: DeploymentReviewApproval | null, serverId: string | null): string | null {
+  const projectSourceId = approval && isRemoval(approval.review) ? approval.review.projectSourceId ?? null : null;
+  const { binding } = useServerCredentialAccountScopeBinding(projectSourceId ? serverId : null);
+  return useProjectSourceName(binding, projectSourceId);
+}
+
+/** The Project a teardown request removes from, read once its name lands; the Inbox row and page title share it. */
+export function useDeploymentRemovalProjectName(preview: unknown, serverId: string | null): string | null {
+  const approval = React.useMemo(() => readDeploymentReviewApproval({ preview }), [preview]);
+  return useRemovalProjectName(approval, serverId);
 }
 
 /** Changed references and settings worth checking share one amber callout after the facts. */
@@ -779,12 +796,15 @@ export function readDeploymentReviewedNames(preview: unknown): DeploymentReviewe
 export function describeDeploymentPreviewCreateFields(
   approval: DeploymentPreviewCreateApproval,
   template: Readonly<{ name: string | null; machine: string | null }>,
+  reviewed: DeploymentReviewedNames | null = null,
 ): ApprovalFieldsPresentation {
   const environment = template.name ?? t('projects.deployments.review.previewsThisEnvironment');
+  // The pull request reads by number and, once its host reviewed it, by title (R22-D7).
+  const number = approval.pullRequestNumber ?? reviewed?.pullRequestNumber ?? null;
   return { rows: [
-    ...field('previewCreate.what', t('projects.deployments.review.previewCreate'), approval.pullRequestNumber === null
+    ...field('previewCreate.what', t('projects.deployments.review.previewCreate'), number === null
       ? t('projects.deployments.review.previewCreateValueUnnumbered', { environment })
-      : t('projects.deployments.review.previewCreateValue', { environment, number: approval.pullRequestNumber })),
+      : joinHappierFacts(t('projects.deployments.review.previewCreateValue', { environment, number }), reviewed?.pullRequestTitle)),
     ...field('previewCreate.machine', t('projects.deployments.review.previewCreateMachine'), template.machine),
   ], unrepresentable: null };
 }
@@ -815,7 +835,7 @@ export function describeDeploymentPreviewCreateDecision(
 export function useDeploymentEnvironmentDecision(
   request: Readonly<{ actionId?: string | null; actionArgs?: unknown; preview?: unknown }>,
   serverId: string | null,
-): string | null {
+): Readonly<{ title: string; approve: string }> | null {
   const { actionId, actionArgs, preview } = request;
   const update = React.useMemo(() => readDeploymentEnvironmentUpdateApproval({ actionId, actionArgs }), [actionId, actionArgs]);
   const previewCreate = React.useMemo(() => update ? null : readDeploymentPreviewCreateApproval({ actionId, actionArgs }),
@@ -830,9 +850,23 @@ export function useDeploymentEnvironmentDecision(
   const projectName = reviewed?.projectName ?? recordProjectName;
   const environmentName = reviewed?.environmentName ?? record.value?.content.name ?? null;
   const previewsOn = record.value ? record.value.content.previewTemplate?.enabled === true : null;
-  if (update) return describeDeploymentEnvironmentUpdateDecision(update, deploymentEnvironmentSubject(projectName, environmentName), previewsOn);
-  // A preview copies the Project's app, so it is named by the Project the person knows ("a preview of field-guide-site").
-  return describeDeploymentPreviewCreateDecision(previewCreate, projectName ?? environmentName, reviewed);
+  const title = update
+    ? describeDeploymentEnvironmentUpdateDecision(update, deploymentEnvironmentSubject(projectName, environmentName), previewsOn)
+    // A preview copies the Project's app, so it is named by the Project the person knows ("a preview of field-guide-site").
+    : describeDeploymentPreviewCreateDecision(previewCreate, projectName ?? environmentName, reviewed);
+  if (!title) return null;
+  return { title, approve: (update && describeDeploymentPreviewsSwitchApprove(update, previewsOn)) || title };
+}
+
+/** A previews switch confirms with its short verb ("Turn on previews"); the title already names the Environment (R22-D7). */
+export function describeDeploymentPreviewsSwitchApprove(
+  approval: DeploymentEnvironmentUpdateApproval,
+  previewsOn: boolean | null,
+): string | null {
+  const next = approval.previewTemplate;
+  if (next === undefined || approval.definition || approval.bindings) return null;
+  if (!next?.enabled) return t('projects.deployments.review.approvePreviewsOff');
+  return previewsOn === true ? null : t('projects.deployments.review.approvePreviewsOn');
 }
 
 /**
@@ -855,9 +889,9 @@ export const DeploymentPreviewCreateApprovalFacts = React.memo(function Deployme
     ?.targetLink.machines[0] ?? null;
   const machine = useReviewMachineName(props.serverId, machineId);
   const presentation = React.useMemo(() => {
-    const facts = describeDeploymentPreviewCreateFields(approval, { name, machine });
+    const facts = describeDeploymentPreviewCreateFields(approval, { name, machine }, reviewed);
     return { ...facts, rows: [...facts.rows, ...props.technicalRows ?? []] };
-  }, [approval, name, machine, props.technicalRows]);
+  }, [approval, name, machine, reviewed, props.technicalRows]);
   return <ActionApprovalFieldsCard presentation={presentation} anatomy="page" serverId={props.serverId}
     title={t('projects.deployments.review.updateWhatTitle')} testID={`${props.testID}.fields`} />;
 });
@@ -872,10 +906,11 @@ function describePreviewsChange(
   if (next === undefined) return null;
   const environment = current.name ?? t('projects.deployments.review.previewsThisEnvironment');
   const title = t('projects.deployments.review.updatePreviews');
-  if (!next?.enabled) return field('environmentUpdate.previews', title, t('projects.deployments.review.updatePreviewsOff', { environment }));
+  // The decision already names the switch and its Environment, so the row says only where it lands (R22-D7).
+  if (!next?.enabled) return field('environmentUpdate.previews', title, t('common.off'));
   if (current.previewsOn === true) return field('environmentUpdate.previews', title,
     t('projects.deployments.review.updatePreviewsChanged', { environment }));
-  return field('environmentUpdate.previews', title, t('projects.deployments.review.updatePreviewsOn', { environment }), {
+  return field('environmentUpdate.previews', title, t('common.on'), {
     note: t('projects.deployments.review.updatePreviewsOnNote', { repository: next.repository.repository,
       machine: current.previewMachine ?? t('projects.deployments.aMachine') }) });
 }

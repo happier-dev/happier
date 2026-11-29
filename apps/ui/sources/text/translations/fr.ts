@@ -20280,6 +20280,8 @@ settingsSession: {
           updatePreviewsOn: ({ environment }: { environment: string }) => `Activer les aperçus de ${environment}`,
           updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `Chaque nouvelle pull request de ${repository} a sa propre copie sur ${machine}.`,
           updatePreviewsOff: ({ environment }: { environment: string }) => `Désactiver les aperçus de ${environment}`,
+          approvePreviewsOn: "Activer les aperçus",
+          approvePreviewsOff: "Désactiver les aperçus",
           updatePreviewsChanged: ({ environment }: { environment: string }) => `Modifier la création des aperçus de ${environment}`,
           previewsThisEnvironment: "cet environnement",
           previewCreate: "Aperçu",

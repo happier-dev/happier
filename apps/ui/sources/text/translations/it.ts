@@ -20408,6 +20408,8 @@ settingsSession: {
           updatePreviewsOn: ({ environment }: { environment: string }) => `Attiva le anteprime di ${environment}`,
           updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `Ogni nuova pull request in ${repository} ha la sua copia su ${machine}.`,
           updatePreviewsOff: ({ environment }: { environment: string }) => `Disattiva le anteprime di ${environment}`,
+          approvePreviewsOn: "Attiva le anteprime",
+          approvePreviewsOff: "Disattiva le anteprime",
           updatePreviewsChanged: ({ environment }: { environment: string }) => `Cambia come vengono create le anteprime di ${environment}`,
           previewsThisEnvironment: "questo ambiente",
           previewCreate: "Anteprima",

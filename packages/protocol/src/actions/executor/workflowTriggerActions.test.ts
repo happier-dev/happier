@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SessionInputAdmissionResultV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
-import type { AutomationDefinitionDetail, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
+import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { getWorkflowStarterExamplesV1 } from '../../workflows/builtins/examples.js';
 import { resolveWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionResolverV1.js';
@@ -1953,6 +1953,30 @@ describe('person-saved deployment trigger consent', () => {
     expect(refusal).toMatchObject({ ok: false, errorCode: 'invalid_input',
       details: { issues: expect.arrayContaining([{ code: 'invalid_input', severity: 'error', path: '/triggerId', message: expect.any(String) }]) } });
     expect(f.rows.get(saved.set.automationId)?.templateVersion).toBe(edited.set.revision);
+  });
+
+  it('asks the Home to register the managed hook when re-enabling an unchanged event trigger', async () => {
+    // Previews off then on rewrites the same polling trigger; only the hook request differs.
+    const f = fixture(deploymentWorkflowDefinition());
+    const writes: AutomationDefinitionReconcileRequest[] = [];
+    const actions = createAccountWorkflowTriggerActions({ automations: { ...f.deps.automations,
+      reconcile: async (id, input, ...rest) => { writes.push(input); return f.deps.automations.reconcile(id, input, ...rest); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      randomBytes: length => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow,
+      newId: () => crypto.randomUUID(), nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } });
+    const caller: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'owner', serverId: 'home', actionRequestId: 'previews-on' };
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'deploy-on-push');
+    if (!starter) throw new Error('Missing deploy-on-push starter');
+    const { enabled, ...trigger } = { ...deploymentEventTrigger, sourceInstanceId: 'github:repository:123' };
+    const saved = await actions.add({ target: { kind: 'inline', definition: starter.definition }, project,
+      executionTarget: { kind: 'detached_run' }, inputs: { serverId: 'home', environmentId: 'staging', targetLinkId: 'runtime' },
+      trigger: { ...trigger, enabled } }, caller);
+    const triggerId = saved.triggerId!;
+    await actions.update({ automationId: saved.set.automationId, expectedRevision: saved.set.revision, triggerId,
+      patch: { enabled: true, trigger, managedGithubRepositoryId: '123' } }, caller);
+    expect(writes.at(-1)?.triggers.find(item => item.triggerId === triggerId))
+      .toMatchObject({ kind: 'existing', managedGithubRepositoryId: '123' });
   });
 
   it('saves only the selected exact operation, varies its SHA, and holds changed non-SHA operands', async () => {

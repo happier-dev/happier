@@ -1009,7 +1009,9 @@ if (trigger.kind === 'sessionLifecycle') {
           if ((item.trigger === undefined && (item.enabled === undefined || item.enabled === retained.enabled)
             && item.triggerDefinitionEnvelope === undefined)
             || (requested !== undefined && await privateTriggerMatches(row, retained, requested, current))) {
-            return { kind: 'existing' as const, triggerId: item.triggerId, expectedRevision: item.expectedRevision };
+            // An unchanged trigger still carries its hook request (previews off, then on).
+            return { kind: 'existing' as const, triggerId: item.triggerId, expectedRevision: item.expectedRevision,
+              ...(item.managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId: item.managedGithubRepositoryId }) };
           }
           if (requested !== undefined) {
             const previous = retained.kind === 'pluginEvent' ? readAccountStoredPluginEventTriggerV1(row, item.triggerId, current) : undefined;

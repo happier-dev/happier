@@ -60,8 +60,9 @@ function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
   const { onAnswer, onClose, setChrome, irreversible, destructive, typedConfirmation, reviewRecovery } = props;
   // An Environment update or a preview Create says what it does once its Project and Environment are read
   // ("Turn on previews for field-guide-site Production"): the card's title and its verb, never the Action's name.
-  const environmentDecision = useDeploymentEnvironmentDecision(props, props.serverId);
-  const confirmLabel = environmentDecision ?? props.confirmLabel;
+  const decision = useDeploymentEnvironmentDecision(props, props.serverId);
+  const environmentDecision = decision?.title ?? null;
+  const confirmLabel = decision?.approve ?? props.confirmLabel;
   const [typedValue, setTypedValue] = React.useState('');
   const [retryResult, setRetryResult] = React.useState<ReviewRetryResult | null>(null);
   const [retrying, setRetrying] = React.useState(false);

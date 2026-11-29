@@ -20360,6 +20360,8 @@ settingsSession: {
           updatePreviewsOn: ({ environment }: { environment: string }) => `Включить превью для ${environment}`,
           updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `Каждый новый пул-реквест в ${repository} получает свою копию на ${machine}.`,
           updatePreviewsOff: ({ environment }: { environment: string }) => `Выключить превью для ${environment}`,
+          approvePreviewsOn: "Включить превью",
+          approvePreviewsOff: "Выключить превью",
           updatePreviewsChanged: ({ environment }: { environment: string }) => `Изменить, как создаются превью ${environment}`,
           previewsThisEnvironment: "это окружение",
           previewCreate: "Превью",

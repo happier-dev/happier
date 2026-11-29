@@ -20320,6 +20320,8 @@ settingsSession: {
           updatePreviewsOn: ({ environment }: { environment: string }) => `${environment} のプレビューをオンにする`,
           updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `${repository} の新しいプルリクエストごとに ${machine} 上に専用のコピーが作られます。`,
           updatePreviewsOff: ({ environment }: { environment: string }) => `${environment} のプレビューをオフにする`,
+          approvePreviewsOn: "プレビューをオンにする",
+          approvePreviewsOff: "プレビューをオフにする",
           updatePreviewsChanged: ({ environment }: { environment: string }) => `${environment} のプレビューの作り方を変更する`,
           previewsThisEnvironment: "この環境",
           previewCreate: "プレビュー",

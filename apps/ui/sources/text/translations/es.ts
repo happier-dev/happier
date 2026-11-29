@@ -20406,6 +20406,8 @@ settingsSession: {
           updatePreviewsOn: ({ environment }: { environment: string }) => `Activar las vistas previas de ${environment}`,
           updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `Cada nueva pull request en ${repository} tiene su propia copia en ${machine}.`,
           updatePreviewsOff: ({ environment }: { environment: string }) => `Desactivar las vistas previas de ${environment}`,
+          approvePreviewsOn: "Activar las vistas previas",
+          approvePreviewsOff: "Desactivar las vistas previas",
           updatePreviewsChanged: ({ environment }: { environment: string }) => `Cambiar cómo se crean las vistas previas de ${environment}`,
           previewsThisEnvironment: "este entorno",
           previewCreate: "Vista previa",

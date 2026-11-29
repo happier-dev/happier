@@ -36,6 +36,7 @@ vi.mock('@/text', async () => {
     : key === 'projects.deployments.review.decisionPreviewCreate' ? review.decisionPreviewCreate({ environment: String(params?.environment) })
     : key === 'projects.deployments.review.decisionPreviewCreatePullRequest' ? review.decisionPreviewCreatePullRequest({
         project: String(params?.project), number: Number(params?.number), title: String(params?.title) })
+    : key === 'projects.deployments.deleteConfirmRemove' ? en.projects.deployments.deleteConfirmRemove({ name: String(params?.name) })
     : key === 'projects.deployments.environmentInProject' ? en.projects.deployments.environmentInProject({
         project: String(params?.project), environment: String(params?.environment) })
     : key === 'projects.deployments.review.decisionPromote' ? `Promote ${String(params?.version)} to ${String(params?.environment)}`
@@ -49,7 +50,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const { DeploymentReviewApprovalFacts, describeDeploymentReviewDecision, readDeploymentReviewApproval,
   readDeploymentEnvironmentUpdateApproval, describeDeploymentEnvironmentUpdateFields, describeDeploymentEnvironmentUpdateDecision,
   readDeploymentPreviewCreateApproval, describeDeploymentPreviewCreateFields, describeDeploymentPreviewCreateDecision,
-  readDeploymentReviewedNames } = await import('./DeploymentReviewApprovalFacts');
+  readDeploymentReviewedNames, describeDeploymentPreviewsSwitchApprove } = await import('./DeploymentReviewApprovalFacts');
 
 
 const { ApprovalIncludedSteps, readApprovalIncludedSteps } = await import('./ApprovalIncludedSteps');
@@ -93,7 +94,10 @@ describe('DeploymentReviewApprovalFacts', () => {
       approve: 'projects.deployments.platformLink.confirmDelete',
     });
     const own = readDeploymentReviewApproval({ preview: { deploymentReview: { removal: { subject: { kind: 'ownServer' }, environment: 'Staging' } } } });
-    expect(own && describeDeploymentReviewDecision(own, 'deployments.teardown', null)?.title).toBe('projects.deployments.deleteConfirmRemove');
+    expect(own && describeDeploymentReviewDecision(own, 'deployments.teardown', null)?.title).toBe('Stop and remove Staging');
+    // R22-D7: once its Project is read, the Inbox row and page say which Project's Environment goes.
+    expect(own && describeDeploymentReviewDecision(own, 'deployments.teardown', null, 'field-guide-site'))
+      .toMatchObject({ title: 'Stop and remove field-guide-site Staging', approve: 'Stop and remove field-guide-site Staging' });
     const screen = await renderScreen(<DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="removal-facts"
       technicalRows={[{ kind: 'value', path: 'environmentId', title: 'Environment ID', value: 'env-7f3a', technical: true }]} />);
     const text = screen.getTextContent();
@@ -206,6 +210,17 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(text).toContain('projects.deployments.review.removalKeptTitle');
     expect(text).toContain('bakery_data');
     expect(text).not.toContain(machine.id);
+  });
+
+  it('R22-D7: a teardown whose host listed no named volumes says nothing about keeping or deleting them', async () => {
+    const removal = (volumes?: []) => readDeploymentReviewApproval({ preview: { deploymentReview: { removal: {
+      subject: { kind: 'ownServer' }, environment: 'pr-3', removeEnvironment: true,
+      placements: [{ machineId: 'serving-machine-id', services: ['web'] }], ...(volumes ? { volumes } : {}) } } } })!;
+    const none = await renderScreen(<DeploymentReviewApprovalFacts approval={removal([])} serverId={null} testID="none" />);
+    expect(none.getTextContent()).not.toContain('projects.deployments.factDataValue');
+    // A host that did not list them still gets the reminder.
+    const unlisted = await renderScreen(<DeploymentReviewApprovalFacts approval={removal()} serverId={null} testID="unlisted" />);
+    expect(unlisted.getTextContent()).toContain('projects.deployments.factDataValue');
   });
 
   it('R19-D6: kept data reads under its own section, after what gets deleted, and a long volume name keeps one line', async () => {
@@ -588,14 +603,19 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
     const { rows } = describeDeploymentEnvironmentUpdateFields(approval!,
       { name: 'field-guide-site Production', services: null, previewsOn: false, previewMachine: 'NLDW3-5-36-33' }, {});
     const facts = rows.map(row => row.kind === 'value' ? `${row.title}=${row.value}` : row.kind);
-    expect(facts).toEqual(['projects.deployments.review.updatePreviews=Turn on previews for field-guide-site Production']);
+    // R22-D7: the decision already names the switch and its Environment; the row says only On, with where copies run.
+    expect(facts).toEqual(['projects.deployments.review.updatePreviews=common.on']);
     const shown = JSON.stringify(rows);
     for (const raw of ['env-fg', 'link-runtime', '786dc6c9', 'true', 'github']) expect(shown).not.toContain(raw);
     // Turning previews off says so; a change while they stay on says it changes how they are made.
     const off = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update',
       actionArgs: { ...previewsArgs, patch: { previewTemplate: { ...previewTemplate, enabled: false } } } });
     expect(describeDeploymentEnvironmentUpdateFields(off!, { name: 'Staging', services: null, previewsOn: true, previewMachine: null }, {})
-      .rows.map(row => row.kind === 'value' ? row.value : row.kind)).toEqual(['Turn off previews for Staging']);
+      .rows.map(row => row.kind === 'value' ? row.value : row.kind)).toEqual(['common.off']);
+    // The confirm verb stays short on a phone; the title carries the Environment (R22-D7).
+    expect(describeDeploymentPreviewsSwitchApprove(approval!, false)).toBe('projects.deployments.review.approvePreviewsOn');
+    expect(describeDeploymentPreviewsSwitchApprove(off!, true)).toBe('projects.deployments.review.approvePreviewsOff');
+    expect(describeDeploymentPreviewsSwitchApprove(approval!, true)).toBeNull();
     expect(describeDeploymentEnvironmentUpdateFields(approval!, { name: 'Staging', services: null, previewsOn: true, previewMachine: null }, {})
       .rows.map(row => row.kind === 'value' ? row.value : row.kind)).toEqual(['projects.deployments.review.updatePreviewsChanged']);
   });
@@ -614,6 +634,11 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
       'projects.deployments.review.previewCreate=Create a preview of field-guide-site Production for #3',
       'projects.deployments.review.previewCreateMachine=NLDW3-5-36-33',
     ]);
+    // R22-D7: the reviewed pull request title follows its number.
+    const titled = describeDeploymentPreviewCreateFields(approval!, { name: 'field-guide-site Production', machine: null },
+      { projectName: 'field-guide-site', environmentName: 'Production', pullRequestNumber: 3, pullRequestTitle: 'Add trail maps' });
+    expect(titled.rows[0]?.kind === 'value' ? titled.rows[0].value : null)
+      .toMatch(/^Create a preview of field-guide-site Production for #3 ·\sAdd trail maps$/);
     expect(describeDeploymentPreviewCreateDecision(approval, 'field-guide-site'))
       .toBe('Create a preview of field-guide-site for #3');
     // A standard Create keeps its own reading.

@@ -16,7 +16,8 @@ import { readPluginInstallApprovalChange, readPluginInstallSourceName } from './
 import { useApprovalReferenceReading } from './approvalReferenceReading';
 import { useIncomingDiscussionApprovalNames } from './useIncomingDiscussionApprovalNames';
 import type { ActionApprovalPresentationInput } from './actionApprovalPresentation';
-import { describeDeploymentReviewDecision, readDeploymentReviewApproval, useDeploymentEnvironmentDecision } from './DeploymentReviewApprovalFacts';
+import { describeDeploymentReviewDecision, readDeploymentReviewApproval, useDeploymentEnvironmentDecision,
+    useDeploymentRemovalProjectName } from './DeploymentReviewApprovalFacts';
 
 export type ApprovalRequestTitleInput = Pick<ActionApprovalPresentationInput, 'execution' | 'executionOriginV1' | 'incomingDiscussionNames'> & Readonly<{
     storedTitle: string | null | undefined;
@@ -34,6 +35,8 @@ export type ApprovalRequestTitleInput = Pick<ActionApprovalPresentationInput, 'e
     triggerEnvironmentName?: string | null;
     /** An Environment update's or a preview Create's decision (`useDeploymentEnvironmentDecision`), once its names are read. */
     environmentDecision?: string | null;
+    /** A teardown's Project (`useDeploymentRemovalProjectName`), once read. */
+    removalProjectName?: string | null;
     /** Session ids the request carries; a legacy " — <id>" suffix naming one of them is dropped. */
     sessionIds?: ReadonlyArray<string | null | undefined>;
 }>;
@@ -92,7 +95,8 @@ export function resolveApprovalRequestTitle(
       : generated && !subject ? readPluginEventTriggerApprovalSummary(input, input.triggerEnvironmentName) : null;
   // A deploy, Create or Delete leads with the decision its host reviewed ("Create orders-api on Railway"), never the
   // Action's name: the page, its Inbox row and its retained tab read it from here.
-  const reviewedDecision = describeDeploymentReviewDecision(readDeploymentReviewApproval({ preview: input.preview }), actionId || null, null);
+  const reviewedDecision = describeDeploymentReviewDecision(readDeploymentReviewApproval({ preview: input.preview }), actionId || null, null,
+    input.removalProjectName ?? null);
   // An Environment update or a preview Create says what it does to the named Project and Environment once read
   // ("Turn on previews for field-guide-site Production"), never "Update deployment environment".
   const environmentUpdateTitle = reviewedDecision ? null : input.environmentDecision ?? null;
@@ -174,7 +178,8 @@ export function useApprovalRequestTitle(input: ApprovalRequestTitleInput, server
   const reading = useApprovalReferenceReading(reference, reference?.id ?? '', serverId);
   // A subject still being read is not a name yet; the title gains it once the read lands.
   const { name: triggerEnvironmentName } = useEnvironmentName(serverId, readPluginEventTriggerApprovalEnvironmentId(input));
-  const environmentDecision = useDeploymentEnvironmentDecision(input, serverId);
-  return resolveApprovalRequestTitle({ ...input, incomingDiscussionNames, triggerEnvironmentName, environmentDecision,
+  const environmentDecision = useDeploymentEnvironmentDecision(input, serverId)?.title ?? null;
+  const removalProjectName = useDeploymentRemovalProjectName(input.preview, serverId);
+  return resolveApprovalRequestTitle({ ...input, incomingDiscussionNames, triggerEnvironmentName, environmentDecision, removalProjectName,
       subject: reading.named && !reading.resolving ? reading.text : null });
 }

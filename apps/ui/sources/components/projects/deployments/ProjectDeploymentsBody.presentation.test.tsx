@@ -254,6 +254,8 @@ describe('Environment detail in a split pane', () => {
             // A removed Environment is not one of the Project's Environments: it is never counted or listed with them.
             expect(ids).not.toContain('project-deployments.project.environments.row.env-removed');
             if (live) expect(group).toBeGreaterThan(ids.indexOf(`project-deployments.project.environments.row.${detail.environment.id}`));
+            // With no live Environment left, no empty live table header sits above Removed (R22-D7).
+            expect(ids.includes('project-deployments.project.environments')).toBe(live);
             expect(queries.every(query => (query as { includeDeleted?: true }).includeDeleted === true)).toBe(true);
         } finally {
             await screen.unmount(); controller.retire();

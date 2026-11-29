@@ -23782,6 +23782,8 @@ const enProjects = {
         updatePreviewsOn: ({ environment }: { environment: string }) => `Turn on previews for ${environment}`,
         updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `Each new pull request in ${repository} gets its own copy on ${machine}.`,
         updatePreviewsOff: ({ environment }: { environment: string }) => `Turn off previews for ${environment}`,
+        approvePreviewsOn: "Turn on previews",
+        approvePreviewsOff: "Turn off previews",
         updatePreviewsChanged: ({ environment }: { environment: string }) => `Change how previews of ${environment} are made`,
         previewsThisEnvironment: "this environment",
         previewCreate: "Preview",

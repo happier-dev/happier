@@ -20026,6 +20026,8 @@ settingsSession: {
           updatePreviewsOn: ({ environment }: { environment: string }) => `为 ${environment} 开启预览`,
           updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `${repository} 中的每个新拉取请求都会在 ${machine} 上获得自己的副本。`,
           updatePreviewsOff: ({ environment }: { environment: string }) => `为 ${environment} 关闭预览`,
+          approvePreviewsOn: "开启预览",
+          approvePreviewsOff: "关闭预览",
           updatePreviewsChanged: ({ environment }: { environment: string }) => `更改 ${environment} 预览的创建方式`,
           previewsThisEnvironment: "此环境",
           previewCreate: "预览",
