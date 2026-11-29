@@ -390,6 +390,53 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(transport.read()).toEqual({});
     });
 
+    it.each(['title-first', 'title-settles-after-route'] as const)('reveals a deep-linked Session without re-reading it after its title read and route read (%s)', async (order) => {
+        const sessionId = `deeplink-reveal-${order}`;
+        const titleResponse = createDeferred<void>();
+        let sessionReads = 0;
+        const row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 1 });
+        const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
+        const transport = countTransportRequests(sessionHttpBoundary, (input, init) =>
+            `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`);
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(transport.request);
+        onTestFinished(() => setRuntimeFetch(sessionHttpBoundary));
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) {
+                // The chrome's read is issued first; on a busy cold open its response settles last.
+                if (++sessionReads === 1 && order === 'title-settles-after-route') await titleResponse.promise;
+                return Response.json({ session: row });
+            }
+            if (path === `/v1/sessions/${sessionId}/turns`) return Response.json(buildSessionTurnsProjectionV1({ sessionId, updatedAt: 1, turns: [] }));
+            if (path.startsWith(`/v1/sessions/${sessionId}/messages`)) return Response.json({
+                messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+            });
+            return undefined;
+        });
+        const { sync } = await import('./sync');
+        const { retainVisibleSessionListSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const serverId = getActiveServerSnapshot().serverId;
+        // A cold deep link: a chrome surface names the Session first (list-display demand) ...
+        const release = retainVisibleSessionListSurfaces([{ serverId, sessionId }], 'list-display');
+        onTestFinished(release);
+        const titleRead = sync.hydrateSessionListRows([{ serverId, sessionId }], { contentDemand: 'list-display' });
+        if (order === 'title-first') await titleRead;
+        else await waitForAssertion(() => expect(sessionReads).toBe(1));
+        const titleReads = transport.read()['POST /v2/sessions/read-batch'] ?? 0;
+        // ... then the route owner reads the Session it opens and the mounted view reveals it.
+        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { hydrateMessages: false, includeTurnsProjection: true }))
+            .resolves.toMatchObject({ kind: 'available' });
+        titleResponse.resolve();
+        await titleRead;
+        const routeReads = (transport.read()['POST /v2/sessions/read-batch'] ?? 0) - titleReads;
+        markSessionSurfaceVisible(sessionId, serverId);
+        onTestFinished(() => markSessionSurfaceHidden(sessionId, serverId));
+        sync.onSessionVisible(sessionId);
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+        const revealReads = (transport.read()['POST /v2/sessions/read-batch'] ?? 0) - titleReads - routeReads;
+        expect({ titleReads, routeReads, revealReads }).toEqual({ titleReads: 1, routeReads: 1, revealReads: 0 });
+    });
+
     it.each(['plain', 'e2ee'] as const)('presents a freshly created %s Session regardless of list order or stored witness', async (mode) => {
         const { sync } = await import('./sync');
         for (const order of ['list-first', 'detail-first'] as const) {

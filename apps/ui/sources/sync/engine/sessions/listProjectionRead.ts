@@ -6,7 +6,8 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
-import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
+import { readSessionFullPublicationUpdatedAt, sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
+import { isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
@@ -105,7 +106,12 @@ export async function refreshSessionListProjection(params: Readonly<{
             if (address && cursor !== undefined) {
                 sessionRuntimeObservations.recordServerObservation(address, cursor, result.sessionListRenderable, accountId, 'exact-list-row');
             }
-            if (readExistingSession(sessionId)) params.deferHydration();
+            // The full Session is stale only when this row observed more than it holds. A row read
+            // that settles after a newer full read (a cold deep link's chrome read) changes nothing.
+            const existing = readExistingSession(sessionId);
+            const row = result.sessionListRenderable;
+            if (existing && !isHydratedSessionCurrentForListState(existing, () => row,
+                readSessionFullPublicationUpdatedAt(existing))) params.deferHydration();
         } catch (error) {
             // A replacement owns the next publication. Local demand/scope
             // retirement yields; current Account/access failures still reject.
