@@ -1790,9 +1790,9 @@ describe('consumed workspace navigation owner', () => {
 
     it.each(['ios', 'web'])('uses the published approval subject with live status, retains it, and isolates strip title renders (%s)', async platform => {
         boundary.platform = platform;
-        boundary.pathname = '/inbox/approvals/subject-request';
-        boundary.params = { id: 'subject-request', serverId: 'home-a' };
-        const location = { pathname: boundary.pathname, search: '?serverId=home-a', hash: '' };
+        boundary.pathname = '/inbox';
+        boundary.params = {};
+        const location = { pathname: boundary.pathname, search: '', hash: '' };
         const browser = () => {
             const history = { state: null as unknown,
                 replaceState(data: unknown, _unused: string, href?: string | URL | null) {
@@ -1854,9 +1854,16 @@ describe('consumed workspace navigation owner', () => {
         }}</WorkspaceProvider>;
         const screen = await renderScreen(scene());
         const nav = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        await act(async () => { nav().openHref('/inbox/approvals/subject-request?serverId=home-a', { mode: 'newTab' }); });
         const tabId = nav().state.groups[nav().state.focusedGroupId].activeTabId;
         const title = () => screen.root.findByType('DestinationTitles').props.titles.get(tabId);
         expect(title()).toBe(`${request.summary} · ${t('approvals.status.open')}`);
+        // Creation saves the subject before any approval page mounts, never its live status.
+        const creationKey = workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'main' });
+        expect(parseWorkspaceLayout(workspaceLayoutsState.readStrict(creationKey))?.fallbackTitlesByTabId[tabId]).toBe(request.summary);
+        await act(async () => storage.setState({ artifacts: {} }));
+        expect(title()).toBe(request.summary);
+        await act(async () => storage.setState({ artifacts: { 'subject-request': artifact('open') } }));
         const beforePresence = [stripCommits, unrelatedCommits];
         await act(async () => storage.setState({ machines: { presence: createMachineFixture({ id: 'presence', activeAt: 2 }) } }));
         const presence = [stripCommits - beforePresence[0], unrelatedCommits - beforePresence[1]];

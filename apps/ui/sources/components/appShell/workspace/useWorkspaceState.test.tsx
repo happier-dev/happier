@@ -10,6 +10,8 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceState } from './workspaceState';
 import { workspaceLayoutScopeKey } from './workspacePersistence';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { createWorkspaceDestinationSplit } from './workspaceSplit';
 import type { CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
 
 const initialTab = {
@@ -54,6 +56,40 @@ const admission = (catalog: readonly CompactAppDestination[]) => (state: Workspa
 };
 
 describe('useWorkspaceState', () => {
+    it.each(['tab', 'preview', 'split', 'initial'] as const)('persists a known approval subject on %s creation before any page mounts', async entry => {
+        storageState.ready = true;
+        const request = { v: 1 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'system' as const }, actionId: 'session.title.set' as const,
+            actionArgs: { sessionId: 'A1', title: 'Release notes' }, summary: 'Rename the release session' };
+        const target = { kind: 'inbox', params: { workspacePathname: '/inbox/approvals/known', id: 'known', serverId: storageState.scope.serverId } };
+        const tab = { id: 'approval', target, pinned: false, preview: false };
+        getStorage().setState({ artifacts: { known: { id: 'known', isDecrypted: true, title: request.summary,
+            header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request),
+            headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 3 } } });
+        const { useWorkspaceState } = await import('./useWorkspaceState');
+        const hook = await renderHook(() => useWorkspaceState({ initialTab: entry === 'initial' ? tab : initialTab,
+            windowId: 'approval-creation', persistInitial: entry === 'initial' }));
+        try {
+            if (entry !== 'initial') act(() => {
+                const owner = hook.getCurrent();
+                if (entry === 'preview') owner.dispatch({ type: 'setTarget', tabId: initialTab.id, target });
+                else if (entry === 'tab') owner.dispatch({ type: 'openTab', groupId: 'group:1', tab });
+                else {
+                    const split = createWorkspaceDestinationSplit(owner.getState(), { groupId: 'group:1', tab,
+                        direction: 'right', availableSizePx: 2000, minimumExistingSizePx: 300, createId: () => 'approval-group' });
+                    expect(split).not.toBeNull();
+                    owner.dispatch(split!);
+                }
+                // The persisted entry is already complete inside the intent, before React commits a page.
+                const key = workspaceLayoutScopeKey({ ...storageState.scope, windowId: 'approval-creation' });
+                expect(workspaceLayoutsState.read(key)).toMatchObject({ fallbackTitlesByTabId: {
+                    [entry === 'preview' ? initialTab.id : tab.id]: request.summary,
+                } });
+            });
+            expect(hook.getCurrent().getState().fallbackTitlesByTabId[entry === 'preview' ? initialTab.id : tab.id]).toBe(request.summary);
+        } finally { await hook.unmount(); }
+    });
+
     it('persists a new native window layout before its first navigation intent', async () => {
         storageState.ready = true;
         const key = workspaceLayoutScopeKey({ ...storageState.scope, windowId: 'native-layout' });

@@ -1436,6 +1436,22 @@ function resolveKnownMissingInstanceTitle(ref: DestinationRef, state: ReturnType
     return null;
 }
 
+/** The already-known approval subject, without its transient status or any acquisition. */
+export function readKnownApprovalInstanceSubject(ref: DestinationRef): string | null {
+    return readKnownApprovalInstance(ref, readRegisteredStorageState())?.subject ?? null;
+}
+
+function readKnownApprovalInstance(ref: DestinationRef, state: ReturnType<typeof readRegisteredStorageState>, published?: WorkspaceDestinationTitle) {
+    if (!isApprovalInstanceRef(ref) || !ref.params.id || !state?.profileScope || (ref.params.serverId
+        && !areServerProfileIdentifiersEquivalent(state.profileScope.serverId, ref.params.serverId))) return null;
+    const artifact = state.artifacts[ref.params.id];
+    if (!artifact?.isDecrypted || !isApprovalArtifactKindV1(artifact.header?.kind)) return null;
+    const parsed = typeof artifact.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
+    const subject = resolveApprovalRequestTitle({ ...readApprovalArtifactTitleInput(artifact, parsed, artifact.sessions ?? []),
+        publishedTitle: published?.ref === ref && published.source === 'page' ? published : undefined }).title;
+    return { subject, artifact };
+}
+
 /** Retained tabs read the same Account projections as their pages, without mounting page effects. */
 function resolveStoredInstanceTitle(ref: DestinationRef, state: ReturnType<typeof readRegisteredStorageState>, fallbackTitle?: string | null, published?: WorkspaceDestinationTitle): string | null {
     if (readSettingsEntityTitleDemand(ref)) return resolveSettingsEntityInstanceTitle(ref, state);
@@ -1445,11 +1461,9 @@ function resolveStoredInstanceTitle(ref: DestinationRef, state: ReturnType<typeo
         const artifact = state.artifacts[ref.params.id];
         if (!artifact) return null;
         if (!artifact.isDecrypted) return t('common.unavailable');
-        if (!isApprovalArtifactKindV1(artifact.header?.kind)) return null;
-        const parsed = typeof artifact.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-        const title = resolveApprovalRequestTitle({ ...readApprovalArtifactTitleInput(artifact, parsed, artifact.sessions ?? []),
-            publishedTitle: published?.ref === ref && published.source === 'page' ? published
-                : undefined }).title;
+        const known = readKnownApprovalInstance(ref, state, published);
+        if (!known) return null;
+        const title = known.subject;
         const status = ApprovalRequestV2StatusSchema.safeParse(readApprovalArtifactDisplayStatus(artifact));
         return status.success ? `${title} · ${formatApprovalStatusLabel(status.data)}` : title;
     }

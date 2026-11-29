@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readKnownApprovalInstanceSubject } from '../destinations/compactAppDestinationCatalog';
 import { useActiveServerAccountScope, useIsDataReady } from '@/sync/domains/state/storage';
 import type { WorkspaceAction, WorkspaceTab, WorkspaceState } from './workspaceState';
 import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
@@ -9,6 +10,17 @@ import { reconcileWorkspaceSyncedTabs, type SharedWorkspaceTabs } from './worksp
 import {
     parseWorkspaceLayout, serializeWorkspaceLayout, workspaceLayoutScopeKey,
 } from './workspacePersistence';
+
+/** Capture identity at creation, before the first layout publication; never persist live status. */
+function retainApprovalSubject(state: WorkspaceState, tabId: string): WorkspaceState {
+    const tab = state.tabs[tabId];
+    const subject = tab ? readKnownApprovalInstanceSubject(tab.target) : null;
+    return subject ? reduceWorkspaceState(state, { type: 'setFallbackTitle', tabId, title: subject }) : state;
+}
+
+function createInitialState(tab: WorkspaceTab): WorkspaceState {
+    return retainApprovalSubject(createWorkspaceState(tab), tab.id);
+}
 
 export function useWorkspaceState(input: Readonly<{
     initialTab: WorkspaceTab;
@@ -40,7 +52,7 @@ export function useWorkspaceState(input: Readonly<{
     const canRestore = (isDataReady || input.restoreRetainedHome === true) && scopeKey !== null;
     const currentScopeRef = React.useRef(scopeKey);
     currentScopeRef.current = scopeKey;
-    const fallbackState = React.useMemo(() => createWorkspaceState(input.initialTab), [input.initialTab]);
+    const fallbackState = React.useMemo(() => createInitialState(input.initialTab), [input.initialTab]);
     const [storedState, setState] = React.useState<WorkspaceState>(() => {
         const restored = canRestore ? readLayout() ?? fallbackState : fallbackState;
         return input.admitState?.(restored) ?? restored;
@@ -63,7 +75,7 @@ export function useWorkspaceState(input: Readonly<{
     React.useEffect(() => {
         if (!canRestore || !scopeKey || restoredScopeRef.current === scopeKey) return;
         restoredScopeRef.current = scopeKey;
-        const restored = readLayoutRef.current() ?? createWorkspaceState(input.initialTab);
+        const restored = readLayoutRef.current() ?? createInitialState(input.initialTab);
         const admitted = input.admitState?.(restored) ?? restored;
         stateRef.current = admitted;
         setState(admitted);
@@ -94,7 +106,15 @@ export function useWorkspaceState(input: Readonly<{
 
     const dispatch = React.useCallback((action: WorkspaceAction) => {
         if (!isReady || currentScopeRef.current !== scopeKey) return;
-        const next = update(reduceWorkspaceState(stateRef.current, action));
+        const retained = stateRef.current;
+        let reduced = reduceWorkspaceState(retained, action);
+        // Every opener reaches this owner, including previews, split tabs and workspace Actions.
+        const tabId = action.type === 'openTab' || action.type === 'openSplitTab' ? action.tab.id
+            : action.type === 'setTarget' ? action.tabId : null;
+        if (tabId && reduced.tabs[tabId]?.target !== retained.tabs[tabId]?.target) {
+            reduced = retainApprovalSubject(reduced, tabId);
+        }
+        const next = update(reduced);
         if (!next || !scopeKey) return;
         persist(next);
     }, [isReady, update, scopeKey, persist]);
