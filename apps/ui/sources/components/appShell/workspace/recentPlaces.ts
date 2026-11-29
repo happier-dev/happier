@@ -1,6 +1,9 @@
 import { createStore } from 'zustand/vanilla';
+import type { IconName } from '@/components/ui/icons/Icon';
 
-export type RecentPlace = Readonly<{ id: string; title: string; subtitle: string;
+/** The row's leading mark, as the palette and sidebar draw it: a Session's Agent, else the destination's icon. */
+export type RecentPlaceMark = Readonly<{ kind: 'agent'; agentId: string | null }> | Readonly<{ kind: 'icon'; icon: IconName }>;
+export type RecentPlace = Readonly<{ id: string; title: string; subtitle: string; mark: RecentPlaceMark;
     request: Readonly<{ actionId: 'workspace.tabs.activate' | 'session.open'; input: unknown }> }>;
 export type RecentPlacesSnapshot = Readonly<{ places: readonly RecentPlace[]; index: number }> | null;
 

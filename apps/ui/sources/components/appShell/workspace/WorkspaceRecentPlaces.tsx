@@ -11,7 +11,9 @@ import { t } from '@/text';
 import type { WorkspaceState } from './workspaceState';
 import type { CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
 import { executeWorkspaceUiAction } from './workspaceActionRuntime';
-import { createRecentPlacesSwitcher } from './recentPlaces';
+import { createRecentPlacesSwitcher, type RecentPlaceMark } from './recentPlaces';
+import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { readRecentPlaces } from './recentPlacesProjection';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { Href } from 'expo-router';
@@ -84,7 +86,8 @@ function RecentPlacesOverlay({ switcher }: Readonly<{ switcher: ReturnType<typeo
     const rootStep = React.useMemo<SelectionListStep>(() => ({
         id: 'recent-places', virtualization: 'force', title: t('settingsKeyboard.commands.recentPlacesOpen'),
         sections: [{ kind: 'static', id: 'places', options: (snapshot?.places ?? []).map(place => ({
-            id: place.id, label: place.title, subtitle: place.subtitle,
+            id: place.id, label: place.title, ...(place.subtitle ? { subtitle: place.subtitle } : {}),
+            icon: () => <RecentPlaceMarkIcon mark={place.mark} />,
         })) }],
     }), [snapshot?.places]);
     if (!snapshot) return null;
@@ -102,6 +105,11 @@ function RecentPlacesOverlay({ switcher }: Readonly<{ switcher: ReturnType<typeo
             </FloatingOverlay>
         </View>
     </View>;
+}
+/** The same marks the palette draws for these rows: the Session's Agent, or the destination's icon. */
+function RecentPlaceMarkIcon({ mark }: Readonly<{ mark: RecentPlaceMark }>) {
+    return mark.kind === 'agent' ? <AgentIcon agentId={mark.agentId} size={ICON_SIZE.md} />
+        : <Icon name={mark.icon} size={ICON_SIZE.md} />;
 }
 const styles = StyleSheet.create(theme => ({
     layer: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },

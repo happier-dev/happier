@@ -52,12 +52,23 @@ describe('workspace recent places projection', () => {
         expect(sessionMruState.read('order')).toEqual(order);
     });
 
-    it('names the Session Home and Machine using their display owners', () => {
-        const machine = createMachineFixture({ id: 'machine-a', metadata: createMachineMetadataFixture({ host: 'devbox', displayName: 'Development' }) });
-        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { 'home-a': [machine] },
-            sessionListRowsByServerId: { 'home-a': { a: createSessionListRenderableSessionFixture({ id: 'a', metadata: { path: '/repo', machineId: machine.id } }) } } });
-        expect(readRecentPlaces(createWorkspaceState(tab('a')), catalog)[0].subtitle).toContain('This Home');
-        expect(readRecentPlaces(createWorkspaceState(tab('a')), catalog)[0].subtitle).toContain('Development');
+    it('marks each place like the palette and names Home or Machine only when they tell places apart', () => {
+        const development = createMachineFixture({ id: 'machine-a', metadata: createMachineMetadataFixture({ host: 'devbox', displayName: 'Development' }) });
+        const laptop = createMachineFixture({ id: 'machine-b', metadata: createMachineMetadataFixture({ host: 'laptop', displayName: 'Laptop' }) });
+        storage.setState({ machines: { [development.id]: development, [laptop.id]: laptop }, machineListByServerId: { 'home-a': [development, laptop] },
+            sessionListRowsByServerId: { 'home-a': {
+                a: createSessionListRenderableSessionFixture({ id: 'a', metadata: { path: '/repo', machineId: development.id, flavor: 'codex' } }),
+                b: createSessionListRenderableSessionFixture({ id: 'b', metadata: { path: '/repo', machineId: laptop.id } }),
+            } } });
+        let state = createWorkspaceState(tab('a'));
+        state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:1', tab: { id: 'inbox', target: { kind: 'inbox', params: {} }, pinned: true, preview: false } });
+        const onOneMachine = readRecentPlaces(state, catalog);
+        expect(onOneMachine.map(place => [place.subtitle, place.mark])).toEqual([
+            ['', { kind: 'icon', icon: 'tray' }],
+            ['', { kind: 'agent', agentId: 'codex' }],
+        ]);
+        state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:1', tab: tab('b') });
+        expect(readRecentPlaces(state, catalog).map(place => place.subtitle)).toEqual(['Laptop', '', 'Development']);
     });
 
     it('keeps recent Sessions from connected Homes distinct when their Session ids match', () => {

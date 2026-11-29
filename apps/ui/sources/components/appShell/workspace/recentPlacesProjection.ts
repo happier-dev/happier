@@ -1,5 +1,5 @@
 import type { CompactAppDestination, DestinationRef } from '../destinations/compactAppDestinationCatalog';
-import { readDestinationInstanceTitle, readDestinationSessionAddress } from '../destinations/compactAppDestinationCatalog';
+import { readDestinationInstanceTitle, readDestinationSessionAddress, resolveWorkspaceDestinationInstanceRoute } from '../destinations/compactAppDestinationCatalog';
 import { buildServerScopedSessionKey, resolveSessionMruNavigation } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 import { getDesktopAppWindowWorkspaceLayouts, getDesktopAppWindows } from '@/desktop/window/appWindowRuntime';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -13,10 +13,18 @@ import { resolveDisplayMachineIdForSessionFromState } from '@/sync/domains/sessi
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { listSessionListLookupServerSessions } from '@/sync/domains/session/listing/sessionListLookupState';
-import { t } from '@/text';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 
-/** Snapshot only on invocation. Existing workspace/window/Session owners retain all visit and lifecycle writes. */
+type PlaceDraft = Omit<RecentPlace, 'subtitle'> & Readonly<{ lead: readonly string[]; home: string | null;
+    machine: string | null; trail: readonly string[] }>;
+
+/**
+ * Snapshot only on invocation. Existing workspace/window/Session owners retain all visit and lifecycle writes.
+ * Rows lead with the mark the palette and sidebar draw (a Session's Agent, a destination's icon), and name a
+ * Home or Machine only when the snapshot spans more than one, so the subtitle says what tells places apart.
+ */
 export function readRecentPlaces(state: WorkspaceState, catalog: readonly CompactAppDestination[], layoutId = 'main'): readonly RecentPlace[] {
     const scope = getActiveServerAccountScope();
     if (!scope) return [];
@@ -26,18 +34,24 @@ export function readRecentPlaces(state: WorkspaceState, catalog: readonly Compac
         const address = readDestinationSessionAddress(target);
         return !address || visible({ ...address, serverId: address.serverId ?? scope.serverId });
     };
-    const kindTitle = (target: DestinationRef) => target.kind === 'session' ? t('settings.session')
-        : catalog.find(destination => destination.id === target.kind)?.title ?? target.kind;
-    const context = (target: DestinationRef) => {
+    const describe = (target: DestinationRef, title: string) => {
         const address = readDestinationSessionAddress(target);
         const serverId = address?.serverId ?? target.params.serverId ?? scope.serverId;
         const home = resolveHomeDisplayLabel(getServerProfileById(serverId), serverId, scope.serverId);
         const machineId = address ? resolveDisplayMachineIdForSessionFromState({ state: data,
             serverId, sessionId: address.sessionId }) : target.params.machineId;
         const machine = machineId ? resolveMachineForActiveServerFromState(data, machineId, { serverId }) : null;
-        return [home, ...(machine ? [getMachineDisplayName(machine)] : [])];
+        const context = { home, machine: machine ? getMachineDisplayName(machine) : null };
+        if (address) {
+            const row = readSessionListRowForServerId(data.sessionListRowsByServerId, serverId, address.sessionId);
+            return { ...context, lead: [], mark: { kind: 'agent', agentId: row ? readSessionRowPresentationAgentId(row) : null } as const };
+        }
+        // A destination's own name leads only when the instance title does not already say it (the phone switcher's rule).
+        const { destination, presentation } = resolveWorkspaceDestinationInstanceRoute(catalog, target);
+        const kind = destination?.title ?? target.kind;
+        return { ...context, lead: kind === title ? [] : [kind], mark: { kind: 'icon', icon: presentation?.icon ?? 'file' } as const };
     };
-    const places: RecentPlace[] = [];
+    const places: PlaceDraft[] = [];
     const sessions = new Set<string>();
     const addSession = (target: DestinationRef) => {
         const address = readDestinationSessionAddress(target);
@@ -50,12 +64,12 @@ export function readRecentPlaces(state: WorkspaceState, catalog: readonly Compac
             const tab = state.tabs[id];
             if (!tab || !isVisible(tab.target)) continue;
             addSession(tab.target);
-            places.push({ id: `tab:${id}`, title: readDestinationInstanceTitle(catalog, tab.target, {
+            const title = readDestinationInstanceTitle(catalog, tab.target, {
                 fallbackTitle: state.fallbackTitlesByTabId[id],
-            }) ?? tab.target.kind,
-            subtitle: [kindTitle(tab.target), ...context(tab.target), ...(groups.length > 1 ? [group.id] : []),
-                ...(tab.presentation ? [tab.presentation.windowId] : [])].join(' · '),
-            request: { actionId: 'workspace.tabs.activate', input: { tabId: id } } });
+            }) ?? tab.target.kind;
+            places.push({ id: `tab:${id}`, title, ...describe(tab.target, title),
+                trail: [...(groups.length > 1 ? [group.id] : []), ...(tab.presentation ? [tab.presentation.windowId] : [])],
+                request: { actionId: 'workspace.tabs.activate', input: { tabId: id } } });
         }
     }
     const layouts = getDesktopAppWindowWorkspaceLayouts(scope);
@@ -63,14 +77,16 @@ export function readRecentPlaces(state: WorkspaceState, catalog: readonly Compac
         for (const tab of layout.tabs) {
             if (!('target' in tab) || !tab.address || !isVisible(tab.target) || (tab.address.kind === 'workspaceTab' && tab.address.layoutId === layoutId && state.tabs[tab.id])) continue;
             addSession(tab.target);
-            places.push({ id: `window:${windowId}:${tab.id}`, title: readDestinationInstanceTitle(catalog, tab.target) ?? tab.target.kind,
-                subtitle: [kindTitle(tab.target), ...context(tab.target), windowId, ...(layout.groups.length > 1 ? [tab.groupId] : [])].join(' · '),
+            const title = readDestinationInstanceTitle(catalog, tab.target) ?? tab.target.kind;
+            places.push({ id: `window:${windowId}:${tab.id}`, title, ...describe(tab.target, title),
+                trail: [windowId, ...(layout.groups.length > 1 ? [tab.groupId] : [])],
                 request: { actionId: 'workspace.tabs.activate', input: { address: tab.address } } });
         }
     }
     for (const window of getDesktopAppWindows(scope)) {
         if (window.layoutId === layoutId || window.focused || layouts.some(layout => layout.windowId === window.windowId && layout.layout.tabs.length)) continue;
-        places.push({ id: `window:${window.windowId}`, title: window.windowId, subtitle: window.chrome,
+        places.push({ id: `window:${window.windowId}`, title: window.windowId, mark: { kind: 'icon', icon: 'browsers' },
+            lead: [window.chrome], home: null, machine: null, trail: [],
             request: { actionId: 'workspace.tabs.activate', input: { windowId: window.windowId } } });
     }
     // Resolve the legacy device MRU spelling through the existing navigation owner.
@@ -85,9 +101,13 @@ export function readRecentPlaces(state: WorkspaceState, catalog: readonly Compac
     for (const entry of recent) {
         const target: DestinationRef = { kind: 'session', params: { id: entry.sessionId, serverId: entry.serverId! } };
         if (!isVisible(target)) continue;
-        places.push({ id: `session:${entry.sessionKey}`, title: readDestinationInstanceTitle(catalog, target) ?? entry.sessionId,
-            subtitle: [kindTitle(target), ...context(target)].join(' · '),
+        const title = readDestinationInstanceTitle(catalog, target) ?? entry.sessionId;
+        places.push({ id: `session:${entry.sessionKey}`, title, ...describe(target, title), trail: [],
             request: { actionId: 'session.open', input: { sessionId: entry.sessionId, serverId: entry.serverId } } });
     }
-    return places;
+    const spans = (pick: (place: PlaceDraft) => string | null) => new Set(places.flatMap(place => pick(place) ?? [])).size > 1;
+    const showHome = spans(place => place.home);
+    const showMachine = spans(place => place.machine);
+    return places.map(({ lead, home, machine, trail, ...place }) => ({ ...place,
+        subtitle: [...lead, ...(showHome && home ? [home] : []), ...(showMachine && machine ? [machine] : []), ...trail].join(' · ') }));
 }
