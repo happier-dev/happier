@@ -12,8 +12,6 @@ describe("accountEncryptionTransition", () => {
             encryptionMode: "plain",
             contentPublicKey: null,
             contentPublicKeySig: null,
-            settings: null,
-            settingsVersion: 0,
         }));
         const sessionCount = vi.fn(async () => 1);
         // This is a narrow deterministic repository boundary fixture.
@@ -39,8 +37,6 @@ describe("accountEncryptionTransition", () => {
                 publicKey: null,
                 signingKeyFingerprint: null,
                 contentKeyFingerprint: null,
-                settings: null,
-                settingsVersion: 0,
                 currentness: {
                     encryptionMode: "plain",
                     contentPublicKey: null,
@@ -58,8 +54,6 @@ describe("accountEncryptionTransition", () => {
             encryptionMode: "e2ee",
             contentPublicKey: null,
             contentPublicKeySig: null,
-            settings: null,
-            settingsVersion: 0,
         }));
         const sessionCount = vi.fn(async () => 1);
         const tx = {

@@ -18,30 +18,48 @@ import {
 import type { Tx } from "@/storage/inTx";
 import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
 
-export type AccountEncryptionTransitionFenceResult =
+type AccountEncryptionTransitionFenceFailure =
     | Readonly<{ status: "account_not_found" }>
     | Readonly<{
         status: "account_inconsistent";
         reason: AccountEncryptionInconsistencyReason;
-    }>
-    | Readonly<{
-        status: "ready";
-        account: Readonly<{
-            version: number;
-            publicKey: string | null;
-            signingKeyFingerprint: string | null;
-            contentKeyFingerprint: string | null;
-            settings: string | null;
-            settingsVersion: number;
-            currentness: Readonly<AccountEncryptionCurrentness>;
-        }>;
     }>;
 
+type FencedAccountCurrentness = Readonly<{
+    version: number;
+    publicKey: string | null;
+    signingKeyFingerprint: string | null;
+    contentKeyFingerprint: string | null;
+    currentness: Readonly<AccountEncryptionCurrentness>;
+}>;
+
+export type AccountEncryptionTransitionFenceResult = AccountEncryptionTransitionFenceFailure
+    | Readonly<{ status: "ready"; account: FencedAccountCurrentness }>;
+
+export type AccountEncryptionTransitionFenceWithSettingsResult = AccountEncryptionTransitionFenceFailure
+    | Readonly<{
+        status: "ready";
+        account: FencedAccountCurrentness & Readonly<{ settings: string | null; settingsVersion: number }>;
+    }>;
+
+export function acquireAccountEncryptionTransitionFenceInTx(
+    tx: Tx,
+    accountId: string,
+    intent: AccountAdmissionIntent,
+    options: Readonly<{ includeSettings: true }>,
+): Promise<AccountEncryptionTransitionFenceWithSettingsResult>;
+export function acquireAccountEncryptionTransitionFenceInTx(
+    tx: Tx,
+    accountId: string,
+    intent: AccountAdmissionIntent,
+    options?: Readonly<{ includeSettings: false }>,
+): Promise<AccountEncryptionTransitionFenceResult>;
 export async function acquireAccountEncryptionTransitionFenceInTx(
     tx: Tx,
     accountId: string,
     intent: AccountAdmissionIntent,
-): Promise<AccountEncryptionTransitionFenceResult> {
+    options?: Readonly<{ includeSettings: boolean }>,
+): Promise<AccountEncryptionTransitionFenceResult | AccountEncryptionTransitionFenceWithSettingsResult> {
     try {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, intent);
     } catch (error) {
@@ -50,18 +68,12 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
         }
         throw error;
     }
-    const account = await tx.account.findUnique({
-        where: { id: accountId },
-        select: {
-            publicKey: true,
-            seq: true,
-            encryptionMode: true,
-            contentPublicKey: true,
-            contentPublicKeySig: true,
-            settings: true,
-            settingsVersion: true,
-        },
-    });
+    const currentnessSelect = {
+        publicKey: true, seq: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
+    } as const;
+    const account = options?.includeSettings
+        ? await tx.account.findUnique({ where: { id: accountId }, select: { ...currentnessSelect, settings: true, settingsVersion: true } })
+        : await tx.account.findUnique({ where: { id: accountId }, select: currentnessSelect });
     if (!account) {
         return { status: "account_not_found" };
     }
@@ -80,8 +92,7 @@ export async function acquireAccountEncryptionTransitionFenceInTx(
             version: account.seq,
             publicKey: account.publicKey,
             ...deriveAccountEncryptionMigrationKeyFingerprints(account),
-            settings: account.settings,
-            settingsVersion: account.settingsVersion,
+            ...("settings" in account ? { settings: account.settings, settingsVersion: account.settingsVersion } : {}),
             currentness: currentness.currentness,
         },
     };

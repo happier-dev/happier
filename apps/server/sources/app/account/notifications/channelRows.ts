@@ -104,7 +104,7 @@ export async function mutateNotificationChannelCatalogInTx(tx: Tx, input: Mutati
     ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }),
     ...(input.settingsMutation === undefined ? {} : { settingsMutation: input.settingsMutation }),
     savedSecretRevisions: input.savedSecretRevisions });
-  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
   if (fence.status === 'account_not_found') return { status: 'account-not-found' as const };
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: fence.reason };
   if (mutation.expectedRevision === 'absent' && fence.account.settingsVersion !== mutation.sourceSettingsVersion)

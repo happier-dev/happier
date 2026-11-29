@@ -141,6 +141,7 @@ export async function writeAccountSettingsInTx(
         input.tx,
         input.accountId,
         "content",
+        { includeSettings: true },
     );
     if (fence.status === "account_not_found") {
         return { status: "account_not_found" };

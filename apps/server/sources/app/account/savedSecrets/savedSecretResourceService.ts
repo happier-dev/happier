@@ -2059,7 +2059,7 @@ export async function readSavedSecretReferenceCensusInTx(tx: Tx, input: Readonly
 }>> {
     const parsed = SavedSecretReferenceCensusV1Schema.safeParse(input.referenceCensus);
     if (!parsed.success) return { ok: false, error: 'references_invalid' };
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status !== 'ready') return { ok: false, error: 'settings_invalid' };
     if (fence.account.currentness.encryptionMode !== parsed.data.accountMode) return { ok: false, error: 'references_conflict' };
     if (fence.account.settingsVersion !== input.expectedSettingsVersion) return { ok: false, error: 'settings_conflict' };
@@ -2354,7 +2354,7 @@ async function validatePersonalPromotionSourcesInTx(tx: Tx, input: PromoteSavedS
     catalogs?: SavedSecretCatalogReferenceFacets, savedSecretRefs?: ReadonlyMap<string, string>): Promise<boolean> {
     if (!input.personalSecretPromotions?.length && !removesSettingsSources) return true;
     if (input.personalSecretPromotions?.length && input.opaquePresetRewrites === undefined) return false;
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status !== 'ready') return false;
     // Encrypted Settings remain the admitted client's captured source declaration.
     const settings = fence.account.currentness.encryptionMode === 'plain'
@@ -2598,7 +2598,7 @@ async function promoteCatalogOnlySavedSecretResourcesInTx(tx: Tx, input: Promote
     let resourcesBound: boolean;
     try { resourcesBound = count === 0 || resources.every(resource => declaredReferences.has(formatSharedSavedSecretRefV1(resource.resourceId))); }
     catch { return { ok: false, error: 'invalid_resource' }; }
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status !== 'ready') return { ok: false, error: 'settings_invalid' };
     if (fence.account.currentness.encryptionMode !== census.accountMode) return { ok: false, error: 'references_conflict' };
     let current = await readSavedSecretCatalogCensusInTx(tx, { accountId: input.accountId, accountMode: census.accountMode,
@@ -2765,7 +2765,7 @@ export async function promoteSavedSecretResourceInTx(
             || row.content === null || row.settingsCleanup !== undefined || capturedRows.get(row.id) !== row.expectedRevision)) {
         return { ok: false, error: 'references_invalid' };
     }
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status !== 'ready') return { ok: false, error: 'settings_invalid' };
     if (fence.account.currentness.encryptionMode !== parsedCensus.data.accountMode) return { ok: false, error: 'references_conflict' };
     const unchangedSettings = input.nextSettings === null;

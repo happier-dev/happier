@@ -95,7 +95,7 @@ async function admitConnectedMetadataMutationInTx<TEnvelope>(tx: Tx, input: Read
     accountId: string; expectedRevision: number | 'absent'; sourceSettingsVersion?: number;
     content: TEnvelope | null; domain: ReservedAccountScopedKvRowDomain<TEnvelope>;
 }>) {
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status === 'account_not_found') return { status: 'account-not-found' as const };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: fence.reason };
     if (input.content !== null) {

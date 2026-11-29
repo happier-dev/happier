@@ -90,7 +90,7 @@ export async function mutateRemoteHostCatalogRowInTx(tx: Tx, input: RemoteHostCa
   const mutation = RemoteHostCatalogRowMutationV1Schema.parse({ expectedRevision: input.expectedRevision, content: input.content,
     ...(input.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: input.sourceSettingsVersion }),
     referencedSavedSecretRevisions: input.referencedSavedSecretRevisions });
-  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
   if (fence.status === 'account_not_found') return { status: 'account-not-found' as const };
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent' as const, reason: fence.reason };
   try { assertRemoteHostCatalogContentForModeV1(mutation.content, fence.account.currentness.encryptionMode); }

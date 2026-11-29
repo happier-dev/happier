@@ -76,7 +76,7 @@ export async function mutateConnectedAccountCatalogRowInTx(tx: Tx, input: Mutati
     const { accountId, key, authentication, ...candidate } = input;
     const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(candidate);
     if (mutation.content?.t === 'plain' && mutation.content.v.key !== key) return { status: 'invalid-stored-content' };
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content", { includeSettings: true });
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
     if (mutation.sourceSettingsVersion !== undefined && fence.account.settingsVersion !== mutation.sourceSettingsVersion) {

@@ -56,7 +56,7 @@ export async function mutateMcpServerCatalogRowInTx(tx: Tx, input: Readonly<{
         referencedSavedSecretIds: input.referencedSavedSecretIds,
         savedSecretRevisions: input.savedSecretRevisions,
     });
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
     if (mutation.content !== null) {

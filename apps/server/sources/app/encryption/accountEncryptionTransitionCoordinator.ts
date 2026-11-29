@@ -25,7 +25,7 @@ import {
 import {
     acquireAccountEncryptionTransitionFenceInTx,
     applyAccountEncryptionTransitionInTx,
-    type AccountEncryptionTransitionFenceResult,
+    type AccountEncryptionTransitionFenceWithSettingsResult,
 } from "@/app/encryption/accountEncryptionTransition";
 import {
     applyPluginCollectionAccountEncryptionTransitionInTx,
@@ -386,7 +386,7 @@ export async function acquireAccountEncryptionTransitionCoordinatorFenceInTx(
     tx: Tx,
     accountId: string,
     capturedAccountIds?: readonly string[],
-): Promise<AccountEncryptionTransitionFenceResult> {
+): Promise<AccountEncryptionTransitionFenceWithSettingsResult> {
     const accountIds = capturedAccountIds ?? await readAccountEncryptionTransitionAudienceInTx(tx, accountId);
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, accountIds, "exclusive");
     const admitted = new Set(accountIds);
@@ -405,7 +405,7 @@ export async function acquireAccountEncryptionTransitionCoordinatorFenceInTx(
         // the complete audience admitted by the outer coordinator fence.
         assertAccountChangePublicationAudienceInTx(client, await readAccountEncryptionTransitionAudienceInTx(client, accountId));
     });
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive", { includeSettings: true });
     if (fence.status !== "account_not_found") {
         const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true } });
         assertAccountActive(account.status);
@@ -635,7 +635,7 @@ function transitionMatchesPrepareRequest(
 }
 
 function transitionSourceMatchesFence(
-    fence: AccountEncryptionTransitionFenceResult,
+    fence: AccountEncryptionTransitionFenceWithSettingsResult,
     transition: Readonly<{
         accountId: string;
         fromEncryptionMode: string;

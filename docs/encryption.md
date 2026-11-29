@@ -8311,6 +8311,10 @@ rules above.
 
 ### Account-mode transition status
 
+The Home's Account encryption transition fence admits the Account and reads
+its currentness in the same transaction. Server callers that consume the
+Settings document or its revision explicitly request that projection.
+
 The 0.3 development conversion covers live, Account-owned Machines, including
 offline Machines. The Home excludes revoked and replaced rows from both
 transaction coverage and replay verification. Their stored contents and

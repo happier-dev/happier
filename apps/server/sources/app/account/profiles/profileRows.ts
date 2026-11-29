@@ -167,7 +167,7 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
 ): Promise<ProfileRowsMutationInTxResult> {
     const mutations = input.mutations.map(mutation => ProfileRowMutationV1Schema.parse(mutation));
     if (mutations.length === 0 || new Set(mutations.map(mutation => mutation.id)).size !== mutations.length) return { status: 'invalid-stored-content' };
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
     if (mutations.some(mutation => mutation.operation !== 'import') && fence.account.currentness.encryptionMode === 'plain') {
@@ -355,7 +355,7 @@ export async function convertProfileProvidersInTx(tx: Tx, input: Readonly<{
     accountId: string; mutation: ProfileProviderConversionMutationV1; authentication?: TeamOperationAuthenticationContext;
 }>): Promise<ProfileProviderConversionResponseV1> {
     const mutation = ProfileProviderConversionMutationV1Schema.parse(input.mutation);
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
     if (fence.account.currentness.encryptionMode !== mutation.expectedAccountMode) return { status: 'account-mode-mismatch' };

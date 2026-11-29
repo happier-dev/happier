@@ -68,7 +68,7 @@ async function applyConfiguredAgentCatalogMutationInTx(tx: Tx, input: MutationIn
         source: input.source, sourceSettingsVersion: input.sourceSettingsVersion,
         settingsCleanup: input.settingsCleanup,
         referencedSavedSecretIds: input.referencedSavedSecretIds, savedSecretRevisions: input.savedSecretRevisions });
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
     try { assertAcpCatalogContentForModeV1(mutation.content, fence.account.currentness.encryptionMode); }

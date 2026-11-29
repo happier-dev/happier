@@ -26,7 +26,7 @@ import { readRemoteHostCatalogRowInTx, mutateRemoteHostCatalogRowInTx } from './
 
 async function resourcePacketFailureInTx(tx: Tx, accountId: string, mutation: RemoteHostCatalogRowMutationV1,
   error: SavedSecretResourceServiceError): Promise<RemoteHostCatalogRowMutationResponseV1> {
-  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
+  const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content", { includeSettings: true });
   if (fence.status === 'account_not_found') return { status: 'account-not-found' };
   if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
   if (error === 'settings_conflict') return { status: 'settings-conflict', revision: fence.account.settingsVersion };
