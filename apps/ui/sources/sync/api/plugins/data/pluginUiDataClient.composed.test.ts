@@ -938,6 +938,9 @@ describe('mounted Collection contract acquisition through real Home authority', 
         let disableOnCurrentness = false;
         let disableOnRead = false;
         let cancelKvRead: AbortController | null = null;
+        let holdKvRead = false;
+        let heldKvResponse: ((response: Response) => void) | undefined;
+        let heldKvSignal: AbortSignal | null | undefined;
         const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://account-storage-scope.test', accountId: 'alice',
             encryptionCurrentness: () => {
                 if (disableOnCurrentness) { enabled = false; disableOnCurrentness = false; }
@@ -960,6 +963,10 @@ describe('mounted Collection contract acquisition through real Home authority', 
                 if (request.path === `/v1/account/plugin-storage/${pluginId}`) {
                     if (request.method === 'GET') {
                         cancelKvRead?.abort();
+                        if (holdKvRead) {
+                            heldKvSignal = request.signal;
+                            return new Promise<Response>(resolve => { heldKvResponse = resolve; });
+                        }
                         return Response.json({ status: 'absent' });
                     }
                     return Response.json({ status: 'updated', revision: 1 });
@@ -985,8 +992,51 @@ describe('mounted Collection contract acquisition through real Home authority', 
                 } }],
             } });
             const storage = createPluginUiAccountStorageScope({ pluginId, accountLifetime: lifetime, readAvailability });
+            const { createHostedWebAccountDataBridge } = await import('./hostedWebAccountDataBridge');
+            const bridge = createHostedWebAccountDataBridge({
+                dataClient: createPluginUiDataClient({ pluginId, accountLifetime: lifetime, readAvailability }),
+                publish: () => undefined,
+            });
             const collection = storage.collection(definition);
             await expect(collection.get('link')).resolves.toBeNull();
+            const kvGetCount = () => home.requests.filter(request =>
+                request.method === 'GET' && request.path === `/v1/account/plugin-storage/${pluginId}`).length;
+            const beforeKvBurst = kvGetCount();
+            const readers = Array.from({ length: 12 }, () => storage.kv.get('missing'));
+            expect(await Promise.all(readers)).toEqual(readers.map(() => null));
+            expect(kvGetCount() - beforeKvBurst).toBe(1);
+
+            holdKvRead = true;
+            const first = new AbortController();
+            const second = new AbortController();
+            const pending = Promise.allSettled([
+                storage.kv.get('missing', { signal: first.signal }),
+                storage.kv.get('missing', { signal: second.signal }),
+            ]);
+            try {
+                await vi.waitFor(() => expect(heldKvResponse).toBeDefined());
+                const stalledResponse = heldKvResponse;
+                const beforeRetry = kvGetCount();
+                first.abort();
+                expect(heldKvSignal?.aborted).toBe(false);
+                holdKvRead = false;
+                await expect(bridge.handle({ kind: 'data', operation: 'accountKv.get', arguments: ['missing'], fresh: true }))
+                    .resolves.toEqual({ kind: 'data', value: null });
+                expect(kvGetCount() - beforeRetry).toBe(1);
+                second.abort();
+                expect(await pending).toMatchObject([
+                    { status: 'rejected', reason: { code: 'plugin_collection_cancelled' } },
+                    { status: 'rejected', reason: { code: 'plugin_collection_cancelled' } },
+                ]);
+                expect(heldKvSignal?.aborted).toBe(true);
+                stalledResponse?.(Response.json({ status: 'absent' }));
+            } finally {
+                bridge.dispose();
+                first.abort();
+                second.abort();
+                heldKvResponse?.(Response.json({ status: 'absent' }));
+                await pending;
+            }
             await expect(storage.kv.set('selected', 'link', { expectedVersion: 'absent' })).resolves.toEqual({ version: 0 });
             disableOnRead = true;
             await expect(collection.get('link')).rejects.toMatchObject({ code: 'plugin_collection_undeclared' });

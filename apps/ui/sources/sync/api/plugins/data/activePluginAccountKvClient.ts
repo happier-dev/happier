@@ -133,11 +133,13 @@ async function readSnapshot(input: Readonly<{
     pluginId: string;
     operation: PreparedCollectionOperation;
     options?: ActivePluginCollectionOperationOptionsV1;
+    kvRead?: Readonly<{ selection: readonly (string | number | null)[]; replace?: boolean }>;
 }>): Promise<AccountKvSnapshot> {
     const response = await requestCollectionOperation({
         operation: input.operation,
         path: accountKvPath(input.pluginId),
         method: 'GET',
+        ...(input.kvRead ? { kind: 'read' as const, kvRead: input.kvRead } : {}),
         ...(input.options ? { options: input.options } : {}),
     });
     if (response.status !== 'response') throw unavailableError(response.reason);
@@ -263,7 +265,7 @@ export function createActivePluginAccountKvClient(input: Readonly<{
     signal?: AbortSignal;
     isCurrent?: () => boolean;
 }>): AccountKvService {
-    const assertAccountKvAdmitted = (): void => {
+    const assertAccountKvAdmitted = (): number => {
         assertSignalActive(input.signal);
         if (input.isCurrent?.() === false) {
             throw kvError(ACCOUNT_STORAGE_UNAVAILABLE_CODE, 'Account storage invocation is no longer current');
@@ -277,6 +279,7 @@ export function createActivePluginAccountKvClient(input: Readonly<{
                 'Plugin Account KV is not admitted by the current Account release',
             );
         }
+        return admission.availabilityCursor;
     };
 
     // transaction() itself is non-reentrant. Service set/delete calls remain
@@ -431,7 +434,7 @@ export function createActivePluginAccountKvClient(input: Readonly<{
     return Object.freeze({
         async get<TValue extends JsonValue = JsonValue>(
             key: string,
-            options?: Readonly<{ signal?: AbortSignal }>,
+            options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>,
         ) {
             const normalized = inRowAlgebra(() => normalizePluginAccountKvLogicalKeyV1(key));
             assertAccountKvAdmitted();
@@ -440,6 +443,7 @@ export function createActivePluginAccountKvClient(input: Readonly<{
                 const snapshot = await readSnapshot({
                     pluginId: input.pluginId,
                     operation: prepared,
+                    kvRead: { selection: ['get', normalized, assertAccountKvAdmitted()], replace: options?.fresh },
                     ...(options ? { options } : {}),
                 });
                 assertAccountKvAdmitted();
@@ -475,6 +479,7 @@ export function createActivePluginAccountKvClient(input: Readonly<{
             limit?: number;
             prefix?: string;
             signal?: AbortSignal;
+            fresh?: boolean;
         }> = {}) {
             // Validate the request shape before spending a read, exactly as the
             // daemon scope does, so an invalid prefix or limit costs no transport.
@@ -490,6 +495,8 @@ export function createActivePluginAccountKvClient(input: Readonly<{
                 const snapshot = await readSnapshot({
                     pluginId: input.pluginId,
                     operation: prepared,
+                    kvRead: { selection: ['list', options.prefix ?? null, options.limit ?? null,
+                        options.cursor ?? null, assertAccountKvAdmitted()], replace: options.fresh },
                     options,
                 });
                 assertAccountKvAdmitted();

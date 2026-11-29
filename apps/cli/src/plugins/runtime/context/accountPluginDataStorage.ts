@@ -109,6 +109,7 @@ export type AccountPluginDataStorageHostDependencies = Readonly<{
     resolveAccountScopeKey?: () => string | null;
     http?: AccountPluginDataHttpClient;
     resolveBaseUrl?: () => string;
+    readTransportIdentity?: () => object | null;
     /** Delegates to the canonical Account currentness producer; it owns no local mode or key state. */
     resolveAccountEncryptionCurrentness?: (
         credentials: StoredCredentials,
@@ -753,6 +754,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         ): Promise<Readonly<{
             mode: 'plain' | 'e2ee';
             material: AccountScopedCryptoMaterial | null;
+            revision: number;
         }>> => {
             const signal = signalFor(operationSignal);
             try {
@@ -771,7 +773,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 });
                 await assertCurrentAccount(current, operationSignal);
                 if (currentness.mode === 'plain') {
-                    return Object.freeze({ mode: 'plain', material: null });
+                    return Object.freeze({ mode: 'plain', material: null, revision: currentness.version });
                 }
                 let material: AccountScopedCryptoMaterial;
                 let contentPublicKeyFingerprint: string;
@@ -802,7 +804,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         'Account encryption material does not match current Account state',
                     );
                 }
-                return Object.freeze({ mode: 'e2ee', material });
+                return Object.freeze({ mode: 'e2ee', material, revision: currentness.version });
             } catch (error) {
                 await assertBoundCurrent(lifecycle, operationSignal);
                 if (isPluginError(error)) throw error;
@@ -1657,13 +1659,67 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 `${resolveBaseUrl()}/v1/account/plugin-storage/${encodeURIComponent(lifecycle.pluginId)}`
             );
 
-            const readAccountKvSnapshot = async (operationSignal?: AbortSignal): Promise<AccountKvSnapshot> => {
+            type KvHttpResponse = Awaited<ReturnType<AccountPluginDataHttpClient['get']>>;
+            type KvHttpRead = { request: Promise<KvHttpResponse>; controller: AbortController; borrowers: number };
+            const pendingKvReads = new Map<string, KvHttpRead>();
+            let kvReadEpoch: string | undefined;
+            let kvReadTransport: object | null | undefined;
+
+            const readKvHttp = async (input: Readonly<{
+                url: string;
+                credentials: StoredCredentials;
+                key: string;
+                signal: AbortSignal;
+                fresh?: boolean;
+            }>): Promise<KvHttpResponse> => {
+                input.signal.throwIfAborted();
+                if (input.fresh) pendingKvReads.delete(input.key);
+                let read = pendingKvReads.get(input.key);
+                if (!read) {
+                    const controller = new AbortController();
+                    const request = http.get(input.url, requestConfig(input.credentials, signalFor(controller.signal)));
+                    const created = { request, controller, borrowers: 0 };
+                    pendingKvReads.set(input.key, created);
+                    const forget = () => { if (pendingKvReads.get(input.key) === created) pendingKvReads.delete(input.key); };
+                    void request.then(forget, forget);
+                    read = created;
+                }
+                read.borrowers += 1;
+                try {
+                    return await waitForObservation(read.request, input.signal);
+                } finally {
+                    if (--read.borrowers === 0 && input.signal.aborted) {
+                        if (pendingKvReads.get(input.key) === read) pendingKvReads.delete(input.key);
+                        read.controller.abort(input.signal.reason);
+                    }
+                }
+            };
+
+            const readAccountKvSnapshot = async (operationSignal?: AbortSignal, read?: Readonly<{
+                select: readonly unknown[];
+                fresh?: boolean;
+            }>): Promise<AccountKvSnapshot> => {
                 const credentials = await currentCredentials(operationSignal);
                 const encryption = await currentEncryption(credentials, operationSignal, 'observed');
                 const signal = signalFor(operationSignal);
-                let response: Readonly<{ status: number; data: unknown }>;
+                let response: KvHttpResponse;
                 try {
-                    response = await http.get(accountKvUrl(), requestConfig(credentials, signal));
+                    const url = accountKvUrl();
+                    const accountScopeKey = currentAccountScopeKey();
+                    if (read && accountScopeKey !== null) {
+                        const epoch = JSON.stringify([accountScopeKey,
+                            readPluginAccountAvailabilityChangeKey(accountScopeKey, lifecycle.pluginId)]);
+                        const transport = params.readTransportIdentity?.();
+                        if (kvReadEpoch !== epoch || kvReadTransport !== transport) {
+                            pendingKvReads.clear();
+                            kvReadEpoch = epoch;
+                            kvReadTransport = transport;
+                        }
+                        const key = JSON.stringify([url, credentials.token, encryption.mode, encryption.revision, read.select]);
+                        response = await readKvHttp({ url, credentials, key, signal, fresh: read.fresh });
+                    } else {
+                        response = await http.get(url, requestConfig(credentials, signal));
+                    }
                     await assertCurrentAccount(credentials, operationSignal);
                 } catch (error) {
                     await assertBoundCurrent(lifecycle, operationSignal);
@@ -1777,6 +1833,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     );
                 } catch {
                     throw accountKvOutcomeUnknown('Account KV write outcome is unknown');
+                } finally {
+                    pendingKvReads.clear();
                 }
                 if (response.status < 200 || response.status >= 300) {
                     const unavailable = PluginAccountStorageUnavailableV1Schema.safeParse(response.data);
@@ -1892,10 +1950,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 };
 
                 return Object.freeze({
-                    async get<TValue extends JsonValue = JsonValue>(key: string, options?: Readonly<{ signal?: AbortSignal }>) {
+                    async get<TValue extends JsonValue = JsonValue>(key: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) {
                         await assertBoundCurrent(lifecycle, options?.signal);
-                        const snapshot = await readAccountKvSnapshot(options?.signal);
-                        const entry = accountKvEntryAt(snapshot.row, normalizeAccountKvKey(key));
+                        const normalized = normalizeAccountKvKey(key);
+                        const snapshot = await readAccountKvSnapshot(options?.signal, { select: ['get', normalized], fresh: options?.fresh });
+                        const entry = accountKvEntryAt(snapshot.row, normalized);
                         return entry ? toAccountKvEntry<TValue>(entry) : null;
                     },
                     async set(key: string, value: JsonValue, options: Readonly<{
@@ -1921,6 +1980,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         limit?: number;
                         prefix?: string;
                         signal?: AbortSignal;
+                        fresh?: boolean;
                     }> = {}) {
                         await assertBoundCurrent(lifecycle, options.signal);
                         // Validate the request shape before spending a read, then
@@ -1933,7 +1993,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             ...(options.prefix === undefined ? {} : { prefix: options.prefix }),
                             ...(options.limit === undefined ? {} : { limit: options.limit }),
                         }));
-                        const snapshot = await readAccountKvSnapshot(options.signal);
+                        const snapshot = await readAccountKvSnapshot(options.signal, {
+                            select: ['list', options.prefix ?? null, options.limit ?? null, options.cursor ?? null],
+                            fresh: options.fresh,
+                        });
                         return inAccountKvRowAlgebra(() => listPluginAccountKvEntriesV1({
                             row: snapshot.row,
                             revision: snapshot.expectedRevision === 'absent' ? -1 : snapshot.expectedRevision,

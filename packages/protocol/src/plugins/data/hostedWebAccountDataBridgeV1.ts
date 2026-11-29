@@ -147,10 +147,10 @@ export type PluginAccountDataChangeV1 = z.infer<typeof PluginAccountDataChangeV1
 const PluginHostedWebAccountDataStorageOperationV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountData.watch'), arguments: z.tuple([PluginAccountDataObservationV1Schema]) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountData.unwatch'), arguments: z.tuple([OpaqueHostedWebAccountDataQueryIdV1Schema]) }),
-  z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.get'), arguments: z.tuple([PluginAccountStorageLogicalKeyV1Schema]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.get'), arguments: z.tuple([PluginAccountStorageLogicalKeyV1Schema]), fresh: z.optional(z.literal(true)) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.set'), arguments: z.tuple([PluginAccountStorageLogicalKeyV1Schema, PluginAccountStorageJsonValueV1Schema, AccountDataExpectedVersionOptionsV1Schema]) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.delete'), arguments: z.tuple([PluginAccountStorageLogicalKeyV1Schema, AccountDataExpectedDeleteVersionOptionsV1Schema]) }),
-  z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.list'), arguments: z.tuple([AccountDataListOptionsV1Schema]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.list'), arguments: z.tuple([AccountDataListOptionsV1Schema]), fresh: z.optional(z.literal(true)) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.transaction.begin'), arguments: z.tuple([]) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.transaction.get'), arguments: z.tuple([z.string().check(z.minLength(1)), PluginAccountStorageLogicalKeyV1Schema]) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.transaction.set'), arguments: z.tuple([z.string().check(z.minLength(1)), PluginAccountStorageLogicalKeyV1Schema, z.strictObject({ value: PluginAccountStorageJsonValueV1Schema, expectedVersion: AccountDataExpectedVersionV1Schema })]) }),

@@ -284,6 +284,7 @@ export type PreparedCollectionOperationOutcome =
     | Readonly<{ status: 'ready'; operation: PreparedCollectionOperation }>
     | ActivePluginCollectionUnavailableV1;
 
+type AccountKvReadJoin = Readonly<{ selection: readonly (string | number | null)[]; replace?: boolean }>;
 type CollectionHttpObservation = Readonly<{ ok: boolean; httpStatus: number; body: unknown }>;
 const collectionHttpReads = createScopedResolutionSingleFlight<CollectionHttpObservation>();
 const plainIdentityReads = createScopedResolutionSingleFlight<Awaited<ReturnType<typeof fetchAccountEncryptionIdentity>>>();
@@ -295,6 +296,7 @@ export async function readPluginCollectionHttpResponse(input: Readonly<{
     init: Readonly<{ method: 'GET' | 'POST'; headers: HeadersInit; body?: string; signal?: AbortSignal }>;
     encryptionMode?: 'plain' | 'e2ee';
     fresh?: boolean;
+    kvRead?: AccountKvReadJoin;
 }>): Promise<CollectionHttpObservation> {
     const consume = async (response: Response): Promise<CollectionHttpObservation> => ({
         ok: response.ok, httpStatus: response.status, body: await response.json().catch(() => null),
@@ -307,9 +309,11 @@ export async function readPluginCollectionHttpResponse(input: Readonly<{
     const headers = [...new Headers(input.init.headers)].sort(([left], [right]) => left.localeCompare(right));
     const body: unknown = input.init.body === undefined ? null : JSON.parse(input.init.body);
     const key = createCanonicalJsonSigningInput([transportKey, input.path, input.init.method,
-        body, headers, input.encryptionMode ?? null]);
+        body, headers, input.encryptionMode ?? null, ...(input.kvRead ? [input.kvRead.selection] : [])]);
+    const scope = transport.scope ?? transportKey;
+    if (input.kvRead?.replace) collectionHttpReads.invalidate(scope, pending => pending === key);
     return await collectionHttpReads.run(key, signal => transport.read(input.path, requestInit(signal), undefined, consume),
-        { scope: transport.scope ?? transportKey, signal: input.init.signal, fresh: input.fresh });
+        { scope, signal: input.init.signal, fresh: input.fresh });
 }
 
 function unavailable(reason: ActivePluginCollectionUnavailableReasonV1): ActivePluginCollectionUnavailableV1 {
@@ -492,6 +496,7 @@ export async function requestCollectionOperation(input: Readonly<{
     kind?: 'read' | 'mutation';
     /** Exact mutation/absence witnesses cannot borrow an earlier ordinary observation. */
     fresh?: boolean;
+    kvRead?: AccountKvReadJoin;
     options?: ActivePluginCollectionOperationOptionsV1;
 }>): Promise<
     | Readonly<{ status: 'response'; ok: boolean; httpStatus: number; body: unknown }>
@@ -536,7 +541,7 @@ export async function requestCollectionOperation(input: Readonly<{
         const response = input.kind === 'read'
             ? await readPluginCollectionHttpResponse({ authority: input.operation.authority, path: input.path,
                 init: { method, headers: new Headers(init.headers), ...(serializedBody === undefined ? {} : { body: serializedBody }),
-                    signal: cancellation.signal }, encryptionMode: input.operation.encryptionMode, fresh: input.fresh })
+                    signal: cancellation.signal }, encryptionMode: input.operation.encryptionMode, fresh: input.fresh, kvRead: input.kvRead })
             : await (async (): Promise<CollectionHttpObservation> => {
                 const result = await input.operation.authority.request(input.path, init,
                     input.kind === 'mutation' ? { onIssued: () => { mutationIssued = true; } } : undefined);

@@ -97,7 +97,7 @@ function readHostedWebBootstrapController(realm: HostedWebPluginUiClientRealm): 
 export type HostedWebAccountDataTransport = Readonly<{
     request(
         operation: PluginHostedWebAccountDataBridgeOperationV1,
-        options?: Readonly<{ signal?: AbortSignal }>,
+        options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>,
     ): Promise<PluginHostedWebAccountDataBridgeResponseV1>;
     subscribe(listener: (change: PluginHostedWebAccountDataBridgeChangeV1) => void): Readonly<{
         dispose(): void;
@@ -481,7 +481,13 @@ function createHostedWebBootstrapController(
                         'The hosted Account Data transport is no longer current.',
                     ));
                 }
-                const parsed = PluginHostedWebAccountDataBridgeOperationV1Schema.safeParse(operation);
+                // The host-injected bootstrap owns the wire projection. Older
+                // bootstraps ignore the option and their hosts issue each read directly.
+                const freshKvRead = options?.fresh === true && operation.kind === 'data'
+                    && (operation.operation === 'accountKv.get' || operation.operation === 'accountKv.list');
+                const parsed = PluginHostedWebAccountDataBridgeOperationV1Schema.safeParse(
+                    freshKvRead ? { ...operation, fresh: true } : operation,
+                );
                 if (!parsed.success) {
                     return Promise.reject(new PluginUiHostApiClientError(
                         'ui_host_bridge_invalid_request',

@@ -185,6 +185,7 @@ function bindHost(params: Readonly<{
     post: (url: string, body: string, config: Readonly<Record<string, unknown>>) => Promise<Readonly<{ status: number; data: unknown }>>;
     currentness?: (credentials: StoredCredentials) => AccountEncryptionCurrentnessResponse;
     isCurrentAccount?: () => boolean;
+    readTransportIdentity?: () => object | null;
     subscribeChanges?: (
         subscription: Readonly<{
             accountScopeKey: string;
@@ -212,6 +213,7 @@ function bindHost(params: Readonly<{
         isCurrentAccount: params.isCurrentAccount ?? (() => true),
         resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
         resolveBaseUrl: () => 'https://data.example.test',
+        readTransportIdentity: params.readTransportIdentity,
         resolveAccountEncryptionCurrentness: async (credentials) => (
             params.currentness?.(credentials) ?? currentnessFor(credentials)
         ),
@@ -1073,6 +1075,69 @@ describe('Account plugin Data storage host', () => {
         } satisfies Partial<PluginError>);
         expect(randomBytes).not.toHaveBeenCalled();
         expect(post).not.toHaveBeenCalled();
+    });
+
+    it('coalesces identical pending KV reads and lets fresh demand leave a stalled attempt behind', async () => {
+        const complete = { status: 200, data: { status: 'absent' } };
+        let shouldWait = false;
+        let transport = {};
+        const readSignals: AbortSignal[] = [];
+        const get = vi.fn(async (_url: string, config: Readonly<Record<string, unknown>>) => {
+            const signal = config.signal;
+            if (!(signal instanceof AbortSignal)) throw new Error('Missing transport signal');
+            readSignals.push(signal);
+            if (!shouldWait) return complete;
+            return await new Promise<typeof complete>((_resolve, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            });
+        });
+        const account = bindHost({ get, post: async () => complete, readTransportIdentity: () => transport });
+
+        const burst = Array.from({ length: 12 }, () => account.kv.get('same'));
+        await expect(Promise.all(burst)).resolves.toEqual(burst.map(() => null));
+        expect(get).toHaveBeenCalledTimes(1);
+
+        shouldWait = true;
+        const first = new AbortController();
+        const second = new AbortController();
+        const results = Promise.allSettled([
+            account.kv.get('same', { signal: first.signal }),
+            account.kv.get('same', { signal: second.signal }),
+        ]);
+        try {
+            await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+            first.abort();
+            expect(readSignals[1]?.aborted).toBe(false);
+            shouldWait = false;
+            await expect(account.kv.get('same', { fresh: true })).resolves.toBeNull();
+            expect(get).toHaveBeenCalledTimes(3);
+            expect(readSignals[1]?.aborted).toBe(false);
+            second.abort();
+            expect(await results).toMatchObject([
+                { status: 'rejected', reason: { code: 'plugin_collection_cancelled' } },
+                { status: 'rejected', reason: { code: 'plugin_collection_cancelled' } },
+            ]);
+            expect(readSignals[1]?.aborted).toBe(true);
+        } finally {
+            first.abort();
+            second.abort();
+            await results;
+        }
+
+        shouldWait = true;
+        const previousTransport = new AbortController();
+        const oldRead = Promise.allSettled([account.kv.get('same', { signal: previousTransport.signal })]);
+        try {
+            await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(4));
+            transport = {};
+            shouldWait = false;
+            await expect(account.kv.get('same')).resolves.toBeNull();
+            expect(get).toHaveBeenCalledTimes(5);
+            expect(readSignals[3]?.aborted).toBe(false);
+        } finally {
+            previousTransport.abort();
+            await oldRead;
+        }
     });
 
     it('does not seal or mutate Account KV with stale local E2EE material', async () => {

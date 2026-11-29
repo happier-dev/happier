@@ -406,7 +406,8 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
                         break;
                     }
                     case 'accountKv.get':
-                        value = await input.dataClient.accountKv.get(args[0] as string, signalOptions) as unknown as JsonValue;
+                        value = await input.dataClient.accountKv.get(operation.arguments[0],
+                            operation.fresh ? { ...signalOptions, fresh: true } : signalOptions) as unknown as JsonValue;
                         break;
                     case 'accountKv.set':
                         value = await input.dataClient.accountKv.set(args[0] as string, args[1] as JsonValue, {
@@ -422,8 +423,9 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
                         break;
                     case 'accountKv.list':
                         value = await input.dataClient.accountKv.list({
-                            ...(args[0] as Readonly<{ cursor?: string; limit?: number; prefix?: string }>),
-                            ...(signal === undefined ? {} : { signal }),
+                            ...operation.arguments[0],
+                            ...signalOptions,
+                            ...(operation.fresh ? { fresh: true } : {}),
                         }) as unknown as JsonValue;
                         break;
                 }

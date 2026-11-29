@@ -798,6 +798,30 @@ describe('hosted-web UI client bootstrap', () => {
         expect(harness.listenerCount()).toBe(1);
     });
 
+    it('adds fresh Account KV intent while preserving the unchanged ordinary read', async () => {
+        const harness = createRealm();
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        const readiness = awaitHostedWebPluginUiHostApiClientBootstrap(harness.realm);
+        harness.dispatch({ source: harness.parent, origin: 'https://host.test', data: bootstrapMessage() });
+        harness.dispatch({ source: harness.parent, origin: 'https://host.test',
+            data: readyAcknowledgementMessage({ accountData: true }) });
+        const transport = readHostedWebAccountDataTransport(await readiness);
+        if (!transport) throw new Error('Hosted Account Data transport was not installed.');
+        const operation = { kind: 'data', operation: 'accountKv.get', arguments: ['cursor'] } as const;
+        const first = new AbortController();
+        const ordinary = transport.request({ ...operation, arguments: ['cursor'] }, { signal: first.signal });
+        expect(harness.posted.at(-1)?.message).toMatchObject({ payload: { kind: 'request', operation } });
+        const next = new AbortController();
+        const nextOptions = { signal: next.signal, fresh: true };
+        const retry = transport.request({ ...operation, arguments: ['cursor'] }, nextOptions);
+        const posted = harness.posted.at(-1)?.message;
+        first.abort();
+        next.abort();
+        await expect(ordinary).rejects.toMatchObject({ code: 'ui_host_bridge_aborted' });
+        await expect(retry).rejects.toMatchObject({ code: 'ui_host_bridge_aborted' });
+        expect(posted).toMatchObject({ payload: { kind: 'request', operation: { ...operation, fresh: true } } });
+    });
+
     it('withholds Collection UI-query transport when the existing ready acknowledgement has no mounted capability', async () => {
         const harness = createRealm();
         expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);

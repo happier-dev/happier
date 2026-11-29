@@ -2113,7 +2113,10 @@ export async function startDaemon(
       // Wait for the Account warmup attempt so healthy startup sees its hydrated
       // settings. The plugin census owns admission when Home is unavailable.
       awaitAccountSettingsReadiness: async () => { await accountCatalogReadiness; },
-      accountStorageDependencies: { resolveBaseUrl: readDaemonHomeServerHttpBaseUrl },
+      accountStorageDependencies: {
+        resolveBaseUrl: readDaemonHomeServerHttpBaseUrl,
+        readTransportIdentity: () => apiMachine?.readServerTransportIdentity() ?? null,
+      },
       onInitialRegistryPublished: resolveInitialPluginRegistryPublished,
       awaitInitialRuntimeActivation: async () => {
         await Promise.race([

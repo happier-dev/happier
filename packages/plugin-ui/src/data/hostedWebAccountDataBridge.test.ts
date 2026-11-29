@@ -168,6 +168,19 @@ function createClient(harness: ReturnType<typeof createTransportHarness>) {
 }
 
 describe('hosted-web Collection UI-query guest pager', () => {
+  it('passes Account KV retry intent to the live guest transport', async () => {
+    const harness = createTransportHarness();
+    const client = createClient(harness);
+    const controller = new AbortController();
+
+    await client.accountKv.get('cursor', { fresh: true, signal: controller.signal });
+    await client.accountKv.list({ prefix: 'cur', fresh: true, signal: controller.signal });
+    expect(harness.request.mock.calls).toEqual([
+      [{ kind: 'data', operation: 'accountKv.get', arguments: ['cursor'] }, { fresh: true, signal: controller.signal }],
+      [{ kind: 'data', operation: 'accountKv.list', arguments: [{ prefix: 'cur' }] }, { fresh: true, signal: controller.signal }],
+    ]);
+  });
+
   it('carries sharing addresses and revision assertions through the hosted transport and preserves refusals', async () => {
     const harness = createTransportHarness();
     const row = { ownerAccountId: 'alice', rowId: 'task-1', revision: 4,

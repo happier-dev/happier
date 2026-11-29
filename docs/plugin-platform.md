@@ -3020,6 +3020,13 @@ Structural notifications retain ordinary refresh recovery. This matching 0.3
 host/guest contract adds no polling or second subscription system; it changes no
 persisted format and is absent from the released 0.2 predecessor.
 
+Matching 0.3 UI and daemon hosts share concurrent identical Account KV reads.
+Each caller keeps its own cancellation, and the final cancelling caller ends
+the physical read. Explicit retries use `kv.get(key, { fresh: true })` or
+`kv.list({ fresh: true })` to start a new request for that selection. Later
+demand uses the current transport after reconnect or reset. Reads acquire new
+server data once the pending request settles.
+
 In 0.3 development source, ordinary Collection mutations also publish the
 changed rows' old and new encoded index keys. An index watch narrows wake-ups
 to its admitted equality prefix or prefix set; range bounds remain conservative.
@@ -13090,6 +13097,11 @@ using these V1 contracts interoperate independently of package version;
 incompatible carrier semantics require a new versioned key and an explicit
 transition. Pre-contract authored bundles must be rebuilt; the unreleased
 module-local registry is not retained as a compatibility owner.
+For Account KV reads, the guest passes explicit retry intent to this private
+transport. The host-injected 0.3 bootstrap sends the optional `fresh: true`
+field on Get and List, and its matching host starts a fresh pending read.
+Earlier bootstraps ignore the optional transport argument and their hosts
+issue each Account KV read independently.
 The generated string works in both Metro/Expo and native document transports
 without fetching a script or compiling one at runtime. As on plugin surfaces,
 `context` is baseline presentation and `watchContext` is advertised when the

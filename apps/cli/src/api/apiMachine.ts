@@ -6539,6 +6539,10 @@ export class ApiMachineClient {
         });
     }
 
+    readServerTransportIdentity(): object | null {
+        return this.socket?.connected ? this.socket : null;
+    }
+
     requestServerTransportReconnect(): boolean {
         const supervisor = this.connectionSupervisor;
         const scope = supervisor?.captureProbeReportScope?.();

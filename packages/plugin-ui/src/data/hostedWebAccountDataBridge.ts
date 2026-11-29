@@ -21,7 +21,7 @@ import type {
 type HostedWebAccountDataTransport = Readonly<{
   request(
     operation: PluginHostedWebAccountDataBridgeOperationV1,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>,
   ): Promise<PluginHostedWebAccountDataBridgeResponseV1>;
   subscribe(listener: (change: PluginHostedWebAccountDataBridgeChangeV1) => void): Readonly<{
     dispose(): void;
@@ -115,7 +115,7 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
   const requestData = async <T>(
     operation: Extract<PluginHostedWebAccountDataBridgeOperationV1, { kind: 'data' }>['operation'],
     args: readonly JsonValue[],
-    options?: Readonly<{ signal?: AbortSignal; definition?: Readonly<Record<string, unknown>> }>,
+    options?: Readonly<{ signal?: AbortSignal; fresh?: boolean; definition?: Readonly<Record<string, unknown>> }>,
   ): Promise<T> => {
     const transport = await input.acquireTransport(
       options?.signal === undefined ? undefined : { signal: options.signal },
@@ -129,7 +129,8 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
     const response = PluginHostedWebAccountDataBridgeResponseV1Schema.parse(
       await transport.request(
         request,
-        options?.signal === undefined ? undefined : { signal: options.signal },
+        options?.fresh === true ? { signal: options.signal, fresh: true }
+          : options?.signal === undefined ? undefined : { signal: options.signal },
       ),
     );
     if (response.kind === 'error') throw new PluginError(response.error);
@@ -225,10 +226,8 @@ export function createHostedWebPluginUiDataClient(input: Readonly<{
       [key, optionsWithoutSignal(options) as JsonValue],
       options,
     ),
-    list: async (options = {}) => await requestData(
-      'accountKv.list',
-      [optionsWithoutSignal(options) as JsonValue],
-      options,
+    list: async ({ fresh, ...options } = {}) => await requestData(
+      'accountKv.list', [optionsWithoutSignal(options) as JsonValue], { ...options, fresh },
     ),
     transaction: async (operation, options) => {
       const transactionId = await requestData<string>(
