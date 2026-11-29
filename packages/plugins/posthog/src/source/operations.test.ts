@@ -1680,8 +1680,8 @@ describe('PostHog invocation boundaries', () => {
         });
         const mountedResult = await getPosthogSourceEntry(input, mounted.value);
         expect(mountedResult.kind).toBe('unresolved');
-        expect(observedSignals).toHaveLength(1);
-        expect(observedSignals[0]).toBe(mounted.value.signal);
+        expect(observedSignals).toHaveLength(2);
+        expect(observedSignals.every((signal) => signal === mounted.value.signal)).toBe(true);
 
         observedSignals.length = 0;
         // A plugin-surface dispatch is the aggregate's own call even when its
@@ -1695,8 +1695,8 @@ describe('PostHog invocation boundaries', () => {
         });
         const aggregateResult = await getPosthogSourceEntry(input, aggregate.value);
         expect(aggregateResult.kind).toBe('unresolved');
-        expect(observedSignals).toHaveLength(1);
-        expect(observedSignals[0]).toBe(aggregate.value.signal);
+        expect(observedSignals).toHaveLength(2);
+        expect(observedSignals.every((signal) => signal === aggregate.value.signal)).toBe(true);
     });
 
     it.each([

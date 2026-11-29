@@ -117,12 +117,18 @@ export async function scanSortedPosthogPage(input: Readonly<{
     };
     while (output.length < frontier.limit) {
         // Establish every open stream's head before selecting one. A hidden environment can contain the next global row.
-        for (const lane of frontier.lanes) {
-            while (!lane.ended && lane.rows.length === 0) {
-                if (remaining < nativeLimit || queried.has(lane)) break;
-                queried.add(lane);
+        const eligible = frontier.lanes.filter((lane) => !lane.ended && lane.rows.length === 0 && !queried.has(lane));
+        const maxSlots = Math.floor(remaining / nativeLimit);
+        const batch = maxSlots > 0 ? eligible.slice(0, maxSlots) : [];
+        if (batch.length > 0) {
+            for (const lane of batch) queried.add(lane);
+            const pages = await Promise.all(batch.map((lane) => {
                 const environment = input.environments.find((entry) => entry.teamUuid === lane.teamUuid)!;
-                const page = await scanPosthogIssuePage(input.client, { origin: input.origin, environment: { teamRouteId: environment.teamPathId, teamUuid: environment.teamUuid }, window: frontier.window, nativeLimit, offset: lane.offset, sort: input.sort }, { signal: input.signal });
+                return scanPosthogIssuePage(input.client, { origin: input.origin, environment: { teamRouteId: environment.teamPathId, teamUuid: environment.teamUuid }, window: frontier.window, nativeLimit, offset: lane.offset, sort: input.sort }, { signal: input.signal });
+            }));
+            for (let index = 0; index < batch.length; index += 1) {
+                const lane = batch[index]!;
+                const page = pages[index]!;
                 if (!page.ok)
                     return { ok: false, failure: page.failure };
                 remaining = Math.max(0, remaining - page.rawRowCount);
@@ -133,6 +139,9 @@ export async function scanSortedPosthogPage(input: Readonly<{
                 lane.ended = !page.hasMore || !advances;
                 if (advances)
                     lane.offset = page.nextOffsetCandidate!;
+            }
+            if (frontier.lanes.some((lane) => !lane.ended && lane.rows.length === 0 && !queried.has(lane)) && remaining >= nativeLimit) {
+                continue;
             }
         }
         // Unknown native heads must be established by a later page before any lower buffered row is returned.
