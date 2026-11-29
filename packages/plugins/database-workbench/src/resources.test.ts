@@ -28,7 +28,9 @@ describe('database connection Resource', () => {
             source: { kind: 'env_file', path: '.env', variable: 'DATABASE_URL' },
         };
         const admitted: DatabaseDescriptorV1 = { ...descriptor, target: worktree, engine: 'postgresql' };
+        const finishOpening = Promise.withResolvers<void>();
         const runtime = createDatabaseConnectionResourceRuntime({ async resolve() {
+            await finishOpening.promise;
             return { descriptor: admitted, connection: { execute: unavailable, async close() {} } };
         } });
         const signal = new AbortController().signal;
@@ -38,11 +40,17 @@ describe('database connection Resource', () => {
             resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
             readAction: unavailable, observeAction: unavailable,
         };
-        const producer = await runtime.createProducer!(options);
+        let published = false;
+        const opening = Promise.resolve(runtime.createProducer!(options)).then(producer => { published = true; return producer; });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        const publishedDuringOpen = published;
+        finishOpening.resolve();
+        const producer = await opening;
         const expected = {
             ...admitted, automationSubject: { ok: true, subject: { kind: 'database', serverId: 'server', target: worktree } },
         };
         try {
+            expect(publishedDuringOpen).toBe(true);
             expect(JSON.parse(String(await producer.read(options)))).toEqual({
                 descriptor: expected, ownWriteRevision: 0, relationRevisions: [],
             });

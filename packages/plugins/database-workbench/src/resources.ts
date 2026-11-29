@@ -48,7 +48,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
             }
             const input = DatabaseDescribeInputV1Schema.parse(context.context.launchInput);
             const targetKey = workbenchTargetKey(input.target);
-            const { descriptor: resolvedDescriptor, connection } = await options.resolve({
+            const opening = options.resolve({
                 input, requesterAccount: context.requesterAccount, secrets: context.secrets, signal: context.signal,
                 ...(context.chosenMachine ? { chosenMachine: context.chosenMachine } : {}),
                 ...(context.daemonStorage ? { daemonStorage: context.daemonStorage } : {}),
@@ -57,18 +57,21 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 ...(context.worktreeEnvironment ? { worktreeEnvironment: context.worktreeEnvironment } : {}),
                 ...(context.agentCaller === undefined ? {} : { agentCaller: context.agentCaller }),
                 ...(context.authority ? { authority: context.authority } : {}),
-            });
-            const descriptor = projectDatabaseDescriptor(resolvedDescriptor);
+            }).then(({ descriptor, connection }) => ({ descriptor: projectDatabaseDescriptor(descriptor), connection }));
+            // Publish the producer before opening so notifications can match its target immediately.
+            void opening.catch(() => {});
             let ownWriteRevision = 0;
             const relationRevisions = new Map<string, { relation: DatabaseRelationV1; revision: number }>();
             let invalidate: (() => void) | undefined;
             return {
-                read() {
+                async read() {
+                    const { descriptor } = await opening;
                     const snapshot: DatabaseDemandSnapshotV1 = { descriptor, ownWriteRevision,
                         relationRevisions: [...relationRevisions.values()] };
                     return JSON.stringify(snapshot);
                 },
-                observe(callback: () => void) {
+                async observe(callback: () => void) {
+                    await opening;
                     invalidate = callback;
                     return { dispose() { if (invalidate === callback) invalidate = undefined; } };
                 },
@@ -77,6 +80,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                     if (workbenchTargetKey(operation.target) !== targetKey) {
                         throw new PluginError({ code: 'database_demand_target_mismatch' });
                     }
+                    const { descriptor, connection } = await opening;
                     const { serverId, machineId } = descriptor.placement;
                     const result = operation.operation === 'describe'
                         ? { ok: true as const, operation: 'describe' as const, descriptor }
@@ -96,7 +100,8 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                 async dispose() {
                     invalidate = undefined;
                     relationRevisions.clear();
-                    await connection.close();
+                    const opened = await opening.catch(() => undefined);
+                    await opened?.connection.close();
                 },
             };
         },
