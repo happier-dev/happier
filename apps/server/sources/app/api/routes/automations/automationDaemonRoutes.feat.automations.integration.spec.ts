@@ -573,7 +573,10 @@ describe("automation daemon routes (integration)", () => {
     });
 
 
-    it("settles a signed pre-admission refusal despite unrelated Account publications", async () => {
+    it.each([
+        { terminalState: "failed", errorCode: "invalid_input" },
+        { terminalState: "skipped", errorCode: "deployment_access_denied" },
+    ] as const)("settles a signed pre-admission $terminalState result despite unrelated Account publications", async ({ terminalState, errorCode }) => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = "machine-refused-workflow";
         const installationId = "installation-refused-workflow";
@@ -595,6 +598,7 @@ describe("automation daemon routes (integration)", () => {
             leaseExpiresAt: new Date(Date.now() + 60_000),
             executionInputEnvelope: buildStrictV3RunRecipe(1, machineId),
             workflowCustodyState: "pending",
+            assignments: { create: { machineId, priority: 0, admittedMachineInstallationId: installationId } },
         } });
         const accountCurrentness = deriveAutomationAccountCurrentnessWitness(
             await db.account.findUniqueOrThrow({ where: { id: account.id }, select: automationAccountCurrentnessSelect }),
@@ -602,23 +606,23 @@ describe("automation daemon routes (integration)", () => {
         if (!accountCurrentness) throw new Error("Expected current Account witness");
         const errorDetailEnvelope = JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
             mode: "plain", correspondence: { automationId: automation.id, runId: run.id },
-            detail: "Workflow trigger admission refused: invalid_input",
+            detail: `Workflow trigger admission refused: ${errorCode}`,
         }));
         const body = AutomationV3WorkerFailRequestSchema.parse({ machineId, attempt: 1,
-            accountCurrentness, errorCode: "invalid_input", errorDetailEnvelope });
+            accountCurrentness, ...(terminalState === "skipped" ? { terminalState } : {}), errorCode, errorDetailEnvelope });
         const path = `/v3/automations/runs/${run.id}/fail`;
         // An ordinary publication can race the worker's witness read and HTTP
         // send. It changes sequence, not encryption identity or claim authority.
         await db.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } });
         await withAuthenticatedTestApp(automationRoutes, async (app) => {
-            for (const refusedBody of [
+            for (const [index, refusedBody] of [
                 { ...body, attempt: 2 },
                 { ...body, accountCurrentness: { ...accountCurrentness, mode: "e2ee", contentKeyFingerprint: "other-key" } },
-            ]) {
+            ].entries()) {
                 const response = await app.inject({ method: "POST", url: path,
                     headers: { "x-test-user-id": account.id,
                         [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                            keyPair, machineId, installationId, path, body: refusedBody,
+                            keyPair, machineId, installationId, path, body: refusedBody, nonce: `refusal-${index}`,
                         }) }, payload: refusedBody });
                 expect(response.statusCode, response.body).toBe(404);
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
@@ -630,10 +634,10 @@ describe("automation daemon routes (integration)", () => {
                         keyPair, machineId, installationId, path, body,
                     }) }, payload: body });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toMatchObject({ run: { id: run.id, state: "failed", errorCode: "invalid_input" } });
+            expect(response.json()).toMatchObject({ run: { id: run.id, state: terminalState, errorCode } });
         });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
-            .toMatchObject({ state: "failed", workflowCustodyState: "settled", errorCode: "invalid_input",
+            .toMatchObject({ state: terminalState, workflowCustodyState: "settled", errorCode,
                 errorMessage: errorDetailEnvelope, finishedAt: expect.any(Date), attempt: 1 });
     });
 

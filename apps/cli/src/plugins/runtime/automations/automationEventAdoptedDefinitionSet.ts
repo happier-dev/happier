@@ -78,6 +78,7 @@ export type AutomationEventAdmitPreparedRequestSequenceV1 = AsyncIterableIterato
 >;
 
 export type AutomationEventAdoptedDefinitionSetV1 = Readonly<{
+  invalidate?(): void;
   refresh(signal?: AbortSignal): Promise<AutomationEventAdoptedDefinitionSetRefreshResultV1>;
   readPublicProjection(request?: Readonly<{
     definitions: readonly AutomationEventAdmitInputV1['definitions'][number][];

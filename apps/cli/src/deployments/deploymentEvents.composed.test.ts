@@ -72,9 +72,9 @@ function fixture(event: string | readonly string[] = 'deployment-failed', pageSi
                 } } : {}) };
         }
         if (id === 'deployments.environments.get') return { ok: true, environment: { id: input.environmentId, revision: 1, projectSourceId: 'source',
-            ...(input.environmentId === 'env' ? { previewTemplateEnvironmentId: 'template' } : {}) } };
+            ...(input.environmentId === 'env' ? { purpose: 'preview', previewTemplateEnvironmentId: 'template' } : { purpose: 'standard' }) } };
         if (id === 'deployments.environments.list') return { ok: true,
-            items: [{ id: 'env', revision: 1, projectSourceId: 'source' }], nextCursor: null };
+            items: [{ id: 'env', revision: 1, purpose: 'preview', previewTemplateEnvironmentId: 'template', projectSourceId: 'source' }], nextCursor: null };
         throw new Error(`Unexpected Action ${id}`);
     });
     // Host Actions and authenticated Event delivery are genuine plugin boundaries.

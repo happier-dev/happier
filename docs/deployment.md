@@ -3029,9 +3029,11 @@ still require the composed live journey on the reloaded development stack.
 
 The GitHub plugin's development preview publication uses the single
 `github/pull-request/preview-status` Forge Action for the enrolled receipt-change
-Workflow, explicit publication Workflows and visible retry. The preview receipt
-source consumes committed Account change addresses and admits each publication
-milestone once per receipt. A successful deployment with no attached Domain
+Workflow, explicit publication Workflows and visible retry. The receipt source
+observes preview application Environments and admits each publication milestone
+once per receipt. A committed receipt wake can publish pending during deployment.
+The Account change feed and reconnect reconcile retained receipts. A successful
+deployment with no attached Domain
 publishes **Preview deployed** without a URL. A deployment with an attached Domain
 can publish **Preview ready** once the Domain becomes active.
 The native Account host opens the current child's private deployment content and

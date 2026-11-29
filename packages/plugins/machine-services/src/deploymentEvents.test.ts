@@ -40,8 +40,9 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
         id: string;
         state: 'running' | 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown'; revision: number; settledAtMs?: number;
         operation: 'deploy' | 'rollback' | 'promote' | 'teardown'; targetLinkId: string; environmentId: string } = { ...receipt };
-    const environment = { id: config.environmentId, projectSourceId: 'source-a', runtimeTargetLinkId: config.targetLinkId as string,
+    const environment: { id: string; purpose: 'standard' | 'preview'; projectSourceId: string; runtimeTargetLinkId: string; previewTemplateEnvironmentId?: string } = { id: config.environmentId, purpose: previewChildren ? 'preview' : 'standard', projectSourceId: 'source-a', runtimeTargetLinkId: config.targetLinkId as string,
         ...(previewChildren ? { previewTemplateEnvironmentId: 'preview-template' } : {}) };
+    let hasReceipt = true;
     let domain = { id: 'domain-a', environmentId: config.environmentId, targetLinkId: config.targetLinkId,
         revision: 1, state: 'pending' };
     const targetLink = { id: config.targetLinkId, environmentId: config.environmentId, role: 'runtime', targetKind,
@@ -95,7 +96,7 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
             : { ok: true, items: [{ id: 'other-environment' }], nextCursor: 'next-environment', coverage: 'complete' };
         if (id === 'deployments.receipts.list') {
             if (typeof input.environmentId !== 'string') return { ok: false, error: 'deployment_invalid' };
-            if (input.environmentId !== current.environmentId) return { ok: true, items: [], nextCursor: null };
+            if (!hasReceipt || input.environmentId !== current.environmentId) return { ok: true, items: [], nextCursor: null };
             const items = input.inProgressOnly ? current.state === 'running' ? [current] : []
                 : [current, ...Array.from({ length: 2000 }, (_, index) => ({ ...receipt, id: `historical-${index}`,
                     state: 'succeeded', requestedAtMs: 1, settledAtMs: 2 }))];
@@ -143,6 +144,7 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
     }
     return { context, controller, definition, execute, admissions, admittedPreviewOccurrences, reads, settle, environment,
         setDomain(revision: number, state = domain.state) { domain = { ...domain, revision, state }; },
+        setHasReceipt(value: boolean) { hasReceipt = value; },
         setReceipt(overrides: Partial<typeof current>) { current = { ...current, ...overrides }; },
         receiptChanged(environmentId = config.environmentId, deploymentId = current.id) {
             return emit('@happier/deployment/receipt-invalidated', { serverId: config.serverId, environmentId, deploymentId });
@@ -505,6 +507,44 @@ it('decodes a declared receipt source and refuses an unregistered restore source
     expect(adapter.decode({ ...h.definition,
         eventRef: { ...h.definition.eventRef, localId: 'backup-restore-settled' },
     })).toBeNull();
+});
+
+it('admits the first pending preview from the committed receipt wake before Account feed catch-up', async () => {
+    const h = fixture(undefined, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, false, 'ownServer', false, undefined, true);
+    const adapter = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
+    h.setHasReceipt(false);
+    const running = runCheckpointedPluginEventObserverV1({ context: h.context, source: adapter, now: () => 1200 });
+    try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(h.admissions).toHaveLength(0);
+        h.setHasReceipt(true);
+        await h.receiptChanged();
+        expect(h.admittedPreviewOccurrences.size).toBe(1);
+        h.setDomain(2, 'active');
+        h.settle('succeeded');
+        await h.previewReceiptChanged();
+        expect(h.admittedPreviewOccurrences.size).toBe(2);
+    } finally {
+        h.controller.abort();
+        await running;
+    }
+});
+
+it('keeps standard companion receipts out of preview status on adoption and teardown wakes', async () => {
+    const h = fixture(undefined, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, false, 'ownServer', false, undefined, true);
+    h.environment.purpose = 'standard';
+    const adapter = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
+    const running = runCheckpointedPluginEventObserverV1({ context: h.context, source: adapter, now: () => 1200 });
+    try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect.soft(h.admissions).toHaveLength(0);
+        h.setReceipt({ id: 'companion-teardown', operation: 'teardown', state: 'succeeded', settledAtMs: 1150 });
+        await h.previewReceiptChanged();
+        expect(h.admissions).toHaveLength(0);
+    } finally {
+        h.controller.abort();
+        await running;
+    }
 });
 
 it('admits one distinct preview occurrence per publication milestone across deploy and teardown invalidations', async () => {

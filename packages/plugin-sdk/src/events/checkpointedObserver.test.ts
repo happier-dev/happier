@@ -103,7 +103,10 @@ function fixture() {
             skippedAdmissions.set(`${triggerId}/${occurrenceId}`, reason);
         },
         runCount() { return runs.size; },
-        replace(next: readonly PluginCheckpointedEventSourceDefinitionV1[]) { definitions = next; revision = String(Number(revision) + 1); invalidated(); },
+        replace(next: readonly PluginCheckpointedEventSourceDefinitionV1[], notify = true) {
+            definitions = next; revision = String(Number(revision) + 1);
+            if (notify) invalidated();
+        },
         invalidate: invalidated,
         empty() { definitions = []; },
         failBoundary(kind: 'current read' | 'catalog status' | 'source status') {
@@ -351,6 +354,47 @@ describe('checkpointed observer ownership', () => {
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(f.save).toHaveBeenCalledOnce();
             expect(f.runCount()).toBe(1);
+        } finally {
+            f.controller.abort();
+            await running;
+        }
+    });
+
+    it('refreshes and readmits an occurrence when its catalog revision was rejected', async () => {
+        const f = fixture();
+        const execute = f.execute.getMockImplementation()!;
+        let rejected = false;
+        f.execute.mockImplementation(async (id, input, options) => {
+            if (id === 'automation.event.admit' && !rejected) {
+                rejected = true;
+                f.replace([{ ...definition(), triggerRevision: 2 }], false);
+                return { results: [{ kind: 'refreshDefinition', reason: 'definitionStale', checkpointSafe: false }] };
+            }
+            return execute(id, input, options);
+        });
+        f.observe.mockResolvedValue({ ...f.observation(), nextEligibleAt: null });
+        const running = runCheckpointedPluginEventObserverV1({ context: f.context, source: f.source, now: () => 1000 });
+        try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(f.execute.mock.calls.filter(([id]) => id === 'automation.event.admit').map(([, input]) => input.definitions))
+                .toEqual([[expect.objectContaining({ triggerRevision: 1 })], [expect.objectContaining({ triggerRevision: 2 })]]);
+            expect(f.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ checkpoint: 'cursor-1' }));
+            expect(f.runCount()).toBe(1);
+        } finally {
+            f.controller.abort();
+            await running;
+        }
+    });
+
+    it('parks a rejected catalog that is still unchanged after refresh', async () => {
+        const f = fixture();
+        f.setAdmissionResult({ results: [{ kind: 'refreshDefinition', reason: 'definitionStale', checkpointSafe: false }] });
+        f.observe.mockResolvedValue({ ...f.observation(), nextEligibleAt: null });
+        const running = runCheckpointedPluginEventObserverV1({ context: f.context, source: f.source, now: () => 1000 });
+        try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(f.execute.mock.calls.filter(([id]) => id === 'automation.event.sources.list')).toHaveLength(2);
+            expect(f.save).not.toHaveBeenCalled();
         } finally {
             f.controller.abort();
             await running;

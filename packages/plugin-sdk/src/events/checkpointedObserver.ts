@@ -213,6 +213,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
     }>();
     let changed = false;
     let definitionsInvalidated = true;
+    let lastRejectedCatalogRevision: string | undefined;
     let catalogRefresh: PluginActionInputById['automation.event.sources.list']['catalogRefresh'] = { kind: 'refresh' };
     let catalogReadController: AbortController | undefined;
     // Only acknowledged zero-delta status is retained. Provider polling is
@@ -351,6 +352,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                     state.reconciliationStartedAt = null;
                 }
                 if (groups.size > 0) state.owner = ownKey;
+                let refreshRejectedCatalog = false;
                 for (const [key, group] of groups) {
                     cycleContext.signal.throwIfAborted();
                     const definition = group[0]!;
@@ -384,6 +386,17 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         const nextEligibleAt = disposition.failure === undefined || reportedEligibleAt === null ? reportedEligibleAt
                             : failureRetryAt === null ? null : Math.max(failureRetryAt, reportedEligibleAt);
                         sourceState.nextEligibleAt = nextEligibleAt;
+                        if (disposition.admissions?.some(({ result }) => result.kind === 'refreshDefinition' && result.reason === 'definitionStale')
+                            && (refreshRejectedCatalog || lastRejectedCatalogRevision !== currentRevision)) {
+                            // Retry the retained observation through catalog adoption. A
+                            // repeated refusal at the same revision waits for a real wake.
+                            lastRejectedCatalogRevision = currentRevision;
+                            refreshRejectedCatalog = true;
+                            definitionsInvalidated = true;
+                            catalogRefresh = { kind: 'refresh' };
+                            sourceState.nextEligibleAt = undefined;
+                            changed = true;
+                        }
                         if (disposition.failure !== undefined && nextEligibleAt !== null) {
                             await reportSource({ state: 'backingOff', code: disposition.failure.code }, nextEligibleAt);
                         } else if (disposition.failure === undefined && result.status !== undefined) await reportSource(result.status, nextEligibleAt);

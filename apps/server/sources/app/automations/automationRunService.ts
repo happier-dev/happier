@@ -1185,7 +1185,9 @@ async function failAutomationRunInternal(params: {
             select: automationRunItemSelect,
         });
         const previousRun = previousRunRow ? projectAutomationOriginRun(previousRunRow) : null;
-        if (params.terminalState === "skipped" && (!previousRun || params.errorCode !== "diff_unchanged"
+        // The signed claimant reports why admission skipped. The exact pre-start
+        // claim and absence of execution artifacts own eligibility for settlement.
+        if (params.terminalState === "skipped" && (!previousRun || !params.errorCode?.trim()
             || previousRun.startedAt !== null || previousRunRow?.workflowAcceptedSnapshotEnvelope !== null
             || previousRun.producedSessionId !== null || params.producedSessionId != null)) return null;
         if (!previousRun) {

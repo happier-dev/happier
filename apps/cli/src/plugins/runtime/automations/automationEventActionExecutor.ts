@@ -582,6 +582,9 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         const result: AutomationEventAdmitResultV1 = AutomationEventAdmitResultV1Schema.parse({
           results: orderedResults,
         });
+        if (result.results.some(outcome => outcome.kind === 'refreshDefinition' && outcome.reason === 'definitionStale')) {
+          adoptedDefinitionSet.invalidate?.();
+        }
         if (params.onCommittedObservation && projection?.kind === 'available') {
           const definitionsBySelector = new Map(projection.definitions.map(definition =>
             [automationEventAdmissionSelectorKey(definition), definition]));

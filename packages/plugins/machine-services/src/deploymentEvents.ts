@@ -29,6 +29,10 @@ function projectReadReceipt(read: ReceiptRead, header = read.deployment): Receip
         failureSummary: read.failureSummary,
     };
 }
+function readPreviewStatusTemplateId(environment: Environment): string | null {
+    return environment.purpose === 'preview' ? environment.previewTemplateEnvironmentId ?? null : null;
+}
+
 async function readReceiptEnvironment(
     context: Pick<PluginInvocationContext, 'services' | 'signal'>,
     serverId: string,
@@ -298,8 +302,12 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
                             }, { signal: context.signal });
                             if (!('ok' in page) || !page.ok) throw withActionFailureDiagnostic(new PluginError({ code: 'ok' in page ? page.error : 'deployment_unavailable' }), { phase: 'deployment.events.read', causeKind: 'native_failure', error: page });
                             if (page.coverage === 'partial') throw withActionFailureDiagnostic(new PluginError({ code: 'deployment_unavailable' }), { phase: 'deployment.events.environments.list', causeKind: 'incomplete' });
-                            for (const environment of page.items) environments.set(environment.id, environment);
-                            environmentIds.push(...page.items.map(item => item.id)); cursor = page.nextCursor ?? undefined;
+                            for (const environment of page.items) {
+                                if (previewSelector && readPreviewStatusTemplateId(environment) !== previewSelector.previewTemplateEnvironmentId) continue;
+                                environments.set(environment.id, environment);
+                                environmentIds.push(environment.id);
+                            }
+                            cursor = page.nextCursor ?? undefined;
                         } while (cursor);
                     } else environmentIds.push(source.environmentId);
                     for (const environmentId of environmentIds) {
@@ -335,12 +343,9 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
                     const environmentId = entry.environmentId ?? source.environmentId;
                     if (environmentId === undefined) throw new PluginError({ code: 'deployment_unavailable', message: 'Receipt Environment is unavailable.' });
                     if (source.previewChildren && entry.templateEnvironmentId === undefined) {
-                        const child = await context.services.actions.execute('deployments.environments.get', {
-                            serverId: source.serverId, environmentId,
-                        }, { signal: context.signal });
-                        if (!('ok' in child) || !child.ok) throw withActionFailureDiagnostic(new PluginError({ code: 'ok' in child ? child.error : 'deployment_unavailable' }), { phase: 'deployment.events.read', causeKind: 'native_failure', error: child });
-                        environments.set(child.environment.id, child.environment);
-                        entry.templateEnvironmentId = child.environment.previewTemplateEnvironmentId ?? null;
+                        const child = await readReceiptEnvironment(context, source.serverId, environmentId);
+                        environments.set(child.id, child);
+                        entry.templateEnvironmentId = readPreviewStatusTemplateId(child);
                     }
                     if (source.previewChildren && entry.templateEnvironmentId !== source.environmentId) continue;
                     if (entry.receipt === undefined) {
@@ -525,9 +530,10 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
             const receipts = host.subscribe({ eventId: '@happier/deployment/receipt-invalidated', scope: { kind: 'account' } }, async event => {
                 const { completion, ...address } = event.payload;
                 const entry: PendingReceipt = { environmentId: address.environmentId, completion };
-                // Preview status follows the Account change feed, which also replays a missed socket wake.
-                for (const [id, state] of states) if (!state.config.previewChildren && state.config.serverId === address.serverId
-                    && (state.config.environmentId === undefined || state.config.environmentId === address.environmentId)) {
+                // Use the committed receipt wake while a deployment is still
+                // pending. The Account feed also reconciles receipts and Domains.
+                for (const [id, state] of states) if (state.config.serverId === address.serverId
+                    && (state.config.previewChildren || state.config.environmentId === undefined || state.config.environmentId === address.environmentId)) {
                     const pending = state.pending.get(address.deploymentId);
                     if (outcomes[state.event].state !== 'outcome_unknown' || pending?.completion?.state !== 'outcome_unknown') {
                         state.pending.set(address.deploymentId, entry);
