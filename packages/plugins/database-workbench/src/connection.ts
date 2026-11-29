@@ -68,7 +68,17 @@ export async function openDatabaseConnection(input: Readonly<{
     switch (engine) {
         case 'postgresql': {
             const { openPostgresqlConnection } = await import('./postgresql.js');
-            return { engine, ...await openPostgresqlConnection(input.connectionString, input.signal, { access: input.access }) };
+            try {
+                return { engine, ...await openPostgresqlConnection(input.connectionString, input.signal, { access: input.access }) };
+            } catch (error) {
+                const { postgresqlFailureCause } = await import('@happier-dev/databases/postgresql');
+                const cause = postgresqlFailureCause(error);
+                if (cause.source !== 'engine') throw error;
+                const code = 'database_engine_error';
+                throw new PluginError({ code, message: 'The database refused the connection.', failureCause: {
+                    phase: 'database.connection.open', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorCode: cause.code,
+                } });
+            }
         }
         case 'mysql': {
             const { openMysqlConnection } = await import('./mysql.js');

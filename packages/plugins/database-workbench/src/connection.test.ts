@@ -105,6 +105,28 @@ describe('manual Saved Secret selection through the real PostgreSQL driver', () 
             .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'manual-postgresql' }] }] }] });
         expect(JSON.stringify(connection)).not.toContain(secretValue);
     });
+
+    it('preserves the native PostgreSQL refusal and can reopen the same Saved Secret', async () => {
+        const psql = join(binaries, 'psql');
+        const admin = ['-X', '-h', directory, '-U', 'fixture', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
+        await run(psql, [...admin, '-c', 'CREATE DATABASE dbw_reconnect']);
+        const address = new URL(secretValue);
+        address.pathname = '/dbw_reconnect';
+        const input = { target, secretValue: address.href, access: 'read' } as const;
+        await run(psql, [...admin, '-c', 'ALTER DATABASE dbw_reconnect ALLOW_CONNECTIONS false']);
+        try {
+            await expect(openManualDatabaseConnection(input)).rejects.toMatchObject({
+                code: 'database_engine_error',
+                data: { failureCause: { nativeErrorCode: '55000' } },
+            });
+        } finally {
+            await run(psql, [...admin, '-c', 'ALTER DATABASE dbw_reconnect ALLOW_CONNECTIONS true']);
+        }
+        const connection = await openManualDatabaseConnection(input); connections.push(connection);
+        expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
+            sql: 'SELECT current_database()', parameters: [],
+        } })).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'dbw_reconnect' }] }] }] });
+    });
 });
 
 const mysqlAddress = process.env.HAPPIER_TEST_MYSQL_URL;
