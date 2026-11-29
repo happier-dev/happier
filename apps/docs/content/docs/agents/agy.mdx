@@ -95,6 +95,11 @@ command request for you to decide. Auto approves edits inside the workspace and 
 commands in Antigravity's terminal sandbox, asking only before commands that would leave
 it. Happier does not use Auto when the CLI does not advertise it.
 
+Antigravity can resume work on its own when a background command finishes, and its
+requests do not say which message they belong to. While such a command was started under a
+different permission setting than your current message, Happier asks before approving those
+requests, even in YOLO.
+
 Plan switches Antigravity to its Plan mode until you choose Build again; Build returns to
 the mode your permission setting maps to. Plan appears when `agy acp` advertises it for the
 session. A session saved with an Antigravity approval mode picked in an earlier version's
