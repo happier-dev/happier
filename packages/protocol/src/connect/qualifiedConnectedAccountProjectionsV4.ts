@@ -273,7 +273,10 @@ export const QualifiedConnectedAccountGroupCreateV4Schema = lazyZodSchema(() => 
     groupId: ConnectedServiceAuthGroupIdSchema,
     displayName: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(512)))),
     state: zMini.optional(ConnectedServiceAuthGroupStateV1Schema),
-    policy: zMini.optional(ConnectedServiceAuthGroupPolicyV2Schema),
+    // Only creation defaults an omitted autoSwitch to enabled.
+    policy: z.prefault(z.extend(ConnectedServiceAuthGroupPolicyV2Schema, {
+      autoSwitch: z._default(z.boolean(), true),
+    }), {}),
   }),
 }));
 

@@ -1172,7 +1172,16 @@ describe('connected-service configuration Action owner', () => {
                 const url = new URL(request.path, 'https://home.test');
                 expect({ method: request.method, path: url.pathname, body: request.body }).toEqual({ method, path, body: undefined });
                 expect(parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupMemberDeleteV4Schema, url.searchParams.get('mutation')!)).toEqual(input);
-            } else expect(request).toEqual({ method, path, body: id === 'connectedServices.pools.create' ? { ...input, group: { groupId: 'work', displayName: 'Team', state: {} } } : input });
+            } else {
+                const body = id === 'connectedServices.pools.create'
+                    ? { ...input, group: {
+                        ...input.group,
+                        state: {},
+                        policy: expect.objectContaining({ autoSwitch: true }),
+                    } }
+                    : input;
+                expect(request).toEqual({ method, path, body });
+            }
         }
         await executeConnectedServiceConfigurationActionV1(host, 'connectedServices.pools.default.set', { group: pool.ref, agentId: 'codex', makeDefault: true });
         deletionAcknowledged = false;

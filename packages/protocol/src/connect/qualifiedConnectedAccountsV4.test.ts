@@ -836,6 +836,19 @@ describe('qualified connected-account V4 wire contract', () => {
     });
   });
 
+  it.each([
+    { policy: undefined, autoSwitch: true },
+    { policy: { strategy: 'priority' }, autoSwitch: true },
+    { policy: { autoSwitch: false }, autoSwitch: false },
+  ] as const)('defaults new pools to automatic switching unless explicitly disabled ($policy)', ({ policy, autoSwitch }) => {
+    const created = QualifiedConnectedAccountGroupCreateV4Schema.parse({
+      service,
+      group: { groupId: 'fallback-pool', ...(policy === undefined ? {} : { policy }) },
+    });
+
+    expect(created.group.policy).toMatchObject({ ...policy, autoSwitch, softSwitchRemainingPercent: 15 });
+  });
+
   it('uses the canonical numeric group CAS and strict policy schema on writes', () => {
     expect(QualifiedConnectedAccountGroupCreateV4Schema.parse({
       service,

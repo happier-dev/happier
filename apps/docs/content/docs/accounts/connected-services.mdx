@@ -412,8 +412,9 @@ new pools. When a swap is needed, Happier prefers an eligible account with enoug
 fresh quota whose long usage allowance resets sooner or whose subscription ends
 sooner with renewal off. A renewing billing period is not a subscription expiry.
 
-The pool's existing early-switch threshold defines enough quota. If no account
-has that much left, selection falls back to the account with the most usable quota.
+The early-switch threshold defaults to 15% remaining and defines how much quota
+an account needs. If no account has that much left, selection falls back to the
+account with the most usable quota.
 The threshold is the percentage **remaining** on the pool's most constrained
 tracked allowance. If the five-hour window has 40% left and the weekly allowance
 has 8% left, the pool counts 8% remaining. Set the threshold to 10 to switch with

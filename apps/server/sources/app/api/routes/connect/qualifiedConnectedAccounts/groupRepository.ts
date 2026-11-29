@@ -784,7 +784,7 @@ export async function createQualifiedConnectedAccountGroup(
                 displayName: parsed.group.displayName ?? null,
                 policyJson: encodeStoredState(
                     ConnectedServiceAuthGroupPolicyV2Schema,
-                    parsed.group.policy ?? {},
+                    parsed.group.policy,
                 ),
                 stateJson: encodeQualifiedGroupStateForActiveAccount({
                     currentStateJson: null,
