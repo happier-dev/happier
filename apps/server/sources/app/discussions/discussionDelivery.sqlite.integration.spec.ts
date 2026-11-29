@@ -18,6 +18,7 @@ import { createDiscussion, postDiscussionMessage } from './mutations';
 import { inviteDiscussionParticipant } from './accessService';
 import { readDiscussionMessages } from './queries';
 import { projectDiscussionMessageDeliveriesInTx } from './deliveryProjection';
+import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const document = (text: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text }] });
@@ -31,6 +32,36 @@ describe('Discussion delivery custody (SQLite)', () => {
         } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('reads each custody table once for an addressed Ask page', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}' } });
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Custody costs' } },
+            firstMessage: { localId: randomUUID(), content: { t: 'plain', v: document('Start') }, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        await db.sessionFollowEdge.create({ data: { destinationSessionId: session.id, sourceDiscussionId: discussionId,
+            sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'discussion', discussionId }),
+            relation: 'follower', policyJson: '{"preset":"important"}', deliveredTranscriptSeq: 0 } });
+        const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        const reads: string[] = [];
+        onDbClientQuery(client, ({ query }) => {
+            const table = /^SELECT\b.*?\bFROM\s+(?:`[^\s]+`\.)?`(SessionPendingMessage|SessionMessage|SessionFollowEdge)`/is.exec(query)?.[1];
+            if (table) reads.push(table);
+        });
+        try {
+            const [message] = await client.$transaction(tx => projectDiscussionMessageDeliveriesInTx(tx, [{
+                ...created.value.firstMessage, addressingV1: { throughSeq: 1, participantSessionIds: [session.id] },
+            }]));
+            expect(message?.participantDeliveryV1).toEqual([{ participantSessionId: session.id, disposition: 'pending' }]);
+            expect(reads.sort()).toEqual(['SessionFollowEdge', 'SessionMessage', 'SessionPendingMessage']);
+        } finally {
+            await client.$disconnect();
+        }
+    });
 
     it('keeps every addressed receiver across the portable database bind boundary', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

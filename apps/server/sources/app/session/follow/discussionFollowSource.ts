@@ -3,9 +3,8 @@ import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussio
 import { DiscussionMessageAddressingV1Schema, type DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
 import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionFollowInputLocalIdV1, type SessionFollowDiscussionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { createSessionInputReplyProgressInTx } from '@/app/session/messages/sessionMessageReply';
+import { createSessionInputReplyProgressInTx, hasDiscussionInputAdmissionReceipt } from '@/app/session/messages/sessionMessageReply';
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -92,14 +91,7 @@ export async function detachDiscussionFollowSourceInTx(tx: Tx, input: Readonly<{
     if (edges.length) await invalidateSessionRelationProjectionsInTx(tx, edges.map(edge => edge.destinationSessionId));
 }
 
-function receiptHasAddressing(value: unknown, addressing: DiscussionAddressingV1): boolean {
-    const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(value);
-    return receipt.success && receipt.data.issuer === 'authenticatedMachine'
-        && receipt.data.admittedTarget?.sessionId === addressing.participantSessionId
-        && isDeepStrictEqual(receipt.data.discussionAddressing, addressing);
-}
-
-/** Exact original custody shared by recovery selection and the person's delivery notice. */
+/** Recovery only needs admitted original identity, so fetch just its receipt. */
 async function readUnacceptedDiscussionInputsInTx(tx: Tx, addresses: readonly DiscussionAddressingV1[]): Promise<Set<string>> {
     const byLocalId = new Map(addresses.map(address => [deriveDiscussionFollowInputLocalIdV1(address), address]));
     if (!byLocalId.size) return new Set();
@@ -111,14 +103,14 @@ async function readUnacceptedDiscussionInputsInTx(tx: Tx, addresses: readonly Di
         const settled = await Promise.all([tx.sessionPendingMessage.findMany({ where, select }), tx.sessionMessage.findMany({ where, select })]);
         for (const original of settled.flat()) {
             const address = original.localId ? byLocalId.get(original.localId) : undefined;
-            if (address && receiptHasAddressing(original.inputAdmissionReceipt, address)) byLocalId.delete(original.localId!);
+            if (address && hasDiscussionInputAdmissionReceipt(original.inputAdmissionReceipt, address)) byLocalId.delete(original.localId!);
         }
     }
     return new Set(byLocalId.keys());
 }
 
-/** An addressed ask stays pending until accepted custody advances its attachment's frontier. */
-export async function readPendingDiscussionFollowInputsInTx(tx: Tx, addresses: readonly DiscussionAddressingV1[]): Promise<Set<string>> {
+/** Match outstanding asks against their exact attachment's delivered frontier. */
+export async function readDiscussionFollowFrontierPendingInTx(tx: Tx, addresses: readonly DiscussionAddressingV1[]): Promise<Set<string>> {
     if (!addresses.length) return new Set();
     const frontier = new Map<string, number>();
     // Two identity bindings per address, plus relation and Prisma's OFFSET.
@@ -129,9 +121,9 @@ export async function readPendingDiscussionFollowInputsInTx(tx: Tx, addresses: r
         }, select: { destinationSessionId: true, sourceDiscussionId: true, deliveredTranscriptSeq: true } });
         for (const edge of edges) frontier.set(JSON.stringify([edge.sourceDiscussionId, edge.destinationSessionId]), edge.deliveredTranscriptSeq);
     }
-    return readUnacceptedDiscussionInputsInTx(tx, addresses.filter(address => {
+    return new Set(addresses.flatMap(address => {
         const delivered = frontier.get(JSON.stringify([address.discussionId, address.participantSessionId]));
-        return delivered !== undefined && delivered < address.throughSeq;
+        return delivered !== undefined && delivered < address.throughSeq ? [deriveDiscussionFollowInputLocalIdV1(address)] : [];
     }));
 }
 
@@ -225,7 +217,7 @@ export async function acknowledgeDiscussionFollowInputInTx(tx: Tx, input: Readon
     if (deriveDiscussionFollowInputLocalIdV1(input.addressing) !== input.localInputId) throw new Error('Discussion Follow input identity mismatch');
     const original = await tx.sessionPendingMessage.findUnique({ where: { sessionId_localId: {
         sessionId: input.addressing.participantSessionId, localId: input.localInputId } }, select: { status: true, inputAdmissionReceipt: true } });
-    if (!original || original.status !== 'queued' || !receiptHasAddressing(original.inputAdmissionReceipt, input.addressing)) throw new Error('Discussion Follow Pending acceptance is unavailable');
+    if (!original || original.status !== 'queued' || !hasDiscussionInputAdmissionReceipt(original.inputAdmissionReceipt, input.addressing)) throw new Error('Discussion Follow Pending acceptance is unavailable');
     // Advance only through this exact accepted original; receiver admission
     // retains unaccepted questions before any Pending receipt or source ACK.
     const changed = await tx.sessionFollowEdge.updateMany({ where: { destinationSessionId: input.addressing.participantSessionId,

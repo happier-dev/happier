@@ -35,6 +35,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { markDiscussionReadersChangedInTx } from '@/app/discussions/changes';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { SessionMessageReplyPublicationFailureV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 const selection = { id: true, replyProgress: true, targetExecutionRunId: true, inputAdmissionReceipt: true } as const;
 type Original = { sessionId: string; localId: string; pendingId?: string; messageId?: string; progress: SessionMessageReplyProgressV1 | null; malformed: boolean;
@@ -48,41 +49,93 @@ function parseProgress(value: unknown): SessionMessageReplyProgressV1 | null {
 
 type ReplyKey = Readonly<{ sessionId: string; localId: string }>;
 const replyKey = (key: ReplyKey) => JSON.stringify([key.sessionId, key.localId]);
+const storedAdmissionReceipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
+const storedReplyProgress = createStoredReadSchema(SessionMessageReplyProgressV1Schema);
+const pendingOriginalSelection = { ...selection, sessionId: true, localId: true } as const;
+const pendingDeliverySelection = { status: true, deliveryState: true, deliveryBlockedReason: true } as const;
+const messageOriginalSelection = { ...selection, sessionId: true, localId: true, sidechainId: true, seq: true } as const;
+type PendingOriginalRow = Prisma.SessionPendingMessageGetPayload<{ select: typeof pendingOriginalSelection }>
+    & Partial<Prisma.SessionPendingMessageGetPayload<{ select: typeof pendingDeliverySelection }>>;
+type MessageOriginalRow = Prisma.SessionMessageGetPayload<{ select: typeof messageOriginalSelection }>;
+
+export function hasDiscussionInputAdmissionReceipt(value: unknown, address: DiscussionAddressingV1): boolean {
+    const receipt = storedAdmissionReceipt.safeParse(value);
+    return receipt.success && receipt.data.issuer === 'authenticatedMachine'
+        && receipt.data.admittedTarget?.sessionId === address.participantSessionId
+        && isDeepStrictEqual(receipt.data.discussionAddressing, address);
+}
 
 /** Exact demanded keys only; the shared provider boundary chunks bindings, never results. */
-async function readOriginals(tx: Tx, keys: readonly ReplyKey[]): Promise<ReadonlyMap<string, Original>> {
-    const originals = new Map<string, Original>();
+async function readOriginalRows(tx: Tx, keys: readonly ReplyKey[],
+    consume: (key: string, identity: ReplyKey, pending: PendingOriginalRow | undefined, message: MessageOriginalRow | undefined) => void,
+    includePendingDelivery = false): Promise<void> {
     const unique = [...new Map(keys.map(key => [replyKey(key), key])).values()];
     for (const chunk of portableQueryChunks({ values: unique, bindingsPerValue: 2, fixedBindings: 1 })) {
         const where = { sessionId: { in: [...new Set(chunk.map(key => key.sessionId))] },
             localId: { in: [...new Set(chunk.map(key => key.localId))] } };
         const [pendingRows, messages] = await Promise.all([
-            tx.sessionPendingMessage.findMany({ where, select: { ...selection, sessionId: true, localId: true } }),
-            tx.sessionMessage.findMany({ where, select: { ...selection, sessionId: true, localId: true, sidechainId: true, seq: true } }),
+            tx.sessionPendingMessage.findMany({ where, select: {
+                ...pendingOriginalSelection, ...(includePendingDelivery ? pendingDeliverySelection : {}),
+            } }),
+            tx.sessionMessage.findMany({ where, select: messageOriginalSelection }),
         ]);
         const pendingByKey = new Map(pendingRows.map(row => [replyKey(row), row]));
         const messagesByKey = new Map(messages.flatMap(row => row.localId === null ? [] : [[replyKey({ ...row, localId: row.localId }), row] as const]));
-        for (const { sessionId, localId } of chunk) {
-            const key = replyKey({ sessionId, localId });
+        for (const identity of chunk) {
+            const key = replyKey(identity);
             const pending = pendingByKey.get(key);
             const message = messagesByKey.get(key);
-            if (!pending && !message) continue;
-            // Pending retains custody until its retirement; a materialized copy is not a second authority.
-            const raw = pending?.replyProgress ?? message?.replyProgress;
-            const progress = parseProgress(raw);
-            const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(pending?.inputAdmissionReceipt ?? message?.inputAdmissionReceipt);
-            originals.set(key, { sessionId, localId, ...(pending ? { pendingId: pending.id } : {}), ...(message ? { messageId: message.id } : {}), progress,
-                storedProgress: raw ?? null, ...(message ? { messageSeq: message.seq } : {}), malformed: raw != null && progress === null,
-                targetExecutionRunId: pending?.targetExecutionRunId ?? message?.targetExecutionRunId ?? null,
-                sidechainId: message?.sidechainId ?? null,
-                requesterAccountId: receipt.success && receipt.data.issuer === 'authenticatedAccount'
-                    ? receipt.data.actorAccountId : null,
-                targetMachineId: receipt.success && (receipt.data.issuer === 'authenticatedMachine'
-                    || receipt.data.issuer === 'authenticatedAccount' && progress?.humanOrigin !== undefined)
-                    ? receipt.data.admittedTarget?.machineId ?? null : null });
+            if (pending || message) consume(key, identity, pending, message);
         }
     }
+}
+
+async function readOriginals(tx: Tx, keys: readonly ReplyKey[]): Promise<ReadonlyMap<string, Original>> {
+    const originals = new Map<string, Original>();
+    await readOriginalRows(tx, keys, (key, identity, pending, message) => {
+        // Pending retains custody until its retirement; a materialized copy is not a second authority.
+        const raw = pending?.replyProgress ?? message?.replyProgress;
+        const progress = parseProgress(raw);
+        const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(pending?.inputAdmissionReceipt ?? message?.inputAdmissionReceipt);
+        originals.set(key, { ...identity, ...(pending ? { pendingId: pending.id } : {}), ...(message ? { messageId: message.id } : {}), progress,
+            storedProgress: raw ?? null, ...(message ? { messageSeq: message.seq } : {}), malformed: raw != null && progress === null,
+            targetExecutionRunId: pending?.targetExecutionRunId ?? message?.targetExecutionRunId ?? null,
+            sidechainId: message?.sidechainId ?? null,
+            requesterAccountId: receipt.success && receipt.data.issuer === 'authenticatedAccount'
+                ? receipt.data.actorAccountId : null,
+            targetMachineId: receipt.success && (receipt.data.issuer === 'authenticatedMachine'
+                || receipt.data.issuer === 'authenticatedAccount' && progress?.humanOrigin !== undefined)
+                ? receipt.data.admittedTarget?.machineId ?? null : null });
+    });
     return originals;
+}
+
+/** The Discussion reader has already admitted these originals. Read only their persisted custody. */
+export async function readDiscussionOriginalCustodyInTx(tx: Tx, addresses: readonly DiscussionAddressingV1[]) {
+    const addressByLocalId = new Map(addresses.map(address => [deriveDiscussionFollowInputLocalIdV1(address), address]));
+    const accepted = new Set<string>();
+    const held = new Set<string>();
+    const failures = new Map<string, SessionMessageReplyPublicationFailureV1>();
+    const keys = [...addressByLocalId].map(([localId, address]) => ({ sessionId: address.participantSessionId, localId }));
+    await readOriginalRows(tx, keys, (_key, { localId }, pending, message) => {
+        const address = addressByLocalId.get(localId)!;
+        const pendingAccepted = pending !== undefined && hasDiscussionInputAdmissionReceipt(pending.inputAdmissionReceipt, address);
+        if (pendingAccepted || message && hasDiscussionInputAdmissionReceipt(message.inputAdmissionReceipt, address)) accepted.add(localId);
+
+        // A retained Pending original takes precedence over the materialized copy.
+        const rawProgress = pending?.replyProgress ?? message?.replyProgress;
+        const progress = parseProgress(rawProgress);
+        if (progress?.returnPublication?.kind === 'failed' && !progress.returnPublication.failure.retryable
+            && progress.disposition === 'released' && isDeepStrictEqual(progress.discussion, address)) {
+            failures.set(localId, progress.returnPublication.failure);
+        } else if (pendingAccepted && pending?.status === 'queued' && pending.deliveryState === 'blocked'
+            && pending.deliveryBlockedReason === 'session_input_target_unavailable') {
+            const pendingProgress = storedReplyProgress.safeParse(pending.replyProgress);
+            if (pendingProgress.success && pendingProgress.data.disposition !== 'released'
+                && isDeepStrictEqual(pendingProgress.data.discussion, address)) held.add(localId);
+        }
+    }, true);
+    return { accepted, held, failures };
 }
 
 async function readOriginal(tx: Tx, sessionId: string, localId: string): Promise<Original | null> {
@@ -182,24 +235,6 @@ async function writeOriginal(tx: Tx, original: Original, progress: SessionMessag
         });
     }
     return progress;
-}
-
-/** Discussion read admission owns the displayed questions; return only their non-content refusal. */
-export async function readDiscussionReplyPublicationFailuresInTx(tx: Tx,
-    addresses: readonly DiscussionAddressingV1[]): Promise<ReadonlyMap<string, SessionMessageReplyPublicationFailureV1>> {
-    const keys = addresses.map(address => ({ sessionId: address.participantSessionId,
-        localId: deriveDiscussionFollowInputLocalIdV1(address) }));
-    const originals = await readOriginals(tx, keys);
-    const failures = new Map<string, SessionMessageReplyPublicationFailureV1>();
-    for (const [index, address] of addresses.entries()) {
-        const key = keys[index]!;
-        const progress = originals.get(replyKey(key))?.progress;
-        if (progress?.returnPublication?.kind === 'failed' && !progress.returnPublication.failure.retryable
-            && progress.disposition === 'released' && isDeepStrictEqual(progress.discussion, address)) {
-            failures.set(key.localId, progress.returnPublication.failure);
-        }
-    }
-    return failures;
 }
 
 /** Keep UNION ordering and cursor comparison at the database's own identifier collation. */
