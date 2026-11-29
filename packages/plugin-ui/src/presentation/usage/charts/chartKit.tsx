@@ -1,5 +1,5 @@
 import { useCallback, useState, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { Easing, View } from 'react-native';
 import { G, Text as SvgText } from 'react-native-svg';
 
 import type { HappierUiTheme } from '../../../environment/types.js';
@@ -98,13 +98,20 @@ export function usageChartSvgSize(width: number, height: number, scaled: boolean
 
 export const usageChartRound = (value: number) => Math.round(value * 10) / 10;
 
+const usageSmoothControl = 0.5;
+
+/** Maps horizontal progress through a smooth path segment to its vertical progress. */
+export function createUsageSmoothProgress() {
+  return Easing.bezier(usageSmoothControl, 0, usageSmoothControl, 1);
+}
+
 /** A smooth horizontal-tangent curve through points (the lab's ridgeline/river curve). */
 export function usageSmoothPath(points: readonly (readonly [number, number])[]): string {
   const r = usageChartRound;
   return points.map((point, index) => {
     if (index === 0) return `M${r(point[0])},${r(point[1])}`;
     const previous = points[index - 1]!;
-    const mid = (previous[0] + point[0]) / 2;
+    const mid = previous[0] + (point[0] - previous[0]) * usageSmoothControl;
     return `C${r(mid)},${r(previous[1])} ${r(mid)},${r(point[1])} ${r(point[0])},${r(point[1])}`;
   }).join('');
 }

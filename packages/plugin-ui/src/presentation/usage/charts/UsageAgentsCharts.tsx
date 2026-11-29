@@ -8,7 +8,7 @@ import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark } from '../../data/C
 import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import {
   UsageDecorativeSvg as Svg,
-  UsageChartCaption, UsageChartColumn, UsageChartKey, UsageChartValues, resolveUsageChartInk, usageChartRound as r1, usageSmoothPath,
+  UsageChartCaption, UsageChartColumn, UsageChartKey, UsageChartValues, resolveUsageChartInk, usageChartRound as r1, usageSmoothPath, createUsageSmoothProgress,
   useUsageChartSvgText, useUsageChartWidth, type UsageChartAgent, type UsageChartBaseProps, type UsageChartKeyItem, type UsageChartValuesLabels,
 } from './chartKit.js';
 import type { UsagePlanetSlot } from './usagePlanetSlot.js';
@@ -336,14 +336,14 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
           const high = weeks.map((week, index) => low[index]! + ((shares[index] ?? 0) * weight(week) / max) * half * 2);
           floor = high;
           const segments: string[] = [];
-          const segmentBounds: Array<{ left: number; right: number } | undefined> = [];
+          const segmentBounds: Array<{ first: number; last: number; left: number; right: number } | undefined> = [];
           let start = 0;
           for (let end = 0; end <= weeks.length; end++) {
             if (end < weeks.length && shares[end] !== null) continue;
             if (end > start) {
               const isolated = end === start + 1;
               const padding = isolated ? inset : 0;
-              const bounds = { left: r1(x(start) - padding), right: r1(x(end - 1) + padding) };
+              const bounds = { first: start, last: end - 1, left: r1(x(start) - padding), right: r1(x(end - 1) + padding) };
               for (let at = start; at < end; at++) segmentBounds[at] = bounds;
               if (isolated) {
                 // A single witnessed week has a mark of its own instead of sloping to zero across a gap.
@@ -367,6 +367,8 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
             const [leader, runnerUp] = bands.slice(-2).reverse();
             if (!leader) return null;
             const minRoom = 16;
+            const smoothProgress = createUsageSmoothProgress();
+            const weekAt = (atX: number) => ((atX - inset) / (width - 2 * inset)) * (weeks.length - 1);
             const thickness = (band: typeof leader, at: number) => band.high[at]! - band.low[at]!;
             const label = (band: typeof leader, share: number) => ({
               band,
@@ -379,9 +381,27 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
               const fits = labels.every(({ band, text }) => {
                 const bounds = band.segmentBounds[index];
                 const halfText = text.length * (svgText.styles.body.fontSize ?? 13) * 0.33;
-                return bounds !== undefined
-                  && labelX - halfText >= Math.max(cardInset, bounds.left)
-                  && labelX + halfText <= Math.min(width - cardInset, bounds.right);
+                const left = labelX - halfText;
+                const right = labelX + halfText;
+                if (!bounds || left < Math.max(cardInset, bounds.left) || right > Math.min(width - cardInset, bounds.right)) return false;
+
+                // Both edges of a smooth segment are monotone. The text edges and the
+                // intervening week points suffice to check the whole centred text extent.
+                const centre = (band.high[index]! + band.low[index]!) / 2;
+                const fitsAt = (position: number) => {
+                  const before = Math.floor(position), after = Math.ceil(position);
+                  const progress = smoothProgress(position - before);
+                  const low = band.low[before]! + (band.low[after]! - band.low[before]!) * progress;
+                  const high = band.high[before]! + (band.high[after]! - band.high[before]!) * progress;
+                  return low <= centre - minRoom / 2 && high >= centre + minRoom / 2;
+                };
+                const first = Math.max(bounds.first, weekAt(left));
+                const last = Math.min(bounds.last, weekAt(right));
+                if (!fitsAt(first) || !fitsAt(last)) return false;
+                for (let at = Math.floor(first) + 1; at < last; at++) {
+                  if (!fitsAt(at)) return false;
+                }
+                return true;
               });
               return fits ? { index, labelX, labels } : null;
             };

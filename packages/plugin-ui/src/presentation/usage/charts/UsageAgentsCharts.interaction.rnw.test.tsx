@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
 import { mountThroughReactNativeWeb } from '../../../rnwMount.testSupport.js';
 import { ChartInteractionProvider } from '../../data/ChartDatum.js';
+import { resolveHappierTypeRoleStyle } from '../../text/typeRole.js';
 import { UsageAgentRiver, UsageConstellation, UsageCrew, UsageOrbit, UsageScore, UsageShipped } from './UsageAgentsCharts.js';
 import * as widgetPresentation from '../../../components/WidgetPresentation.js';
 
@@ -70,14 +71,36 @@ describe('Agent chart exact data targets', () => {
       } finally { chart.unmount(); }
     }
 
-    it.each([358, 720])('names both leading Agents at the same week on a %i px River', (width) => {
+    it.each([
+      { width: 358, week: 2, expected: ['Claude Code 62%', 'Codex 38%'] },
+      { width: 800, week: 3, expected: ['Claude Code 50%', 'Codex 50%'] },
+    ])('names both leading Agents at a week that fits on a $width px River', ({ width, week, expected }) => {
       // Cut 61's visitor preview. The Week of Nov 9 had 61.54% Claude, and Nov 16 had a 50/50 mix.
       const { labels, axis } = drawLabels(width, [
         [0, 0], [0.6, 0.4], [8 / 13, 5 / 13], [0.5, 0.5], [0, 0],
       ]);
-      expect(labels.map(label => label.text)).toEqual(['Claude Code 50%', 'Codex 50%']);
-      const selectedWeek = axis.find(tick => tick.text === 'Week 3')!;
-      expect(labels.map(label => label.x)).toEqual([selectedWeek.x, selectedWeek.x]);
+      expect(labels.map(label => label.text)).toEqual(expected);
+      const firstWeek = axis.find(tick => tick.text === 'Week 0')!;
+      const fourthWeek = axis.find(tick => tick.text === 'Week 3')!;
+      const selectedWeekX = firstWeek.x + (fourthWeek.x - firstWeek.x) * week / 3;
+      expect(labels[0]!.x).toBeCloseTo(selectedWeekX);
+      expect(labels[1]!.x).toBeCloseTo(selectedWeekX);
+    });
+
+    it('keeps the inline text extent over the bands after eight measured zero weeks', () => {
+      const shares = Array.from({ length: 12 }, (_, index) =>
+        index < 8 ? [0, 0] as const : index === 8 ? [0.6, 0.4] as const : [0.61, 0.39] as const);
+      const { labels, axis, exactValues } = drawLabels(358, shares);
+      const week6 = axis.find(tick => tick.text === 'Week 6')!;
+      const week9 = axis.find(tick => tick.text === 'Week 9')!;
+      const lastZeroX = week6.x + (week9.x - week6.x) / 3;
+      const fontSize = resolveHappierTypeRoleStyle('meta', theme, undefined).fontSize ?? 13;
+      for (const label of labels) {
+        const left = label.x - (label.text?.length ?? 0) * fontSize * 0.33;
+        expect(left, `${label.text} extends into the zero-thickness band`).toBeGreaterThanOrEqual(lastZeroX);
+      }
+      expect(exactValues).toContain('Week 70%0%');
+      expect(exactValues).toContain('Week 860%40%');
     });
 
     it('chooses the latest interior week when both bands have equally good room', () => {
@@ -87,7 +110,9 @@ describe('Agent chart exact data targets', () => {
     });
 
     it('names only the leader when the two bands never have room in the same week', () => {
-      const { labels } = drawLabels(358, [[0.99, 0.01], [0.99, 0.01], [0.01, 0.99], [0.99, 0.01]]);
+      const { labels } = drawLabels(358, [
+        [0.99, 0.01], [0.99, 0.01], [0.99, 0.01], [0.01, 0.99], [0.99, 0.01],
+      ]);
       expect(labels.map(label => label.text)).toEqual(['Claude Code 99%']);
     });
 
@@ -114,8 +139,8 @@ describe('Agent chart exact data targets', () => {
     const steepMix = Array.from({ length: 13 }, (_, index) => index === 2 ? [0.85, 0.15] as const : [0.99, 0.01] as const);
     const steepTotals = steepMix.map((_, index) => index === 2 ? 1_000 : 1);
 
-    it('centres a pair on the tall week when its labels fit at that point', () => {
-      const { labels, axis } = drawLabels(720, steepMix, 'amount', steepTotals);
+    it('centres a pair on the tall week when both labels fit across the taper', () => {
+      const { labels, axis } = drawLabels(2880, steepMix, 'amount', steepTotals);
       expect(labels.map(label => label.text)).toEqual(['Claude Code 85%', 'Codex 15%']);
       const firstWeek = axis.find(tick => tick.text === 'Week 0')!;
       const fourthWeek = axis.find(tick => tick.text === 'Week 3')!;
