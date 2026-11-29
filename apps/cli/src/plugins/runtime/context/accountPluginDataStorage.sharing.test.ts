@@ -27,7 +27,7 @@ const randomBytes = (length: number) => new Uint8Array(length).fill(3);
 const rowKey = new Uint8Array(32).fill(19);
 const initialValue = { id: 'record-1', status: 'open', note: 'shared private note' };
 
-function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen = false) {
+function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen = false, additionalRowIds: readonly string[] = []) {
     const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: () => true,
         value: initialValue, encryptionMode: 'e2ee', material, resourceDataKey: rowKey, randomBytes });
     if (encoded.status !== 'encoded') throw new Error('Invalid fixture');
@@ -59,7 +59,9 @@ function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen =
             }
             if (path.endsWith('/get')) {
                 rowResponseReturned = true;
-                return { status: 200, data: { row: JSON.parse(body).rowId === row.rowId ? row : null, absenceEpoch: 0 } };
+                const rowId: string = JSON.parse(body).rowId;
+                return { status: 200, data: { row: rowId === row.rowId ? row
+                    : additionalRowIds.includes(rowId) ? { ...row, rowId } : null, absenceEpoch: 0 } };
             }
             if (path.endsWith('/query')) { rowResponseReturned = true; return { status: 200, data: { rows: [row], changeCursor: row.revision } }; }
             if (path.endsWith('/mutate')) {
@@ -188,6 +190,20 @@ describe('Collection resource keys through the CLI Account Data host', () => {
             kind: 'put', value: { ...initialValue, id }, expectedRevision: 'absent',
         })));
         expect(paths.filter(path => path.endsWith('/get'))).toHaveLength(1);
+    });
+
+    it('reads each revision once when measuring and sealing a 25-row E2EE batch', async () => {
+        const additionalRowIds = Array.from({ length: 24 }, (_, index) => `additional-${index}`);
+        const { collection, paths, readRow } = createPromotedBoundary(contract, false, additionalRowIds);
+        const operations = [initialValue.id, ...additionalRowIds].map(id => ({
+            kind: 'put' as const, value: { ...initialValue, id, note: 'updated' }, expectedRevision: 1,
+        }));
+
+        const measurement = await collection.measureBatch(operations);
+        expect(measurement.operationEncodedBytes).toHaveLength(25);
+        await expect(collection.batch(operations)).resolves.toMatchObject({ status: 'updated' });
+        expect(readRow().content).toMatchObject({ t: 'encrypted', k: 'collection' });
+        expect(paths.filter(path => path.endsWith('/get'))).toHaveLength(25);
     });
 
     it('keeps the resource key when a candidate migrates a promoted row', async () => {

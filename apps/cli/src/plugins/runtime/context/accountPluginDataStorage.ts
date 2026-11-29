@@ -620,8 +620,12 @@ function parseStoredCollectionValue<TValue extends PluginAccountCollectionValue<
 
 async function openCollectionRowResourceDataKey(row: PluginCollectionRowV1, credentials: StoredCredentials): Promise<Uint8Array | undefined> {
     if (row.content.t !== 'encrypted' || row.content.k !== 'collection') return undefined;
+    return await openCollectionResourceDataKey(row.encryptedDataKey ?? null, credentials);
+}
+
+async function openCollectionResourceDataKey(envelope: string | null, credentials: StoredCredentials): Promise<Uint8Array> {
     try {
-        const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: row.encryptedDataKey ?? null });
+        const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope });
         if (opened.mode === 'e2ee') return opened.dataKey;
     } catch {
         // A marked row never falls back to the Account content key.
@@ -2084,6 +2088,16 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     return parsed.data;
                 };
 
+                type RevisionKey = Readonly<{
+                    rowId: string;
+                    revision: number;
+                    encryptionRevision: number;
+                    // Undefined denotes Account custody. A resource with a
+                    // missing wrap still takes the existing typed refusal.
+                    resourceEnvelope: string | null | undefined;
+                }>;
+                const measuredRevisionKeys = new WeakMap<object, RevisionKey>();
+
                 /**
                  * The one place a plugin's logical mutations become wire
                  * operations. `measureBatch` and `batch` share it so a plugin
@@ -2093,6 +2107,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 const sealMutationRequest = async (
                     operations: readonly PluginCollectionMutation<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>[],
                     operationSignal?: AbortSignal,
+                    measuring = false,
                 ): Promise<Readonly<{
                     credentials: StoredCredentials;
                     request: PluginCollectionMutationRequestV1;
@@ -2102,22 +2117,57 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     const credentials = await currentCredentials(operationSignal);
                     // Measurement and mutation share this fresh pre-sealing boundary.
                     const encryption = await currentEncryption(credentials, operationSignal);
-                    let absenceEpoch: number | undefined;
-                    const resourceDataKeys = new Map<string, Uint8Array>();
+                    const putsToRead: Array<Readonly<{
+                        operation: Extract<typeof operations[number], { kind: 'put' }>;
+                        rowId: string;
+                    }>> = [];
+                    let needsAbsenceProof = false;
                     for (const operation of operations) {
                         if (operation.kind !== 'put') continue;
-                        if (operation.expectedRevision === 'absent' && absenceEpoch !== undefined) continue;
-                        if (encryption.mode === 'plain' && operation.expectedRevision !== 'absent') continue;
-                        const rowId = splitLogicalPut({ collection, value: operation.value, encryptionMode: 'plain', material: null, randomBytes }).rowId;
-                        // Existing E2EE rows decide their own content key. This
-                        // exact-row read is a storage fact, not another access owner.
-                        const snapshot = await readWireRow(rowId, credentials, operationSignal);
-                        if (operation.expectedRevision === 'absent') absenceEpoch = snapshot.absenceEpoch;
-                        if (snapshot.row) {
-                            const key = await openCollectionRowResourceDataKey(snapshot.row, credentials);
-                            if (key) resourceDataKeys.set(rowId, key);
+                        if (operation.expectedRevision === 'absent') {
+                            if (needsAbsenceProof) continue;
+                            needsAbsenceProof = true;
+                        } else if (encryption.mode === 'plain') {
+                            continue;
                         }
+                        const { rowId } = splitLogicalPut({ collection, value: operation.value, encryptionMode: 'plain', material: null, randomBytes });
+                        putsToRead.push({ operation, rowId });
                     }
+                    const resourceDataKeys = new Map<string, Uint8Array>();
+                    const reads = new Map<string, ReturnType<typeof readWireRow>>();
+                    const read = (rowId: string) => {
+                        const existing = reads.get(rowId);
+                        if (existing) return existing;
+                        const result = readWireRow(rowId, credentials, operationSignal);
+                        reads.set(rowId, result);
+                        return result;
+                    };
+                    const measuredKeys: Array<readonly [object, RevisionKey]> = [];
+                    const keyReads = putsToRead.map(async ({ operation, rowId }) => {
+                        const measured = measuredRevisionKeys.get(operation.value);
+                        if (!measuring) measuredRevisionKeys.delete(operation.value);
+                        const reuse = !measuring && measured?.rowId === rowId
+                            && measured.revision === operation.expectedRevision
+                            && measured.encryptionRevision === encryption.revision;
+                        const snapshot = reuse ? null : await read(rowId);
+                        const row = snapshot?.row;
+                        const resourceEnvelope = reuse ? measured.resourceEnvelope
+                            : row?.content.t === 'encrypted' && row.content.k === 'collection'
+                                ? row.encryptedDataKey ?? null : undefined;
+                        if (resourceEnvelope !== undefined) {
+                            resourceDataKeys.set(rowId, await openCollectionResourceDataKey(resourceEnvelope, credentials));
+                        }
+                        // Only a live exact revision can be reused. The server
+                        // compares it before applying a write and key promotion
+                        // advances it.
+                        if (measuring && row && row.revision === operation.expectedRevision) {
+                            measuredKeys.push([operation.value, {
+                                rowId, revision: row.revision, encryptionRevision: encryption.revision, resourceEnvelope,
+                            }]);
+                        }
+                        return operation.expectedRevision === 'absent' ? snapshot?.absenceEpoch : undefined;
+                    });
+                    const absenceEpoch = (await Promise.all(keyReads)).find(epoch => epoch !== undefined);
                     const prepared = preparePluginCollectionLogicalMutationRequestV1({
                         contract: collection.contract,
                         isValidLogicalValue: (value): value is PluginCollectionLogicalValueV1 => isValidPluginJsonSchemaValue(
@@ -2137,6 +2187,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         }
                         throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection mutation does not satisfy the wire contract');
                     }
+                    for (const [value, key] of measuredKeys) measuredRevisionKeys.set(value, key);
                     return Object.freeze({
                         credentials,
                         request: prepared.request,
@@ -2534,6 +2585,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             const sealed = await sealMutationRequest(
                                 operations.slice(offset, offset + window),
                                 options?.signal,
+                                true,
                             );
                             overheadEncodedBytes = sealed.measurement.overheadEncodedBytes;
                             operationEncodedBytes.push(...sealed.measurement.operationEncodedBytes);
