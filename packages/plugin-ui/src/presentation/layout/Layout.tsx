@@ -245,7 +245,7 @@ export function HappierScrollArea({
   useLayoutEffect(() => claimHead?.(), [claimHead]);
   // RNW maps children when given sticky indices. Keep that path stable when the tab row arrives or leaves.
   const stickyHeaderIndices = scrollProps.horizontal === true ? undefined : head === null ? NO_STICKY_HEADERS : PINNED_TAB_ROW;
-  // Adding the pinned head is a page layout change. Keep the browser from shifting the viewport with the body.
+  // The page list keeps its keyed reading position when the pinned head changes the layout.
   const pinnedScrollStyle = Platform.OS === 'web' && head !== null ? webPinnedScrollStyle : undefined;
   const theme = useOptionalHappierUiTheme();
   const palette = useOptionalHappierUiPalette(theme) ?? (theme === null ? null : resolveHappierUiPalette(theme));
@@ -254,6 +254,8 @@ export function HappierScrollArea({
   // A short tab still leaves enough scroll extent for the lead to scroll away and the row to stay pinned.
   const [viewportHeightPx, setViewportHeightPx] = useState(0);
   const [leadHeightPx, setLeadHeightPx] = useState(0);
+  const pinnedHeaderRef = useRef<View | null>(null);
+  const pinnedHeaderHeight = useRef(0);
   const selection = head?.selection;
   const lastSelection = useRef(selection);
   // A switch while the row is pinned brings the new tab in at its top, the row still pinned; above that, it stays put.
@@ -301,6 +303,12 @@ export function HappierScrollArea({
           if (typeof HTMLElement !== 'undefined' && node instanceof HTMLElement) return Math.max(0, node.scrollTop);
         }
         return Math.max(0, offsetRef.current);
+      },
+      readPinnedHeaderHeight: () => {
+        const header: unknown = pinnedHeaderRef.current;
+        if (header === null) return 0;
+        return typeof HTMLElement !== 'undefined' && header instanceof HTMLElement
+          ? header.getBoundingClientRect().height : pinnedHeaderHeight.current;
       },
       scrollToOffset,
       restoreOffset: (offset, waitForLayout = false) => {
@@ -403,7 +411,12 @@ export function HappierScrollArea({
           testID={testID === undefined ? undefined : `${testID}:lead`}
         >{head.lead}</View>)}
         {head === null ? null : (
-          <View style={palette === null ? undefined : { backgroundColor: palette.page }}
+          <View ref={pinnedHeaderRef} onLayout={Platform.OS === 'web' ? undefined : event => {
+            const height = event.nativeEvent.layout.height;
+            if (pinnedHeaderHeight.current === height) return;
+            pinnedHeaderHeight.current = height;
+            tracker?.invalidateLayout();
+          }} style={palette === null ? undefined : { backgroundColor: palette.page }}
             {...(testID === undefined ? {} : { testID: `${testID}:pinned-row` })}>{column(head.strip)}</View>
         )}
         {/* A page's scroll owns its column: every block (a banner, a card, a state), not only the

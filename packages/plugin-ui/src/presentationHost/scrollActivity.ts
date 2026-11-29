@@ -23,6 +23,8 @@ export type HappierRetainedScrollInternal = Readonly<{
   tracker?: PluginUiScrollActivityTracker | null;
   /** Before a layout commit, read the still-presented viewport even if its scroll event is pending. */
   readOffset(beforeLayoutChange?: boolean): number;
+  /** Height of the pinned row covering the viewport when its body is at the reading edge. */
+  readPinnedHeaderHeight?(): number;
   scrollToOffset?(offset: number): void;
   restoreOffset(offset: number, waitForLayout?: boolean): () => void;
 }>;

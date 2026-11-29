@@ -138,7 +138,7 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
         import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 
         const files = Array.from({ length: 200 }, (_, index) => ({
-          path: 'fixture/alpha/row-' + String(index + 1).padStart(3, '0') + '.txt', diffAvailable: true,
+          path: 'fixture/alpha/row-' + String(index + 1).padStart(3, '0') + (index === 0 ? '-long-diff' : '') + '.txt', diffAvailable: true,
         }));
         const fixture = createSurfaceContextFixture();
         const context = { ...fixture, theme: { ...fixture.theme, typography: {
@@ -278,7 +278,7 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
       }, true);
     }, readPageAnchor.toString());
     if (openDiff) {
-      await page.getByRole('button', { name: /row-001\.txt/ }).click();
+      await page.getByRole('button', { name: /long-diff\.txt/ }).click();
       await page.getByTestId('expanded-diff').waitFor();
     }
     const more = await page.getByRole('button', { name: 'Show more files' }).elementHandle();
@@ -305,7 +305,7 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
     await page.evaluate(() => { window.sortNewRows = true; window.deliverNextPage(); });
     await page.getByRole('button', { name: /row-101\.txt/ }).waitFor({ state: 'attached' });
     assert.deepEqual(await readSettledAnchor(page), before);
-    assert.equal(await page.getByRole('button', { name: /row-001\.txt/ }).getAttribute('aria-expanded'), 'true');
+    assert.equal(await page.getByRole('button', { name: /long-diff\.txt/ }).getAttribute('aria-expanded'), 'true');
   });
 
   await t.test('tab return keeps the last physical offset before a pending scroll notification', async t => {
@@ -326,7 +326,7 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
     assert.deepEqual(await readSettledAnchor(page), leaving);
   });
 
-  await t.test('the mounted Triage PR Files viewport keeps its offset through pane and compact page handoff', async t => {
+  await t.test('the mounted Triage PR Files viewport keeps its first visible row and inset through pane and compact page handoff', async t => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 970 } });
     t.after(() => page.close());
     const pageErrors = [];
@@ -336,31 +336,47 @@ test('the page List retains a keyed Files anchor at 390 px', async t => {
     await page.getByRole('tab', { name: 'Files', exact: true }).click().catch(error => {
       throw new Error(pageErrors.join('\n') || error.message, { cause: error });
     });
-    const row = page.getByRole('button', { name: /row-001\.txt/ });
+    const row = page.getByRole('button', { name: /long-diff\.txt/ });
     await row.waitFor();
     const measure = setOffset => row.evaluate((button, set) => {
       let scroller = button.parentElement;
-      while (scroller && !(scroller.clientHeight > 0 && scroller.scrollHeight - scroller.clientHeight > 140
+      while (scroller && !(scroller.clientHeight > 0 && scroller.scrollHeight - scroller.clientHeight > 90
         && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
       if (!scroller) throw new Error('Expected the Files scroller');
       if (set) {
         window.filesScroller = scroller;
-        window.filesList = button.closest('[role="list"]');
         scroller.scrollTop = 140;
       }
+      const bounds = scroller.getBoundingClientRect();
+      const tabs = scroller.querySelector('[role="tablist"]')?.getBoundingClientRect();
+      // The pinned strip occludes the top of the compact viewport.
+      const readingTop = tabs && tabs.top <= bounds.top + 1 ? Math.max(bounds.top, tabs.bottom) : bounds.top;
+      const rows = [...scroller.querySelectorAll('button,[role="button"]')].flatMap(control => {
+        const path = (control.getAttribute('aria-label') ?? control.textContent).match(/fixture\/alpha\/row-[\w-]+\.txt/)?.[0];
+        if (!path) return [];
+        const rect = control.getBoundingClientRect();
+        return rect.height > 0 ? [{ path, top: rect.top, bottom: rect.bottom }] : [];
+      });
+      const first = rows.find(row => row.bottom > readingTop && row.top < bounds.bottom);
       return {
         sameScroller: scroller === window.filesScroller,
-        sameList: button.closest('[role="list"]') === window.filesList,
         offset: scroller.scrollTop,
+        row: first?.path,
+        inset: first && Math.round(first.top - readingTop),
+        ...(first ? {} : { readingTop, boundsBottom: bounds.bottom, firstMounted: rows.slice(0, 2) }),
       };
     }, setOffset);
     const positions = [await measure(true)];
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     for (const width of [390, 1440]) {
       await page.setViewportSize({ width, height: 970 });
       await page.getByText('Entry title and facts').waitFor({ state: width === 390 ? 'attached' : 'detached' });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       positions.push(await measure(false));
     }
-    assert.deepEqual(positions, Array.from({ length: 3 }, () => ({ sameScroller: true, sameList: true, offset: 140 })));
+    assert.equal(positions[0].offset, 140);
+    assert.ok(positions[0].row && positions[0].inset <= 0, JSON.stringify(positions));
+    assert.ok(positions.every(position => position.sameScroller && position.row === positions[0].row
+      && position.inset === positions[0].inset), JSON.stringify(positions));
   });
 });

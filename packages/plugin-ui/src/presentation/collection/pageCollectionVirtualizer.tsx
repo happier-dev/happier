@@ -46,9 +46,9 @@ function sameMeasuredGeometry(left: PageCollectionGeometry, right: PageCollectio
  * has placed the block, it stands at the page's top, so the first window paints at once; without a window, every
  * part is near.
  */
-export function usePageWindow(tracker: PluginUiScrollActivityTracker, presented = true) {
+export function usePageWindow(tracker: PluginUiScrollActivityTracker, presented = true, readPinnedHeaderHeight?: () => number) {
   const root = useRef<View | null>(null);
-  const [span, setSpan] = useState<Readonly<{ top: number }> | null>(null);
+  const [span, setSpan] = useState<Readonly<{ top: number; pinnedHeaderHeight: number }> | null>(null);
   const lastWindow = useRef<ReturnType<PluginUiScrollActivityTracker['getWindow']>>(null);
   const active = useRef(presented);
   const readLastWindow = useCallback(() => lastWindow.current, []);
@@ -67,8 +67,10 @@ export function usePageWindow(tracker: PluginUiScrollActivityTracker, presented 
     const node = root.current;
     const measured = await tracker.measureSpan(node);
     if (!active.current || node !== root.current || measured === null) return;
-    setSpan(current => current?.top === measured.top ? current : measured);
-  }, [tracker]);
+    const pinnedHeaderHeight = readPinnedHeaderHeight?.() ?? 0;
+    setSpan(current => current?.top === measured.top && current.pinnedHeaderHeight === pinnedHeaderHeight
+      ? current : { top: measured.top, pinnedHeaderHeight });
+  }, [readPinnedHeaderHeight, tracker]);
   useLayoutEffect(() => { if (presented) void measure(); }, [measure, presented, revision]);
   const top = span?.top ?? 0;
   const near = (offset: number, height: number) => window === null || (top + offset + height >= window.top && top + offset <= window.bottom);
@@ -121,9 +123,9 @@ export function PageCollectionVirtualizer<Item>(props: PageCollectionVirtualizer
 
 function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, retainedKeys, presented }:
   PageCollectionVirtualizerProps<Item> & Readonly<{ presented: boolean }>) {
-  const { root, span, measure, near } = usePageWindow(tracker, presented);
   const scroller = useContext(HappierRetainedScrollContextInternal);
   const scroll = scroller?.tracker === tracker ? scroller : null;
+  const { root, span, measure, near } = usePageWindow(tracker, presented, scroll?.readPinnedHeaderHeight);
   const anchors = useContext(HappierRetainedScrollAnchorContextInternal);
   const [measurements, setMeasurements] = useState<Readonly<{ geometry: PageCollectionGeometry; heights: ReadonlyMap<string, number> }>>(
     () => ({ geometry, heights: NO_MEASUREMENTS }),
@@ -193,23 +195,23 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   }, [anchors, captureAnchor, scroll]);
   const scrollToOffset = scroll?.scrollToOffset ?? tracker.scrollToOffset;
   const top = span?.top;
+  // Once the reading edge reaches the list, the pinned header covers this much of the viewport.
+  const readingTop = span === null ? undefined : span.top - span.pinnedHeaderHeight;
   useLayoutEffect(() => {
     const continuous = wasPresented.current;
     wasPresented.current = presented;
-    if (!presented || top === undefined) return;
+    if (!presented || readingTop === undefined) return;
     const previous = lastLayout.current;
-    const layout = { top, cells };
+    const layout = { top: readingTop, cells };
     lastLayout.current = layout;
     // A returning panel restores the anchor it saved on leave, independent of the outgoing tab's scroll.
-    if (!continuous || previous === null || previous.cells === cells) return;
+    if (!continuous || previous === null || (previous.cells === cells && previous.top === readingTop)) return;
     const offset = scroll?.readOffset() ?? tracker.getVisibleWindow?.()?.top;
     if (offset === undefined) return;
     const anchor = readRowAnchor(previous, offset);
-    // The page owns movement of the entire list, for example when its compact title and tab row arrive.
-    // Correct only a row's movement within the list during continuous presentation.
-    const target = anchor === undefined ? undefined : resolveRowAnchor({ top: previous.top, cells }, anchor);
+    const target = anchor === undefined ? undefined : resolveRowAnchor(layout, anchor);
     if (target !== undefined && target !== offset) scrollToOffset?.(target);
-  }, [cells, presented, scroll, scrollToOffset, top, tracker]);
+  }, [cells, presented, readingTop, scroll, scrollToOffset, tracker]);
   const position = useCallback((offset: number) => {
     if (presented && top !== undefined) scrollToOffset?.(Math.max(0, top + offset));
   }, [presented, scrollToOffset, top]);

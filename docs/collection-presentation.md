@@ -31,6 +31,11 @@ For a sectioned `List`, `pageLayout.sectionSheets` uses the same headings and
 sheets as `ItemGroup` and windows the rows of all sections together. Its initial
 row estimate defaults to the shared page row minimum.
 
+When a mounted page list moves between a detail pane and a compact page, its
+virtualizer keeps the first visible row's key and its inset from the reading
+edge. The enclosing `ScrollArea` supplies the pinned tab row's height, so the
+reading edge on the compact page is below that row.
+
 Peek expansion has one mount-lifetime owner in the headless model. The Collection
 reads its expanded set to place Peek cells; rows and Peek content use the model's
 key-local `useExpanded` subscription so toggling one Peek does not render sibling rows.
