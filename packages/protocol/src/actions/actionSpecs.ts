@@ -6,9 +6,6 @@ import type { ExternalActionRequestEnvelope, ExternalActionTargetV1 } from './ex
 
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { isRuntimeActionExecutorReal } from './surfaces.js';
-import { completeActionInputHints } from './schemaInputHints.js';
-import { withClientActionInput, retainClientActionInput } from './clientActionInput.js';
 import type { ClientRoutedActionId } from './clientRoutedActionIds.generated.js';
 import { resolveMachineRpcGovernance } from '../machines/peer/mediation/rpc/governanceV1.js';
 import { CODE_INTELLIGENCE_ACTION_SPECS } from './codeIntelligenceActionFamily.js';
@@ -65,7 +62,7 @@ import { AccountHistoricalEncryptionKeyForgetInputV1Schema, AccountHistoricalEnc
   AccountEncryptionAutomationTemplatesRecoverInputV1Schema, AccountEncryptionAutomationTemplatesRecoverResultV1Schema } from '../auth/accountSecurity.js';
 import type { WorkBoardActionIdV1 } from '../boards/actionIdsV1.js';
 import { WorkBoardActionInputSchemasV1, WorkBoardActionOutputSchemasV1 } from '../boards/actionsV1.js';
-import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
+import { DECISION_ACTION_IDS, TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS } from './decisionAuthority.js';
 export type WorkspaceFilesReplaceActionOutput = z.infer<typeof WorkspaceFilesReplaceActionOutputSchema>;
 import { SCM_GIT_ACTION_SPECS } from './scmGitActionSpecs.js';
 import { WORKSPACE_ACTION_SPECS, WORKSPACE_ACTION_INPUT_SCHEMAS, WORKSPACE_ACTION_OUTPUT_SCHEMAS, type WorkspaceActionId } from './workspaceActionFamily.js';
@@ -124,7 +121,7 @@ export type { FileSaveInput } from './fileSaveActionFamily.js';
 import { WORKFLOW_EFFECT_ACTION_SPECS_V1, WorkflowEffectActionInputSchemasV1, WorkflowEffectActionOutputSchemasV1, type WorkflowEffectActionIdV1 } from '../workflows/stepActionsV1.js';
 import type { RoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { RoleActionTargetInputSchemasV1, RoleActionOutputSchemasV1 } from '../prompts/roles/roleActionsV1.js';
-import { ARTIFACT_ACCESS_ACTION_IDS_V1, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1, type ArtifactAccessActionIdV1 } from '../artifacts/artifactAccessV1.js';
+import { ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1, type ArtifactAccessActionIdV1 } from '../artifacts/artifactAccessV1.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, type ArtifactActionIdV1 } from '../artifacts/artifactActionsV1.js';
 import {
   MachinePoolActionInputSchemasV1,
@@ -157,16 +154,12 @@ import {
 } from './metadata.js';
 
 import {
-  ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1,
-  ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1,
   ACTION_IDS,
-  ACTION_ID_FAMILIES_V1,
   ActionIdSchema,
   PLUGIN_DEV_LOOP_ACTION_IDS_V1,
   type ActionId,
   type PluginDevLoopActionIdV1,
   type RuntimeActionIdV1,
-  isRuntimeActionIdV1,
   isSessionPreparationRootActionIdV1,
   isWorkflowRunActionIdV1,
   isWorkflowRunSummaryActionIdV1,
@@ -221,11 +214,9 @@ import {
 } from '../plugins/permissions/actions.js';
 import {
   PLUGIN_WEBHOOK_ACTION_IDS_V1,
-  PluginWebhookActionHttpPathsV1,
   PluginWebhookActionInputSchemasV1,
   PluginWebhookActionOutputSchemasV1,
   type PluginWebhookActionIdV1,
-  type PluginWebhookPresentUserActionIdV1
 } from '../plugins/webhooks/endpointV1.js';
 import {
   PluginAccountDataEraseActionInputV1Schema,
@@ -348,9 +339,6 @@ import { SESSION_WORKSPACE_RETURN_INPUT_SCHEMAS_V1, SESSION_WORKSPACE_RETURN_OUT
 export { SESSION_LIFECYCLE_ACTION_SPECS };
 export { projectSessionSpawnNewApiRequest } from './specs/session/lifecycle.js';
 import { EXECUTION_RUN_ACTION_SPECS } from './specs/executionRuns.js';
-import { ACTION_VOICE_ARGS_EXAMPLES } from './specs/voiceExamples.js';
-import { resolveBuiltInActionContextualDefaults } from './specs/context.js';
-import { resolveActionPluginCallerPolicy } from './specs/callerPolicy.js';
 import { createReviewCommentActionSpec } from './specs/reviewComments.js';
 import { createAutomationEventActionSpec, createAutomationConversationActionSpec } from './specs/automation.js';
 import { AUTOMATION_OCCURRENCE_ACTION_SPECS } from './specs/occurrences.js';
@@ -965,44 +953,33 @@ const ACTION_SPECS_WITHOUT_APPROVAL: readonly (
   ...ACTION_SPECS_WITHOUT_APPROVAL_SUFFIX,
 ]));
 
-// Coordination ruling, 2026-10-14: this plugin-originated request is not a
-// user UI capability. Grant/dismiss remain human-owned approval proposals;
-// list/revoke are user administration and are exposed to Agent and MCP.
-export const AGENT_ACTION_EXCLUSION_REASONS = Object.freeze({
-  'supporter.code.apply': 'A supporter code is a bearer credential entered by the present person.',
-  'supporter.github.link': 'Linking GitHub requires interactive OAuth on the current device.',
-  'github.star': 'Starring requires a direct user interaction.',
-  [ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1]: 'Terminal pairing requires the person’s Approve press on an authenticated client.',
-  'account.apiTokens.create': 'Token creation is human-only: the new bearer secret must never enter an Agent or MCP flow (owner ruling 2026-11-07).',
-  [ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1]: 'Adding a device to an Account requires the person’s Approve press on a trusted device.',
-  'plugins.permissions.grants.request': 'Permission requests originate from host-stamped plugin provenance, not a user UI operation.',
-  'session.view.toolCalls.set': 'Plan 60 §6 reserves transcript visibility for human UI, user Voice and genuine CLI callers.',
-} as const satisfies Readonly<Partial<Record<ActionId, string>>>);
+import {
+  AGENT_ACTION_EXCLUSION_REASONS,
+  PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS,
+  PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS,
+  cacheActionSpecDeclarations,
+  getCachedActionSpecDeclaration,
+  isPluginProvenanceOnlyActionId,
+  materializeActionSpec,
+  readActionSpecWithPublicExposure,
+  readCachedActionSpec,
+  requiresRequesterAppReview,
+  resolveActionExecutionPlacementForInput,
+  resolveActionPermissionChangingV1,
+  type PluginProvenanceOnlyActionId,
+  type PresentUserRequiredActionId,
+} from './actionSpecNormalization.js';
 
-/**
- * API exclusions for plugin protocol operations whose canonical input relies
- * on host-stamped provenance. Agent/MCP user administration is independently
- * declared by each Action's surfaces; this API list does not exclude it.
- */
-export const PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS = Object.freeze({
-  'capture.view': 'Viewing requires an exact mounted plugin caller and a live viewer occurrence.',
-  'automation.event.sources.list': 'Automation source identity is selected from the host-stamped plugin caller.',
-  'automation.event.admit': 'Automation event admission persists the host-stamped plugin source identity.',
-  'automation.event.source.status.report': 'Automation source status is attributed to the host-stamped plugin caller.',
-  'automation.conversation.targets.list': 'Automation conversation targets are selected from the host-stamped plugin caller.',
-  'automation.conversation.target.verify': 'Automation conversation target verification requires host-stamped plugin provenance.',
-  'automation.conversation.admit': 'Automation conversation admission persists host-stamped plugin provenance.',
-  'session.permission.remote.pending.list': 'The remote-permission mediator identity comes only from the host-stamped plugin caller.',
-  'session.permission.remote.respond': 'The remote-permission mediator identity comes only from the host-stamped plugin caller.',
-  'session.user_action.remote.answer': 'The remote user-action mediator identity comes only from the host-stamped plugin caller.',
-  'plugins.permissions.grants.revoke': 'Plugin self-revocation resolves the grant owner from the host-stamped plugin caller.',
-  'plugin.webhook.endpoint.checkCorrespondence': 'Endpoint correspondence verification requires the host-stamped plugin caller; a present user administers endpoints through plugin.webhook.endpoint.read.',
-  'plugin.webhook.endpoint.convergeTarget': 'Endpoint target convergence authorizes the host-stamped plugin caller against its own source correspondence; a present user administers endpoints through plugin.webhook.endpoint.retarget.',
-  'sessions.external.materialize.start': 'External-session materialization persists plugin-authored intent from the host-stamped caller.',
-  'scm.reviewWorkspace.materializePrepared': 'Prepared review-workspace materialization is invoked only by the host-stamped source plugin.',
-} as const satisfies Readonly<Partial<Record<ActionId, string>>>);
-
-export type PluginProvenanceOnlyActionId = keyof typeof PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS;
+export {
+  AGENT_ACTION_EXCLUSION_REASONS,
+  PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS,
+  PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS,
+  isPluginProvenanceOnlyActionId,
+  requiresRequesterAppReview,
+  resolveActionExecutionPlacementForInput,
+  resolveActionPermissionChangingV1,
+  type PluginProvenanceOnlyActionId,
+};
 
 export type SignedRootActionId = Exclude<
   ActionId,
@@ -1010,178 +987,11 @@ export type SignedRootActionId = Exclude<
     | HumanSecretApiExcludedActionId
 >;
 
-export const PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS = Object.freeze(
-  Object.keys(PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_REASONS) as PluginProvenanceOnlyActionId[],
-);
-
-const PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_ID_SET = new Set<ActionId>(
-  PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS,
-);
-
-export function isPluginProvenanceOnlyActionId(actionId: string): actionId is PluginProvenanceOnlyActionId {
-  return PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_ID_SET.has(actionId as ActionId);
-}
-
-const PRESENT_USER_REQUIRED_ACTION_ID_VALUES = [
-  ...ARTIFACT_ACCESS_ACTION_IDS_V1,
-  'approval.request.decide',
-  'session.user_action.answer',
-  'account.plugins.data.erase',
-  'account.sessions.signOutEverywhere',
-  'sessions.runner.activation.create',
-  'sessions.runner.activation.cancel',
-  ...ACTION_ID_FAMILIES_V1.account_security.filter(
-    (actionId) => actionId !== 'account.security.get',
-  ),
-  'account.apiTokens.create',
-  'account.apiTokens.update',
-  'account.apiTokens.revoke',
-  'account.apiTokens.revokeAll',
-  'plugins.uninstall',
-  'plugins.dev.submit',
-  'plugins.dev.unregister',
-  'plugins.dev.install',
-  'plugins.sessionHooks.install',
-  'plugins.sessionHooks.disable',
-  'plugins.sessionHooks.enable',
-  'plugins.sessionHooks.uninstall',
-  'plugins.permissions.grants.grant',
-  'plugins.permissions.grants.dismissRequest',
-  ...(Object.keys(PluginWebhookActionHttpPathsV1) as PluginWebhookPresentUserActionIdV1[])
-    .filter(actionId => actionId !== 'plugin.webhook.delivery.replay' && actionId !== 'plugin.webhook.delivery.discard'),
-] as const satisfies readonly ActionId[];
-
-type PresentUserRequiredActionId = typeof PRESENT_USER_REQUIRED_ACTION_ID_VALUES[number];
-
-const PRESENT_USER_REQUIRED_ACTION_IDS = new Set<ActionId>(PRESENT_USER_REQUIRED_ACTION_ID_VALUES);
-
-function resolveActionRequiredAuthority(
-  spec: Pick<PreNormalizedActionSpec, 'id' | 'requiredAuthority'>,
-): ActionRequiredAuthority {
-  return spec.requiredAuthority
-    ?? (PRESENT_USER_REQUIRED_ACTION_IDS.has(spec.id) ? 'present_user' : 'account_automation');
-}
-
-function resolveActionExecutionPlacement(
-  spec: Pick<PreNormalizedActionSpec, 'id' | 'executionPlacement'>,
-): ActionExecutionPlacement {
-  if (!spec.executionPlacement) {
-    throw new Error(`Action execution placement missing for: ${spec.id}`);
-  }
-  return spec.executionPlacement;
-}
-
-/** Disclosure from the admitted declaration/input; never execution or approval authority. */
-export function resolveActionPermissionChangingV1(
-  spec: Readonly<{ permissionChanging?: true; permissionChangingForInput?: (input: unknown) => boolean }>,
-  admittedInput?: unknown,
-): boolean {
-  return spec.permissionChanging === true || spec.permissionChangingForInput?.(admittedInput) === true;
-}
-
-/** Invoke only with schema-admitted input; the spec remains the sole placement owner. */
-export function resolveActionExecutionPlacementForInput(
-  spec: Pick<ActionSpec, 'executionPlacement' | 'executionPlacementForInput'>,
-  input: unknown,
-  caller: Readonly<{ kind: string }> | undefined,
-  surface: keyof ActionSurfaces,
-): ActionExecutionPlacement {
-  return spec.executionPlacementForInput?.(input, caller, surface) ?? spec.executionPlacement;
-}
-
-export function requiresRequesterAppReview(
-  spec: Pick<ActionSpec, 'approvalPolicy' | 'cli'>,
-  input: unknown,
-  caller: Readonly<{ kind: string }> | undefined,
-  surface: keyof ActionSurfaces | null | undefined,
-): boolean {
-  if (surface !== 'agent' && surface !== 'mcp' && !(surface === 'cli' && spec.cli)) return false;
-  const review = spec.approvalPolicy?.requesterAppReview;
-  return review === true || review?.(input, caller) === true;
-}
-
-function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): NormalizedActionSpec {
-  const runtimeBacked = !isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id);
-  const isInternal = isInternalActionId(spec.id);
-  const isPluginProvenanceOnly = isPluginProvenanceOnlyActionId(spec.id);
-  const isHumanSecretApiExcluded = isHumanSecretApiExcludedActionId(spec.id);
-  const isPluginSurfaceExcluded = isPluginSurfaceExcludedActionId(spec.id);
-  const executionPlacement = resolveActionExecutionPlacement(spec);
-  const requiredAuthority = resolveActionRequiredAuthority(spec);
-  const canExposeCli = !isPluginProvenanceOnly && (executionPlacement !== 'client' || spec.cli !== undefined);
-  const clientRouted = executionPlacement === 'client' || spec.executionPlacements?.includes('client');
-  const routeSurface = <T extends { inputSchema?: z.ZodMiniType; bindInput?: ActionSurfaceBindingTransform }>(binding: T): T => {
-    const bind = binding.bindInput;
-    return { ...binding,
-      ...(binding.inputSchema ? { inputSchema: withClientActionInput(binding.inputSchema, spec.requireClientId) } : {}),
-      ...(bind ? { bindInput: async (input: unknown, context: ActionSurfaceBindingContext) =>
-        retainClientActionInput(input, await bind(input, context)) } : {}),
-    };
-  };
-  // Automation proposes human-owned effects through the ordinary approval owner.
-  const presentUserRequestable = !isInternal
-    && !Object.hasOwn(AGENT_ACTION_EXCLUSION_REASONS, spec.id)
-    && canRequestPresentUserApprovalForActionInputV1({
-      id: spec.id, requiredAuthority, approvalInputCustody: spec.approvalInputCustody,
-    });
-  return {
-    ...spec,
-    ...(isPluginProvenanceOnly ? {
-      description: [spec.description,
-        'Requires a mounted plugin caller. Use the host-mounted import; standalone CLI invocation and an explicit Machine do not supply plugin provenance.',
-      ].filter(Boolean).join(' '),
-    } : {}),
-    requiredAuthority,
-    executionPlacement,
-    ...(clientRouted ? {
-      // The selector routes delivery; it never names the thing the person is approving.
-      approvalPresentation: { ...spec.approvalPresentation,
-        technicalInputPaths: [...new Set([...(spec.approvalPresentation?.technicalInputPaths ?? []), 'clientId'])],
-      },
-      inputSchema: withClientActionInput(spec.inputSchema, spec.requireClientId),
-      clientActionDomainInputSchema: spec.inputSchema,
-      ...(spec.surfaceBindings ? { surfaceBindings: { ...spec.surfaceBindings,
-        ...(spec.surfaceBindings.api ? { api: routeSurface(spec.surfaceBindings.api) } : {}),
-        ...(spec.surfaceBindings.plugin ? { plugin: routeSurface(spec.surfaceBindings.plugin) } : {}),
-        ...(spec.surfaceBindings.rpc ? { rpc: { ...spec.surfaceBindings.rpc,
-          inputSchema: withClientActionInput(spec.surfaceBindings.rpc.inputSchema, spec.requireClientId),
-          decodeInput: async (input, context) => retainClientActionInput(input,
-            await spec.surfaceBindings!.rpc!.decodeInput(input, context)),
-        } } : {}),
-      } } : {}),
-    } : {}),
-    cli: canExposeCli && spec.cli ? { ...spec.cli,
-      ...(clientRouted && spec.cli.inputSchema
-        ? { inputSchema: withClientActionInput(spec.cli.inputSchema, spec.requireClientId) } : {}),
-      ...(clientRouted && spec.cli.bindInput ? { bindInput: (input, context) =>
-        retainClientActionInput(input, spec.cli!.bindInput!(input, context)) } : {}),
-    } : undefined,
-    surfaces: {
-      ...spec.surfaces,
-      // Explicit client commands use the mounted answering-owner transport;
-      // undeclared client-owned Actions remain unavailable as CLI commands.
-      cli: canExposeCli && spec.surfaces.cli,
-      mcp: spec.surfaces.mcp || presentUserRequestable
-        || spec.id === 'account.security.get',
-      agent: spec.surfaces.agent || presentUserRequestable
-        || spec.id === 'account.security.get',
-      api: runtimeBacked && spec.surfaces.api !== false && !isInternal
-        && !isPluginProvenanceOnly
-        && !isHumanSecretApiExcluded
-        && (requiredAuthority === 'account_automation'
-          || (DECISION_ACTION_IDS as readonly string[]).includes(spec.id)
-          || (TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS as readonly string[]).includes(spec.id)),
-      plugin: runtimeBacked && !isPluginSurfaceExcluded,
-    },
-  };
-}
-
 // Declarations by id, so one lookup normalizes one Action, not the catalog
 // (the normalized catalog is ~9 MiB live per process; P03-CODE-COVERAGE).
 // A lookup reads only the family that declares its id: under inline requires
 // each family module is evaluated on first read, and indexing the whole
 // catalog for one id evaluated ~270 modules before Home (P03-BOOT-CUT).
-const ACTION_SPEC_DECLARATIONS_BY_ID = new Map<string, PreNormalizedActionSpec>();
 const ACTION_SPEC_FAMILY_BY_ID = memoizeActionSpecValue(() => new Map(
   ACTION_SPEC_FAMILY_IDS.flatMap((ids, family) => ids.map((id) => [id, family] as const)),
 ));
@@ -1192,11 +1002,9 @@ function readActionSpecDeclaration(id: ActionId): PreNormalizedActionSpec | unde
   const family = ACTION_SPEC_FAMILY_BY_ID().get(id);
   if (family !== undefined && !READ_ACTION_SPEC_FAMILIES.has(family)) {
     READ_ACTION_SPEC_FAMILIES.add(family);
-    for (const declaration of ACTION_SPEC_FAMILY_READERS[family]!() as readonly PreNormalizedActionSpec[]) {
-      if (!ACTION_SPEC_DECLARATIONS_BY_ID.has(declaration.id)) ACTION_SPEC_DECLARATIONS_BY_ID.set(declaration.id, declaration);
-    }
+    cacheActionSpecDeclarations(ACTION_SPEC_FAMILY_READERS[family]!() as readonly PreNormalizedActionSpec[]);
   }
-  const declaration = ACTION_SPEC_DECLARATIONS_BY_ID.get(id);
+  const declaration = getCachedActionSpecDeclaration(id);
   if (declaration || family !== undefined || !KNOWN_ACTION_IDS().has(id)) return declaration;
   // An id the generated routing does not know yet (a family added without
   // regenerating) still resolves through the whole catalog, loudly; the
@@ -1204,19 +1012,9 @@ function readActionSpecDeclaration(id: ActionId): PreNormalizedActionSpec | unde
   const stale = ACTION_SPECS_WITHOUT_APPROVAL.find((candidate) => candidate.id === id);
   if (stale) {
     console.error(`actionSpecFamilies.generated.ts does not route ${id}: run node packages/protocol/scripts/generateActionSpecFamilies.mjs`);
-    ACTION_SPEC_DECLARATIONS_BY_ID.set(id, stale);
+    cacheActionSpecDeclarations([stale]);
   }
   return stale;
-}
-const ACTION_SPECS_WITH_PUBLIC_EXPOSURE_BY_ID = new Map<ActionId, NormalizedActionSpec>();
-
-function readActionSpecWithPublicExposure(spec: PreNormalizedActionSpec): NormalizedActionSpec {
-  let normalized = ACTION_SPECS_WITH_PUBLIC_EXPOSURE_BY_ID.get(spec.id);
-  if (!normalized) {
-    normalized = normalizeActionPublicExposure(spec);
-    ACTION_SPECS_WITH_PUBLIC_EXPOSURE_BY_ID.set(spec.id, normalized);
-  }
-  return normalized;
 }
 
 function createActionSpecsWithPublicExposure() {
@@ -2253,40 +2051,11 @@ export const PUBLIC_ACTION_OUTPUT_SCHEMAS: ActionSchemaCarriersById<PublicAction
   'public',
 ));
 
-function completeActionSpec(spec: NormalizedActionSpec): ActionSpec {
-    const pluginCallerPolicy = resolveActionPluginCallerPolicy(spec);
-    const argsExample = spec.examples?.voice?.argsExample ?? ACTION_VOICE_ARGS_EXAMPLES[spec.id];
-    const completed = completeActionInputHints({
-      ...spec,
-      ...(argsExample ? { examples: { ...spec.examples, voice: { ...spec.examples?.voice, argsExample } } } : {}),
-      ...(pluginCallerPolicy ? { pluginCallerPolicy } : {}),
-      placements: [...spec.placements],
-    });
-    // Like schema-derived hints, resolve only on demand: catalog construction
-    // can happen before every schema's module has finished initializing.
-    Object.defineProperty(completed, 'contextualDefaults', {
-      enumerable: true, configurable: true,
-      get() {
-        const defaults = resolveBuiltInActionContextualDefaults(spec.id, spec.inputSchema);
-        const value = defaults ? { ...spec.contextualDefaults, ...defaults } : spec.contextualDefaults;
-        Object.defineProperty(completed, 'contextualDefaults', { value, enumerable: true });
-        return value;
-      },
-    });
-    return completed;
-}
-
-const ACTION_SPECS_BY_ID = new Map<ActionId, ActionSpec>();
-
 function readActionSpec(id: ActionId): ActionSpec | undefined {
-  let spec = ACTION_SPECS_BY_ID.get(id);
-  if (!spec) {
-    const declaration = readActionSpecDeclaration(id);
-    if (!declaration) return undefined;
-    spec = completeActionSpec(readActionSpecWithPublicExposure(declaration));
-    ACTION_SPECS_BY_ID.set(id, spec);
-  }
-  return spec;
+  const cached = readCachedActionSpec(id);
+  if (cached) return cached;
+  const declaration = readActionSpecDeclaration(id);
+  return declaration ? materializeActionSpec(declaration) : undefined;
 }
 
 export const ACTION_SPECS: readonly ActionSpec[] = lazyActionSpecArray(() => Object.freeze(

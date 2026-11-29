@@ -4,14 +4,27 @@ import type { ActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
 import type { QualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { DECISION_ACTION_IDS } from './actionIds.js';
-import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 export { DECISION_ACTION_IDS } from './actionIds.js';
+import {
+  TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
+  canRequestPresentUserApprovalForActionInputV1,
+  isLegacyWorkflowConversionInputV1,
+  isProjectSetupTrustRequestV1,
+  isPublicLinkCreationActionV1,
+  isSessionMessageHumanReturnInputV1,
+  requiresPresentUserExecutionAuthorityForActionInputV1,
+} from './presentUserApprovalAuthority.js';
+export {
+  TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
+  canRequestPresentUserApprovalForActionInputV1,
+  isPublicLinkCreationActionV1,
+  requiresPresentUserExecutionAuthorityForActionInputV1,
+} from './presentUserApprovalAuthority.js';
 import { HandoffWorkspaceActionV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
-import { isProjectSetupTrustRequestV1 } from './projectActionFamily.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 
@@ -44,17 +57,6 @@ export function resolveWorkspaceWriteActionAdmissionV1(input: Readonly<{
     return { ok: false, errorCode: 'workspace_write_escalation_denied' };
   }
   return { ok: true };
-}
-
-export const TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS = ['session.user_action.answer'] as const;
-
-function isLegacyWorkflowConversionInputV1(spec: Pick<ActionSpec, 'id'> | undefined, input: unknown): boolean {
-  return spec?.id === 'workflow.trigger.update' && readRecord(input).confirmLegacyConversion === true;
-}
-
-function isSessionMessageHumanReturnInputV1(spec: Pick<ActionSpec, 'id'> | undefined, input: unknown): boolean {
-  const data = readRecord(input);
-  return spec?.id === 'session.message.send' && data.reply === 'return' && typeof data.returnToSessionId === 'string';
 }
 
 export function isAutomationApprovalRequestSurface(
@@ -105,19 +107,6 @@ export function computeActionReviewDigestV1(actionId: ActionId, review: Readonly
     createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(preview ?? null))]);
 }
 
-/**
- * Person-class Actions default to Ask for automation callers (agent, MCP, plugin).
- * That default is ordinary user-changeable approval policy, never a floor.
- */
-export function canRequestPresentUserApprovalForActionInputV1(
-  spec: Pick<ActionSpec, 'id' | 'requiredAuthority' | 'approvalInputCustody'>,
-  input?: unknown,
-): boolean {
-  return spec.id !== REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict
-    && !(DECISION_ACTION_IDS as readonly string[]).includes(spec.id)
-    && requiresPresentUserExecutionAuthorityForActionInputV1(spec, input);
-}
-
 /** Rejecting or cancelling an approval never authorizes its requested effect. */
 export function isApprovalWithdrawalDecisionV1(decision: unknown): boolean {
   return decision === 'reject' || decision === 'cancel';
@@ -125,31 +114,6 @@ export function isApprovalWithdrawalDecisionV1(decision: unknown): boolean {
 
 export function canCredentialDecideV1(input: Readonly<{ authority: ActionRequiredAuthority; grant: ApiTokenGrantV1 | null }>): boolean {
   return input.authority === 'present_user' || input.grant?.approve === true;
-}
-
-/** Public creation shares one authority and disclosure classification. */
-export function isPublicLinkCreationActionV1(actionId: string): boolean {
-  return actionId === 'artifact.public_link.create' || actionId === 'session.public_link.create';
-}
-
-/**
- * Person-class Actions: scoped external credentials (API tokens, embeds) never
- * run them, and automation callers default to Ask. A host caller whose Ask the
- * user waived runs them like any other Action.
- */
-export function requiresPresentUserExecutionAuthorityForActionInputV1(
-  spec: Pick<ActionSpec, 'id' | 'requiredAuthority'>,
-  input?: unknown,
-): boolean {
-  const initialDocParticipants = spec.id === 'doc.comment.reply' ? readRecord(input).participants : undefined;
-  return spec.requiredAuthority === 'present_user'
-    || isProjectSetupTrustRequestV1(spec.id, input)
-    || isPublicLinkCreationActionV1(spec.id)
-    || isLegacyWorkflowConversionInputV1(spec, input)
-    || isSessionMessageHumanReturnInputV1(spec, input)
-    || (Array.isArray(initialDocParticipants) && initialDocParticipants.length > 0)
-    || (spec.id === 'session.open' && typeof input === 'object' && input !== null
-      && 'approvedNewDirectoryCreation' in input && input.approvedNewDirectoryCreation === true);
 }
 
 /** Decisions are opt-in; they never grant token, security, trust or policy authority. */

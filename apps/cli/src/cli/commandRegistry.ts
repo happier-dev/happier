@@ -29,7 +29,7 @@ import {
 import { BUNDLED_ACTION_CLI_COMMAND_PATHS, BUNDLED_FIRST_PARTY_PLUGIN_COMMAND_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS } from '@/plugins/projection/registry/sources/generatedBundledPlugins';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { CompiledActionCliCommand } from '@/cli/actions/compiledCommands';
+import type { CompiledActionCliCommand } from '@/cli/actions/compileSingleCommand';
 import { resolveCommandPathCompletionCandidates } from './commandCompletionPaths';
 import { findActionCliCommandPattern, resolveActionCliCommandPathCompletionCandidates } from './actions/commandPatterns';
 import { isDeploymentCiStepCommand } from './actions/discoveryRouting';
@@ -299,11 +299,11 @@ async function compileSingleActionCliCommand(
   if (compiledActionCliCommandCache.has(cacheKey)) {
     return compiledActionCliCommandCache.get(cacheKey) ?? null;
   }
-  const [{ compileActionCliCommands }, { findActionSpec }] = await Promise.all([
-    import('@/cli/actions/compiledCommands'),
-    import('@happier-dev/protocol/actions/actionSpecs'),
+  const [{ compileActionCliCommands }, { loadActionSpecAsync }] = await Promise.all([
+    import('@/cli/actions/compileSingleCommand'),
+    import('@happier-dev/protocol/actions/actionSpecsAsync'),
   ]);
-  const spec = findActionSpec(matched.actionId);
+  const spec = await loadActionSpecAsync(matched.actionId);
   const binding = spec?.cli?.commands?.find((candidate) => (
     candidate.path.length === matched.path.length
     && candidate.path.every((segment, index) => segment === matched.path[index])
@@ -402,7 +402,7 @@ export async function resolveCommandCompletionCandidates(
     try {
       const definition = await options.resolveDynamicActionDefinition(committed[2], committed);
       if (definition) {
-        const { compileActionCliFieldsFromJsonSchema } = await import('@/cli/actions/compiledCommands');
+        const { compileActionCliFieldsFromJsonSchema } = await import('@/cli/actions/fieldCompiler');
         const target = {
           fields: compileActionCliFieldsFromJsonSchema({
             jsonSchema: definition.inputSchema,

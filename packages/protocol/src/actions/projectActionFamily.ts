@@ -110,10 +110,8 @@ export const ProjectPrepareInputV1Schema = lazyZodSchema(() => z.strictObject({
 export type ProjectPrepareInputV1 = z.infer<typeof ProjectPrepareInputV1Schema>;
 
 /** Classification only; the Action schema admits operands before routing or execution. */
-export function isProjectSetupTrustRequestV1(actionId: string, input: unknown): boolean {
-  return actionId === 'projects.prepare' && typeof input === 'object' && input !== null
-    && 'consentScope' in input && input.consentScope === 'untilChanged';
-}
+import { isProjectSetupTrustRequestV1 } from './presentUserApprovalAuthority.js';
+export { isProjectSetupTrustRequestV1 };
 
 /** The retained producer, not caller-provided effect facts, supplies remembered-consent review. */
 export function readProjectSetupTrustRequestOperationV1(input: ProjectPrepareInputV1, response: unknown): ActionOperationSnapshotV1 | null {
