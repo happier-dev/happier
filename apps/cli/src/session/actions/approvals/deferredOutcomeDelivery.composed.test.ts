@@ -3,6 +3,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { AccountSettingsSchema, ApprovalRequestV2Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { DeploymentTeardownResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -45,6 +46,9 @@ it.each(([
   { actionId: 'projects.sources.update', actionArgs: { sourceId: 'source', expectedRevision: 1, patch: { name: 'Edited' } }, failed: false, restrictedCredential: false, standaloneCredential: 'account' },
   { actionId: 'projects.sources.update', actionArgs: { sourceId: 'source', expectedRevision: 1, patch: { name: 'Edited' } }, failed: false, restrictedCredential: false, encryptionMode: 'e2ee' },
   { actionId: 'deployments.teardown', actionArgs: { environmentId: 'environment', requestKey: 'teardown', removeEnvironment: true }, failed: false, restrictedCredential: false },
+  { actionId: 'deployments.teardown', actionArgs: { environmentId: 'environment', targetLinkId: 'railway-postgres',
+    requestKey: 'remove-railway-postgres', providerRemoval: 'delete' }, failed: false, restrictedCredential: false, encryptionMode: 'e2ee',
+    actionResult: { ok: true, environmentId: 'environment', revision: 3, deploymentId: 'railway-removal', deploymentRevision: 2, state: 'succeeded' } },
   { actionId: 'deployments.environments.create', actionArgs: { requestKey: 'restricted-create', contentArtifactId: 'definition',
     contentHeaderVersion: 1, contentBodyVersion: 1 }, failed: false, restrictedCredential: true },
 ] as const).map(scenario => ({ encryptionMode: 'plain' as const, ...scenario })))('settles $actionId delivery with its own credential custody ($encryptionMode, $restrictedCredential, $deliveryFailure)', async scenario => {
@@ -54,6 +58,7 @@ it.each(([
     HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
   } }, async () => {
   const { actionId, actionArgs, failed } = scenario;
+  const actionResult = 'actionResult' in scenario ? DeploymentTeardownResultV1Schema.parse(scenario.actionResult) : { ok: true };
   const authenticationKind = 'standaloneCredential' in scenario ? scenario.standaloneCredential : 'account' as const;
   const canRelay = !scenario.restrictedCredential;
   const mode = scenario.encryptionMode;
@@ -182,7 +187,7 @@ it.each(([
     actionId, actionArgs, summary: 'Reviewed deployment change',
     decision: { kind: 'approve', decidedAtMs: 1, authority: 'present_user' },
     execution: failed ? { executedAtMs: 2, ok: false, errorCode: 'required_fact_unavailable', error: 'required_fact_unavailable' }
-      : { executedAtMs: 2, ok: true, result: { ok: true } },
+      : { executedAtMs: 2, ok: true, result: actionResult },
     executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', accountId, serverId, serverIdentityId: serverId,
       sessionId, machineId, caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
       actionId, requestId: 'original', actionRequestAttributionV1: {
@@ -252,7 +257,8 @@ it.each(([
   }
   for (const authored of admittedInputs) {
     if (authored.content.type !== 'text') throw new Error('Expected outcome text');
-    expect(JSON.parse(authored.content.text)).toMatchObject({ actionId, status: failed ? 'failed' : 'executed' });
+    expect(JSON.parse(authored.content.text)).toMatchObject({ actionId, status: failed ? 'failed' : 'executed',
+      ...(failed ? {} : { execution: { ok: true, result: actionResult } }) });
   }
   expect([...delivered]).toEqual(canRelay ? ['approval-result:approval'] : []);
   expect(origin.readMachineAdmissionRequests()).toBe(canRelay ? 1 : 0);

@@ -81,6 +81,8 @@ export type DeploymentDispositionSheetInput = Readonly<{
   run: (choice: Choice, volumes?: DeploymentTeardownVolumesV1) => Promise<DeploymentEnvironmentDeletionOutcome>;
   /** A held approval continues on the page's one approval handle. */
   onApproval: (artifactId: string) => void;
+  /** The receipt owns the state and provider facts for the submitted removal. */
+  onRemovalReceipt?: (deploymentId: string) => void;
   /** The subject is gone; the page leaves it. */
   onDone: (outcome: Extract<DeploymentEnvironmentDeletionOutcome, { kind: 'deleted' | 'unlinked' }>) => void;
 }>;
@@ -218,6 +220,7 @@ function DeploymentDispositionSheet(
     // Admitted teardown work continues through its existing receipt.
     if (outcome.kind === 'receipt' || outcome.kind === 'started') {
       onClose();
+      if (choice === 'remove' && outcome.kind === 'receipt') props.onRemovalReceipt?.(outcome.deploymentId);
       return;
     }
     if (outcome.kind === 'refused') setRefused(outcome);
@@ -378,7 +381,7 @@ function DeploymentDispositionSheet(
           accessibilityLabel={confirmTitle}
           value={choice}
           onChange={(next) => {
-            if (next) {
+            if (next && !busy) {
               setChoice(next);
               setRefused(null);
             }
@@ -466,6 +469,10 @@ function DeploymentDispositionSheet(
         {domains.hasNextPage ? <SectionActionButton testID="project-deployments.disposition.domains.next"
           title={t('projects.deployments.pageNext')} icon="caret-right" onPress={domains.nextPage} /> : null}
       </ItemGroup> : null}
+      {busy && choice === 'remove' && resource && props.onRemovalReceipt ? (
+        <SurfaceStateCard testID="project-deployments.disposition.progress" accessibilitySemantics="status"
+          size="line" kind="loading" title={t('projects.deployments.receipt.titleRemoving')} />
+      ) : null}
       {refused ? (
         <SurfaceStateCard
           testID="project-deployments.disposition.refused"

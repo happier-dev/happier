@@ -127,6 +127,7 @@ export function DeploymentDatabasePage(
     setBindings: DeploymentSetBindings | null;
     onBack: () => void;
     onNavigate: (destination: DeploymentEnvironmentDestinationV1) => void;
+    onOpenReceipt?: (deploymentId: string) => void;
   }>,
 ) {
   const databaseRead = useDeploymentDataServicePage(props.controller, props.demand, { environmentId: props.environmentId, database: props.database });
@@ -299,6 +300,7 @@ export function DeploymentDatabasePage(
       run: choice => disposition.stopAndRemove(link.targetLink.id, undefined, undefined,
         { providerRemoval: choice === 'remove' ? 'delete' : 'unlink', removeEnvironment: false }),
       onApproval: props.review.request,
+      onRemovalReceipt: props.onOpenReceipt,
       onDone: () => {},
     });
   } : null;

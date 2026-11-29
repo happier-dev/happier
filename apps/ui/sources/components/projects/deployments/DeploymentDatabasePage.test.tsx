@@ -1047,18 +1047,23 @@ describe('Environment → Database → Workbench', () => {
     await account.createArtifactDocument({ artifactId: targetLink.contentArtifactId,
       header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: resourceName }, body: JSON.stringify(detail.targetLinks[0]!.content) });
     const removals: unknown[] = [];
+    const removalResult = Promise.withResolvers<void>();
+    const onOpenReceipt = vi.fn();
     await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
-      actionId: 'deployments.teardown', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
+      actionId: 'deployments.teardown', tokenEpoch: 0, requesterInvocation: 'required',
+      execute: async raw => {
         removals.push(raw);
+        await removalResult.promise;
         return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1,
-          deploymentId: 'data-teardown', deploymentRevision: 1, state: 'queued' };
+          deploymentId: 'data-teardown', deploymentRevision: 1, state: 'succeeded' };
       } });
     const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
     const controller = createDeploymentReadControllerV1({ scope: { serverId, accountId: 'owner', projectSourceId: detail.environment.projectSourceId },
       transport: createDeploymentReadTransport(account.accountLifetime) });
     const screen = await renderScreen(<ModalProvider><DeploymentDatabasePage controller={controller}
       environmentId={detail.environment.id} database={targetLink.id} demand={shown} phone={false}
-      lifetime={account.accountLifetime} review={noReview} restore={null} setBindings={null} onBack={() => {}} onNavigate={() => {}} /></ModalProvider>);
+      lifetime={account.accountLifetime} review={noReview} restore={null} setBindings={null} onBack={() => {}} onNavigate={() => {}}
+      onOpenReceipt={onOpenReceipt} /></ModalProvider>);
     try {
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(screen.findByTestId(`${page}.remove`)?.props.onPress).toBeTypeOf('function'); });
@@ -1085,10 +1090,15 @@ describe('Environment → Database → Workbench', () => {
         expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(false); });
       await screen.pressByTestIdAsync('project-deployments.disposition.confirm');
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(removals).toHaveLength(1); });
+      expect(screen.findByTestId('project-deployments.disposition.progress')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('projects.deployments.receipt.titleRemoving'));
+      expect(onOpenReceipt).not.toHaveBeenCalled();
       // Deleting the project leaves the Environment; only its data link goes.
       expect(removals[0]).toMatchObject({ environmentId: detail.environment.id, targetLinkId: targetLink.id, providerRemoval: 'delete' });
       expect(removals[0]).not.toHaveProperty('removeEnvironment');
-    } finally { await screen.unmount(); controller.retire(); await installed.dispose(); account.dispose(); }
+      await act(async () => { removalResult.resolve(); });
+      await waitForHomeGovernance(() => expect(onOpenReceipt).toHaveBeenCalledWith('data-teardown'));
+    } finally { removalResult.resolve(); await screen.unmount(); controller.retire(); await installed.dispose(); account.dispose(); }
   });
 
 

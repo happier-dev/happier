@@ -583,6 +583,7 @@ const ProjectDeploymentsPage = React.memo(
           restore={props.actions?.restore ?? null}
           setBindings={props.actions?.setBindings ?? null}
           onBack={back}
+          onOpenReceipt={(deploymentId) => setSelection({ environmentId, deploymentId })}
           onNavigate={(next) => {
             setSelection({ environmentId, deploymentId: null });
             navigateEnvironment(next);

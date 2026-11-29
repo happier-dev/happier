@@ -887,10 +887,13 @@ const SPECIMEN_REMOVALS: Readonly<Record<string, Omit<DeploymentDispositionSheet
 
 function useSpecimenRemoval(removal: string | undefined) {
   React.useEffect(() => {
-    const input = removal ? SPECIMEN_REMOVALS[removal] : undefined;
+    const running = removal === 'railway-database-running';
+    const input = removal ? SPECIMEN_REMOVALS[running ? 'railway-database' : removal] : undefined;
     if (!input) return;
     showDeploymentDispositionSheet({ ...input, onApproval: () => {}, onDone: () => {},
-      run: async () => { await pause(); return { kind: 'refused', reason: 'other', code: 'deployment_conflict' }; } });
+      ...(running ? { onRemovalReceipt: () => {} } : {}),
+      run: running ? () => new Promise<never>(() => {})
+        : async () => { await pause(); return { kind: 'refused', reason: 'other', code: 'deployment_conflict' }; } });
   }, [removal]);
 }
 
