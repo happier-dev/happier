@@ -20,7 +20,9 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   areServerAccountScopesEqual,
+  readServerAccountScopeOwnerLifetime,
   type ServerAccountScope,
+  type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
@@ -56,6 +58,11 @@ type Snapshot = Readonly<{
   key: string;
   pluginRevision: PluginSkillSourceIdentity;
   usageObservedSince: number | null;
+  observation?: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    sourceKey: string;
+    unreadableSourceCount: number;
+  }>;
 }>;
 /** Last-known `skills.list` result per Account, so reopening the page never flashes empty. */
 const lastKnown = new Map<string, Snapshot>();
@@ -185,6 +192,7 @@ export function useSkillsLibrary(
   const selectedIds = React.useMemo<readonly string[] | undefined>(() => selectedIdsKey === null ? undefined : JSON.parse(selectedIdsKey), [selectedIdsKey]);
   const scopeKey = scope ? `${scope.serverId}:${scope.accountId}${selectedIdsKey === null ? '' : `:skills:${selectedIdsKey}`}` : null;
   const { binding, ready } = useMountedActionExecution(scope);
+  const accountLifetime = binding ? readServerAccountScopeOwnerLifetime(binding) : null;
   const readsActiveScope = areServerAccountScopesEqual(scope, activeScope);
   // The selected destination observes K ids, so an unrelated Artifact publication
   // neither renders it nor invalidates its admitted list read.
@@ -246,7 +254,16 @@ export function useSkillsLibrary(
   const observationKey = JSON.stringify([scopeKey, binding?.revision, attempt, unreadableSourceCount]);
 
   React.useEffect(() => {
-    if (!scopeKey || !scope || !canRead) return;
+    if (!scopeKey || !scope || !canRead || !accountLifetime) return;
+    const held = readsActiveScope && selectedIds === undefined && attempt === 0 && state.status === 'loading'
+      ? lastKnown.get(scopeKey) : undefined;
+    if (held?.observation?.lifetime === accountLifetime
+        && held.observation.sourceKey === sourceKey && held.observation.unreadableSourceCount === unreadableSourceCount
+        && held.pluginRevision === pluginRevision && (!inventoryComplete || held.key === sourceKey)) {
+      completedRead.current = { observationKey, sourceRevisions, pluginRevision };
+      setState({ scopeKey, snapshot: held, status: 'ready', errorCode: null });
+      return;
+    }
     // The Action has already read complete membership. Partial sync may publish
     // those same headers later; only a new/changed or removed known row invalidates
     // that result. A complete inventory also proves exact membership.
@@ -321,6 +338,7 @@ export function useSkillsLibrary(
             key: resultKey ?? sourceKey,
             pluginRevision,
             usageObservedSince: parsed.usageObservedSince ?? null,
+            observation: { lifetime: accountLifetime, sourceKey, unreadableSourceCount },
           };
           if (selectedIds === undefined) lastKnown.set(scopeKey, snapshot);
           return { scopeKey, snapshot, status: 'ready', errorCode: null };
@@ -343,7 +361,7 @@ export function useSkillsLibrary(
       }
     })();
     return () => controller.abort();
-  }, [scopeKey, canRead, sourceKey, readKey, observationKey, inventoryComplete, pluginRevision]);
+  }, [scopeKey, canRead, sourceKey, readKey, observationKey, inventoryComplete, pluginRevision, accountLifetime]);
 
   const snapshot =
     state.scopeKey === scopeKey

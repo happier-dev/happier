@@ -183,9 +183,9 @@ export function MachineIsolationPage(
   }, [addFor, canAdd, onAddHandled, openAdd]);
   const onRetryRead = React.useCallback(() => {
     void getSyncSingleton()
-      .refreshMachines({ serverId })
+      .refreshMachines({ serverId, machineId: machine.id })
       .catch(() => {});
-  }, [serverId]);
+  }, [machine.id, serverId]);
 
   const saveFailure: MachineIsolationFailure | null =
     failure?.kind === 'conflict'

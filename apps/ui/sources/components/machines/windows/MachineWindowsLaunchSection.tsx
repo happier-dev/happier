@@ -58,7 +58,7 @@ export const MachineWindowsLaunchSection = React.memo(function MachineWindowsLau
                 t('common.error'),
                 error instanceof Error ? error.message : t('machine.windows.remoteSessionConsoleUpdateFailed'),
             );
-            await sync.refreshMachines();
+            await sync.refreshMachines({ serverId: machineServerId, machineId });
         } finally {
             setIsUpdatingWindowsConsoleMode(false);
         }

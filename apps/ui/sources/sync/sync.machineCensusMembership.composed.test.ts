@@ -326,6 +326,52 @@ describe('Machine census membership through public Sync and real stores', () => 
         }
     });
 
+    it('opens a cold explicit Machine through one exact read without refetching the census', async () => {
+        const accountId = 'machine-detail-cost-account';
+        const fleet = Array.from({ length: 665 }, (_, index) =>
+            createPlainMachineRowFixture({ id: `machine-${index}`, accountId }));
+        const machineId = 'machine-664';
+        const requested: string[] = [];
+        const selections: string[][] = [];
+        let coldRowAvailable = false;
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const home = await restoreServerAccountForTest({
+            serverUrl: 'https://machine-detail-cost.example.test', accountId,
+            request: async (input, init) => {
+                const url = new URL(String(input));
+                requested.push(url.pathname);
+                if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+                if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                if (url.pathname === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+                if (url.pathname === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
+                if (url.pathname === '/v1/machines') return Response.json(coldRowAvailable ? fleet : fleet.slice(0, -1));
+                if (url.pathname === '/v1/machines/read-batch') {
+                    selections.push(JSON.parse(String(init?.body)).machineIds);
+                    return createMachineReadBatchResponseFixture(init?.body, id =>
+                        fleet.find(row => row.id === id && (coldRowAvailable || id !== machineId)) ?? null);
+                }
+                return createEmptyAccountBootstrapHttpResponse(url.pathname, init);
+            },
+        });
+        disposeHome = home.dispose;
+        const { sync } = await import('@/sync/sync');
+        await sync.awaitBootstrapForegroundAcquisition();
+        await sync.refreshMachines();
+        expect(storage.getState().machines[machineId]).toBeUndefined();
+        coldRowAvailable = true;
+        storage.setState(state => ({ machineListStatusByServerId: {
+            ...state.machineListStatusByServerId, [home.serverId]: 'loading',
+        } }));
+        requested.length = 0;
+        selections.length = 0;
+        expect(await sync.ensureMachineInventoryTarget({ serverId: home.serverId, machineId }))
+            .toMatchObject({ id: machineId });
+        expect.soft(selections).toEqual([[machineId]]);
+        expect(requested.filter(path => path === '/v1/machines')).toHaveLength(0);
+    });
+
     it('keeps a fresh Account Machine wake row-scoped instead of repeating the bootstrap snapshot', async () => {
         const accountId = 'machine-wake-cost-account';
         let fleet = Array.from({ length: 137 }, (_, index) => createPlainMachineRowFixture({ id: `wake-${index}`, accountId }));

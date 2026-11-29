@@ -611,7 +611,7 @@ export async function fetchAndApplyMachines(params: {
     } catch (error) {
         // A retired prepared read says nothing about the current Home's availability.
         if (error instanceof StaleServerGenerationError) return;
-        if (shouldContinue()) params.onListUnavailable?.(error);
+        if (!params.exactSelection && shouldContinue()) params.onListUnavailable?.(error);
         if (throwOnError) {
             throw error;
         }
@@ -1093,7 +1093,7 @@ export async function fetchAndApplyMachines(params: {
         const complete = () => {
             if (!shouldContinue()) return;
             if (replace) params.onCensusValidator?.(nextValidator);
-            params.onListComplete?.();
+            if (!params.exactSelection) params.onListComplete?.();
         };
         hydratingPublishedRows = true;
 
@@ -1138,7 +1138,7 @@ export async function fetchAndApplyMachines(params: {
                 complete();
             }).catch((error) => {
                 console.error('[machinesSnapshot] Background hydration failed', error);
-                if (shouldContinue()) params.onListUnavailable?.(error);
+                if (!params.exactSelection && shouldContinue()) params.onListUnavailable?.(error);
             });
         } else complete();
 
@@ -1157,7 +1157,7 @@ export async function fetchAndApplyMachines(params: {
     applyCurrentMachines(decryptedMachines, replace);
     if (shouldContinue()) {
         if (replace) params.onCensusValidator?.(nextValidator);
-        params.onListComplete?.();
+        if (!params.exactSelection) params.onListComplete?.();
     }
     log.log(`🖥️ fetchMachines completed - processed ${decryptedMachines.length} machines`);
 }

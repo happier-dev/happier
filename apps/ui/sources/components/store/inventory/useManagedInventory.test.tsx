@@ -466,6 +466,48 @@ it('uses current native MCP and Machine attention, then removes conditions from 
     await hook.unmount();
 });
 
+it('reuses the held Skill inventory when opening a Machine after Account inventory has loaded', async () => {
+    const origin = 'https://machine-inventory-warm.test';
+    const home = await createSeededSkillsHome(origin, { skills: [{ id: 'review-changes' }],
+        records: [{ key: 'skill-rules', value: { v: 1, rules: [{ id: 'enable-review', skillId: 'review-changes',
+            target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }] } }] });
+    const identity = 'srv_inventory_machine_warm';
+    const { adoptHomeProfile, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+    const profile = await adoptHomeProfile({ source: 'manual', descriptor: {
+        v: 1, homeServerIdentityId: identity, canonicalServerUrl: origin, revision: 1,
+        endpoints: [{ kind: 'https', url: origin }],
+    } });
+    await setActiveServerId(profile.id);
+    const scope = { ...storage.getState().settingsScope!, serverId: identity };
+    storage.setState({ settingsScope: scope, profileScope: scope });
+    await publishMachineInventoryForTest(scope, [createMachineFixture({
+        id: 'nl2', activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!,
+            agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
+    })]);
+    const ready = (view: ReturnType<typeof useManagedInventory>) =>
+        view.families.skill.rows.some(row => row.native.skillId === 'review-changes');
+    const accountView = await renderHook(() => useManagedInventory({
+        scope, machine: null, projectKey: null, presented: true, kinds: ['skill'],
+    }), { wrapper: Boundary });
+    try {
+        await vi.waitFor(() => expect(ready(accountView.getCurrent())).toBe(true));
+        await flushHookEffects();
+        const before = home.requests.length;
+        const machineView = await renderHook(() => useManagedInventory({
+            scope, machine: { serverIdentityId: identity, machineId: 'nl2' },
+            projectKey: null, presented: true, kinds: ['skill'],
+        }), { wrapper: Boundary });
+        try {
+            await vi.waitFor(() => expect(ready(machineView.getCurrent())).toBe(true));
+            await flushHookEffects();
+            expect(home.requests.slice(before).filter(({ path }) =>
+                path.startsWith('/v1/artifacts') || path.startsWith('/v1/account/entity-rows/')
+                || path.startsWith('/v2/account/settings') || path.includes('/saved-secrets/'),
+            )).toEqual([]);
+        } finally { await machineView.unmount(); }
+    } finally { await accountView.unmount(); await home.dispose(); }
+});
+
 it('consumes real Skill library membership and keeps unrelated Artifact arrivals out of inventory publication', async () => {
     const home = await createSeededSkillsHome('https://inventory-skills.test', { skills: [{ id: 'review-changes' }] });
     const scope = storage.getState().settingsScope!;

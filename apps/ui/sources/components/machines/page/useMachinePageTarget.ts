@@ -108,7 +108,7 @@ export type MachinePageTarget = Readonly<{
     namePending?: boolean;
     /** The page is focusing the Home its link names. */
     isServerSwitching: boolean;
-    /** The machine list is being read because the machine is not known yet. */
+    /** The addressed Machine row is being read. */
     isHydratingMachine: boolean;
     /** The focused Home is the one the route names, so machine RPCs reach the right daemon. */
     switchReady: boolean;
@@ -130,7 +130,7 @@ export function useMachinePagePresenceTarget(target: MachinePageTarget): Machine
 
 /**
  * The machine a Machines page (or one of its sub-pages) is about, from the route: which Home it
- * belongs to, focusing that Home when the link names another, and reading the machine list once
+ * belongs to, focusing that Home when the link names another, and reading its row
  * when the machine is not known yet. Every page of one machine resolves it the same way.
  */
 export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePageTarget {
@@ -160,7 +160,6 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
                     serverId: requestedServerId,
                     scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
                 });
-                await sync.refreshMachinesThrottled({ staleMs: 0, force: true });
             } finally {
                 if (!cancelled) setIsServerSwitching(false);
             }
@@ -172,8 +171,7 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
 
     React.useEffect(() => {
         if (!machineId) return;
-        // Skip duplicate hydration refresh while Effect 1 is switching to `requestedServerId`
-        // (Effect 1 already refreshes machines once the server switch completes).
+        // Resolve the addressed row only after its Home is focused.
         if (isServerSwitching || (requestedServerId && !areServerProfileIdentifiersEquivalent(getActiveServerId(), requestedServerId))) {
             return;
         }

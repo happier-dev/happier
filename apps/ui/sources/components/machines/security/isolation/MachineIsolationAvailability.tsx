@@ -48,12 +48,12 @@ export function MachineIsolationOfflineLine(
     testID: string;
   }>,
 ) {
-  const { serverId } = props;
+  const { serverId, machine } = props;
   const retry = React.useCallback(() => {
     void getSyncSingleton()
-      .refreshMachines({ serverId })
+      .refreshMachines({ serverId, machineId: machine.id })
       .catch(() => {});
-  }, [serverId]);
+  }, [machine.id, serverId]);
   return (
     <SurfaceFreshnessLine
       testID={props.testID}

@@ -174,6 +174,34 @@ afterEach(async () => {
 });
 
 describe('MachineActivityWidget', () => {
+  it.each([['small', 1, 32], ['wide', 4, 64]] as const)(
+    'requests only visible activity rows in a %s widget (%i rows, %i Machines)',
+    async (size, visibleRows, fleetSize) => {
+      const machines = Array.from({ length: fleetSize }, (_, index) => machine(
+        `m-${String(index).padStart(3, '0')}`, `Machine ${index}`,
+      ));
+      // Isolate initial reads from the resulting receipt publications.
+      const answer = createDeferred<ReturnType<typeof list>>();
+      const { screen } = await mount({
+        bound: false,
+        size,
+        machines,
+        rpc: method => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? answer.promise : {},
+      });
+      try {
+        const activityRequests = () => transport.rpc.mock.calls.filter(
+          ([request]) => request.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST,
+        );
+        await vi.waitFor(() => expect(activityRequests().length).toBeGreaterThanOrEqual(visibleRows));
+        await flushHookEffects({ cycles: 20, turns: 2 });
+        expect(activityRequests().length).toBe(visibleRows);
+      } finally {
+        await screen.unmount();
+        answer.resolve(list([]));
+      }
+    },
+  );
+
   it.each([true, false])('dates retained receipts after a failed refresh (bound: %s)', async (bound) => {
     const watch = createDeferred<never>();
     const current = machine('m1', 'leeroy-mbp');

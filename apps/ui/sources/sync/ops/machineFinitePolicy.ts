@@ -137,7 +137,7 @@ function createMachineMetadataFieldPort(machineId: string, options?: Readonly<{
             }
             if (answer.result === 'error') return { status: 'unavailable' };
             if (answer.result === 'key-mismatch') {
-                await getSyncSingleton().refreshMachines();
+                await getSyncSingleton().refreshMachines({ serverId: server.serverId, machineId });
                 const latest = await port.read();
                 return latest.status === 'ready'
                     ? { status: 'conflict', metadata: latest.metadata, metadataVersion: latest.metadataVersion }

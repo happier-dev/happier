@@ -514,7 +514,7 @@ import { filterExternalSessionTranscriptAuthorityMessages } from '@/sync/runtime
 import { isMachineReachable, captureMachinePresenceObservation, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isSessionSubmitMachineReachable } from '@/sync/domains/session/input/syncBackedSubmitPort';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { readMachineInventoryRowReadiness, resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { readStoredSessionRawRecord } from '@/sync/runtime/readStoredSessionContent';
 import {
     persistSessionTranscriptMessage as persistSessionTranscriptMessageAtOwner,
@@ -8462,22 +8462,14 @@ class Sync {
         return new Uint8Array(key);
     }
 
-    /** Explicit work opens a cold or pending row; settled rows and absence need no new census. */
+    /** Explicit work opens a cold or pending row; settled rows need no new read. */
     public ensureMachineInventoryTarget = async (params: Readonly<{ serverId: string; machineId: string }>): Promise<Machine | null> => {
         const state = storage.getState();
         const retained = resolveServerScopedMachine(state, params.serverId, params.machineId);
         if (retained && readMachineInventoryRowReadiness(retained) !== 'pending') return retained;
-        const inventory = resolveServerScopedMachineInventory({
-            serverId: params.serverId,
-            activeServerId: this.getAppliedTransportTarget()?.serverId ?? '',
-            activeMachines: Object.values(state.machines),
-            machineListByServerId: state.machineListByServerId,
-            machineListStatusByServerId: state.machineListStatusByServerId,
-        });
-        if (!retained && inventory.status === 'idle' && inventory.machines !== null) return null;
         // Captured Account Actions can run without an attached Sync runtime.
         // Their existing exact Account reader owns that case; absence of a loader is not a read failure.
-        await this.refreshAttachedMachineInventory(params.serverId);
+        await this.refreshAttachedMachineInventory(params.serverId, params.machineId);
         return resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
     }
 
@@ -8486,7 +8478,8 @@ class Sync {
             const { refreshConcurrentMachineList } = await import('./runtime/orchestration/concurrentSessionCache');
             return refreshConcurrentMachineList(serverId, machineId);
         }
-        await this.fetchMachines(machineId ? [machineId] : undefined);
+        if (machineId) await this.fetchMachinesOnce([machineId], true);
+        else await this.fetchMachines();
         return true;
     }
 
@@ -10258,7 +10251,7 @@ class Sync {
         return read;
     };
 
-    private fetchMachinesOnce = async (machineIds?: readonly string[]) => {
+    private fetchMachinesOnce = async (machineIds?: readonly string[], exactSelection?: true) => {
         if (!await this.awaitBootstrapForegroundAcquisition()) return;
         if (!this.credentials) return;
         const credentials = this.credentials;
@@ -10282,6 +10275,7 @@ class Sync {
         await fetchAndApplyMachines({
             credentials,
             machineIds,
+            exactSelection,
             censusValidator: !machineIds && validator?.isCurrent() ? validator.value : undefined,
             onCensusValidator: value => {
                 if (validatorIsCurrent()) this.machineCensusValidator = value ? { value, isCurrent: validatorIsCurrent } : null;
