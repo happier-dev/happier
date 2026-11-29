@@ -279,6 +279,7 @@ export type { PublicProfileReadResultV1 } from './usage.js';
 export type { PublicProfileSnapshotV1 } from './usage.js';
 export type { PublicProfileViewV1 } from './usage.js';
 export type { PublicUsageFactsV1 } from './usage.js';
+export { SSH_HARDENING_RECIPE_REF_V1 } from './machineSetup.js';
 export type { ReadonlyAuthorDeclaration } from './definePlugin.js';
 export { SFTP_BACKUP_DESTINATION_REF_V1 } from './backupDestinations.js';
 export type { SavedHealthCheckSelectorV1 } from './healthCheckKinds.js';

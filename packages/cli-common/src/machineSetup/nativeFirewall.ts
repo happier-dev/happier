@@ -1,11 +1,11 @@
-import { chmod, chown, lstat, mkdir, readFile, readlink, rmdir, unlink } from 'node:fs/promises';
-import { basename, dirname } from 'node:path';
+import { chmod, chown, lstat, mkdir, readFile, rmdir, unlink } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import type { MachineFirewallRecoveryV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineSetupEffectError, type MachineRecipeStepV1, type MachineSetupStepObservationV1, type MachineSetupNativeStageV1 } from './index.js';
 import type { NativeRun } from './nativeSystemBackend.js';
-import { nativeSocketSshReader } from './nativeFirewallSshSockets.js';
+import { readNativeTcpListeners } from './nativeFirewallSshSockets.js';
 import { observeNativeCaddyFirewallBindings, readCaddyContainerFirewallExposures } from './nativeCaddy.js';
 import { nativeFirewallTransitionObservationStepId, readNativeFirewallPrivateWorkloads, replaceNativeFirewallPrivateWorkloads } from './nativeFirewallWorkloads.js';
 import type { MachineFirewallPrivateWorkloadBindingsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
@@ -163,16 +163,59 @@ function normalizedIp(address: string): string | null {
     if (isIP(address) === 4) return address;
     return isIP(address) === 6 && !address.includes('%') ? new URL(`http://[${address}]`).hostname : null;
 }
+function nativeInputChains(items: readonly unknown[]) {
+    return items.flatMap(item => {
+        const chain = record(record(item)?.chain);
+        return chain?.hook === 'input' || chain?.type === 'filter'
+            && (chain.hook === 'ingress' || chain.hook === 'prerouting') ? [chain] : [];
+    });
+}
+
+function ownedInputChain(chain: ReturnType<typeof nativeInputChains>[number] | undefined) {
+    return chain?.family === 'inet' && chain.table === 'happier' && chain.hook === 'input'
+        && chain.type === 'filter' && typeof chain.name === 'string' && ['accept', 'drop'].includes(String(chain.policy))
+        ? chain : undefined;
+}
+
+/** Read the supported kernel input policy. A foreign rule set has no inferred effective policy. */
+export function readNativeFirewallInputPosture(value: unknown): 'effective' | 'ineffective' | 'absent' | null {
+    const items: unknown = record(value)?.nftables;
+    if (!Array.isArray(items)) return null;
+    const chains = nativeInputChains(items);
+    if (chains.length === 0) return 'absent';
+    const chain = chains.length === 1 ? ownedInputChain(chains[0]) : undefined;
+    if (!chain) return null;
+    const expressions = items.flatMap(item => {
+        const rule = record(record(item)?.rule);
+        return rule?.family === 'inet' && rule.table === 'happier' && rule.chain === chain.name ? [rule.expr] : [];
+    });
+    const rules: Record<string, unknown>[][] = [];
+    for (const expr of expressions) {
+        if (!Array.isArray(expr)) return null;
+        const nodes = expr.map(record);
+        if (nodes.some(node => !node)) return null;
+        rules.push(nodes.filter((node): node is Record<string, unknown> => node !== undefined && !('counter' in node)));
+    }
+    const priorAcceptAll = rules.some(rule => rule.length === 1 && 'accept' in rule[0]!);
+    if (priorAcceptAll) return 'ineffective';
+    if (chain.policy === 'drop') return 'effective';
+    const last = rules.at(-1);
+    if (last?.length !== 2 || !('drop' in last[1]!)) return 'ineffective';
+    const match = record(last[0]?.match);
+    return record(record(match?.left)?.ct)?.key === 'state' && (match?.op === '==' || match?.op === 'in')
+        && (match.right === 'new' || Array.isArray(match.right) && match.right.length === 1 && match.right[0] === 'new')
+        ? 'effective' : null;
+}
+
 /** Only the native owner's supported input-policy vocabulary is proved here.
  * Unknown expressions/jumps are unavailable, never a guessed inverse policy.
  * Source-restricted deny/subtraction is intentionally not approximated. */
-function retainedSources(value: unknown, endpoint: Omit<SshEndpoint, 'sourceCidrs'>): string[] | null {
+export function readNativeFirewallSshSources(value: unknown, endpoint: Omit<SshEndpoint, 'sourceCidrs'>): string[] | null {
     const items = record(value)?.nftables;
     if (!Array.isArray(items)) return null;
-    const chains = items.map(item => record(record(item)?.chain)).filter(chain => chain?.hook === 'input');
-    const chain = chains.length === 1 ? chains[0] : undefined;
-    if (!chain || chain.family !== 'inet' || chain.table !== 'happier' || chain.type !== 'filter'
-        || typeof chain.name !== 'string' || !['accept', 'drop'].includes(String(chain.policy))) return null;
+    const chains = nativeInputChains(items);
+    const chain = chains.length === 1 ? ownedInputChain(chains[0]) : undefined;
+    if (!chain) return null;
     const family = isIP(endpoint.hostAddress), anySource = family === 4 ? '0.0.0.0/0' : '::/0';
     const sources: string[] = [];
     const matches = (actual: string | number, expected: unknown): boolean | null => {
@@ -361,56 +404,25 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
             privateScopeAvailable = true;
             requiredFact = 'sshListeners';
             const retainedSshEndpoints: SshEndpoint[] = [];
-            const executablePaths = new Map<number, string>();
-            const socketSsh = nativeSocketSshReader(output);
-            for (const family of [4, 6]) {
-                const sockets = await output('ss', [`-${family}`, '-H', '-ltnp']);
-                for (const line of sockets.split('\n').filter(value => value.trim())) {
-                    const columns = line.trim().split(/\s+/);
-                    if (columns[0] !== 'LISTEN' || columns.length < 6) throw new MachineSetupEffectError('required_fact_unavailable');
-                    const owners = [...line.matchAll(/\("[^"]+",pid=(\d+),fd=\d+\)/g)].map(match => Number(match[1]));
-                    if (!owners.length) throw new MachineSetupEffectError('required_fact_unavailable');
-                    let ssh = false;
-                    for (const pid of owners) {
-                        let executable = executablePaths.get(pid);
-                        if (!executable) {
-                            executable = await readlink(`/proc/${pid}/exe`);
-                            if (basename(executable.replace(/ \(deleted\)$/, '')) === 'sshd'
-                                || pid === 1 && basename(executable) === 'systemd') {
-                                // A name alone is not a system SSH identity.
-                                // Reuse the native executable owner; the sshd
-                                // process itself may legitimately be non-root.
-                                requiredFact = 'sshExecutableIdentity';
-                                await assertProtectedNativeTarget(executable, 0, true);
-                                requiredFact = 'sshListeners';
-                            }
-                            executablePaths.set(pid, executable);
-                        }
-                        if (basename(executable.replace(/ \(deleted\)$/, '')) === 'sshd') ssh = true;
-                        else if (pid === 1 && basename(executable) === 'systemd') {
-                            if (await socketSsh(columns[3]!)) ssh = true;
-                        }
-                    }
-                    if (!ssh) continue;
-                    const local = columns[3]!, colon = local.lastIndexOf(':');
-                    const rawAddress = local.slice(0, colon).replace(/^\[|\]$/g, '');
-                    const hostAddress = rawAddress === '*' ? family === 4 ? '0.0.0.0' : '::' : rawAddress;
-                    const port = Number(local.slice(colon + 1));
-                    if (colon < 1 || hostAddress.includes('%') || isIP(hostAddress) !== family || !Number.isInteger(port) || port < 1 || port > 65535) {
-                        throw new MachineSetupEffectError('required_fact_unavailable');
-                    }
-                    const wildcard = hostAddress === '0.0.0.0' || hostAddress === '::';
-                    const boundInterfaces = wildcard ? Object.entries(interfaces).filter(([, entries]) =>
-                        entries?.some(entry => !entry.internal && isIP(entry.address) === family)).map(([name]) => name)
-                        : Object.entries(interfaces).filter(([, entries]) =>
-                        entries?.some(entry => normalizedIp(entry.address) === normalizedIp(hostAddress))).map(([name]) => name);
-                    if (!wildcard && boundInterfaces.length !== 1) throw new MachineSetupEffectError('required_fact_unavailable');
-                    for (const interfaceName of boundInterfaces) {
-                        if (!interfaces[interfaceName]?.some(entry =>
-                            !entry.internal && isIP(entry.address) === family)) continue;
-                        if (!retainedSshEndpoints.some(item => item.interfaceName === interfaceName && item.hostAddress === hostAddress && item.port === port)) {
-                            retainedSshEndpoints.push({ interfaceName, hostAddress, port, sourceCidrs: [family === 4 ? '0.0.0.0/0' : '::/0'] });
-                        }
+            const listeners = await readNativeTcpListeners(output, { scope: 'strict-ssh',
+                assertExecutable: async executable => {
+                    requiredFact = 'sshExecutableIdentity';
+                    await assertProtectedNativeTarget(executable, 0, true);
+                    requiredFact = 'sshListeners';
+                },
+            });
+            for (const { hostAddress, port, family } of listeners) {
+                const wildcard = hostAddress === '0.0.0.0' || hostAddress === '::';
+                const boundInterfaces = wildcard ? Object.entries(interfaces).filter(([, entries]) =>
+                    entries?.some(entry => !entry.internal && isIP(entry.address) === family)).map(([name]) => name)
+                    : Object.entries(interfaces).filter(([, entries]) =>
+                    entries?.some(entry => normalizedIp(entry.address) === normalizedIp(hostAddress))).map(([name]) => name);
+                if (!wildcard && boundInterfaces.length !== 1) throw new MachineSetupEffectError('required_fact_unavailable');
+                for (const interfaceName of boundInterfaces) {
+                    if (!interfaces[interfaceName]?.some(entry =>
+                        !entry.internal && isIP(entry.address) === family)) continue;
+                    if (!retainedSshEndpoints.some(item => item.interfaceName === interfaceName && item.hostAddress === hostAddress && item.port === port)) {
+                        retainedSshEndpoints.push({ interfaceName, hostAddress, port, sourceCidrs: [family === 4 ? '0.0.0.0/0' : '::/0'] });
                     }
                 }
             }
@@ -418,7 +430,7 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
                 requiredFact = 'retainedSshPolicy';
                 const policy: unknown = JSON.parse(await output(nft, ['-j', 'list', 'table', 'inet', 'happier']));
                 for (const endpoint of retainedSshEndpoints) {
-                    const sources = retainedSources(policy, endpoint);
+                    const sources = readNativeFirewallSshSources(policy, endpoint);
                     if (sources === null) throw new MachineSetupEffectError('required_fact_unavailable');
                     endpoint.sourceCidrs = sources;
                 }

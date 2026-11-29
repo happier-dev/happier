@@ -5,12 +5,21 @@ import type { MachineSetupPackageHoldV1 } from '@happier-dev/protocol/machines/s
 import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
 import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
+import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentDomainMutationResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { describeMachineSetupReason } from '@/components/machines/setup/machineSetupReasonText';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { ActionConfirmationReviewFacts } from '@/components/approvals/ActionConfirmationReview';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { Modal } from '@/modal';
+import { randomUUID } from '@/platform/randomUUID';
+import { readLocalServiceActionOutcome } from '@/components/sessions/localServices/localServiceActionOutcome';
 import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -47,12 +56,13 @@ import {
   type MachineUpdatesReview,
 } from './useMachineUpdatesReview';
 
-export type MachineUpdatesModel = Omit<ReturnType<typeof useMachineUpdates>, 'projection'>;
+export type MachineUpdatesModel = Omit<ReturnType<typeof useMachineUpdates>, 'projection' | 'publishedUpdates'>;
 
 type MachineSecurityRecovery = NonNullable<Extract<MachineSecurityInspectResultV1['rows'][number], { state: 'unread' }>['recovery']>;
+type MachineSecurityRepair = NonNullable<MachineSecurityInspectResultV1['rows'][number]['repair']>;
 
 export type MachineSecurityRepairControls = Readonly<{
-  onFix: (repair: NonNullable<MachineSecurityInspectResultV1['rows'][number]['repair']>) => void;
+  onFix: (repair: MachineSecurityRepair) => void;
   /** A Not checked row's recovery: the explicit Security reread, or the Administrator power review brought into view. */
   onRecover: (recovery: MachineSecurityRecovery) => void;
   busy: boolean;
@@ -96,6 +106,7 @@ export function MachineSecuritySection(
     shared: boolean;
     updates: MachineUpdatesModel;
     renderGrade?: (fix: MachineSecurityRepairControls) => React.ReactNode;
+    onOpenRepair?: (repair: MachineSecurityRepair) => void;
     /** How the Machine is reached and who shares it, placed after administrator power (P-M2 order). */
     reach?: React.ReactNode;
   }>,
@@ -103,6 +114,42 @@ export function MachineSecuritySection(
   const router = useRouter();
   const { updates } = props;
   const { refresh } = updates;
+  const repairActions = useMountedActionExecution(props.serverId);
+  const [routeRepairPending, setRouteRepairPending] = React.useState(false);
+  const reviewRoute = async (repair: Extract<MachineSecurityRepair,
+    { actionId: typeof DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1 | typeof LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 }>) => {
+    if (routeRepairPending || !repairActions.binding) return;
+    setRouteRepairPending(true);
+    try {
+      const result = await (repair.actionId === LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1
+        ? repairActions.executeForPresentation(repair.actionId, repair.target)
+        : repairActions.executeForPresentation(repair.actionId, {
+          environmentId: repair.target.environmentId, domainId: repair.target.domainId,
+          expectedRevision: repair.target.expectedRevision, expectedDomainRevision: repair.target.expectedDomainRevision,
+          serverId: repairActions.binding.scope.serverId, requestKey: randomUUID(),
+        }));
+      if (!result) return;
+      const payload = result.ok ? result.result : result;
+      if (result.ok && repair.actionId === DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1) {
+        const domain = DeploymentDomainMutationResultV1Schema.parse(result.result);
+        if (domain.ok) await refresh('settled');
+        else Modal.alert(t('common.requestFailed'), resolveActionExecutionErrorMessage(
+          { ...domain, errorCode: domain.error }, t('common.requestFailed'), { closedCodesOnly: true }));
+        return;
+      }
+      const outcome = readLocalServiceActionOutcome(payload);
+      if (outcome.kind === 'succeeded') await refresh('settled');
+      else if (outcome.kind === 'failed' || outcome.kind === 'outcome_unknown') {
+        Modal.alert(t('common.requestFailed'), resolveActionExecutionErrorMessage(payload,
+          t('common.requestFailed'), { closedCodesOnly: true }));
+      }
+    } catch (error) {
+      Modal.alert(t('common.requestFailed'), resolveActionExecutionErrorMessage(error,
+        t('common.requestFailed'), { closedCodesOnly: true }));
+    } finally {
+      setRouteRepairPending(false);
+    }
+  };
   const { happier, store } = useMachineUpdateRows(props.machineId);
   const onSettled = React.useCallback(() => {
     void refresh();
@@ -155,7 +202,7 @@ export function MachineSecuritySection(
   const fix: MachineSecurityRepairControls = {
     canFix: props.canManage && props.online === true,
     canRecheck: props.online === true,
-    busy: isMachineUpdateReviewBusy(controls.review) || updates.refreshing
+    busy: isMachineUpdateReviewBusy(controls.review) || updates.refreshing || routeRepairPending
       || controls.reboot.kind === 'starting' || controls.reboot.kind === 'restarting',
     onRecover: (recovery) => {
       // A fresh read, never the settled one: the person asked the Machine again.
@@ -164,10 +211,18 @@ export function MachineSecuritySection(
     },
     onFix: (repair) => {
       if (repair.actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1) {
-        controls.onPrepare(repair.inputHints.scope);
-      } else if (controls.canReboot) {
-        controls.onReboot();
-      }
+        if ('scope' in repair.inputHints) controls.onPrepare(repair.inputHints.scope);
+        else if (repairActions.binding) {
+          const scope = repairActions.binding.scope;
+          router.push(buildStoreListingRoute({ type: 'software', value: repair.inputHints.recipe,
+            target: { scope, machine: { serverIdentityId: scope.serverId, machineId: repair.target.machineId } } }) as never);
+        }
+      } else if (repair.actionId === MACHINE_REBOOT_ACTION_IDS[0]) {
+        if (controls.canReboot) controls.onReboot();
+      } else if (repair.actionId === LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1
+        || repair.actionId === DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1) {
+        void reviewRoute(repair);
+      } else props.onOpenRepair?.(repair);
     },
   };
   return (

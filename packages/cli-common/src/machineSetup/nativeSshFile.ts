@@ -38,19 +38,33 @@ function includeArguments(line: string): string[] | undefined {
     return result;
 }
 
-async function ssh(run: NativeRun, args: readonly string[]) {
+async function runSshd(run: NativeRun, args: readonly string[]) {
     const result = await run('/usr/sbin/sshd', args, { LC_ALL: 'C' });
     if (result.errorCode === 'ENOENT') throw new MachineSetupEffectError('required_fact_unavailable');
-    if (result.errorCode === 'EACCES' || result.errorCode === 'EPERM') throw new MachineSetupEffectError('needs_admin_to_check');
+    if (result.errorCode === 'EACCES' || result.errorCode === 'EPERM' || result.code !== 0 && /permission denied/i.test(result.stderr)) {
+        throw new MachineSetupEffectError('needs_admin_to_check');
+    }
     if (result.code !== 0) throw new MachineSetupEffectError('validation_failed');
-    return result.stdout;
+    return result;
 }
 
-async function effective(run: NativeRun, mainPath: string, context: NativeSshProbe['contexts'][number]) {
-    return ssh(run, ['-T', '-f', mainPath, '-C', `user=${context.user},host=${context.host},addr=${context.address}`]);
+const ssh = async (run: NativeRun, args: readonly string[]) => (await runSshd(run, args)).stdout;
+
+type NativeSshContext = Pick<NativeSshProbe['contexts'][number], 'user' | 'host' | 'address'>
+    & Readonly<{ localAddress?: string; localPort?: number }>;
+
+function connectionTestArgs(mainPath: string, context: NativeSshContext) {
+    const fields = [`user=${context.user}`, `host=${context.host}`, `addr=${context.address}`];
+    if (context.localAddress !== undefined) fields.push(`laddr=${context.localAddress}`);
+    if (context.localPort !== undefined) fields.push(`lport=${context.localPort}`);
+    return ['-T', '-f', mainPath, '-C', fields.join(',')];
 }
 
-function satisfies(output: string, expected: Readonly<Record<string, string>>) {
+async function effective(run: NativeRun, mainPath: string, context: NativeSshContext) {
+    return ssh(run, connectionTestArgs(mainPath, context));
+}
+
+function parseEffectiveSshPolicy(output: string) {
     const actual = new Map<string, string[]>();
     for (const line of output.trim().split('\n')) {
         const separator = line.indexOf(' ');
@@ -58,7 +72,21 @@ function satisfies(output: string, expected: Readonly<Record<string, string>>) {
         const key = line.slice(0, separator).toLowerCase();
         actual.set(key, [...(actual.get(key) ?? []), line.slice(separator + 1).trim()]);
     }
+    return actual;
+}
+
+function satisfies(output: string, expected: Readonly<Record<string, string>>) {
+    const actual = parseEffectiveSshPolicy(output);
     return Object.entries(expected).every(([key, value]) => actual.get(key.toLowerCase())?.join('\n') === value);
+}
+
+/** Native sshd resolves supported directives and Match blocks for a connection. */
+export async function readNativeEffectiveSshPolicy(run: NativeRun, context: NativeSshContext) {
+    const result = await runSshd(run, ['-ddd', ...connectionTestArgs(mainConfiguration, context)]);
+    // The native parser observes Match across the entire Include graph. A single
+    // connection context cannot prove that a different source/user is denied.
+    const hasMatch = /^debug3: checking (?:match for |syntax for 'Match )/m.test(result.stderr);
+    return { options: parseEffectiveSshPolicy(result.stdout), hasMatch };
 }
 
 /**

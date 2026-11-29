@@ -13,6 +13,7 @@ import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSof
 import { projectMachineSecurity } from './projectMachineSecurity';
 
 const homeDatabase = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null }));
+const unsupportedHostSecurity = { machineSecurityNative: { platform: 'darwin' } } as const;
 vi.mock('../../../../server/sources/storage/db', () => ({
   db: {
     machine: {
@@ -27,7 +28,7 @@ vi.mock('../../../../server/sources/storage/db', () => ({
 
 describe('Machine Security inspection', () => {
   it.skipIf(process.platform !== 'linux')('reads a failing update and its review target, then refuses to grade stale evidence', async () => {
-    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', machineSecurity: unsupportedHostSecurity });
     const input = { machineId: fixture.machine.id };
     const requester = fixture.context('machines.setup.plan');
     const invoke = (settled?: 'settled') => fixture.client.invokeLocalMachineAction(RPC_METHODS.MACHINES_SECURITY_INSPECT, {
@@ -127,7 +128,7 @@ printf '%s\\n' '{"architecture":"amd64","packages":[{"name":"hello","version":"1
   });
 
   it.skipIf(process.platform !== 'linux')('admits a different Account through Home and refuses an ungranted Account before native work', async () => {
-    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', machineSecurity: unsupportedHostSecurity });
     const manager: unknown = Reflect.get(fixture.client, 'rpcHandlerManager');
     if (!(manager instanceof RpcHandlerManager)) throw new Error('Expected installed daemon RPC owner');
     const machineId = fixture.machine.id;

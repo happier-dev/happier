@@ -29,6 +29,7 @@ export function isContributedActionRoot(actionId: string): boolean {
   return actionId === ACTION_INVOKE_ACTION_ID_V1 || parseQualifiedPluginActionId(actionId) !== null;
 }
 export const PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 = 'projects.service.relocate' as const;
+export const LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 = 'localServices.publicPreview.revoke' as const;
 export const SESSION_SUBAGENTS_LIST_ACTION_ID = 'sessions.subagents.list' as const;
 export const SESSION_SUBAGENTS_GET_ACTION_ID = 'sessions.subagents.get' as const;
 export const REVIEW_START_ACTION_ID_V1 = 'review.start' as const;
@@ -993,7 +994,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   local_services_public_preview: [
     'localServices.publicPreview.create',
     'localServices.publicPreview.status',
-    'localServices.publicPreview.revoke',
+    LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1,
     'localServices.publicPreview.copyUrl',
   ],
   local_services_actions: [

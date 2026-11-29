@@ -28,6 +28,10 @@ export { assertAgentIsolationLaunchPrincipal, buildAgentIsolationBootstrapSteps,
 export { buildUserManagerGroupRefreshStep } from './userManagerGroups.js';
 export { machineStateRootStep } from './stateRoot.js';
 export { assertProtectedNativeTarget, inspectNativeAncestors, isMissingNativeFile } from './nativeFileSafety.js';
+export { readNativeFirewallInputPosture, readNativeFirewallSshSources } from './nativeFirewall.js';
+export { parseNativeListenerAddress, readNativeTcpListeners } from './nativeFirewallSshSockets.js';
+export { readNativeEffectiveSshPolicy } from './nativeSshFile.js';
+export type { NativeRun } from './nativeSystemBackend.js';
 
 /** Both declarations can change the daemon account's supplementary groups. */
 export function machineSetupStepChangesDaemonGroupsV1(step: MachineRecipeStepV1, daemonUsername: string): boolean {

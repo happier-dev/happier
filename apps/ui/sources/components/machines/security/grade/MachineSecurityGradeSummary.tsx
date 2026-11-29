@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 
 import type { MachineSecurityRepairControls } from '@/components/machines/security/MachineSecuritySection';
 import { describeMachineSetupReason, type MachineSetupObservationReason } from '@/components/machines/setup/machineSetupReasonText';
@@ -52,7 +53,7 @@ export function machineSecurityGradeView(security: Readonly<{
   return { kind: 'reading' };
 }
 
-const SECTION_ORDER = ['fail', 'unread', 'pass'] as const;
+const SECTION_ORDER = ['fail', 'unread', 'pass', 'inapplicable'] as const;
 
 /**
  * Machine → Security's lead (plan U1c, lab servers-ia round 3 Q10): the grade card, then To fix, Not checked and
@@ -88,7 +89,7 @@ export function MachineSecurityGradeSummary(
         rows={visible}
       />
       {SECTION_ORDER.map((state) => {
-        const rows = visible.filter((row) => row.state === state);
+        const rows = view.result.rows.filter((row) => row.state === state);
         if (rows.length === 0) return null;
         return (
           <ItemGroup
@@ -97,8 +98,10 @@ export function MachineSecurityGradeSummary(
             title={t(SECTION_TITLE[state])}
             titleAccessory={<SectionCount count={rows.length} />}
           >
-            {rows.map((row) => (
-              <CheckRow key={row.check} row={row} fix={props.fix} />
+            {rows.map((row, index) => (
+              <CheckRow key={row.repair ? JSON.stringify(row.repair.target) + row.check : `${row.check}:${index}`}
+                row={row} fix={props.fix} suffix={row.check === 'privateExposure' && rows[index - 1]?.check === row.check
+                  ? `-${index}` : ''} />
             ))}
           </ItemGroup>
         );
@@ -111,6 +114,7 @@ const SECTION_TITLE = {
   fail: 'machineDetailPage.security.grade.toFixTitle',
   unread: 'machineDetailPage.security.grade.notCheckedTitle',
   pass: 'machineDetailPage.security.grade.passedTitle',
+  inapplicable: 'machineDetailPage.security.grade.inapplicableTitle',
 } as const;
 
 function SectionCount(props: Readonly<{ count: number }>) {
@@ -297,9 +301,9 @@ function EvidenceBar(props: Readonly<{ rows: readonly Row[] }>) {
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      {props.rows.map((row) => (
+      {props.rows.map((row, index) => (
         <View
-          key={row.check}
+          key={`${row.check}:${index}`}
           style={[
             styles.segment,
             row.state === 'fail'
@@ -319,7 +323,7 @@ function EvidenceBar(props: Readonly<{ rows: readonly Row[] }>) {
 }
 
 function CheckRow(
-  props: Readonly<{ row: Row; fix: MachineSecurityFixControls }>,
+  props: Readonly<{ row: Row; fix: MachineSecurityFixControls; suffix: string }>,
 ) {
   const { theme } = useUnistyles();
   const { row, fix } = props;
@@ -348,7 +352,7 @@ function CheckRow(
     );
   return (
     <Item
-      testID={`machine-security-grade-row-${row.check}`}
+      testID={`machine-security-grade-row-${row.check}${props.suffix}`}
       mode="info"
       icon={glyph}
       title={copy.title}
@@ -357,14 +361,13 @@ function CheckRow(
       rightElement={
         repair && fix.canFix ? (
           <RoundButton
-            testID={`machine-security-grade-fix-${row.check}`}
+            testID={`machine-security-grade-fix-${row.check}${props.suffix}`}
             size="small"
             display="secondary"
-            title={t(
-              repair.actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1
-                ? 'machineDetailPage.security.grade.reviewUpdates'
-                : 'machineDetailPage.security.restart',
-            )}
+            title={t(repair.actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1 && 'scope' in repair.inputHints
+              ? 'machineDetailPage.security.grade.reviewUpdates'
+              : repair.actionId === MACHINE_REBOOT_ACTION_IDS[0] ? 'machineDetailPage.security.restart'
+                : 'machineDetailPage.security.grade.reviewControl')}
             disabled={fix.busy}
             onPress={() => fix.onFix(repair)}
           />
@@ -400,7 +403,9 @@ const CHECK_KEYS = {
 
 const PROJECTION_REASON_KEYS = {
   ssh_reachability_unobserved: 'machineDetailPage.security.grade.reasons.sshReachabilityUnobserved',
+  ssh_policy_unobserved: 'machineDetailPage.security.grade.reasons.sshPolicyUnobserved',
   private_routes_unobserved: 'machineDetailPage.security.grade.reasons.privateRoutesUnobserved',
+  private_routes_restricted: 'machineDetailPage.security.grade.reasons.privateRoutesRestricted',
   firewall_unobserved: 'machineDetailPage.security.grade.reasons.firewallUnobserved',
   isolation_unobserved: 'machineDetailPage.security.grade.reasons.isolationUnobserved',
   updates_unsupported: 'machineDetailPage.security.grade.reasons.updatesUnsupported',
@@ -415,6 +420,12 @@ function describeUnreadReason(reason: UnreadRow['reason']): string {
     : describeMachineSetupReason(reason as MachineSetupObservationReason);
 }
 
+const INAPPLICABLE_REASON_KEYS = {
+  no_network_ingress: 'machineDetailPage.security.grade.reasons.noNetworkIngress',
+  no_reachable_ssh_listener: 'machineDetailPage.security.grade.reasons.noReachableSshListener',
+  no_agent_sessions: 'machineDetailPage.security.grade.reasons.noAgentSessions',
+} as const;
+
 /** Words for one row from its check, state and evidence. A Not checked row is named by its check (the section says
  * it was not checked) and says its own evidence gap from the projection's typed reason. */
 export function describeCheck(
@@ -423,6 +434,11 @@ export function describeCheck(
   const key = CHECK_KEYS[row.check];
   if (row.state === 'unread')
     return { title: t(`${key}.unread`), detail: describeUnreadReason(row.reason) };
+  if (row.state === 'inapplicable') {
+    const reason = row.reason;
+    return { title: t(`${key}.unread`), detail: reason && Object.hasOwn(INAPPLICABLE_REASON_KEYS, reason)
+      ? t(INAPPLICABLE_REASON_KEYS[reason as keyof typeof INAPPLICABLE_REASON_KEYS]) : null };
+  }
   if (row.check === 'osUpdates' && row.state === 'fail') {
     const security = row.evidence?.pendingSecurity ?? 0;
     const all = row.evidence?.pendingAll ?? null;

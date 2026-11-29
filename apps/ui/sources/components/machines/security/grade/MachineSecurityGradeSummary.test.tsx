@@ -43,7 +43,7 @@ const failing = (): MachineSecurityInspectResultV1 => ({
       evidence: { rebootNeeded: false },
     },
     { check: 'firewall', state: 'unread', reason: 'needs_admin_to_check' },
-    { check: 'isolation', state: 'inapplicable' },
+    { check: 'isolation', state: 'inapplicable', reason: 'no_agent_sessions' },
   ],
   updates,
 });
@@ -85,12 +85,8 @@ describe('Machine Security grade summary', () => {
     expect(inSection('fail', 'osUpdates')).toBe(true);
     expect(inSection('pass', 'rebootRequired')).toBe(true);
     expect(inSection('unread', 'firewall')).toBe(true);
-    // An inapplicable check is not a row and not a segment.
-    expect(
-      screen.findAll(
-        (node) => node.props?.testID === 'machine-security-grade-row-isolation',
-      ),
-    ).toHaveLength(0);
+    expect(inSection('inapplicable', 'isolation')).toBe(true);
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.security.grade.reasons.noAgentSessions'));
     // The grade is the projection's letter; the unread check says why it was not read.
     expect(
       screen.findByTestId('machine-security-grade.tile')?.props

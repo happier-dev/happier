@@ -126,6 +126,7 @@ export {
 } from './externalActionApi.js';
 export {
   ACTION_ID_FAMILIES_V1,
+  LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1,
   isSessionAccessActionId,
   type SessionAccessActionId,
   ACTION_IDS,

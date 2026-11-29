@@ -1,4 +1,4 @@
-import type { MachineRecipeV1 } from '@happier-dev/plugin-sdk';
+import { SSH_HARDENING_RECIPE_REF_V1, type MachineRecipeV1 } from '@happier-dev/plugin-sdk';
 
 const input = (path: string) => ({ kind: 'input' as const, path });
 const port = { kind: 'template' as const, value: '{port}', variables: { port: input('currentPort') } };
@@ -30,7 +30,7 @@ const service = { id: 'ssh-service', kind: 'serviceUnit' as const, unit: input('
 
 /** The native owner proves Include ordering, candidate validity and effective policy. */
 export const sshHardening: Omit<MachineRecipeV1, 'id'> = {
-  revision: '1', title: 'SSH hardening',
+  revision: SSH_HARDENING_RECIPE_REF_V1.revision, title: 'SSH hardening',
   description: 'Key-only administrator access, no root login or forwarding. Keep the current SSH port and the platform PAM policy.',
   inputSchema: { type: 'object', properties: {
     administrator: { type: 'object', properties: {

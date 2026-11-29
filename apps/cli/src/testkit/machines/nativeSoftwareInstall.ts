@@ -107,7 +107,9 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   unprivilegedPackageFactUnavailable?: 'presence' | 'locks';
   accountEncryptionMode?: 'plain' | 'e2ee';
   accountRecoverySecret?: Uint8Array;
-  adminAccessMode?: 'none' | 'preauthorized';
+  adminAccessMode?: 'none' | 'ask' | 'preauthorized';
+  machineSecurity?: Pick<import('@/api/apiMachine').ApiMachineClientLifecycleDependencies,
+    'machineSecurityNative' | 'readMachineSecurityPrivateRoutes' | 'readMachineSecurityAgentUse'>;
   agentIsolation?: import('@/api/apiMachine').ApiMachineClientLifecycleDependencies['agentIsolation'];
   machineId?: string;
   homeId?: string;
@@ -214,7 +216,8 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey, randomBytes })).toString('base64'),
   }), metadata: {
     host: 'worker', platform: 'linux', happyCliVersion: 'dev', homeDir: directory, happyHomeDir: configuration.happyHomeDir,
-    adminAccess: { version: 1, mode: options.adminAccessMode ?? (scenario === 'apt' || firstPresence || excludedToSelected || nativeConfirmed ? 'preauthorized' : 'none') },
+    adminAccess: options.adminAccessMode === 'ask' ? { version: 1, mode: 'ask', administratorUsername: 'operator' }
+      : { version: 1, mode: options.adminAccessMode ?? (scenario === 'apt' || firstPresence || excludedToSelected || nativeConfirmed ? 'preauthorized' : 'none') },
     ...(options.agentIsolation ? { agentIsolation: { enabled: true } } : {}),
     ...(initialDesired ? { setup: initialDesired } : {}),
   }, metadataVersion: 0, daemonState: { status: 'running' }, daemonStateVersion: 0 };
@@ -226,7 +229,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   let capabilitiesRevision = 0;
   recordFixturePhase('machine_client.begin');
   const client = new ApiMachineClient(token, machine, undefined,
-    { ...(options.agentIsolation ? { agentIsolation: options.agentIsolation } : {}),
+    { ...options.machineSecurity, ...(options.agentIsolation ? { agentIsolation: options.agentIsolation } : {}),
       ...(options.sessionStartup?.startup?.resolveServerFeaturesSnapshot ? {
         resolveServerFeaturesSnapshot: async () => options.sessionStartup?.startup?.resolveServerFeaturesSnapshot?.(),
       } : {}) });

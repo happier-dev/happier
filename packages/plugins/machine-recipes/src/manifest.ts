@@ -1,4 +1,4 @@
-import { definePlugin, DOCKER_ENGINE_RECIPE_REF_V1, RAILPACK_RECIPE_REF_V1, CLOUDFLARED_RECIPE_REF_V1 } from '@happier-dev/plugin-sdk';
+import { definePlugin, DOCKER_ENGINE_RECIPE_REF_V1, RAILPACK_RECIPE_REF_V1, CLOUDFLARED_RECIPE_REF_V1, SSH_HARDENING_RECIPE_REF_V1 } from '@happier-dev/plugin-sdk';
 import { binfmtQemu } from './binfmtQemu.js';
 import { installPackage } from './installPackage.js';
 import { googleChrome } from './googleChrome.js';
@@ -29,7 +29,7 @@ export const MACHINE_RECIPES_PLUGIN = definePlugin({
   description: 'Declarative software choices for machine setup.',
   machineRecipes: {
     'automatic-security-updates': automaticSecurityUpdates,
-    'ssh-hardening': sshHardening,
+    [SSH_HARDENING_RECIPE_REF_V1.recipeId]: sshHardening,
     'ssh-fail2ban': sshFail2ban,
     'audit-logging': auditLogging,
     'bounded-journal': boundedJournal,

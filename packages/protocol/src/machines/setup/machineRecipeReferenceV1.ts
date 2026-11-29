@@ -31,3 +31,7 @@ export const CLOUDFLARED_RECIPE_REF_V1 = Object.freeze({
 export const BACKUP_RECEIVER_RECIPE_REF_V1 = Object.freeze({
     pluginId: 'happier.machine.recipes', recipeId: 'backup-receiver', revision: '1',
 } as const) satisfies MachineRecipeReferenceV1;
+
+export const SSH_HARDENING_RECIPE_REF_V1 = Object.freeze({
+    pluginId: DOCKER_ENGINE_RECIPE_REF_V1.pluginId, recipeId: 'ssh-hardening', revision: '1',
+} as const) satisfies MachineRecipeReferenceV1;

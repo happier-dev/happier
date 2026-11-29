@@ -189,6 +189,9 @@ import { resolveDaemonOwnershipConflictExitCode } from '@/daemon/ownership/resol
 import { startDaemonSessionControlRuntime } from './startup/startDaemonSessionControlRuntime';
 import { prepareDaemonBootstrapContext } from './startup/prepareDaemonBootstrapContext';
 import { createDaemonMachineBootstrapRuntime } from './startup/createDaemonMachineBootstrapRuntime';
+import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { listOwnServerTemporaryDomainRoutesForHost } from '@/deployments/targets/ownServer/ownServerTemporaryDomainRoutes';
+import type { LocalServicePublicPreviewRoutes } from './local/services/public/routes';
 import type { createProductionDaemonWorkflowRuntime } from './workflows/daemonRuntime';
 import { prepareWorkflowSessionRequester, runObservedWorkflowSessionStartup } from './workflows/workflowSessionStartup';
 import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLifecycleActions';
@@ -838,6 +841,7 @@ export async function startDaemon(
     });
     eventLoopStallMonitor.start();
     let localServiceInventoryRoutes: Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'watchSnapshot'> | null = null;
+    let readNativePreviewRoutes: LocalServicePublicPreviewRoutes['readNativeRoutes'];
     let localServiceSummary: Parameters<typeof createDaemonMachineBootstrapRuntime>[0]['localServiceSummary'];
     let isProjectServiceExecutionLive: (() => boolean) | undefined;
     let acquireLocalServicePreviewApplication: Parameters<typeof createDaemonMachineBootstrapRuntime>[0]['acquireLocalServicePreviewApplication'];
@@ -2862,6 +2866,7 @@ export async function startDaemon(
       getApiMachineForSessions: () => apiMachineForSessions,
       onLocalServicesRoutesReady: (routes) => {
         localServiceInventoryRoutes = routes.localServicesInventory ?? null;
+        readNativePreviewRoutes = routes.localServicesPublicPreview?.readNativeRoutes;
         machineRpcRouteAttachments.attachLocalServicesRoutes(routes);
       },
       onComputerRoutesReady: provider => {
@@ -3890,6 +3895,22 @@ export async function startDaemon(
       isQuiescing: admissionDrain.isPublicationQuiescing,
       bootstrapRuntime: machineBootstrapRuntime = createDaemonMachineBootstrapRuntime({
         ...(machineRoles ? { machineRoles } : {}),
+        readMachineSecurityAgentUse: () => trackedSessionsByKey.size > 0,
+        readMachineSecurityPrivateRoutes: admission => {
+          const serverId = resolveBoundHomeServerIdentityId();
+          const domains = serverId
+            ? listOwnServerTemporaryDomainRoutesForHost({ serverId, accountId: admission.actorAccountId }) : [];
+          const previews = readNativePreviewRoutes?.(admission.actorAccountId) ?? [];
+          return {
+            routes: [
+              ...domains.map(({ audience }) => ({ kind: audience === 'public' ? 'publicApplication' as const : 'gated' as const })),
+              ...previews.map(route => route.kind === 'restricted' ? route : route.audience === 'tailnet' ? { kind: 'gated' as const }
+                : { kind: 'unrestricted' as const, repair: { actionId: LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1, target: route.target } }),
+            ],
+            // Home-relayed and off-host routes lack an authoritative local read.
+            coverage: 'unread',
+          };
+        },
         onMachineControlReadinessChange: machineControlReady => {
           if (admissionDrain.isPublicationQuiescing()) return;
           // Registration may finish before bootstrap begins reading status.

@@ -314,14 +314,21 @@ collection time and daemon and service health. For full local diagnostics, run
 hdev machines security inspect --machine-id <machine-id> --json
 ```
 
-The selected machine reads its security evidence and returns the grade and
-check results. **Incomplete** includes the two possible grade bounds when
-unread checks could change the grade. In the initial development cut, OS
-updates and restart status are checked locally. Pending security updates affect
-the grade. Ordinary updates appear as counts, and held packages are excluded
-from those counts. An unread check reports a reason and, when available, a way
-to recover the evidence. A repair hint leads to the existing reviewed Updates
-or Restart action. The inspection itself only reads evidence.
+The selected machine returns the grade and the evidence also shown in its
+Security tab. On supported Linux machines this includes SSH policy for
+reachable listeners, the firewall, isolation for running agent sessions,
+authorized public routes, and pending security updates and restarts. A
+public route to a private service can affect the grade even when that
+service listens only on loopback. A share that Home limits to an audience
+does not count as unrestricted access.
+
+**Incomplete** gives the two possible grade bounds when unread evidence
+could change the result. Where an observation needs administrator access,
+the inspection uses native root or already preauthorized access and returns
+a reason when neither is available. An unread check can also identify a
+coverage gap for services outside your access. Ordinary updates appear as
+counts, and held packages are excluded from those counts. A repair hint
+opens the existing review for the identified control or route.
 
 ### Inspect processes (development only)
 

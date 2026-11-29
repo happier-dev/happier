@@ -579,6 +579,10 @@ export type ConnectedServicesProjectionNotification = Readonly<{
 }>;
 
 export type ApiMachineClientLifecycleDependencies = Readonly<{
+    readMachineSecurityAgentUse?: () => boolean;
+    readMachineSecurityPrivateRoutes?: (admission: NonNullable<RpcHandlerContext['machineAdmission']>) =>
+        import('@/machines/security/projectMachineSecurity').MachineSecurityPrivateRoutes;
+    machineSecurityNative?: import('@/machines/security/inspectMachineSecurityHost').MachineSecurityNativeSystem;
     acquireServiceExportForward?: import('@/deployments/targets/ownServer/ownServerDeploymentHostRuntime').OwnServerDeploymentRuntimeHostInput['acquireServiceExportForward'];
     /** The operation owner retains Project Open receipts in its existing device-local storage. */
     projectOpenReceiptPersistence?: Parameters<typeof createHostActionOperationRuntime>[0]['projectOpenReceiptPersistence'];
@@ -877,6 +881,13 @@ export class ApiMachineClient {
     });
     private readonly machineRuntimeInstallationId = readInstallationIdentityIfExistsSync()?.installationId ?? null;
     private managedActivityPublicationCleanup: (() => void) | null = null;
+    private machineSecurityHostObservation: Readonly<{
+        transportGeneration: number;
+        adminMode: import('@happier-dev/protocol/machines/adminAccessV1').MachineAdminAccessV1['mode'] | undefined;
+        adminObservation: MachineDaemonRightsV1['observation'];
+        reachability: ReturnType<ApiMachineClient['getMachineReachabilitySnapshot']>;
+        fact: import('@/machines/security/projectMachineSecurity').MachineSecurityHostObservation;
+    }> | undefined;
     private readonly publishDaemonState = createMachineDaemonStatePublication({
         getMachine: () => this.machine,
         shouldSuppress: allowWhileQuiescing => this.shouldSuppressMachinePublication(allowWhileQuiescing),
@@ -2064,14 +2075,37 @@ export class ApiMachineClient {
             }
             const { projectMachineSecurity } = await import('@/machines/security/projectMachineSecurity');
             const canManage = admission.role === 'manage';
-            const updates = request.data.observation === 'settled'
-                ? this.getMachineSetupObservationSnapshot()?.updates
-                    ?? { status: 'unavailable' as const, reason: 'required_fact_unavailable' as const }
-                : await this.refreshMachineSetupUpdates({ signal: context.signal });
+            const generation = this.activeTransportGeneration;
+            const settled = request.data.observation === 'settled';
+            const adminMode = this.machine.metadata?.adminAccess?.mode;
+            const reachability = this.getMachineReachabilitySnapshot();
+            const prior = this.machineSecurityHostObservation;
+            const [updates, host] = settled ? [
+                this.getMachineSetupObservationSnapshot()?.updates
+                    ?? { status: 'unavailable' as const, reason: 'required_fact_unavailable' as const },
+                prior?.transportGeneration === generation && prior.adminMode === adminMode
+                    && sameStrictJsonValue(prior.adminObservation, this.getMachineAdminAccessRights().observation)
+                    && sameStrictJsonValue(prior.reachability, reachability) ? prior.fact : undefined,
+            ] as const : await Promise.all([
+                this.refreshMachineSetupUpdates({ signal: context.signal }),
+                this.inspectMachineSecurityHost(context.signal),
+            ]);
+            context.signal.throwIfAborted();
+            if (!settled && host && generation === this.activeTransportGeneration) {
+                this.machineSecurityHostObservation = { transportGeneration: generation, adminMode,
+                    adminObservation: this.getMachineAdminAccessRights().observation, reachability, fact: host };
+            }
             const { heldPackages, ...publicUpdates } = updates;
+            const agentUse = this.lifecycleDependencies.readMachineSecurityAgentUse?.();
+            const isolationStatus = agentUse === true ? this.getAgentIsolationSnapshot().status : undefined;
+            const isolation = agentUse === false ? { kind: 'not_applicable' as const }
+                : isolationStatus?.kind === 'effective' ? { kind: 'effective' as const }
+                    : isolationStatus?.kind === 'disabled' || isolationStatus?.kind === 'enable_required'
+                        ? { kind: 'ineffective' as const } : undefined;
             return projectMachineSecurity({
-                machineId: admission.machineId, canManage,
+                machineId: admission.machineId, canManage, host, isolation,
                 updates: canManage && heldPackages ? { ...publicUpdates, heldPackages } : publicUpdates,
+                privateRoutes: this.lifecycleDependencies.readMachineSecurityPrivateRoutes?.(admission),
             });
         });
         this.filesystemAccessPolicy = resolveFilesystemAccessPolicy();
@@ -5987,6 +6021,12 @@ export class ApiMachineClient {
 
     getMachineReachabilitySnapshot(): import('@happier-dev/protocol').MachineReachabilityObservationV1 | undefined {
         return this.machine.daemonState?.reachability;
+    }
+
+    private async inspectMachineSecurityHost(signal: AbortSignal) {
+        const { inspectMachineSecurityHost } = await import('@/machines/security/inspectMachineSecurityHost');
+        return inspectMachineSecurityHost({ administrator: this.captureMachineAdminAccess(),
+            native: this.lifecycleDependencies.machineSecurityNative, signal });
     }
 
     getMachineSetupObservationSnapshot(): import('@happier-dev/protocol').MachineSetupObservationV1 | undefined {

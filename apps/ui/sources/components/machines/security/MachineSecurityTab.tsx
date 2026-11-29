@@ -1,6 +1,8 @@
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import * as React from 'react';
 import { View } from 'react-native';
+import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
+import { MACHINE_AGENT_ISOLATION_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 
 import { useMachinePageState } from '@/components/machines/page/machinePageContext';
 import type { MachinePageTabBodyProps } from '@/components/machines/page/machinePageTabQuery';
@@ -127,6 +129,10 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
         canManage={!needsManage}
         shared={machine.isShared === true}
         updates={security.updates}
+        onOpenRepair={repair => {
+          if (repair.actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1) open('network');
+          else if (repair.actionId === MACHINE_AGENT_ISOLATION_ACTION_IDS[1]) open('isolation');
+        }}
         renderGrade={security.status === 'unsupported' ? undefined : (fix) => (
           <MachineSecurityGradeSummary view={machineSecurityGradeView(security)} machineName={machineName} fix={fix} />
         )}

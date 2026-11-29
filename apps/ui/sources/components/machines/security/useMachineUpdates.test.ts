@@ -6,6 +6,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { useMachineUpdates } from './useMachineUpdates';
+import { useMachineSecurityObservation } from './useMachineSecurityObservation';
 
 const machineRpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
@@ -53,7 +54,7 @@ it('takes no subscriptions or network work while Security is closed', async () =
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('uses the unread Security result for Updates while the previous passing publication is in the store', async () => {
+it('uses the shared Security result for Updates and rereads only settled evidence on a relevant publication', async () => {
   const serverId = await homes.addHome({ name: 'Security', serverUrl: 'https://machine-security.test',
     serverIdentityId: 'srv_machine_security', accountId: 'test-owner', currentAccount: true });
   const machine = createMachineFixture({ daemonState: { status: 'running', setup: {
@@ -65,8 +66,19 @@ it('uses the unread Security result for Updates while the previous passing publi
     rows: [{ check: 'osUpdates', state: 'unread', reason: 'needs_admin_to_check' }],
     updates: { status: 'unavailable', reason: 'needs_admin_to_check' } };
   machineRpc.mockResolvedValue(projection);
-  const hook = await renderHook(() => useMachineUpdates({ machineId: machine.id, serverId, enabled: true, reachable: true }, true));
+  const hook = await renderHook(() => useMachineSecurityObservation({ machineId: machine.id, serverId, enabled: true, reachable: true }));
   await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(projection));
-  expect(hook.getCurrent()).toMatchObject({ status: 'unavailable', pendingAll: null, rebootNeeded: null, stale: true });
+  expect(hook.getCurrent().updates).toMatchObject({ status: 'unavailable', pendingAll: null, rebootNeeded: null, stale: true });
   expect(machineRpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineId: machine.id, method: RPC_METHODS.MACHINES_SECURITY_INSPECT }));
+  const updates = { status: 'satisfied', pendingAll: 0, pendingSecurity: 0, rebootNeeded: false } as const;
+  const after = { ...projection, grade: { kind: 'graded', band: 'A' }, updates, rows: [{ check: 'osUpdates', state: 'pass' }] };
+  machineRpc.mockResolvedValue(after);
+  const published = { ...machine, daemonStateVersion: machine.daemonStateVersion + 1, daemonState: {
+    ...machine.daemonState!, setup: { ...machine.daemonState!.setup!, updates: { ...updates, backend: 'apt' as const } },
+  } };
+  await act(async () => storage.getState().applyMachines([published], false, { sourceServerId: serverId }));
+  await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(after));
+  expect(hook.getCurrent().updates).toMatchObject({ status: 'satisfied', pendingAll: 0, rebootNeeded: false, stale: false });
+  expect(machineRpc).toHaveBeenCalledTimes(2);
+  expect(machineRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ observation: 'settled' }) }));
 });

@@ -102,6 +102,6 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
       || observation.status === 'unavailable' || observation.status === 'unverifiable'),
     refreshing: demanded && read.kind === 'pending', read,
     failure: read.kind === 'failed' ? read.failure : null,
-    approval: bound && demanded ? record.approval : null, projection, refresh,
+    approval: bound && demanded ? record.approval : null, projection, publishedUpdates, refresh,
   };
 }
