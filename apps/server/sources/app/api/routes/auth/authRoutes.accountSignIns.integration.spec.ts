@@ -321,7 +321,7 @@ it("does not admit handlers when the sign-in is revoked before its socket joins 
     }
 });
 
-it("reads a bounded device inventory at 3 and 60 rows", async () => {
+it("reads the device inventory with one statement at 3 and 60 rows", async () => {
     const account = await db.account.create({ data: { encryptionMode: "plain" } });
     try {
         let inserted = 0;
@@ -330,13 +330,19 @@ it("reads a bounded device inventory at 3 and 60 rows", async () => {
                 accountId: account.id, kind: "account",
             })) });
             inserted = count;
-            const reads: string[] = [];
+            const readsInTransaction: boolean[] = [];
             const stopObserving = observePrismaRequests(db, { before: request => {
-                if (request.action === "findMany" && request.model) reads.push(request.model);
+                const query = request.args && typeof request.args === "object" && "query" in request.args ? request.args.query : undefined;
+                const inventoryRead = request.action === "findMany" && (request.model === "AccountSignIn" || request.model === "Machine");
+                const inventorySql = request.action === "queryRaw" && typeof query === "string"
+                    && /^\s*SELECT\b[\s\S]*\bFROM\s+["`]?(?:AccountSignIn|Machine)\b/i.test(query);
+                if (inventoryRead || inventorySql) {
+                    readsInTransaction.push(request.transactionId !== undefined);
+                }
             } });
             try {
                 expect(await listAccountSignIns(account.id, undefined)).toHaveLength(count);
-                expect(reads).toEqual(["AccountSignIn", "Machine"]);
+                expect(readsInTransaction).toEqual([false]);
             } finally {
                 stopObserving();
             }
@@ -347,29 +353,37 @@ it("reads a bounded device inventory at 3 and 60 rows", async () => {
 });
 
 const credentialCostProvider = process.env.HAPPIER_DB_PROVIDER ?? "sqlite";
-const isCredentialCostPostgres = credentialCostProvider === "postgres" && Boolean(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID);
+const credentialCostDatabase = process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID
+    && (credentialCostProvider === "postgres" || credentialCostProvider === "mysql") ? credentialCostProvider : "sqlite";
 
-it.skipIf(!isCredentialCostPostgres && credentialCostProvider !== "sqlite")(
-    "joins the signed credential projection once on PostgreSQL and reads it in two statements on SQLite",
+it(
+    "joins the signed credential projection in one statement",
     async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const statements: string[] = [];
         const observeSelect = (query: string) => {
             if (/^select /iu.test(query.trimStart())) statements.push(query);
         };
-        const client = isCredentialCostPostgres
+        const client = credentialCostDatabase === "postgres"
             ? createDefaultPrismaClient(undefined, "postgres", { onDriverStatement: ({ query }) => observeSelect(query) }).client
-            : await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
-        if (!isCredentialCostPostgres) onDbClientQuery(client, ({ query }) => observeSelect(query));
+            : await createDbMaintenanceClient(credentialCostDatabase, undefined, { log: [{ emit: "event", level: "query" }] });
+        if (credentialCostDatabase !== "postgres") onDbClientQuery(client, ({ query }) => observeSelect(query));
         try {
             for (const kind of ["account", "terminal"] as const) {
-                const signIn = await db.accountSignIn.create({ data: { kind, accountId: account.id } });
+                const lastSeenAt = new Date("2025-01-01T12:30:00.000Z");
+                const signIn = await db.accountSignIn.create({ data: { kind, accountId: account.id, lastSeenAt } });
                 const terminal = kind === "terminal" ? { extras: { session: signIn.id } } : undefined;
                 statements.length = 0;
                 await expect(auth.isSignedCredentialCurrent(client, {
                     accountId: account.id, tokenEpoch: 0, signInId: signIn.id, terminal,
-                })).resolves.toMatchObject({ signIn: { id: signIn.id } });
-                expect(statements).toHaveLength(isCredentialCostPostgres ? 1 : 2);
+                })).resolves.toMatchObject({ signIn: { id: signIn.id, lastSeenAt } });
+                expect(statements).toHaveLength(1);
+                await expect(auth.isSignedCredentialCurrent(client, {
+                    accountId: account.id, tokenEpoch: 1, signInId: signIn.id, terminal,
+                })).resolves.toBeNull();
+                await expect(auth.isSignedCredentialCurrent(client, {
+                    accountId: signIn.id, tokenEpoch: 0, signInId: signIn.id, terminal,
+                })).resolves.toBeNull();
             }
         } finally {
             await client.$disconnect();

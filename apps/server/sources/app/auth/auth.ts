@@ -1,4 +1,4 @@
-import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx } from "./accountSignIns";
+import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readSignedAccountSignIn } from "./accountSignIns";
 import * as privacyKit from "privacy-kit";
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
@@ -29,7 +29,6 @@ import {
     type VerifiedEphemeralSessionRunnerPrincipal,
 } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { db, getActivePrismaRuntime, isPrismaErrorCode } from "@/storage/db";
-import { getDbProviderFromEnv } from "@/config/databaseProvider";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -1838,8 +1837,7 @@ class AuthModule {
             tx => this.isSignedCredentialCurrent(tx, {
                 accountId: decoded.userId, tokenEpoch: decoded.tokenEpoch, signInId: decoded.signInId, terminal,
             }),
-            { readOnly: true, singleStatementRead: !requiresTerminalLookup
-                && (!decoded.signInId || getDbProviderFromEnv(process.env, "postgres") === "postgres") },
+            { readOnly: true, singleStatementRead: !requiresTerminalLookup },
         );
         if (!currentCredential) {
             return decoded.provenance.kind === "ephemeral_session_runner"
@@ -1873,24 +1871,17 @@ class AuthModule {
 
     /** One currentness owner for signed bearers and admitted epoch-only work. */
     async isSignedCredentialCurrent(
-        reader: Pick<Tx, "account" | "accountSignIn" | "machine" | "deployment">,
+        reader: Pick<Tx, "account" | "$queryRaw" | "machine" | "deployment">,
         { accountId, tokenEpoch, signInId, terminal }: SignedCredentialIdentity,
     ): Promise<SignedCredentialCurrentness | null> {
         if (tokenEpoch === undefined) return null;
-        const accountFields = { tokenEpoch: true, status: true } as const;
-        const provider = signInId === undefined ? undefined : getDbProviderFromEnv(process.env, "postgres");
-        const signIn = signInId === undefined ? null : await reader.accountSignIn.findUnique({
-            where: { id: signInId, accountId },
-            ...(provider === "postgres" ? { relationLoadStrategy: "join" as const }
-                : provider === "mysql" ? { relationLoadStrategy: "query" as const } : {}),
-            select: { id: true, label: true, lastSeenAt: true, account: { select: accountFields } },
-        });
-        if (signInId !== undefined && signIn === null) return null;
-        const account = signIn?.account ?? await reader.account.findUnique({
-            where: { id: accountId },
-            select: accountFields,
+        const joined = signInId === undefined ? null : await readSignedAccountSignIn(reader, accountId, signInId);
+        if (signInId !== undefined && !joined) return null;
+        const account = joined ? joined.account : await reader.account.findUnique({
+            where: { id: accountId }, select: { tokenEpoch: true, status: true },
         });
         if (!this.isSignedCredentialAccountCurrent(account, tokenEpoch)) return null;
+        const signIn = joined?.signIn;
         if (terminal && (!signIn || Object.hasOwn(this.asTokenExtras(terminal.extras) ?? {}, "deploymentAppEnrollment"))) {
             const terminalCredential = await readCurrentDeploymentAppTerminalCredentialInTx(reader, terminal.extras, accountId);
             return terminalCredential && { terminalCredential, ...(signIn ? { signIn } : {}) };

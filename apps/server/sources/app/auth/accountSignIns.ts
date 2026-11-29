@@ -1,10 +1,22 @@
 import type { AccountSignIn } from "@happier-dev/protocol/auth/accountSignIns";
 
-import { db } from "@/storage/db";
+import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 
 type AccountSignInKind = AccountSignIn["kind"];
+type SignInTimestamp = Date | string | number | bigint;
+
+function accountSignInTimestampMs(value: SignInTimestamp): number {
+    return new Date(typeof value === "bigint" ? Number(value) : value).getTime();
+}
+
+function accountSignInSql() {
+    const { raw, sql } = getActivePrismaRuntime();
+    const mysql = getDbProviderFromEnv(process.env, "postgres") === "mysql";
+    const quote = mysql ? "`" : '"';
+    return { raw, sql, mysql, identifier: (name: string) => raw(`${quote}${name}${quote}`) };
+}
 
 export const CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -40,29 +52,60 @@ export async function revokeAccountSignInInTx(tx: Tx, accountId: string, id: str
 }
 
 export async function listAccountSignIns(accountId: string, currentSignInId: string | undefined): Promise<AccountSignIn[]> {
-    return await inReadSnapshot(async tx => {
-        const signIns = await tx.accountSignIn.findMany({
-            where: { accountId },
-            orderBy: [{ lastSeenAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }, { id: "asc" }],
-        });
-        const machines = signIns.length === 0 ? [] : await tx.machine.findMany({
-            where: { accountId, signInId: { in: signIns.map(row => row.id) }, revokedAt: null, replacedByMachineId: null },
-            select: { signInId: true, id: true },
-        });
-        const machineIds = new Map(machines.map(machine => [machine.signInId, machine.id]));
-        const currentIndex = signIns.findIndex(row => row.id === currentSignInId);
-        if (currentIndex > 0) signIns.unshift(...signIns.splice(currentIndex, 1));
-        return signIns.map(row => ({
+    const { sql, identifier } = accountSignInSql();
+    // Machine.signInId is unique. A revoked, replaced, or other Account's Machine leaves the sign-in unlinked.
+    const signIns = await inReadSnapshot(tx => tx.$queryRaw<Array<{
+        id: string; kind: string; method: string | null; label: string | null;
+        createdAt: SignInTimestamp; lastSeenAt: SignInTimestamp | null; machineId: string | null;
+    }>>(sql`
+        SELECT s.id, s.kind, s.method, s.label, s.${identifier("createdAt")}, s.${identifier("lastSeenAt")},
+            m.id AS ${identifier("machineId")}
+        FROM ${identifier("AccountSignIn")} s
+        LEFT JOIN ${identifier("Machine")} m ON m.${identifier("signInId")} = s.id
+            AND m.${identifier("accountId")} = s.${identifier("accountId")}
+            AND m.${identifier("revokedAt")} IS NULL AND m.${identifier("replacedByMachineId")} IS NULL
+        WHERE s.${identifier("accountId")} = ${accountId}
+        ORDER BY CASE WHEN s.${identifier("lastSeenAt")} IS NULL THEN 1 ELSE 0 END,
+            s.${identifier("lastSeenAt")} DESC, s.${identifier("createdAt")} DESC, s.id ASC
+    `), { singleStatementRead: true });
+    const currentIndex = signIns.findIndex(row => row.id === currentSignInId);
+    if (currentIndex > 0) signIns.unshift(...signIns.splice(currentIndex, 1));
+    return signIns.map(row => ({
+        id: row.id,
+        kind: row.kind as AccountSignInKind,
+        method: row.method,
+        label: row.label,
+        createdAt: accountSignInTimestampMs(row.createdAt),
+        lastSeenAt: row.lastSeenAt === null ? null : accountSignInTimestampMs(row.lastSeenAt),
+        machineId: row.machineId,
+        current: row.id === currentSignInId,
+    }));
+}
+
+export async function readSignedAccountSignIn(
+    reader: Pick<Tx, "$queryRaw">,
+    accountId: string,
+    signInId: string,
+) {
+    const { sql, raw, mysql, identifier } = accountSignInSql();
+    const [row] = await reader.$queryRaw<Array<{
+        id: string; label: string | null; lastSeenAt: SignInTimestamp | null; tokenEpoch: number | bigint; status: string;
+    }>>(sql`
+        SELECT s.id, s.label, s.${identifier("lastSeenAt")}, a.${identifier("tokenEpoch")},
+            CAST(a.status AS ${raw(mysql ? "CHAR" : "TEXT")}) AS status
+        FROM ${identifier("AccountSignIn")} s
+        INNER JOIN ${identifier("Account")} a ON a.id = s.${identifier("accountId")}
+        WHERE s.id = ${signInId} AND s.${identifier("accountId")} = ${accountId}
+    `);
+    if (!row) return null;
+    return {
+        signIn: {
             id: row.id,
-            kind: row.kind as AccountSignInKind,
-            method: row.method,
             label: row.label,
-            createdAt: row.createdAt.getTime(),
-            lastSeenAt: row.lastSeenAt?.getTime() ?? null,
-            machineId: machineIds.get(row.id) ?? null,
-            current: row.id === currentSignInId,
-        }));
-    });
+            lastSeenAt: row.lastSeenAt === null ? null : new Date(accountSignInTimestampMs(row.lastSeenAt)),
+        },
+        account: { tokenEpoch: Number(row.tokenEpoch), status: row.status },
+    };
 }
 
 export async function recordAccountSignInLastSeen(input: Readonly<{
