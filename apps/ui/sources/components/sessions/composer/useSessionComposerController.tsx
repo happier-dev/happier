@@ -912,15 +912,20 @@ export function useSessionComposerController({
     });
     const declarationProjection = daemonMergedProjection.phase === 'ready'
         ? daemonMergedProjection.inputs?.pluginProjectionV2 ?? null : null;
-    const declarationContext = React.useMemo(() => providerDeclarationContext(machineId, declarationProjection),
-        [machineId, declarationProjection]);
+    // Team discovery reads the exact declaration sections through the shared
+    // Machine cache while the rest of the composer catalog is still hydrating.
     const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
         serverId: sessionRouteServerId,
         machineId,
         agentTargetKey: providerAgentTargetKey,
-        declarationProjection,
         enabled: teamCredentialResourcesEnabled,
     });
+    const declarationContext = React.useMemo(
+        () => teamCredentialResourcesEnabled && providerAgentTargetKey && !embedded
+            ? teamCredentialCatalog.declarationContext
+            : providerDeclarationContext(machineId, declarationProjection),
+        [declarationProjection, embedded, machineId, providerAgentTargetKey, teamCredentialCatalog.declarationContext, teamCredentialResourcesEnabled],
+    );
     const coordinateTeamCredentialSelection = useTeamCredentialSelectionCoordinator(sessionRouteServerId);
     const teamCredentialSelectionCatalogRef = React.useRef(teamCredentialCatalog);
     teamCredentialSelectionCatalogRef.current = teamCredentialCatalog;

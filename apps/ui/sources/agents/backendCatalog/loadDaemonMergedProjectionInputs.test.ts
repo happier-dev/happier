@@ -1073,7 +1073,10 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(retained).toMatchObject({ kind: 'ready', inputs: { automationEligibleEvents: [{ event: { title: 'Repository updated 9' } }] } });
     });
 
-    it('hydrates new section demand from an in-flight manifest instead of queueing behind its whole catalogue', async () => {
+    it.each([
+        ['disjoint', ['actionsById']],
+        ['narrower', ['agentsById', 'actionsById']],
+    ] as const)('hydrates %s section demand from an in-flight manifest without waiting for the whole catalogue', async (kind, incumbentSections) => {
         // Live (P03-FIX-OPEN-SEND): on a cold Session open the Composer's sections waited for the
         // AppShell's complete Action/UI catalogue (~60 serial frames), then for an Agents top-up.
         const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
@@ -1081,34 +1084,54 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         onTestFinished(() => account.retire());
         const current = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
             protocolVersion: 1, projectionDigest: '7'.repeat(64), projection: { ...daemonProjection(7),
-                agentsById: { codex: { id: 'codex', title: 'Codex' } } } }));
+                agentsById: { codex: { id: 'codex', title: `Codex ${kind}` } },
+                actionsById: { [`qa.catalog/inspect-${kind}`]: {
+                    id: `inspect-${kind}`, pluginId: 'qa.catalog', occurrenceId: 'qa.catalog:7', title: `Inspect ${kind}`,
+                    scopes: ['global'], surfaces: ['ui'], placementBindings: [], execution: { target: 'daemon' },
+                    dangerLevel: 'safe', available: true,
+                } } } }));
         const catalogue = createDeferred<void>();
+        onTestFinished(() => catalogue.resolve());
         let manifests = 0;
-        const blocked = current.manifest.sections.actionsById!;
+        let actionFramePending = false;
+        let agentSectionReads = 0;
+        const agentSection = current.manifest.sections.agentsById!;
+        const actionIndex = current.read(current.manifest.sections.actionsById!, 0)!;
+        const blockedParts = DaemonContributionRegistryProjectionSectionsResponseSchema
+            .parse(JSON.parse(actionIndex.chunk)).parts.flatMap(part => typeof part === 'string' ? [] : [part.digest]);
+        expect(blockedParts).toHaveLength(1);
+        const blocked = blockedParts[0]!;
         network.setRpcAckResponder(async request => {
             const section = (request.payload as Readonly<{ sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }>).sectionRead;
             if (!section) { manifests += 1; return { ok: true, result: current.manifest }; }
-            // The catalogue's own frame is slow; frames for other demand are not.
-            if (section.digest === blocked) await catalogue.promise;
-            return { ok: true, result: current.read(section.digest, section.offset,
-                section.includeDigests?.filter(digest => digest !== blocked)) };
+            // Hold the Action body after its index has arrived so required index frames can be shared.
+            if (section.digest === blocked) {
+                actionFramePending = true;
+                await catalogue.promise;
+            }
+            const frame = current.read(section.digest, section.offset,
+                section.includeDigests?.filter(digest => digest !== blocked));
+            if (section.digest === agentSection || frame?.bodies?.some(body => body.digest === agentSection)) agentSectionReads += 1;
+            return { ok: true, result: frame };
         });
         const params = { ...projectionScope, accountLifetime: account.lifetime };
-        const appShell = loadDaemonMergedProjectionCacheEntry({ ...params, sections: ['actionsById'] });
-        await vi.waitFor(() => expect(manifests).toBe(1));
+        const appShell = loadDaemonMergedProjectionCacheEntry({ ...params, sections: incumbentSections });
+        await vi.waitFor(() => expect(actionFramePending).toBe(true));
+        expect(manifests).toBe(1);
         let composerSettled = false;
         const composer = loadDaemonMergedProjectionCacheEntry({ ...params, sections: ['agentsById'] })
             .finally(() => { composerSettled = true; });
         try {
             await vi.waitFor(() => expect(composerSettled).toBe(true));
-            expect(await composer).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { agentsById: { codex: { title: 'Codex' } } } } });
+            expect(await composer).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { agentsById: { codex: { title: `Codex ${kind}` } } } } });
         } finally { catalogue.resolve(); }
         expect(await appShell).toMatchObject({ kind: 'ready' });
         // Same generation: the top-up reuses the in-flight manifest, and neither completion erases the other.
         expect(manifests).toBe(1);
         const merged = await loadDaemonMergedProjectionCacheEntry({ ...params, sections: ['agentsById', 'actionsById'], reuseFreshReady: true });
-        expect(merged).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { agentsById: { codex: { title: 'Codex' } } } } });
+        expect(merged).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { agentsById: { codex: { title: `Codex ${kind}` } } } } });
         expect(manifests).toBe(1);
+        expect(agentSectionReads).toBe(1);
     });
 
     it('is the one per-machine owner: readers share one describe per projection revision', async () => {

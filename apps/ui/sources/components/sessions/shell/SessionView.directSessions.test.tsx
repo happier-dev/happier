@@ -5562,6 +5562,14 @@ describe('SessionView (direct sessions)', () => {
     const teamCredentialModel = { kind: 'team_credential_provider_model' as const, ...team };
     await installTeamModelSelectionHome(teamCredentialModel);
     const directory = createDeferred<void>();
+    const declarations = createDeferred<ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse>>();
+    pendingProjectionReceipt = declarations;
+    const releaseDeclarations = () => declarations.resolve(
+      DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+        protocolVersion: 1, projection: readyAgentInventory.projection,
+      }),
+    );
+    onTestFinished(releaseDeclarations);
     homes.answer(canonicalDraftScope.serverId, '/v1/teams/list', { body: {
       items: [teamSummaryFixture({ id: ref.teamId, capabilities: teamCapabilitiesFixture({}) })], nextCursor: null,
     }, respondAfter: directory.promise });
@@ -5617,6 +5625,12 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { await openSearch(); });
     await vi.waitFor(() => expect(readSearchCommand()?.subtitle).toContain('teams.directory.loading'), { timeout: 8_000 });
     await act(async () => { directory.resolve(); });
+    const { getTeamCredentialResourceCatalogSnapshot } = await import('@/sync/store/teams/teamsSnapshots');
+    await waitForHomeGovernance(() => expect(getTeamCredentialResourceCatalogSnapshot(
+      canonicalDraftScope, { serverId: address.serverId, teamId: ref.teamId }, undefined, 'machine-1',
+    )).toMatchObject({ status: 'ready' }));
+    expect(readSearchCommand()?.subtitle).toContain('teams.directory.loading');
+    await act(async () => { releaseDeclarations(); });
     await vi.waitFor(() => {
       expect(readCurrent()).toMatchObject({ current: true });
       expect(readCurrent()?.unavailableReason).toBeUndefined();

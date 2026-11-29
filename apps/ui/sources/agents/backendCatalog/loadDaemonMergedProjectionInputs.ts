@@ -345,9 +345,9 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     const matchesRequest = (entry: ProjectionCacheEntry) => entry.questionKey === questionKey
         && matchesProjectionCurrentness(entry, { projectionRevision: requestRevision, locale, accountScope });
     const incumbentRequest = LATEST_PROJECTION_REQUEST.get(requestKey);
-    // Demand the in-flight request does not cover hydrates beside it from its
-    // manifest; shared bodies join its pending reads. A covered reader can
-    // share the whole answer unless that broader read failed.
+    // Distinct section demands hydrate beside each other from one manifest.
+    // Even a covered narrow reader can finish before unrelated sections.
+    // Shared bodies still join the existing reads.
     let inFlightManifest: DaemonProjectionDeferredSectionsResponse | null = null;
     if (
         incumbentRequest?.revision === requestRevision
@@ -358,18 +358,15 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
     ) {
         const manifest = full ? await incumbentRequest.manifest(accountLifetime, params.signal) : null;
         if (params.signal?.aborted || (accountLifetime && !accountLifetime.isCurrent())) return null;
-        if (manifest && !daemonProjectionSectionsCover(manifest,
-            demandedDaemonProjectionSections(manifest, incumbentRequest.sections), sections)) {
+        if (manifest && (
+            !daemonProjectionSectionsCover(manifest, demandedDaemonProjectionSections(manifest, incumbentRequest.sections), sections)
+            || !daemonProjectionSectionsCover(manifest, demandedDaemonProjectionSections(manifest, sections), incumbentRequest.sections)
+        )) {
             inFlightManifest = manifest;
         } else {
             const answer = await incumbentRequest.wait(accountLifetime, params.signal);
-            if (answer?.kind === 'error' && manifest && !daemonProjectionSectionsCover(manifest,
-                demandedDaemonProjectionSections(manifest, sections), incumbentRequest.sections)) {
-                inFlightManifest = manifest;
-            } else {
-                if (!answer || answer.kind !== 'ready' || daemonProjectionHasSections(answer, sections)) return answer;
-                return await loadDaemonMergedProjectionCacheEntry({ ...params, accountLifetime, reuseFreshReady: true });
-            }
+            if (!answer || answer.kind !== 'ready' || daemonProjectionHasSections(answer, sections)) return answer;
+            return await loadDaemonMergedProjectionCacheEntry({ ...params, accountLifetime, reuseFreshReady: true });
         }
     }
     if (!inFlightManifest && incumbentRequest && (incumbentRequest.accountScope === accountScope

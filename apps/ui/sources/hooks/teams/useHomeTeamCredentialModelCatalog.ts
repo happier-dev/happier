@@ -68,6 +68,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     const projection = input.declarationProjection !== undefined ? input.declarationProjection
         : declarationState.phase === 'ready' ? declarationState.inputs?.pluginProjectionV2 ?? null : null;
     const declarationContext = React.useMemo(() => providerDeclarationContext(catalogMachineId, projection), [catalogMachineId, projection]);
+    const awaitingDeclarations = Boolean(input.agentTargetKey && catalogMachineId && !projection);
     // One derivation (protocol owner) of the applications and services this Agent can use here.
     const demand = React.useMemo(() => input.agentTargetKey
         ? resolveAccountAgentTeamCredentialDemand(input.agentTargetKey, declarationContext) : null,
@@ -157,6 +158,9 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
                     ? 'forbidden' : 'unknown';
             condition = teamsUnavailableReason({ kind, retryable: kind === 'unknown', code: declarationState.failureReason ?? null });
         }
+        // A generic Home row can arrive before the Machine's Agent and Provider
+        // declarations. It supplies the share, but cannot settle its models yet.
+        if (!condition && awaitingDeclarations) condition = { reason: 'loading', retryable: false };
         return Object.freeze({
             resources: resources.length > 0 ? Object.freeze(resources) : EMPTY_RESOURCES,
             teamNameById: Object.freeze(teamNameById),
@@ -168,7 +172,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         });
         // snapshotVersion is the scoped store change signal.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, demandsKey, scope?.accountId, scope?.serverId, serverId, snapshotVersion]);
+    }, [awaitingDeclarations, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, demandsKey, scope?.accountId, scope?.serverId, serverId, snapshotVersion]);
 
     const needsMachineProjection = Boolean(input.agentTargetKey && catalogMachineId
         && discovered.resources.some(resource => resource.providerModels.length > 0));
