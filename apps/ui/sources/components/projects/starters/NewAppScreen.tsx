@@ -946,6 +946,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             // The catalog tile's name stands while its listing is read (or failed to read), never a bare ellipsis.
             : { title: named ?? deployCatalogItem?.title ?? pastedRepository?.selector.repository.nameWithOwner ?? '…',
               note: deployFrame?.source?.note ?? (deployCatalogItem ? t('newApp.deploy.catalogSourceNote') : null),
+              ...(deploySource.kind === 'repository' ? { kind: 'repository' as const } : {}),
               ...(deployCatalogItem ? { mark: <StoreItemMark facts={{ kind: deployCatalogItem.kind, title: deployCatalogItem.title,
                 brand: deployCatalogItem.brandMark }} size={ICON_SIZE.md} /> } : {}) }} />
         <NewAppDeploySteps serverId={scope.serverId} source={deploySource} machineId={props.machine?.machineId ?? null}

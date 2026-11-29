@@ -17,10 +17,12 @@ import {
   buildDeploymentEnvironmentHref,
   type DeploymentNewDefinitionKind,
 } from '@/components/projects/deployments/deploymentNavigation';
+import { DeploymentEnvironmentMark } from '@/components/projects/deployments/rows/DeploymentEnvironmentRow';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
+import { FieldLayout } from '@/components/ui/lists/FieldRow';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -257,8 +259,8 @@ function CatalogAppDraft(props: BoundProps & Readonly<{ templateRef: CatalogTemp
 export function NewAppDeploySummary(
   props: Readonly<{
     phone: boolean;
-    /** What deploys: its name, a quiet note (where it comes from) and, for a catalog app, its mark. */
-    source: Readonly<{ title: string; note: string | null; mark?: React.ReactNode }>;
+    /** What deploys: its name, a quiet note (where it comes from), its kind (for the repository glyph) and, for a catalog app, its mark. */
+    source: Readonly<{ title: string; note: string | null; mark?: React.ReactNode; kind?: 'repository' }>;
     frame: DeploymentDraftFrame | null;
     onChangeSource: () => void;
   }>,
@@ -266,6 +268,16 @@ export function NewAppDeploySummary(
   const { theme } = useUnistyles();
   const runsOn =
     props.frame && props.frame.step !== 'where' ? props.frame.runsOn : null;
+  const sourceMark = props.source.mark ?? (
+    props.source.kind === 'repository' || props.frame?.source?.repository
+      ? <Icon name="git-branch" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+      : null
+  );
+  const runsOnMark = runsOn?.kind === 'platform'
+    ? (runsOn.pluginId ? <DeploymentEnvironmentMark platform={{ pluginId: runsOn.pluginId, title: runsOn.title ?? '' }} size="tree" /> : null)
+    : runsOn?.kind === 'machine'
+      ? <DeploymentEnvironmentMark platform={null} size="tree" />
+      : null;
   return (
     // The summary leads every step: it takes no section space of its own, so it sits under the title band as the
     // start step's search does (one gap under the header in every step, lab jdF-catWhere / jdF-cfg).
@@ -279,7 +291,7 @@ export function NewAppDeploySummary(
             {/* One line: the app's mark, its name, then where it comes from (jdF-catWhere / jdF-catCfg); a phone keeps
                 the name only (lab: summary facts hidden on phones) (DESIGN-ACCEPT W1). */}
             <View style={summaryStyles.sourceLine}>
-              {props.source.mark ?? null}
+              {sourceMark}
               <Text numberOfLines={1} style={[summaryStyles.sourceText, { color: theme.colors.text.primary }]}>
                 {props.source.title}
                 {props.source.note && !props.phone ? (
@@ -308,9 +320,12 @@ export function NewAppDeploySummary(
               label={t('newApp.deploy.runsOn')}
               columns={!props.phone}
             >
-              <FieldValue
-                value={runsOn.title ?? t('newApp.deploy.onMachine')}
-              />
+              <View style={summaryStyles.sourceLine}>
+                {runsOnMark}
+                <Text numberOfLines={1} style={[summaryStyles.sourceText, { color: theme.colors.text.primary }]}>
+                  {runsOn.title ?? t('newApp.deploy.onMachine')}
+                </Text>
+              </View>
             </FieldLayout>
           }
           rightElement={

@@ -134,10 +134,10 @@ export type DeploymentDraftFrame = Readonly<{
   step: DeploymentDraftStep;
   /** What the step's disabled action waits for, for the host's footer: an answering Machine on Where, an empty field on Configure. */
   waitingFor?: string | null;
-  /** The answered Where: a platform's name or the Machine's. */
-  runsOn: Readonly<{ kind: 'machine' | 'platform'; title: string | null }> | null;
+  /** The answered Where: a platform's name (and its plugin, for its mark) or the Machine's. */
+  runsOn: Readonly<{ kind: 'machine' | 'platform'; title: string | null; pluginId?: string | null }> | null;
   /** The Project's repository and branch, once its Source is read. */
-  source: Readonly<{ title: string; note: string | null }> | null;
+  source: Readonly<{ title: string; note: string | null; repository?: boolean }> | null;
   appName: string | null;
   /** Review after Create refused: nothing was created (journey-deploy revFail). */
   refused: boolean;
@@ -675,6 +675,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         : { title: saveAction.title, disabled: saveAction.disabled, loading: saveAction.loading, testID: saveAction.testID };
     const runsOnKind = onPlatform && platformTarget ? 'platform' : chosen ? 'machine' : null;
     const runsOnTitle = onPlatform && platformTarget ? platformTarget.title : chosen ? machineName(chosen.id) : null;
+    const runsOnPluginId = onPlatform && platformTarget ? platformTarget.pluginId : null;
     // A saved Source carries no checkout path or Machine, so the summary names it by its name alone (journey-deploy:
     // "name ~/path on Machine" belongs to a local checkout, which this draft is not given).
     const sourceTitle = source ? source.name : props.catalogApp?.title ?? null;
@@ -682,17 +683,18 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A repository Source says where its code lives (jdF-where's quiet note after the name); the name already says which.
     const sourceNote = !source && props.catalogApp ? t('newApp.deploy.catalogSourceNote')
       : source?.repository?.provider.displayName ?? null;
+    const sourceIsRepository = source?.repository != null;
     const appName = source?.name ?? (projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.name.trim() || null : null);
     const frame = React.useMemo((): DeploymentDraftFrame => ({
       step: draftStep,
-      runsOn: runsOnKind ? { kind: runsOnKind, title: runsOnTitle } : null,
+      runsOn: runsOnKind ? { kind: runsOnKind, title: runsOnTitle, ...(runsOnPluginId ? { pluginId: runsOnPluginId } : {}) } : null,
       waitingFor: whereWaitingFor ?? configureWaitingFor,
-      source: sourceTitle ? { title: sourceTitle, note: sourceNote } : null,
+      source: sourceTitle ? { title: sourceTitle, note: sourceNote, ...(sourceIsRepository ? { repository: true } : {}) } : null,
       appName,
       refused: draftStep === 'review' && !partial && !createOutcomeUnknown && refusal?.kind === 'refused',
       primary: { title: primary.title, disabled: primary.disabled, loading: primary.loading, testID: primary.testID },
       press: pressStep, back: backStep, toWhere,
-    }), [draftStep, runsOnKind, runsOnTitle, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, appName, partial, createOutcomeUnknown, refusal, primary.title, primary.disabled,
+    }), [draftStep, runsOnKind, runsOnTitle, runsOnPluginId, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partial, createOutcomeUnknown, refusal, primary.title, primary.disabled,
       primary.loading, primary.testID, pressStep, backStep, toWhere]);
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;

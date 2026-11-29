@@ -152,9 +152,10 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      let latestFrame: import('@/components/projects/deployments/DeploymentEnvironmentDraft').DeploymentDraftFrame | null = null;
       const screen = await renderScreen(<NewAppDeploySteps serverId={serverId}
         source={{ kind: 'repository', projectSourceId: 'source-app' }}
-        machineId={null} phone={false} steps={{ onFrame: () => {}, onExit: () => {} }} onLeave={() => {}} />);
+        machineId={null} phone={false} steps={{ onFrame: (frame) => { latestFrame = frame; }, onExit: () => {} }} onLeave={() => {}} />);
       const alpha = `project-deployments.draft.target:${pluginId}/alpha`;
       const textOf = (testID: string) => {
         const node = screen.findHostByTestId(testID);
@@ -189,6 +190,8 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
         'the Machine stays in the Machine card').not.toBeNull());
       expect(hasMachineField('project-deployments.draft.target:own-server:footer'), 'an unchosen Machine card has no select').toBe(false);
       expect(hasMachineField(`${alpha}:footer`), 'a chosen platform card shows its plans, not a Machine picker').toBe(false);
+      expect(latestFrame?.runsOn).toMatchObject({ kind: 'platform', title: 'Alpha runtime', pluginId });
+      expect(latestFrame?.source).toMatchObject({ title: 'App', note: 'GitHub', repository: true });
       await screen.unmount();
     } finally {
       await installed.dispose();
