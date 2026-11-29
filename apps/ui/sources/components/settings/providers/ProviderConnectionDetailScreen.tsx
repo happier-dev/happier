@@ -114,6 +114,10 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useProviderConnectionModelsSection } from './models/useProviderConnectionModelsSection';
+import {
+    ServerCredentialAccountScopeBindingProvider,
+    useServerCredentialAccountScopeBinding,
+} from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { joinList } from '@/utils/text/joinList';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 
@@ -187,17 +191,29 @@ function ProviderDuplicateDraft(props: Readonly<{
     </>;
 }
 
-export const ProviderConnectionDetailScreen = React.memo(function ProviderConnectionDetailScreen(
-    props: Readonly<{
-        connectionId: string;
-        /** Open the manual-model editor for this connection. */
-        startAddingModels?: boolean;
-        /** The connection was created a moment ago by the add flow (its completion note may show). */
-        justConnected?: boolean;
-        /** An embedding collection retains its own selection after canonical mutations. */
-        onDeleted?: () => void;
-        onDuplicated?: (connectionId: string) => void;
-    }>,
+type ProviderConnectionDetailScreenProps = Readonly<{
+    connectionId: string;
+    /** Open the manual-model editor for this connection. */
+    startAddingModels?: boolean;
+    /** The connection was created a moment ago by the add flow (its completion note may show). */
+    justConnected?: boolean;
+    /** An embedding collection retains its own selection after canonical mutations. */
+    onDeleted?: () => void;
+    onDuplicated?: (connectionId: string) => void;
+}>;
+
+export const ProviderConnectionDetailScreen = React.memo(function ProviderConnectionDetailScreen(props: ProviderConnectionDetailScreenProps) {
+    const providerTarget = useProviderSettingsTarget();
+    const binding = useServerCredentialAccountScopeBinding(providerTarget.accountServerId);
+    return (
+        <ServerCredentialAccountScopeBindingProvider serverId={providerTarget.accountServerId} state={binding}>
+            <ProviderConnectionDetailContent {...props} providerTarget={providerTarget} />
+        </ServerCredentialAccountScopeBindingProvider>
+    );
+});
+
+const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDetailContent(
+    props: ProviderConnectionDetailScreenProps & Readonly<{ providerTarget: ReturnType<typeof useProviderSettingsTarget> }>,
 ) {
     const router = useRouter();
     const navigation = useNavigation();
@@ -215,7 +231,7 @@ export const ProviderConnectionDetailScreen = React.memo(function ProviderConnec
         useServerFeaturesRuntimeSnapshot({ enabled: true }),
     );
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
-    const providerTarget = useProviderSettingsTarget();
+    const { providerTarget } = props;
     const [compatibilityReviewAgent, setCompatibilityReviewAgent] = React.useState<string | null>(null);
     const {
         machineId,

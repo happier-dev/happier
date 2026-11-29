@@ -336,11 +336,24 @@ export function useServerCredentialAccountScopeBindings(
 export function useServerCredentialAccountScopeStates(
     serverIds: readonly (string | null | undefined)[],
 ): ReadonlyMap<string, ServerCredentialAccountScopeBindingState> {
-    const entries = useCredentialScopeEntries(serverIds);
-    return React.useMemo(() => new Map([...entries].map(([serverId, entry]) => [serverId, {
-        resolution: entry.resolution,
-        binding: 'binding' in entry ? entry.binding ?? null : null,
-    }])), [entries]);
+    const inherited = React.useContext(InheritedServerCredentialAccountScopeContext);
+    const remaining = inherited ? serverIds.filter(id => normalizeCredentialScopeServerId(id) !== inherited.serverId) : serverIds;
+    const shared = inherited && remaining.length < serverIds.length ? inherited : null;
+    const entries = useCredentialScopeEntries(remaining);
+    return React.useMemo(() => {
+        const states = new Map<string, ServerCredentialAccountScopeBindingState>();
+        for (const [serverId, entry] of entries) {
+            if (shared && shared.serverId < serverId && !states.has(shared.serverId)) {
+                states.set(shared.serverId, shared.state);
+            }
+            states.set(serverId, {
+                resolution: entry.resolution,
+                binding: 'binding' in entry ? entry.binding ?? null : null,
+            });
+        }
+        if (shared && !states.has(shared.serverId)) states.set(shared.serverId, shared.state);
+        return states;
+    }, [entries, shared]);
 }
 
 /** Exact Home identity states without Session projection side effects. */

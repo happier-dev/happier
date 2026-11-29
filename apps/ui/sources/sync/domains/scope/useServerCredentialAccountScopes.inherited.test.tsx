@@ -8,6 +8,7 @@ import { storage } from '@/sync/domains/state/storage';
 import {
     ServerCredentialAccountScopeBindingProvider,
     useServerCredentialAccountScopeBinding,
+    useServerCredentialAccountScopeStates,
     type ServerCredentialAccountScopeBindingState,
 } from './useServerCredentialAccountScopes';
 
@@ -56,5 +57,37 @@ describe('inherited Home credential binding', () => {
             expect(states.at(-1)?.binding).toBe(bound);
             expect(new Set(states.map(state => state.resolution.kind))).toEqual(new Set(['resolving', 'bound']));
         }
+    });
+
+    it('shares one bound lifetime with map readers and resolves the other Home on its own', async () => {
+        const primary = await upsertServerProfile({ serverUrl: 'https://credential-inherited-map.example.test' });
+        const other = await upsertServerProfile({ serverUrl: 'https://credential-other-map.example.test' });
+        homes.push(primary, other);
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url')}.signature`;
+        expect(await TokenStorage.setCredentialsForServerUrl(primary.serverUrl, { serverId: primary.id }, { token })).toBe(true);
+        const reads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        const states: Array<ServerCredentialAccountScopeBindingState | undefined> = [];
+        let parent: ServerCredentialAccountScopeBindingState | undefined;
+        let foreign: ServerCredentialAccountScopeBindingState | undefined;
+        function Reader(props: Readonly<{ index: number }>) {
+            const result = useServerCredentialAccountScopeStates(props.index === 0 ? [primary.id, other.id] : [primary.id]);
+            states[props.index] = result.get(primary.id);
+            if (props.index === 0) foreign = result.get(other.id);
+            return null;
+        }
+        function Scope() {
+            parent = useServerCredentialAccountScopeBinding(primary.id);
+            return <ServerCredentialAccountScopeBindingProvider serverId={primary.id} state={parent}>
+                <Reader index={0} /><Reader index={1} /><Reader index={2} /><Reader index={3} />
+            </ServerCredentialAccountScopeBindingProvider>;
+        }
+        const screen = await renderScreen(<Scope />);
+        await flushHookEffects({ cycles: 8 });
+        expect(parent?.binding?.isCurrent()).toBe(true);
+        expect(foreign).toMatchObject({ resolution: { kind: 'signed_out' }, binding: null });
+        expect(reads.mock.calls.filter(([url]) => url === primary.serverUrl)).toHaveLength(1);
+        expect(reads.mock.calls.filter(([url]) => url === other.serverUrl)).toHaveLength(1);
+        expect(new Set([parent?.binding, ...states.map(state => state?.binding)]).size).toBe(1);
+        await screen.unmount();
     });
 });

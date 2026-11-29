@@ -476,6 +476,31 @@ describe('ProviderConnectionDetailScreen', () => {
         await screen.unmount();
     });
 
+    it('shares the Home credential lookup across the clients mounted by Provider detail', async () => {
+        installDetailCatalog();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const profile = getServerProfileById(account.serverId);
+        expect(profile).not.toBeNull();
+        const readCredentials = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        let commits = 0;
+        try {
+            const screen = await renderReadyProviderDetail(<React.Profiler id="provider-detail" onRender={() => { commits += 1; }}>
+                <ProviderConnectionDetailScreen connectionId="pc_a" />
+            </React.Profiler>);
+            await act(async () => {});
+            const credentials = readCredentials.mock.calls.filter(([url]) => url === profile?.serverUrl).length;
+            const describes = providerHarness.state.requests.filter(request =>
+                request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE).length;
+            expect(credentials).toBeLessThanOrEqual(4);
+            expect(commits).toBeLessThanOrEqual(7);
+            expect(describes).toBe(1);
+            await screen.unmount();
+        } finally {
+            readCredentials.mockRestore();
+        }
+    });
+
     it('uses Account shown and total catalog counts in the header and Models row without a machine', async () => {
         const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_count',
             source: { kind: 'custom', template: buildCustomProviderTemplate({
