@@ -92,7 +92,7 @@ export function ArtifactBrowserSelection(props: Readonly<{
         actions={[
             { id: 'move', label: t('artifacts.browser.folders.moveTo'), testID: 'artifacts:selection:move', disabled: running || !folders.canWrite,
                 onPress: () => fireAndForget(move(), { tag: 'ArtifactBrowserSelection.move' }) },
-            { id: 'delete', label: t('artifacts.delete'), testID: 'artifacts:selection:delete', destructive: true,
+            { id: 'delete', label: t('artifacts.delete'), testID: 'artifacts:selection:delete', emphasis: 'destructive',
                 disabled: running || !selected.some(artifact => readArtifactAccessCapabilities(artifact.access).canManage), busy: running,
                 onPress: () => fireAndForget(remove(), { tag: 'ArtifactBrowserSelection.delete' }) },
         ]}
