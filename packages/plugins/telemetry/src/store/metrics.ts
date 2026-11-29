@@ -68,7 +68,7 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
   if (!ids.length) return bucketsByPoint;
   // Point IDs are fixed-width SHA-256 and the parent page has at most maximumResultRows IDs.
   const encodedIds = JSON.stringify(ids);
-  let afterPoint = -1, afterOrdinal = -1, requested = limits.maximumResultRows;
+  let afterPoint = -1, afterOrdinal = -1, requested: number = limits.maximumResultRows;
   while (true) {
    const page = await queryPage<Bucket>(`SELECT ids.key AS point, buckets.ordinal, buckets.bucketCount, buckets.bound
     FROM json_each(?) ids JOIN metricBuckets buckets ON buckets.pointId = ids.value AND buckets.worktree = ?

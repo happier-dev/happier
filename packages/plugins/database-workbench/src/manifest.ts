@@ -150,7 +150,10 @@ export const plugin = definePlugin({
         [DATABASE_FINDING_EVENT_REF.localId]: databaseFindingEvent,
         'watch-captured-database-finding': {
             declaration: { kind: 'subscription', target: { kind: 'plugin', event: CAPTURED_DATABASE_FINDING_EVENT_REF_V1, optional: true } },
-            handler: (payload, context) => emitDatabaseFindingObservation(CapturedDatabaseFindingV1Schema.parse(payload), context),
+            handler: async (payload, context) => {
+                const unsettled = await emitDatabaseFindingObservation(CapturedDatabaseFindingV1Schema.parse(payload), context);
+                if (unsettled) context.services.logger.warn('Database finding observation was not emitted', { code: unsettled.code });
+            },
         },
     },
     actions: { ...createDatabaseActions({
