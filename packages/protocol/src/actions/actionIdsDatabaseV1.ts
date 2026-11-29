@@ -39,6 +39,11 @@ export const DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1 = 'happier.telemetry/action
 export const DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 = 'happier.telemetry/actions/capture/endpoints/list' as const;
 export const TELEMETRY_COSTS_READ_ACTION_ID_V1 = 'happier.telemetry/actions/capture/costs/read' as const;
 export const TELEMETRY_METRICS_READ_ACTION_ID_V1 = 'happier.telemetry/actions/capture/metrics/read' as const;
+
+export function isTelemetrySavedCheckReadActionIdV1(id: string): boolean {
+    return id === TELEMETRY_METRICS_READ_ACTION_ID_V1 || id === TELEMETRY_COSTS_READ_ACTION_ID_V1;
+}
+
 /** Rolling capture lists and cost operands use the same finite Action selection in the Resource. */
 export const DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1 = {
     endpoints: DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,

@@ -943,7 +943,11 @@ class AuthModule {
                 ...input, environmentId: nativeAdmission.environmentId, source: nativeSource,
             }) } : {}),
         });
-        if (!parsedBinding.success) throw refuse('binding_shape', undefined, { cause: parsedBinding.error });
+        if (!parsedBinding.success) {
+            const invalidCollectorEnvelope = input.telemetryCollectorCodec
+                && parsedBinding.error.issues.some(issue => issue.path[0] === 'deploymentTelemetryRead');
+            throw refuse('binding_shape', invalidCollectorEnvelope ? 'invalid_envelope' : undefined, { cause: parsedBinding.error });
+        }
         let supplied = parsedBinding.data;
         // Link's private input names the Environment; only Home derives its owner.
         if (input.deploymentLinkAdmission) throw refuse('deployment_link_admission_supplied');

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { Server } from 'socket.io';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { TELEMETRY_COSTS_READ_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV1Schema, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
     createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema,
@@ -349,6 +349,25 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                 });
                 expect(await savedCheckRead(outsiderToken)).toMatchObject({
                     ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
+                });
+                const unsupportedCollectorRead = sealExternalActionRequestV2({
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                    binding: { serverIdentityId: serverId, accountId: guest.account.id,
+                        authentication: { kind: 'terminal', tokenEpoch: 0 }, actionId: ACTION_INVOKE_ACTION_ID_V1,
+                        requestId: crypto.randomUUID(), target },
+                    material: { type: 'dataKey', machineKey: crypto.getRandomValues(new Uint8Array(32)) },
+                    randomBytes: size => crypto.getRandomValues(new Uint8Array(size)),
+                    input: { action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)!,
+                        input: { serverId, environmentId: guestEnvironment.id } },
+                });
+                const unsupported = await f.app.inject({ method: 'POST',
+                    url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+                    headers: { authorization: `Bearer ${guestDaemon.token}` },
+                    payload: { v: 1, machineId: f.machine.id, envelope: { ...unsupportedCollectorRead, telemetryCollectorCodec: true } },
+                });
+                expect(unsupported.statusCode).toBe(400);
+                expect(ExternalActionHttpErrorSchema.parse(unsupported.json())).toMatchObject({
+                    error: 'invalid_request', requestId: unsupportedCollectorRead.requestId,
                 });
                 expect(collectorReads).toEqual([guest.account.id]);
             } finally { dispatch = undefined; restoreAxios(); sqlite.close(); }
