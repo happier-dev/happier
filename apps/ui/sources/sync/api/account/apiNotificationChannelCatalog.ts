@@ -126,6 +126,7 @@ function catalogFailure(error: unknown, signal?: AbortSignal): NotificationChann
 type NotificationChannelCatalogReadPublication = Readonly<{
     onReady?: (projection: NotificationChannelCatalogProjection, isAccountCurrent: () => boolean) => void;
     hasPendingCleanup?: () => boolean;
+    cleanupActiveSource?: false;
 }>;
 
 /** Existing deterministic bindings are reusable only with owned, usable exact material. */
@@ -189,6 +190,7 @@ async function readNotificationChannelCatalogWithMaintenanceInContext(context: N
                 readRow: () => readNotificationChannelCatalogRowInContext({ request: (path, init) => context.request(path, init, { retry: 'none' }),
                     isCurrent: context.accountLifetime.isCurrent }, signal),
                 hasPendingCleanup: publication?.hasPendingCleanup,
+                cleanupActiveSource: publication?.cleanupActiveSource,
                 ...(publication?.onReady ? { onReadyBeforeCleanup: async catalog => {
                     publication.onReady?.(await project(catalog), context.accountLifetime.isCurrent);
                 } } : {}),
@@ -274,7 +276,7 @@ export async function readNotificationChannelCatalogProjection(scope: ServerAcco
         assertCapturedAccountCurrent?.();
         return await withNotificationChannelAccount(scope, signal, context => {
             assertCapturedAccountCurrent?.();
-            return readNotificationChannelCatalogProjectionInContext(context, signal, publication);
+            return readNotificationChannelCatalogProjectionInContext(context, signal, { ...publication, cleanupActiveSource: false });
         });
     } catch (error) { return { catalog: catalogFailure(error, signal), rawSettings: {}, sourceSettingsVersion: 0 }; }
 }

@@ -17,6 +17,7 @@ await import('@/sync/store/hooks');
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { observeNotificationChannelCatalog, refreshNotificationChannelCatalog,
     resetNotificationChannelCatalogEngineForTests } = await import('./notificationChannelCatalogEngine');
+const { readNotificationChannelCatalogProjection } = await import('@/sync/api/account/apiNotificationChannelCatalog');
 const { getNotificationChannelCatalogValue,
     resetNotificationChannelCatalogSnapshotsForTests } = await import('@/sync/store/settings/notificationChannelCatalogSnapshot');
 
@@ -40,7 +41,7 @@ afterEach(async () => {
     resetRuntimeFetch();
 });
 
-async function observeHealthyCatalog() {
+async function configureHealthyCatalog() {
     const serverId = await home.addHome({ name: 'Notification catalog currentness', serverUrl,
         accountId, currentAccount: true, accountEncryptionMode: 'plain', active: false });
     const scope = { serverId, accountId };
@@ -56,6 +57,11 @@ async function observeHealthyCatalog() {
     home.answer(serverId, `GET ${NOTIFICATION_CHANNELS_ROUTE_V1}`, {
         body: { status: 'present', revision: 3, content: { t: 'plain', v: record } },
     });
+    return { scope, record };
+}
+
+async function observeHealthyCatalog() {
+    const { scope, record } = await configureHealthyCatalog();
     releaseObserver = observeNotificationChannelCatalog(scope);
     await refreshNotificationChannelCatalog(scope);
     const healthy = getNotificationChannelCatalogValue(scope);
@@ -74,6 +80,15 @@ const denials: readonly Readonly<{ reason: string; answer: HomeDomainAnswer }>[]
 ];
 
 describe('notification catalog loader currentness fidelity', () => {
+    it('loads an already-active catalog without reading or normalizing its Settings source', async () => {
+        const { scope, record } = await configureHealthyCatalog();
+        // A publication callback lets this read settle after any owned maintenance.
+        const result = await readNotificationChannelCatalogProjection(scope, undefined, undefined, { onReady: () => {} });
+        expect(result.catalog).toMatchObject({ status: 'ready', revision: 3, channels: record.channels });
+        expect(home.requestsFor('/v2/account/settings')).toHaveLength(0);
+        expect(home.requestsFor('/v2/account/settings/history')).toHaveLength(0);
+    });
+
     it.each(denials)('retains same-Home offline continuity but withdraws after $reason', async ({ reason, answer }) => {
         const { scope, healthy } = await observeHealthyCatalog();
         home.answer(scope.serverId, 'GET /v1/account/encryption/currentness', {
