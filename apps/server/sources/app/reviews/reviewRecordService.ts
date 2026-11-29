@@ -34,10 +34,10 @@ async function readSourceSessionPosition(tx: Tx, input: Readonly<{ metadata: Ext
 /** The existing Artifact mutation calls this once inside its content/publication transaction.
  * Later rounds advance lifecycle state and the covered Session position while retaining the Review's original source identity.
  */
-export async function writeReviewRoundState(tx: Tx, input: Readonly<{ reviewId: string; metadata: ReviewMetadataWriteV1;
+export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?: true; reviewId: string; metadata: ReviewMetadataWriteV1;
     actorAccountId: string; authentication?: SessionAccessAuthentication }>): Promise<boolean> {
     const { reviewId, metadata } = input;
-    const current = await tx.reviewMetadata.findUnique({ where: { artifactId: reviewId } });
+    const current = input.isCreate ? null : await tx.reviewMetadata.findUnique({ where: { artifactId: reviewId } });
     if (metadata.state === 'running') {
         if (current?.currentRoundOrdinal === metadata.currentRoundOrdinal) {
             // A direct Review publishes before its composed Workflow exists. Attach

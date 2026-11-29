@@ -894,7 +894,7 @@ type CreateArtifactTxParams = {
 } & Partial<ApprovalArtifactQueryHintsV1> & ArtifactMemoryDecisionWriteContext;
 
 /** Creation and a rolled-back concurrent insert use one idempotent projection. */
-async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParams): Promise<CreateArtifactResult | {
+async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParams, knownAbsent = false): Promise<CreateArtifactResult | {
     mode: 'plain' | 'e2ee'; ownerDisplayName: string | null;
 }> {
     const account = await tx.account.findUnique({
@@ -916,7 +916,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
     }
     const mode = currentness.currentness.encryptionMode;
     const ownerDisplayName = resolveAccountDisplayLabelV1(account);
-    const existing = await tx.artifact.findUnique({
+    const existing = knownAbsent ? null : await tx.artifact.findUnique({
         where: { id: params.artifactId },
         select: {
             ...artifactAccessFactsSelect(params.actorUserId),
@@ -1025,9 +1025,10 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     let mutationGuard = params.mutationGuard;
     const reviewMetadata = params.reviewMetadata;
     // Existing ids retain their admitted audience; only a new Review chooses Team defaults.
-    if (reviewMetadata?.state === 'running' && !await tx.artifact.findUnique({
+    const knownAbsent = reviewMetadata?.state === 'running' && !await tx.artifact.findUnique({
         where: { id: params.artifactId }, select: { id: true },
-    })) {
+    });
+    if (knownAbsent) {
         mutationGuard = { admitInTx: async (tx, input) => {
             const inherited = params.mutationGuard ? await params.mutationGuard.admitInTx(tx, input) : { publicationGrants: [] };
             if (!inherited) return null;
@@ -1044,7 +1045,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         includeSingleAccount: true,
         intent: params.markChanged ? "content" : await resolveArtifactPublicationAdmissionIntent(tx),
     });
-    const state = await readArtifactCreateStateInTx(tx, params);
+    const state = await readArtifactCreateStateInTx(tx, params, knownAbsent);
     if ("ok" in state) return state;
     const { mode, ownerDisplayName } = state;
     // Existing owner rows above retain exact-id retry semantics. Only new
@@ -1150,7 +1151,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         throw error;
     });
 
-    if (params.reviewMetadata) await writeReviewRoundState(tx, { reviewId: params.artifactId, metadata: params.reviewMetadata,
+    if (params.reviewMetadata) await writeReviewRoundState(tx, { isCreate: true, reviewId: params.artifactId, metadata: params.reviewMetadata,
         actorAccountId: params.actorUserId, authentication: params.authentication });
 
     if (params.preparedBlob?.candidate) {
