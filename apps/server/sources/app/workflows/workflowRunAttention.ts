@@ -9,7 +9,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 /** Actual origin work, excluding attention and withdrawal-only reconciliation. */
 export async function readWorkflowRunOriginWakeCandidatesInTx(tx: Tx, input:
     | Readonly<{ originSessionId: string; runId?: string }>
-    | Readonly<{ accountIds: readonly string[] }>) {
+    | Readonly<{ accountIds: readonly string[]; originSessionIds?: readonly string[] }>) {
     const read = (origin: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({ where: {
         ...origin,
         workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null },
@@ -24,10 +24,18 @@ export async function readWorkflowRunOriginWakeCandidatesInTx(tx: Tx, input:
     if ('originSessionId' in input) return read({ originSessionId: input.originSessionId,
         ...(input.runId ? { id: input.runId } : {}) });
     const rows: Awaited<ReturnType<typeof read>> = [];
-    for (const accountIds of portableQueryChunks({ values: [...new Set(input.accountIds)], bindingsPerValue: 1,
-        // Account IDs share the budget with the admitting predicate and SQLite pagination.
-        fixedBindings: WORKFLOW_RUN_WORKER_REPORT_STATES_V1.length + 3 })) {
-        rows.push(...await read({ accountId: { in: [...accountIds] }, originSessionId: { not: null } }));
+    const accounts = [...new Set(input.accountIds)];
+    // Reserve the Workflow predicates and SQLite pagination, then share the remaining binds between both sets.
+    const fixedBindings = WORKFLOW_RUN_WORKER_REPORT_STATES_V1.length + 3;
+    const origins = input.originSessionIds === undefined ? [undefined] : portableQueryChunks({
+        values: [...new Set(input.originSessionIds)], bindingsPerValue: 2, fixedBindings,
+    });
+    for (const sessionIds of origins) {
+        for (const accountIds of portableQueryChunks({ values: accounts, bindingsPerValue: 1,
+            fixedBindings: fixedBindings + (sessionIds?.length ?? 0) })) {
+            rows.push(...await read({ accountId: { in: [...accountIds] },
+                originSessionId: sessionIds ? { in: [...sessionIds] } : { not: null } }));
+        }
     }
     return rows;
 }

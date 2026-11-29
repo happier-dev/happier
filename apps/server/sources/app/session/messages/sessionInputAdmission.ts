@@ -22,6 +22,7 @@ type PlacementOptions = Readonly<{ admittedWork: true }> | Readonly<{ admitted: 
 type PlacementTuple = Readonly<{ accountId: string; sessionId: string; machineId: string }>;
 type PlacementResolutionOptions = PlacementOptions | Readonly<{ discloseToSessionOwner: true }>;
 type PlacementResolution = SessionInputMachineTargetV1 | 'access_removed' | undefined;
+type SessionPlacementRow = Readonly<{ id: string; accountId: string; runtimeMachineTarget: unknown }>;
 
 /** Exact placement uses the requester tuple; new work also passes current C41 admission. */
 export async function readCurrentSessionInputMachineTargetInTx(tx: Tx, input: PlacementTuple,
@@ -72,7 +73,11 @@ export async function isCurrentSessionInputMachineTargetInTx(tx: Tx, target: Ses
 
 /** One coherent set of placement facts; results correspond to the supplied targets. */
 export async function areCurrentSessionInputMachineTargetsInTx(tx: Tx, targets: readonly SessionInputMachineTargetV1[],
-    options?: Readonly<{ admittedWork?: true }>): Promise<readonly boolean[]> {
+    options?: Readonly<{
+        admittedWork?: true;
+        /** Complete placement columns for the target Sessions, already read in this transaction. */
+        loadedSessions?: ReadonlyMap<string, SessionPlacementRow>;
+    }>): Promise<readonly boolean[]> {
     if (targets.length === 0) return [];
     const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
     if (provider !== 'postgres' && targets.length > SESSION_ACCESS_SESSION_BATCH_SIZE) {
@@ -83,12 +88,12 @@ export async function areCurrentSessionInputMachineTargetsInTx(tx: Tx, targets: 
         return currentness;
     }
     const sessionIds = [...new Set(targets.map(target => target.sessionId))];
-    const sessions = provider === 'postgres'
-        ? await tx.$queryRawUnsafe<Array<{ id: string; accountId: string; runtimeMachineTarget: unknown }>>(
+    const bySession = options?.loadedSessions ?? new Map((provider === 'postgres'
+        ? await tx.$queryRawUnsafe<SessionPlacementRow[]>(
             'SELECT "id", "accountId", "runtimeMachineTarget" FROM "Session" WHERE "id" = ANY($1::text[])', sessionIds)
         : await tx.session.findMany({ where: { id: { in: sessionIds } },
-            select: { id: true, accountId: true, runtimeMachineTarget: true } });
-    const bySession = new Map(sessions.map(session => [session.id, session]));
+            select: { id: true, accountId: true, runtimeMachineTarget: true } }))
+        .map(session => [session.id, session]));
     const keys = options?.admittedWork ? [] : provider === 'postgres'
         ? await tx.$queryRawUnsafe<Array<{ accountId: string; sessionId: string; machineId: string }>>(
             `SELECT k."accountId", k."sessionId", k."machineId" FROM "AccessKey" k

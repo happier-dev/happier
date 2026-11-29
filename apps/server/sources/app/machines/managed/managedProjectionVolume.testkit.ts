@@ -101,14 +101,18 @@ export async function measure<T>(phase: string, operation: () => Promise<T>) {
 }
 
 /** Use Prisma's ordered SQL event stream, including the transaction owner's raw publication work. */
-export async function measurePostgresCreate<T>(operation: () => Promise<T>) {
+export async function measurePostgresCreate<T>(operation: () => Promise<T>,
+    observe?: (query: string, params: string) => void) {
     const client = await createDbMaintenanceClient('postgres', undefined, { log: [{ emit: 'event', level: 'query' }] });
     const statements: string[] = [];
     const transactionDurationsMs: number[] = [];
     let finishBarrier: (() => void) | undefined;
     onDbClientQuery(client, event => {
         if (event.query.includes('managed_create_cost_barrier')) finishBarrier?.();
-        else statements.push(event.query);
+        else {
+            statements.push(event.query);
+            observe?.(event.query, event.params);
+        }
     });
     await client.$connect();
     const original = db.$transaction;

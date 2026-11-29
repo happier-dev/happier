@@ -2,7 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import type { Prisma, SessionPendingMessage } from '@prisma/client';
 import { ManagedWakeTargetV1Schema, type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { areCurrentSessionInputMachineTargetsInTx } from '@/app/session/messages/sessionInputAdmission';
+import { areCurrentSessionInputMachineTargetsInTx, readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
 import { getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -15,6 +15,20 @@ const sessionSelect = { id: true, accountId: true, archivedAt: true, runtimeMach
     pendingActivationStatus: true, pendingActivationRequestId: true, pendingActivationRequestedAt: true,
     pendingActivationManagedTarget: true } as const;
 export type ManagedWakeSession = Prisma.SessionGetPayload<{ select: typeof sessionSelect }>;
+
+/** Both committed placement and accepted input require an AccessKey for the actual guest. */
+export async function readManagedWakeSessionIdsForGuestsInTx(tx: Tx, guestIds: readonly string[], accountIds: readonly string[]) {
+    const sessionIds = new Set<string>();
+    // Share the portable bind budget between both IN sets and Prisma's offset.
+    for (const guests of portableQueryChunks({ values: guestIds, bindingsPerValue: 2, fixedBindings: 1 })) {
+        for (const accounts of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: guests.length + 1 })) {
+            const keys = await tx.accessKey.findMany({ where: { machineId: { in: [...guests] }, accountId: { in: [...accounts] } },
+                select: { sessionId: true } });
+            for (const key of keys) sessionIds.add(key.sessionId);
+        }
+    }
+    return [...sessionIds];
+}
 
 /** Exact Session IDs use one Postgres array binding, independent of audience size. */
 export async function readManagedWakeSessionsInTx(tx: Tx, sessionIds: readonly string[]): Promise<ManagedWakeSession[]> {
@@ -113,6 +127,46 @@ export async function readPendingManagedWakeTargetsInTx(tx: Tx, sessions: readon
             byPending.get(JSON.stringify([session.id, session.pendingActivationRequestId])), current);
         return admittedTarget ? [{ sessionId: session.id, current, admittedTarget }] : [];
     });
-    const currentness = await areCurrentSessionInputMachineTargetsInTx(tx, candidates.map(candidate => candidate.admittedTarget));
+    const currentness = await areCurrentSessionInputMachineTargetsInTx(tx, candidates.map(candidate => candidate.admittedTarget), {
+        loadedSessions: new Map(sessions.map(session => [session.id, session])),
+    });
     return new Map(candidates.flatMap((candidate, index) => currentness[index] ? [[candidate.sessionId, candidate.current] as const] : []));
+}
+
+type ContextWakePlacement = Readonly<{ accountId: string; homeId: string; machineId: string; acceptedManagedId?: string }>;
+export type ContextWakePlacementScope = Readonly<{ homeId: string; managedIdByGuest: ReadonlyMap<string, string> }>;
+
+/** Cold delivery follows committed placement, or an actual accepted input before the first commit. */
+export async function readSessionContextWakePlacementsInTx(tx: Tx, sessions: readonly ManagedWakeSession[],
+    scope?: ContextWakePlacementScope): Promise<ReadonlyMap<string, ContextWakePlacement>> {
+    const selected = (homeId: string, machineId: string, managedId?: string) => {
+        if (!scope) return true;
+        const selectedId = scope.managedIdByGuest.get(machineId);
+        return scope.homeId === homeId && selectedId !== undefined && (managedId === undefined || managedId === selectedId);
+    };
+    const committed = sessions.flatMap(session => {
+        const target = readStoredCommittedSessionInputMachineTarget(session);
+        return target && selected(target.homeId, target.machineId) ? [target] : [];
+    });
+    const currentness = await areCurrentSessionInputMachineTargetsInTx(tx, committed, {
+        loadedSessions: new Map(sessions.map(session => [session.id, session])),
+    });
+    const placements = new Map<string, ContextWakePlacement>();
+    for (const [index, target] of committed.entries()) {
+        if (currentness[index]) placements.set(target.sessionId, target);
+    }
+
+    const pendingSessions = sessions.filter(session => {
+        if (session.runtimeMachineTarget != null) return false;
+        if (!scope) return true;
+        const target = readStoredPendingManagedWakeTarget(session);
+        return target !== undefined && selected(target.homeId, target.enrolledMachineId, target.managedId);
+    });
+    const pending = await readPendingManagedWakeTargetsInTx(tx, pendingSessions);
+    for (const session of pendingSessions) {
+        const accepted = pending.get(session.id);
+        if (accepted) placements.set(session.id, { accountId: session.accountId, homeId: accepted.homeId,
+            machineId: accepted.enrolledMachineId, acceptedManagedId: accepted.managedId });
+    }
+    return placements;
 }

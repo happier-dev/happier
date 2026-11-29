@@ -15,7 +15,7 @@ import { auth } from '@/app/auth/auth';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { verifyCurrentExternalActionPrincipalInTx, verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
-import { isCurrentSessionInputMachineTargetInTx, readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { isCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
@@ -33,7 +33,8 @@ import { resolveManagedFiniteWakeControllerV1, resolveManagedMachineRuntimeV1, r
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import { hasManagedWakeAuthority, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
-import { readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx, readPendingManagedWakeInputTarget } from './managedWakePlacement';
+import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
+    readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, type ContextWakePlacementScope } from './managedWakePlacement';
 
 type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(): Promise<boolean> }>
     | Readonly<{ kind: 'unavailable'; reason?: Extract<ReturnType<typeof resolveManagedWakeAvailabilityV1>, { kind: 'unavailable' }>['reason'];
@@ -206,8 +207,8 @@ export async function resolveManagedWakeTargetInTx(tx: Tx, input: ManagedWakeTar
     return projectManagedWakeTarget(input, await readManagedWakeTargetBindingInTx(tx, input));
 }
 
-/** One binding read for the queued assignments being recovered or published. */
-async function resolveAssignedManagedWakeTargetsInTx(tx: Tx, inputs: readonly ManagedWakeTargetInput[]) {
+/** Workflows recover or publish each origin from one set of current wake bindings. */
+async function resolveManagedWakeTargetsInTx(tx: Tx, inputs: readonly ManagedWakeTargetInput[]) {
     const bindings = await readManagedWakeTargetBindingsInTx(tx, inputs);
     return inputs.flatMap((input, index) => {
         const binding = bindings[index];
@@ -238,7 +239,7 @@ export async function publishManagedWakeChangeInTx(tx: Tx, target: ManagedWakeTa
 export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{ accountId: string; runId: string; cursor: AccountChangePublication }>): Promise<void> {
     const run = await tx.automationRun.findUnique({ where: { id: input.runId }, include: { assignments: true } });
     if (!run || run.accountId !== input.accountId || run.state !== 'queued' || run.claimedByMachineId !== null) return;
-    const targets = await resolveAssignedManagedWakeTargetsInTx(tx, run.assignments.map(({ machineId }) => ({
+    const targets = await resolveManagedWakeTargetsInTx(tx, run.assignments.map(({ machineId }) => ({
         actorAccountId: run.accountId, machineId,
         origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId } },
     })));
@@ -254,34 +255,37 @@ export async function publishManagedRunWakeInTx(tx: Tx, input: Readonly<{ accoun
     }
 }
 
-/** A cold delivery follows actual Session placement, even when no human input is pending. */
-async function readSessionContextWakePlacementInTx(tx: Tx, input: Readonly<{
-    accountId: string; sessionId: string;
-}>) {
-    const session = await tx.session.findUnique({ where: { id: input.sessionId },
-        select: { accountId: true, archivedAt: true, runtimeMachineTarget: true } });
-    if (!session || session.accountId !== input.accountId || session.archivedAt !== null) return undefined;
-    const committed = await readCurrentCommittedSessionInputMachineTargetInTx(tx, input.sessionId);
-    // Before the first publisher commit, an actual accepted input may already
-    // hold an exact target. A stale committed placement can never take that path.
-    const accepted = session.runtimeMachineTarget == null
-        ? await readPendingManagedWakeTargetInTx(tx, input.sessionId) : undefined;
-    const machineId = committed?.machineId ?? accepted?.enrolledMachineId;
-    const homeId = committed?.homeId ?? accepted?.homeId;
-    if (!machineId || !homeId) return undefined;
-    return { machineId, homeId, accepted };
+function contextDeliveryWakeInput(placement: Readonly<{ accountId: string; homeId: string; machineId: string }>,
+    sessionId: string, runId: string, revision: number): ManagedWakeTargetInput {
+    return { actorAccountId: placement.accountId, machineId: placement.machineId,
+        origin: { kind: 'context-delivery', session: { homeId: placement.homeId, sessionId },
+            delivery: { runId, revision } } };
 }
 
 async function resolveSessionContextWakeTargetInTx(tx: Tx, input: Readonly<{
     accountId: string; sessionId: string; runId: string; revision: number;
 }>): Promise<ManagedWakeTargetV1 | undefined> {
-    const placement = await readSessionContextWakePlacementInTx(tx, input);
+    const sessions = await readManagedWakeSessionsInTx(tx, [input.sessionId]);
+    const placements = await readSessionContextWakePlacementsInTx(tx, sessions.filter(session => session.accountId === input.accountId));
+    const placement = placements.get(input.sessionId);
     if (!placement) return undefined;
-    const { machineId, homeId, accepted } = placement;
-    const target = await resolveManagedWakeTargetInTx(tx, { actorAccountId: input.accountId, machineId,
-        origin: { kind: 'context-delivery', session: { homeId, sessionId: input.sessionId },
-            delivery: { runId: input.runId, revision: input.revision } } });
-    return target && (!accepted || target.managedId === accepted.managedId) ? target : undefined;
+    const target = await resolveManagedWakeTargetInTx(tx,
+        contextDeliveryWakeInput(placement, input.sessionId, input.runId, input.revision));
+    return target && (placement.acceptedManagedId === undefined || target.managedId === placement.acceptedManagedId) ? target : undefined;
+}
+
+async function readManagedContextWakeTargetsInTx(tx: Tx, scope: ContextWakePlacementScope, accountIds: readonly string[]) {
+    const originSessionIds = await readManagedWakeSessionIdsForGuestsInTx(tx, [...scope.managedIdByGuest.keys()], accountIds);
+    const runs = await readWorkflowRunOriginWakeCandidatesInTx(tx, { accountIds, originSessionIds });
+    const sessions = await readManagedWakeSessionsInTx(tx, runs.flatMap(run => run.originSessionId ? [run.originSessionId] : []));
+    const placements = await readSessionContextWakePlacementsInTx(tx, sessions, scope);
+    const inputs = runs.flatMap(run => {
+        if (!run.originSessionId) return [];
+        const placement = placements.get(run.originSessionId);
+        return placement?.accountId === run.accountId
+            ? [contextDeliveryWakeInput(placement, run.originSessionId, run.id, run.revision)] : [];
+    });
+    return (await resolveManagedWakeTargetsInTx(tx, inputs)).map(({ target }) => target);
 }
 
 export { readManagedWakePublicationAccountIdsInTx } from './managedWakePublicationAudience';
@@ -467,11 +471,10 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
             }
         }
     }
-    for (const run of await readWorkflowRunOriginWakeCandidatesInTx(tx, { accountIds: originAccountIds })) {
-        if (!run.originSessionId) continue;
-        const target = await resolveSessionContextWakeTargetInTx(tx, { accountId: run.accountId,
-            sessionId: run.originSessionId, runId: run.id, revision: run.revision });
-        if (target && target.homeId === request.homeId
+    const managedIdByGuest = new Map(managedRows.flatMap(row => row.enrolledMachineId && candidateIds.has(row.id)
+        ? [[row.enrolledMachineId, row.id] as const] : []));
+    for (const target of await readManagedContextWakeTargetsInTx(tx, { homeId: request.homeId, managedIdByGuest }, originAccountIds)) {
+        if (target.homeId === request.homeId
             && (!target.controller || target.controller.machineId === request.controller.machineId
                 && target.controller.installationId === request.controller.installationId)) targets.push(target);
     }
@@ -493,6 +496,6 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
         assignments.push({ actorAccountId: run.accountId, machineId,
             origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId } } });
     }
-    const assigned = await resolveAssignedManagedWakeTargetsInTx(tx, assignments);
+    const assigned = await resolveManagedWakeTargetsInTx(tx, assignments);
     return { targets: [...targets, ...assigned.map(({ target }) => target)].filter(target => candidateIds.has(target.managedId)) };
 }

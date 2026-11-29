@@ -206,6 +206,15 @@ describe('managed query selection on disposable databases', () => {
         const accountIds = [...Array.from({ length: 1_000 }, () => randomUUID()), owner.id];
         const candidates = await inReadSnapshot(tx => readWorkflowRunOriginWakeCandidatesInTx(tx, { accountIds }));
         expect(candidates.map(candidate => candidate.id)).toEqual([run.id]);
+        const otherSession = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}' } });
+        await db.automationRun.create({ data: { accountId: owner.id, originKind: 'direct', causeKind: null,
+            originSessionId: otherSession.id, originDeliveryAckRevision: 0, revision: 2, state: 'succeeded',
+            workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}', scheduledAt: new Date(), dueAt: new Date() } });
+        const originSessionIds = [...Array.from({ length: 1_000 }, () => randomUUID()), session.id];
+        const scoped = await inReadSnapshot(tx => readWorkflowRunOriginWakeCandidatesInTx(tx, { accountIds, originSessionIds }));
+        expect(scoped.map(({ id, originSessionId, revision }) => ({ id, originSessionId, revision })))
+            .toEqual([{ id: run.id, originSessionId: session.id, revision: 1 }]);
     });
 
     it('projects current finite wake readiness with one exact controller batch and no dependent reads on continuing beats', async () => {
