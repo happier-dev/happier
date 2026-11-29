@@ -1,4 +1,5 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import type { PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { GuardStopWarningPushDataV1Schema, readGuardStopWarningPushActionV1, MachineVitalsPushRoutingDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 import type { GuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
@@ -7,11 +8,14 @@ import { beginMachinePageTabIntent } from '@/components/machines/page/machinePag
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import type { buildSessionPermissionChoiceActionAnswer } from '@/sync/ops/sessionPermissionChoices';
 
 import type { ParsedActivityInteraction } from './activityActionTypes';
 import {
     createActivitySurfaceSessionRoute,
+    LIVE_ACTIVITY_ASK_TARGET_PREFIX,
     parseActivitySurfaceSessionTarget,
+    parseLiveActivityAskTarget,
     type ActivitySurfaceSessionTargetIdentity,
 } from './activitySurfaceTargets';
 import { parseActivityInteraction } from './parseActivityInteraction';
@@ -84,6 +88,7 @@ export type ActivityInteractionCommand =
         defaultSessionId: string;
         route?: string;
         guardWarning?: GuardStopWarningPushDataV1;
+        liveActivityAsk?: Readonly<{ requestId: string; choiceId: string }>;
         target: ActivityInteractionTargetContext;
         identity: ActivityInteractionIdentity | null;
         surface: Readonly<{
@@ -267,6 +272,51 @@ function resolveSettingsCommand(actionIdentifier: string, target: ActivityIntera
     };
 }
 
+type ResolveLiveActivityAsk = (identity: ActivityInteractionIdentity, requestId: string) => Readonly<{
+    kind: 'permission' | 'question';
+    turnId?: string;
+    choices: ReadonlyMap<string, ReturnType<typeof buildSessionPermissionChoiceActionAnswer>>;
+}> | null;
+
+function resolveLiveActivityAskCommand(params: Readonly<{
+    actionIdentifier: string;
+    surfaceName?: string | null;
+    knownIdentities?: readonly ActivityInteractionIdentity[];
+    directActionsEnabled?: boolean;
+    resolveLiveActivityAsk?: ResolveLiveActivityAsk;
+}>): ActivityInteractionCommand {
+    if (params.surfaceName !== HAPPIER_FOCUS_LIVE_ACTIVITY_NAME) return { kind: 'ignore', reason: 'unsupported' };
+    const askTarget = parseLiveActivityAskTarget(params.actionIdentifier);
+    if (!askTarget) return { kind: 'ignore', reason: 'malformed' };
+    const { serverId, sessionId, requestId, choiceId } = askTarget;
+    const identity = params.knownIdentities?.find(candidate => candidate.activityName === params.surfaceName
+        && candidate.serverId === serverId && candidate.sessionId === sessionId);
+    if (!identity) return { kind: 'ignore', reason: 'stale' };
+
+    const ask = params.resolveLiveActivityAsk?.(identity, requestId);
+    if (!ask) return { kind: 'ignore', reason: 'stale' };
+    const route = createActivitySurfaceSessionRoute(sessionId, serverId);
+    if (choiceId === null && ask.kind === 'question') {
+        return { kind: 'focusComposer', sessionId, serverId, serverUrl: null, route, identity };
+    }
+    if (choiceId === null || ask.kind !== 'permission') return { kind: 'ignore', reason: 'malformed' };
+    if (params.directActionsEnabled === false) {
+        return openSessionCommand({ identity, target: identity, fallbackReason: 'direct_actions_disabled' });
+    }
+    const answer = ask.choices.get(choiceId);
+    if (!answer) return { kind: 'ignore', reason: 'stale' };
+    return {
+        kind: 'executeAction',
+        actionId: 'session.permission.respond',
+        payload: { sessionId, requestId, ...(ask.turnId ? { turnId: ask.turnId } : {}), ...answer },
+        defaultSessionId: sessionId,
+        liveActivityAsk: { requestId, choiceId },
+        target: identity,
+        identity,
+        surface: { name: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, interaction: params.actionIdentifier },
+    };
+}
+
 export function resolveActivityInteractionCommand(params: Readonly<{
     actionIdentifier: string;
     defaultActionIdentifier: string;
@@ -276,8 +326,12 @@ export function resolveActivityInteractionCommand(params: Readonly<{
     requireKnownIdentity?: boolean;
     directActionsEnabled?: boolean;
     surfaceName?: string | null;
+    resolveLiveActivityAsk?: ResolveLiveActivityAsk;
 }>): ActivityInteractionCommand {
     const actionIdentifier = params.actionIdentifier.trim() || params.defaultActionIdentifier;
+    if (actionIdentifier.startsWith(LIVE_ACTIVITY_ASK_TARGET_PREFIX)) {
+        return resolveLiveActivityAskCommand({ ...params, actionIdentifier });
+    }
     if (isRecord(params.data) && params.data.topic === 'guard_stop_warning') {
         const warning = GuardStopWarningPushDataV1Schema.safeParse(params.data);
         if (!warning.success) return { kind: 'ignore', reason: 'malformed' };

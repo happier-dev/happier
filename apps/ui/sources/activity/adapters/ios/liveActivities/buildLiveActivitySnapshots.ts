@@ -1,7 +1,8 @@
+import { projectHappierFocusLiveActivityContent } from '@happier-dev/protocol/activity/live/remoteUpdates';
+
 import { buildActivityOverviewSnapshot } from '@/activity/attention/buildActivityOverviewSnapshot';
 import type { ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
-import { ACTIVITY_SURFACE_TARGETS, createActivitySurfaceSessionTarget } from '@/activity/actions/activitySurfaceTargets';
 import {
     buildActivitySurfaceViewModel,
     type ActivitySurfaceCandidatePrivacyModeResolver,
@@ -11,7 +12,7 @@ import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/ac
 import { createLiveActivitySelectionSpec } from '@/activity/selection/activitySurfaceSelectionTypes';
 import { resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
 import type { SessionPresentationRecord as Session } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { ActivityInstanceAddress, SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 
 import {
@@ -55,6 +56,7 @@ export type LiveActivitySnapshot = Partial<LiveActivitySessionFacts> & Readonly<
         sendingLabel?: string;
         doneLabel?: string;
         failedLabel?: string;
+        stateWord?: string;
     }>;
 }>;
 
@@ -65,7 +67,9 @@ export function buildLiveActivitySnapshots(params: Readonly<{
     nowMs?: number;
     staleAfterMs?: number;
     preferredPrimaryAddress?: SessionAddress | null;
-    preferredPrimaryActivityInstanceKey?: string | null;
+    previousPrimaryAddress?: ActivityInstanceAddress | null;
+    previousPrimaryChangedAtMs?: number | null;
+    dwellMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
     readPendingAction?: (candidate: SessionActivityAttention, requestId: string) => LiveActivityPendingAction | null;
 }>): readonly (LiveActivitySnapshot & LiveActivitySessionFacts)[] {
@@ -77,17 +81,18 @@ export function buildLiveActivitySnapshots(params: Readonly<{
         sessions: params.sessions,
         nowMs,
     });
+    const selection = createLiveActivitySelectionSpec(params.policy);
     const slots = resolveActivitySurfaceSlots({
         overview,
-        selection: createLiveActivitySelectionSpec(params.policy),
-        preferredPrimaryAddress: params.preferredPrimaryAddress ?? null,
+        selection: selection.selectionReason === 'dynamic_primary'
+            ? { ...selection, dwellMs: params.dwellMs, staleAfterMs }
+            : selection,
+        preferredPrimaryAddress: params.preferredPrimaryAddress,
+        previousPrimaryAddress: params.previousPrimaryAddress,
+        previousPrimaryChangedAtMs: params.previousPrimaryChangedAtMs,
+        nowMs,
     });
-    const selectedSessions = resolvePreferredPrimaryActivityInstances({
-        selectedSessions: slots.selectedSessions,
-        eligibleSessions: slots.eligibleSessions,
-        preferredPrimaryActivityInstanceKey: params.preferredPrimaryActivityInstanceKey ?? null,
-    });
-    return selectedSessions.map((candidate, index) => {
+    return slots.selectedSessions.flatMap((candidate, index) => {
         const card = buildActivitySurfaceViewModel({
             candidate,
             policy: params.policy,
@@ -108,9 +113,8 @@ export function buildLiveActivitySnapshots(params: Readonly<{
             runtimeVisibility: 'foreground_unlocked',
         });
 
-        return {
+        const snapshot = projectHappierFocusLiveActivityContent({
             ...card.liveActivity,
-            version: 1,
             generatedAt: nowMs,
             staleAt: nowMs + staleAfterMs,
             serverId: identity.serverId,
@@ -125,8 +129,9 @@ export function buildLiveActivitySnapshots(params: Readonly<{
             presentationTemplate: budget.template,
             apnsPriority: budget.apnsPriority,
             relevanceScore: resolveLiveActivityRelevanceScore(card.attentionState),
-            defaultTarget: resolveLiveActivityDefaultTarget(params.policy, identity),
-            sessionTarget: createActivitySurfaceSessionTarget(card.sessionId, identity.serverId),
+        }, {
+            serverId: identity.serverId,
+            openInbox: params.policy.tapTarget === 'open_sessions',
             overflowCount: slots.overflowCount,
             totalAttentionCount: overview.counts.totalAttention,
             allowActionButtons: params.policy.liveActivities.allowActionButtons,
@@ -139,61 +144,11 @@ export function buildLiveActivitySnapshots(params: Readonly<{
                 sendingLabel: t('planOutput.sending'),
                 doneLabel: t('common.done'),
                 failedLabel: t('inbox.failed'),
+                stateWord: candidate.workStatus.word,
             },
-        };
+        });
+        return snapshot ? [snapshot] : [];
     });
-}
-
-function resolveLiveActivityDefaultTarget(
-    policy: ActivitySurfacePolicy,
-    identity: LiveActivityIdentity,
-): string {
-    if (policy.tapTarget === 'open_sessions') {
-        return ACTIVITY_SURFACE_TARGETS.openInbox;
-    }
-
-    return createActivitySurfaceSessionTarget(identity.sessionId, identity.serverId);
-}
-
-function buildSelectedCandidateActivityInstanceKey(candidate: Readonly<{
-    session: Session;
-    sessionId: string;
-    serverId?: string | null;
-}>): string {
-    return buildLiveActivityInstanceKey(buildHappierFocusLiveActivityIdentity({
-        serverId: candidate.serverId ?? candidate.session.serverId ?? null,
-        sessionId: candidate.sessionId,
-    }));
-}
-
-function resolvePreferredPrimaryActivityInstances(params: Readonly<{
-    selectedSessions: readonly SessionActivityAttention[];
-    eligibleSessions: readonly SessionActivityAttention[];
-    preferredPrimaryActivityInstanceKey: string | null;
-}>): readonly SessionActivityAttention[] {
-    if (!params.preferredPrimaryActivityInstanceKey || params.selectedSessions.length === 0) {
-        return params.selectedSessions;
-    }
-
-    const selectedIndex = params.selectedSessions.findIndex((candidate) =>
-        buildSelectedCandidateActivityInstanceKey(candidate) === params.preferredPrimaryActivityInstanceKey
-    );
-    if (selectedIndex === 0) {
-        return params.selectedSessions;
-    }
-
-    const preferred = selectedIndex > 0
-        ? params.selectedSessions[selectedIndex]
-        : params.eligibleSessions.find((candidate) =>
-            buildSelectedCandidateActivityInstanceKey(candidate) === params.preferredPrimaryActivityInstanceKey
-        );
-    if (!preferred) return params.selectedSessions;
-    return [
-        preferred,
-        ...params.selectedSessions.filter((candidate) =>
-            buildSelectedCandidateActivityInstanceKey(candidate) !== params.preferredPrimaryActivityInstanceKey
-        ),
-    ].slice(0, params.selectedSessions.length);
 }
 
 export function buildStableLiveActivitySnapshotFingerprint(snapshot: LiveActivitySnapshot): string {

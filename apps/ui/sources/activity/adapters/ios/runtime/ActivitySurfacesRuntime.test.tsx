@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import {
     buildLiveActivityRemoteUpdateCapabilityDiagnostics,
     PUSH_NOTIFICATION_ACTION_IDS,
+    RPC_METHODS,
     type LiveActivityRemoteUpdateCapabilityDiagnostics,
 } from '@happier-dev/protocol';
 
@@ -12,7 +13,7 @@ import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecord
 import type { LiveActivitySnapshot } from '../liveActivities/buildLiveActivitySnapshots';
 
 import { createSessionFixture as createBaseSessionFixture, createSessionOwnerViewerFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { renderScreen as renderActivityScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen as renderActivityScreen, standardCleanup } from '@/dev/testkit';
 import { ActivityPersonalSessionMembershipProvider } from '@/activity/source/activityPersonalSessionMembership';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -303,6 +304,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
+        DynamicColorIOS: ({ light }: { light: string }) => light,
         Platform: {
             get OS() {
                 return platformState.os;
@@ -576,6 +578,8 @@ await import('./iosActivityWidgetModules');
 await loadSyncSingletonForTests();
 
 describe('ActivitySurfacesRuntime', () => {
+    let pendingPermissionResponse: Promise<{ ok: true }> | undefined;
+
     beforeEach(async () => {
         resetServerFeaturesClientForTests();
         for (const serverId of ACTIVITY_TEST_HOME_SERVER_IDS) {
@@ -583,7 +587,9 @@ describe('ActivitySurfacesRuntime', () => {
                 accountId: `account-${serverId}`, currentAccount: true, active: serverId === 'server-a' });
             activityHomes.answer(serverId, '/v2/account/session-delivery-mutes', { body: { scopes: [] } });
         }
-        installSessionActionRpcBoundary(() => ({ ok: true }));
+        pendingPermissionResponse = undefined;
+        installSessionActionRpcBoundary(request => request.method.endsWith(`:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`)
+            ? pendingPermissionResponse ?? { ok: true } : { ok: true });
         // Observation only: dispatch, policy, admission and transport all remain real.
         const createExecutor = actionExecutor.createDefaultActionExecutor;
         vi.spyOn(actionExecutor, 'createDefaultActionExecutor').mockImplementation((options) => {
@@ -2326,6 +2332,58 @@ describe('ActivitySurfacesRuntime', () => {
         await act(async () => {
             screen.tree.unmount();
         });
+    });
+
+    it('executes the displayed native choice and clears its pending state when the Session resolves the ask', async () => {
+        await configureVerifiedLocalServerContext('server-a');
+        const acknowledgement = createDeferred<{ ok: true }>();
+        pendingPermissionResponse = acknowledgement.promise;
+        localSettingsState.value = createLocalSettingsState({
+            attentionDeviceOverridesV1: { v: 1, liveActivities: { privacyMode: 'include_preview' } },
+        });
+        const session = createSessionFixture({
+            id: 'permission', serverId: 'server-a', encryptionMode: 'plain', active: true, presence: 'online',
+            seq: 10, lastViewedSessionSeq: 10, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: Date.now(),
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
+            agentState: { controlledByUser: null, requests: {
+                'request-1': { kind: 'permission', tool: 'Bash', arguments: { command: 'pwd' }, createdAt: Date.now() },
+            } },
+            metadata: { flavor: 'claude', path: '/repo', host: 'tester', machineId: 'machine_1' },
+        });
+        sessionsState.value = [session];
+        const { ActivitySurfacesRuntime } = await import('./ActivitySurfacesRuntime');
+        const screen = await renderScreen(React.createElement(ActivitySurfacesRuntime));
+        const choice = liveActivityStart.mock.lastCall?.[0].ask?.choices.find(item => item.primary);
+        expect(choice?.kind).toBe('approve');
+        if (!choice) throw new Error('Expected a permission choice in the Live Activity');
+
+        await act(async () => {
+            widgetInteractionsState.listener?.({
+                source: 'HappierFocusLiveActivity', target: choice.target,
+                timestamp: Date.now(), type: 'ExpoWidgetsUserInteraction',
+            });
+        });
+        expect(actionExecutorExecute).toHaveBeenCalledWith('session.permission.respond',
+            expect.objectContaining({ requestId: 'request-1', sessionId: 'permission' }),
+            { surface: 'ui', defaultSessionId: 'permission', serverId: 'server-a' });
+        expect(liveActivityUpdate.mock.lastCall?.[0]).toMatchObject({
+            pendingAction: { phase: 'sending', choiceId: choice.id },
+        });
+        await act(async () => { acknowledgement.resolve({ ok: true }); });
+        expect(liveActivityUpdate.mock.lastCall?.[0]).toMatchObject({
+            pendingAction: { phase: 'done', choiceId: choice.id },
+        });
+
+        await act(async () => {
+            sessionsState.value = [createSessionFixture({ ...session, viewer: undefined,
+                pendingPermissionRequestCount: 0, pendingRequestObservedAt: null,
+                thinking: true, thinkingAt: Date.now(),
+                agentState: { controlledByUser: null, requests: {} } })];
+        });
+        expect(liveActivityUpdate.mock.lastCall?.[0]).toMatchObject({
+            ask: null, pendingAction: null, work: { bucket: 'working' },
+        });
+        await act(async () => { screen.tree.unmount(); });
     });
 
     it('opens the session instead of executing a Live Activity action when lock-screen privacy is restricted', async () => {

@@ -5,18 +5,26 @@ import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivi
 
 import { resolveLiveActivityReconciliationState } from './resolveLiveActivityReconciliationState';
 
-import {
-    buildHappierFocusLiveActivityIdentity,
-    buildLiveActivityInstanceKey,
-} from './liveActivityIdentity';
-
-/** The production Activity identity encoder, so fixtures cannot drift from real keys. */
-function liveActivityKey(serverId: string, sessionId: string): string {
-    return buildLiveActivityInstanceKey(buildHappierFocusLiveActivityIdentity({ serverId, sessionId }));
-}
-
-
 describe('resolveLiveActivityReconciliationState', () => {
+    it('replaces a stale dynamic primary before its dwell expires', () => {
+        const session = (id: string, updatedAt: number) => createSessionFixture({
+            id, serverId: 'home', updatedAt, active: true, presence: 'online',
+            pendingPermissionRequestCount: 1, pendingRequestObservedAt: updatedAt,
+        });
+        const policy = resolveActivitySurfacePolicy({ liveActivitiesMode: 'attention' });
+        const first = resolveLiveActivityReconciliationState({
+            policy, sessions: [session('old', 1_000)], nowMs: 1_000,
+        });
+        const next = resolveLiveActivityReconciliationState({
+            policy, sessions: [session('old', 1_000), session('new', 1_900)],
+            previousPrimaryAddress: first.primaryAddress,
+            currentPreferredPrimaryChangedAtMs: first.preferredPrimaryChangedAtMs,
+            dwellMs: 5_000, staleAfterMs: 500, nowMs: 2_000,
+        });
+        expect(first.snapshots[0]?.sessionId).toBe('old');
+        expect(next.snapshots[0]?.sessionId).toBe('new');
+    });
+
     it('keeps the current dynamic primary within the dwell window while it remains eligible', () => {
         const policy = resolveActivitySurfacePolicy({
             liveActivitiesMode: 'attention',
@@ -63,7 +71,7 @@ describe('resolveLiveActivityReconciliationState', () => {
         });
 
         expect(firstPass.snapshots.map((snapshot) => snapshot.sessionId)).toEqual(['permission']);
-        expect(firstPass.preferredPrimaryActivityInstanceKey).toBe(liveActivityKey('server-a', 'permission'));
+        expect(firstPass.primaryAddress).toEqual({ serverId: 'server-a', sessionId: 'permission' });
 
         const withinDwell = resolveLiveActivityReconciliationState({
             sessions: [
@@ -101,7 +109,7 @@ describe('resolveLiveActivityReconciliationState', () => {
                 }),
             ],
             policy,
-            currentPreferredPrimaryActivityInstanceKey: firstPass.preferredPrimaryActivityInstanceKey,
+            previousPrimaryAddress: firstPass.primaryAddress,
             currentPreferredPrimaryChangedAtMs: firstPass.preferredPrimaryChangedAtMs,
             nowMs: 31_000,
         });
@@ -145,13 +153,13 @@ describe('resolveLiveActivityReconciliationState', () => {
                 }),
             ],
             policy,
-            currentPreferredPrimaryActivityInstanceKey: firstPass.preferredPrimaryActivityInstanceKey,
+            previousPrimaryAddress: firstPass.primaryAddress,
             currentPreferredPrimaryChangedAtMs: firstPass.preferredPrimaryChangedAtMs,
             nowMs: 122_000,
         });
 
         expect(afterDwell.snapshots.map((snapshot) => snapshot.sessionId)).toEqual(['action']);
-        expect(afterDwell.preferredPrimaryActivityInstanceKey).toBe(liveActivityKey('server-a', 'action'));
+        expect(afterDwell.primaryAddress).toEqual({ serverId: 'server-a', sessionId: 'action' });
         expect(afterDwell.preferredPrimaryChangedAtMs).toBe(122_000);
     });
 
@@ -433,7 +441,7 @@ describe('resolveLiveActivityReconciliationState', () => {
             ],
             policy,
             dwellMs: 500,
-            currentPreferredPrimaryActivityInstanceKey: firstPass.preferredPrimaryActivityInstanceKey,
+            previousPrimaryAddress: firstPass.primaryAddress,
             currentPreferredPrimaryChangedAtMs: firstPass.preferredPrimaryChangedAtMs,
             nowMs: 1_600,
         });

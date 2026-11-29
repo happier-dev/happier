@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES, LIVE_ACTIVITY_ALERT_TITLE_MAX_LENGTH, LIVE_ACTIVITY_ALERT_BODY_MAX_LENGTH, LiveActivityRemoteUpdateRequestV1Schema } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS, LIVE_ACTIVITY_ALERT_TITLE_MAX_LENGTH, LIVE_ACTIVITY_ALERT_BODY_MAX_LENGTH, LiveActivityRemoteUpdateRequestV1Schema, projectHappierFocusLiveActivityContent, truncateLiveActivityText } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { resolveExpoNotificationSoundName } from '@happier-dev/protocol/push/pushNotificationActions';
 import { resolveAttentionPushSoundId } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import type { AttentionDeliveryDecision, HappierFocusLiveActivityAttentionState, HappierFocusLiveActivityContentStateV1, LiveActivityRemoteTransportMode, LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol';
@@ -9,17 +9,6 @@ import { logger } from '@/ui/logger';
 
 import type { ActivityNotificationEvent } from '../activityNotificationEvent';
 import { buildActivityNotificationContent } from '../buildActivityNotificationContent';
-
-const LIVE_ACTIVITY_LABELS = {
-  title: 'Happier',
-  openLabel: 'Open',
-  inboxLabel: 'Inbox',
-  attentionLabel: 'Attention',
-} as const satisfies HappierFocusLiveActivityContentStateV1['labels'];
-
-const LIVE_ACTIVITY_DEFAULT_TARGET = 'open-inbox';
-const LIVE_ACTIVITY_DEFAULT_TITLE = 'Happier';
-const LIVE_ACTIVITY_ACTION_BUTTONS_ENABLED = true;
 
 type LiveActivityInterruptiveAlert =
   NonNullable<Extract<LiveActivityRemoteUpdateRequestV1, { event: 'update' }>['interruptiveAlert']>;
@@ -32,37 +21,6 @@ function normalizeText(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const normalized = value.replace(/\s+/g, ' ').trim();
   return normalized.length > 0 ? normalized : null;
-}
-
-function truncateDisplayText(value: string, maxLength: number): string {
-  if (value.length <= maxLength) return value;
-  if (maxLength <= 0) return '';
-  let prefix = value.slice(0, maxLength - 1);
-  if (/[\uD800-\uDBFF]$/.test(prefix)) prefix = prefix.slice(0, -1);
-  return `${prefix}…`;
-}
-
-function fitContentStateBudget(state: HappierFocusLiveActivityContentStateV1): HappierFocusLiveActivityContentStateV1 {
-  const bytes = (value: HappierFocusLiveActivityContentStateV1) => Buffer.byteLength(JSON.stringify(value), 'utf8');
-  if (bytes(state) <= LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) return state;
-  const fields = ['title', 'subtitle', 'previewText', 'statusText'] as const;
-  const project = (maxLength: number) => {
-    const next = { ...state };
-    for (const field of fields) {
-      const value = state[field];
-      if (typeof value === 'string') next[field] = truncateDisplayText(value, maxLength);
-    }
-    return next;
-  };
-  // Share the available display space; never truncate session routing or state facts.
-  let low = 0;
-  let high = Math.max(...fields.map((field) => state[field]?.length ?? 0));
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (bytes(project(middle)) <= LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) low = middle;
-    else high = middle - 1;
-  }
-  return project(low);
 }
 
 function resolveTransportMode(mode: string | null | undefined): LiveActivityRemoteTransportMode | null {
@@ -82,19 +40,15 @@ function resolveAttentionState(event: ActivityNotificationEvent): HappierFocusLi
   return 'unread';
 }
 
-function buildSessionTarget(params: Readonly<{ serverId: string; sessionId: string }>): string {
-  return `open-session:${encodeURIComponent(params.sessionId)}?serverId=${encodeURIComponent(params.serverId)}`;
-}
-
 function resolveTitle(params: Readonly<{
   event: LiveActivityNotificationEvent;
   notificationTitle: string;
   previewBehavior: AttentionDeliveryDecision['previewBehavior'];
 }>): string {
-  if (params.previewBehavior === 'status_only') return LIVE_ACTIVITY_DEFAULT_TITLE;
+  if (params.previewBehavior === 'status_only') return HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title;
   return normalizeText(params.event.sessionTitle)
     ?? normalizeText(params.notificationTitle)
-    ?? LIVE_ACTIVITY_DEFAULT_TITLE;
+    ?? HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title;
 }
 
 function resolveSubtitle(params: Readonly<{
@@ -163,8 +117,8 @@ function resolveInterruptiveAlert(params: Readonly<{
   if (params.decision.sound.kind === 'none') return undefined;
   const sound = resolveExpoNotificationSoundName(resolveAttentionPushSoundId(params.decision));
   return {
-    title: truncateDisplayText(params.title, LIVE_ACTIVITY_ALERT_TITLE_MAX_LENGTH),
-    body: truncateDisplayText(params.body, LIVE_ACTIVITY_ALERT_BODY_MAX_LENGTH),
+    title: truncateLiveActivityText(params.title, LIVE_ACTIVITY_ALERT_TITLE_MAX_LENGTH),
+    body: truncateLiveActivityText(params.body, LIVE_ACTIVITY_ALERT_BODY_MAX_LENGTH),
     ...(sound ? { sound } : {}),
   };
 }
@@ -196,8 +150,7 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
     readyIncludeMessageText: params.decision.previewBehavior === 'include_preview',
     requestIncludeMessageText: params.decision.previewBehavior === 'include_preview',
   });
-  const contentState = fitContentStateBudget({
-    version: 1,
+  const contentState = projectHappierFocusLiveActivityContent({
     generatedAt: params.nowMs,
     staleAt,
     sessionId: event.sessionId,
@@ -222,13 +175,8 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
       previewBehavior: params.decision.previewBehavior,
     }),
     attentionState: resolveAttentionState(event),
-    defaultTarget: LIVE_ACTIVITY_DEFAULT_TARGET,
-    sessionTarget: buildSessionTarget({ serverId, sessionId: event.sessionId }),
-    overflowCount: 0,
-    totalAttentionCount: 1,
-    allowActionButtons: LIVE_ACTIVITY_ACTION_BUTTONS_ENABLED,
-    labels: LIVE_ACTIVITY_LABELS,
-  } satisfies HappierFocusLiveActivityContentStateV1);
+  }, { serverId, openInbox: true });
+  if (!contentState) return null;
 
   const interruptiveAlert = resolveInterruptiveAlert({
     event,

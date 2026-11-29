@@ -4,11 +4,12 @@ import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntim
 import type { ActivitySurfaceSelectionSpec } from './activitySurfaceSelectionTypes';
 import {
     areSessionAddressesEqual,
-    type SessionAddress,
+    normalizeSessionAddress,
+    type ActivityInstanceAddress,
 } from '@/sync/domains/session/sessionAddress';
 
 export type ActivitySelectionPreviousPrimary = Readonly<{
-    address?: SessionAddress | null;
+    address?: ActivityInstanceAddress | null;
     activityInstanceKey?: string | null;
     changedAtMs?: number | null;
 }>;
@@ -34,7 +35,10 @@ function candidateMatchesPrevious(
     }
 
     if (previous.address) {
-        return areSessionAddressesEqual(candidate.address, previous.address);
+        const address = candidate.address
+            ?? normalizeSessionAddress(candidate.serverId ?? candidate.session.serverId, candidate.sessionId);
+        return (address?.serverId ?? null) === previous.address.serverId
+            && candidate.sessionId === previous.address.sessionId;
     }
 
     return false;

@@ -10,6 +10,23 @@ export const LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES = 4096;
 export const LIVE_ACTIVITY_ALERT_TITLE_MAX_LENGTH = 120;
 export const LIVE_ACTIVITY_ALERT_BODY_MAX_LENGTH = 240;
 
+export const HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS = {
+  title: 'Happier',
+  openLabel: 'Open',
+  inboxLabel: 'Inbox',
+  attentionLabel: 'Attention',
+} as const;
+
+export function createActivityLiveSessionTarget(sessionId: string, serverId?: string | null): string {
+  const target = `open-session:${encodeURIComponent(sessionId)}`;
+  const home = serverId?.trim();
+  return home ? `${target}?serverId=${encodeURIComponent(home)}` : target;
+}
+
+export function encodeHappierFocusLiveActivityContent(content: unknown): { name: string; props: string } {
+  return { name: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, props: JSON.stringify(content) };
+}
+
 export const LiveActivityRemoteTransportModeSchema = lazyZodSchema(() => z.enum([
   'hosted_happier_relay',
   'direct_apns',
@@ -31,15 +48,60 @@ export const HappierFocusLiveActivityAttentionStateSchema = SessionAwarenessPres
 export type HappierFocusLiveActivityAttentionState =
   z.infer<typeof HappierFocusLiveActivityAttentionStateSchema>;
 
-function countJsonBytes(value: unknown): number {
+export function countLiveActivityContentBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
+export function truncateLiveActivityText(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  if (maxLength <= 0) return '';
+  let prefix = value.slice(0, maxLength - 1);
+  if (/[\uD800-\uDBFF]$/.test(prefix)) prefix = prefix.slice(0, -1);
+  return `${prefix}…`;
+}
+
+/** Fits display text to the actual transport encoding, preserving routing and action identities. */
+export function fitLiveActivityContent<T extends Readonly<{
+  title: string;
+  subtitle: string | null;
+  previewText: string | null;
+  statusText: string | null;
+  ask?: Readonly<{ summary: string | null }> | null;
+}>>(
+  state: T,
+  encode: (value: T) => unknown = value => value,
+): T | null {
+  const bytes = (value: T) => countLiveActivityContentBytes(encode(value));
+  if (bytes(state) <= LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) return state;
+  const fields = ['title', 'subtitle', 'previewText', 'statusText'] as const;
+  const project = (length: number) => {
+    const next = { ...state };
+    for (const field of fields) {
+      const value = state[field];
+      if (typeof value === 'string') Object.assign(next, { [field]: truncateLiveActivityText(value, length) });
+    }
+    if (state.ask?.summary != null) {
+      Object.assign(next, { ask: { ...state.ask, summary: truncateLiveActivityText(state.ask.summary, length) } });
+    }
+    return next;
+  };
+  let low = 0;
+  let high = Math.max(state.ask?.summary?.length ?? 0, ...fields.map(field => state[field]?.length ?? 0));
+  const minimum = project(low);
+  if (bytes(minimum) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) return null;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (bytes(project(middle)) <= LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) low = middle;
+    else high = middle - 1;
+  }
+  return project(low);
 }
 
 function addPayloadSizeIssue(
   value: unknown,
   ctx: z.core.$RefinementCtx,
 ): void {
-  if (countJsonBytes(value) <= LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) return;
+  if (countLiveActivityContentBytes(value) <= LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) return;
 
   ctx.addIssue({
     code: "custom",
@@ -73,6 +135,32 @@ export const HappierFocusLiveActivityContentStateV1Schema = lazyZodSchema(() => 
   }).check(z.superRefine(addPayloadSizeIssue)));
 export type HappierFocusLiveActivityContentStateV1 =
   z.infer<typeof HappierFocusLiveActivityContentStateV1Schema>;
+
+type LiveActivityDisplay = Pick<HappierFocusLiveActivityContentStateV1,
+  'generatedAt' | 'staleAt' | 'sessionId' | 'title' | 'subtitle' | 'previewText' | 'statusText' | 'attentionState'>;
+type LiveActivityContentContext = Pick<HappierFocusLiveActivityContentStateV1,
+  'overflowCount' | 'totalAttentionCount' | 'allowActionButtons' | 'labels'>;
+
+/** Assembles the render contract after the caller supplies the display facts it owns. */
+export function projectHappierFocusLiveActivityContent<
+  TDisplay extends LiveActivityDisplay,
+  TContext extends Partial<LiveActivityContentContext>,
+>(
+  display: TDisplay,
+  context: TContext & Readonly<{ serverId?: string | null; openInbox?: boolean }>,
+) {
+  const sessionTarget = createActivityLiveSessionTarget(display.sessionId, context.serverId);
+  return fitLiveActivityContent({
+    ...display,
+    version: 1 as const,
+    sessionTarget,
+    defaultTarget: context.openInbox ? 'open-inbox' : sessionTarget,
+    overflowCount: context.overflowCount ?? 0,
+    totalAttentionCount: context.totalAttentionCount ?? 1,
+    allowActionButtons: context.allowActionButtons ?? false,
+    labels: { ...HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS, ...context.labels },
+  }, encodeHappierFocusLiveActivityContent);
+}
 
 export const LiveActivityRemoteUpdateActivityKeySchema = lazyZodSchema(() => z.strictObject({
     serverId: z.string().check(z.trim(), z.minLength(1)),

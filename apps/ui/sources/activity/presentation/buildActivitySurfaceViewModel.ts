@@ -1,4 +1,5 @@
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
+import { restrictAttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { readLockedSessionName } from '@/utils/sessions/sessionUtils';
 
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
@@ -179,9 +180,12 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewMo
         isPrimary: params.isPrimary,
         ...(params.liveActivity ? { liveActivity: buildLiveActivitySessionFacts({
             candidate: params.candidate,
+            previewCeiling: liveActivityStatusOnly || !contentReadable ? 'status_only'
+                : restrictAttentionPreviewBehavior(privacyMode, params.showPreviewText ? 'include_preview' : 'title_only'),
             showIdentity: mayShowPrivateContent && !liveActivityStatusOnly,
             showSummary: mayShowPrivateContent && privacyMode === 'include_preview' && params.showPreviewText,
-            allowActions: contentReadable && params.policy.liveActivities.allowActionButtons
+            allowActions: mayShowPrivateContent && privacyMode === 'include_preview'
+                && params.policy.liveActivities.allowActionButtons
                 && params.candidate.directActionCapability?.canExecute === true,
             readPendingAction: params.liveActivity.readPendingAction,
         }) } : {}),

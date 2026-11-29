@@ -12,7 +12,10 @@ import { ActivitySurfacesRuntime } from './ActivitySurfacesRuntime';
 // Native widgets are an OS boundary. Web still mounts the same policy and settings subscriptions.
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Platform: { OS: 'web' } });
+    return createReactNativeWebMock({
+        Platform: { OS: 'web' },
+        DynamicColorIOS: ({ light }: { light: string }) => light,
+    });
 });
 
 vi.mock('expo-widgets', async (importOriginal) => {

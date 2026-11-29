@@ -22,6 +22,11 @@ import {
 } from '@/activity/actions/activitySurfaceTargets';
 import { buildActivitySurfaceSnapshot, type ActivitySurfaceSnapshot } from '@/activity/presentation/activitySurfaceSnapshot';
 import {
+    readLiveActivityAskRequest,
+    readLiveActivityPermissionChoices,
+    type LiveActivityPendingAction,
+} from '@/activity/presentation/buildLiveActivitySessionFacts';
+import {
     buildActivityOverviewFromSource,
 } from '@/activity/source/buildActivityOverviewFromSource';
 import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
@@ -30,11 +35,12 @@ import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAcc
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { buildSessionPermissionChoiceActionAnswer } from '@/sync/ops/sessionPermissionChoices';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
 import { resolveLocalFeaturePolicyEnabled, type FeatureLocalPolicySettings } from '@/sync/domains/features/featureLocalPolicy';
 import { useServerFeaturesMainSelectionSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { useLocalSetting, useSetting } from '@/sync/domains/state/storage';
-import { activityInstanceKey, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { activityInstanceKey, sessionAddressKey, type ActivityInstanceAddress } from '@/sync/domains/session/sessionAddress';
 
 import {
     buildStableLiveActivitySnapshotFingerprint,
@@ -70,6 +76,7 @@ import {
 } from '../backgroundWake/defineLiveActivityBackgroundWakeTask';
 
 type ActivitySurfaceWidgetModules = typeof import('./iosActivityWidgetModules');
+type PresentedLiveActivityAction = Readonly<{ requestId: string; action: LiveActivityPendingAction }>;
 type IosActivityInteractionEvent = Readonly<{
     source: string;
     target: string;
@@ -649,8 +656,11 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         serverId: string;
         sessionId: string;
     }> | null>(null);
-    const preferredLiveActivityPrimaryActivityInstanceKeyRef = React.useRef<string | null>(null);
+    const previousLiveActivityPrimaryAddressRef = React.useRef<ActivityInstanceAddress | null>(null);
     const preferredLiveActivityPrimaryChangedAtMsRef = React.useRef<number | null>(null);
+    const [liveActivityActions, setLiveActivityActions] = React.useState<ReadonlyMap<string, PresentedLiveActivityAction>>(
+        () => new Map(),
+    );
     const liveActivityReconciliationState = React.useMemo(() => {
         return resolveLiveActivityReconciliationState({
             sessions: liveActivitySessions,
@@ -658,14 +668,19 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
             policy: liveActivityPolicy,
             resolveCandidatePrivacyMode: liveActivityAdmission.privacyModeFor,
             currentPreferredPrimaryAddress: preferredLiveActivityPrimaryAddressRef.current,
-            currentPreferredPrimaryActivityInstanceKey: preferredLiveActivityPrimaryActivityInstanceKeyRef.current,
+            previousPrimaryAddress: previousLiveActivityPrimaryAddressRef.current,
             currentPreferredPrimaryChangedAtMs: preferredLiveActivityPrimaryChangedAtMsRef.current,
             dwellMs: liveActivityTiming?.dwellMs,
             staleAfterMs: liveActivityTiming?.staleAfterMs,
             nowMs: activityNowMs,
+            readPendingAction: (candidate, requestId) => {
+                const pending = candidate.activityInstanceKey ? liveActivityActions.get(candidate.activityInstanceKey) : null;
+                return pending?.requestId === requestId ? pending.action : null;
+            },
         });
     }, [
         activityNowMs,
+        liveActivityActions,
         liveActivityAdmission,
         liveActivityOverview,
         liveActivityPolicy,
@@ -727,14 +742,26 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         liveSnapshotsRef.current = liveSnapshots;
     }, [liveSnapshots]);
 
+    React.useEffect(() => {
+        if (liveActivityActions.size === 0) return;
+        setLiveActivityActions(current => {
+            const next = new Map(current);
+            for (const [key, action] of current) {
+                if (!liveSnapshots.some(snapshot => snapshot.activityInstanceKey === key && snapshot.ask?.requestId === action.requestId)) {
+                    next.delete(key);
+                }
+            }
+            return next.size === current.size ? current : next;
+        });
+    }, [liveActivityActions.size, liveSnapshots]);
+
     React.useLayoutEffect(() => {
         preferredLiveActivityPrimaryAddressRef.current = liveActivityReconciliationState.preferredPrimaryAddress;
-        preferredLiveActivityPrimaryActivityInstanceKeyRef.current =
-            liveActivityReconciliationState.preferredPrimaryActivityInstanceKey;
+        previousLiveActivityPrimaryAddressRef.current = liveActivityReconciliationState.primaryAddress;
         preferredLiveActivityPrimaryChangedAtMsRef.current =
             liveActivityReconciliationState.preferredPrimaryChangedAtMs;
     }, [
-        liveActivityReconciliationState.preferredPrimaryActivityInstanceKey,
+        liveActivityReconciliationState.primaryAddress,
         liveActivityReconciliationState.preferredPrimaryChangedAtMs,
         liveActivityReconciliationState.preferredPrimaryAddress,
     ]);
@@ -958,6 +985,9 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                         budget: updateBudget,
                         lastAppliedAtMs: liveActivityLastAppliedAt.get(activityKey),
                         nowMs: activityNowMs,
+                        interactionChanged: previousSnapshot?.pendingAction?.phase !== snapshot.pendingAction?.phase
+                            || previousSnapshot?.pendingAction?.choiceId !== snapshot.pendingAction?.choiceId
+                            || previousSnapshot?.ask?.requestId !== snapshot.ask?.requestId,
                     })) {
                         continue;
                     }
@@ -1114,6 +1144,21 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     }),
                     directActionsEnabled,
                     surfaceName: event.source,
+                    resolveLiveActivityAsk: (identity, requestId) => {
+                        if (!liveSnapshotsRef.current.some(snapshot => snapshot.activityInstanceKey === identity.activityInstanceKey
+                            && snapshot.ask?.requestId === requestId)) return null;
+                        const candidate = sourceOverview.candidates.find(item => item.activityInstanceKey === identity.activityInstanceKey);
+                        if (!candidate) return null;
+                        const request = readLiveActivityAskRequest(candidate);
+                        if (request?.id !== requestId) return null;
+                        const permission = request.kind === 'permission';
+                        return {
+                            kind: permission ? 'permission' : 'question',
+                            turnId: request.turnId,
+                            choices: new Map(permission ? readLiveActivityPermissionChoices(candidate, request)
+                                .map(choice => [choice.id, buildSessionPermissionChoiceActionAnswer(choice)]) : []),
+                        };
+                    },
                 });
                 if (command.kind === 'executeAction') {
                     if (canExecuteIosDirectAction({
@@ -1126,11 +1171,26 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                         previewableWidgetAddressKeys,
                     })) {
                         const serverId = resolveRouteServerId(command.identity?.serverId ?? command.target.serverId);
+                        const key = command.identity?.activityInstanceKey;
+                        const ask = command.liveActivityAsk;
+                        const sending: PresentedLiveActivityAction | null = key && ask ? {
+                            requestId: ask.requestId,
+                            action: { kind: 'permission', choiceId: ask.choiceId, phase: 'sending' },
+                        } : null;
+                        if (key && sending) {
+                            setLiveActivityActions(current => new Map(current).set(key, sending));
+                        }
+                        const settle = (phase: 'done' | 'failed') => {
+                            if (!key || !sending) return;
+                            setLiveActivityActions(current => current.get(key) === sending
+                                ? new Map(current).set(key, { ...sending, action: { ...sending.action, phase } })
+                                : current);
+                        };
                         void actionExecutorRef.current.execute(command.actionId as ActionId, command.payload, {
                             surface: 'ui',
                             defaultSessionId: command.defaultSessionId,
                             ...(serverId ? { serverId } : {}),
-                        }).catch(() => undefined);
+                        }).then(result => settle(result.ok ? 'done' : 'failed'), () => settle('failed'));
                         return;
                     }
                     const fallbackSessionId = command.identity?.sessionId ?? command.target.sessionId;

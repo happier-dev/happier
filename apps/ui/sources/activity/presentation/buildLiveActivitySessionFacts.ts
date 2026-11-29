@@ -1,8 +1,10 @@
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readSessionAwarenessWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import type { AttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import { createActivitySurfaceSessionTarget, createLiveActivityAskTarget } from '@/activity/actions/activitySurfaceTargets';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { formatPermissionRequestDisplaySummary, resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
@@ -39,11 +41,20 @@ export type LiveActivitySessionFacts = Readonly<{
         requestId: string;
         sinceMs: number | null;
         summary: string | null;
-        choices: readonly Readonly<{ id: string; label: string; primary: boolean }>[];
+        choices: readonly Readonly<{
+            id: string;
+            kind: 'approve' | 'deny';
+            label: string;
+            accessibilityLabel: string;
+            primary: boolean;
+            target: string;
+        }>[];
+        replyTarget: string | null;
     }> | null;
     identity: Readonly<{ kind: 'agent' | 'bot' | 'planet'; assetKey: string }>;
     pendingAction: LiveActivityPendingAction | null;
     requiresUnlock: true;
+    previewCeiling: AttentionPreviewBehavior;
 }>;
 
 function readIdentity(candidate: SessionActivityAttention): LiveActivitySessionFacts['identity'] {
@@ -97,6 +108,7 @@ export function readLiveActivityPermissionChoices(candidate: SessionActivityAtte
 
 export function buildLiveActivitySessionFacts(params: Readonly<{
     candidate: SessionActivityAttention;
+    previewCeiling: AttentionPreviewBehavior;
     showIdentity: boolean;
     showSummary: boolean;
     allowActions: boolean;
@@ -112,10 +124,14 @@ export function buildLiveActivitySessionFacts(params: Readonly<{
         identity,
         pendingAction: request ? params.readPendingAction?.(request.id) ?? null : null,
         requiresUnlock: true,
+        previewCeiling: params.previewCeiling,
     } as const;
     if (!request) return { ...facts, ask: null };
 
     const kind = request.kind === 'permission' ? 'permission' : 'question';
+    const sessionTarget = createActivitySurfaceSessionTarget(
+        candidate.sessionId, candidate.serverId ?? candidate.session.serverId,
+    );
     const choices = kind === 'permission' && params.allowActions ? readLiveActivityPermissionChoices(candidate, request) : [];
     const primary = selectPrimaryPermissionChoice(choices);
     const shortLabels = resolveSessionPermissionChoiceShortLabels(choices);
@@ -133,12 +149,19 @@ export function buildLiveActivitySessionFacts(params: Readonly<{
             requestId: request.id,
             sinceMs: request.createdAt,
             summary,
-            choices: choices.map(choice => ({
-                id: choice.id,
-                label: params.showSummary ? shortLabels.get(choice.id) ?? choice.label
-                    : getSessionPermissionChoiceKind(choice) === 'deny' ? t('notifications.actions.deny') : t('settingsDesktop.overlay.notchAllowOnce'),
-                primary: choice.id === primary,
-            })),
+            choices: choices.map(choice => {
+                const choiceKind = getSessionPermissionChoiceKind(choice) === 'deny' ? 'deny' : 'approve';
+                const fallbackLabel = choiceKind === 'deny' ? t('notifications.actions.deny') : t('settingsDesktop.overlay.notchAllowOnce');
+                return {
+                    id: choice.id,
+                    kind: choiceKind,
+                    label: params.showSummary ? shortLabels.get(choice.id) ?? choice.label : fallbackLabel,
+                    accessibilityLabel: params.showSummary ? choice.label : fallbackLabel,
+                    primary: choice.id === primary,
+                    target: createLiveActivityAskTarget(sessionTarget, request.id, choice.id),
+                };
+            }),
+            replyTarget: kind === 'question' ? createLiveActivityAskTarget(sessionTarget, request.id, null) : null,
         },
     };
 }
