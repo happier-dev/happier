@@ -7,9 +7,76 @@ import { resolveWorkflowRunAccessInTx } from "@/app/workflows/workflowRunAccess"
 import { readWorkflowRunInvocationAttentionInTx, workflowRunFailureUnseen } from "@/app/workflows/workflowRunAttention";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import { AutomationValidationError } from "./automationValidation";
-import { admitAutomationRunTx } from "./automationRunAdmissionService";
+import { admitAutomationRunsTx } from "./automationRunAdmissionService";
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import { isAutomationOriginRunPublisherTx, readAutomationLifecycleOriginRunIdTx, readAutomationOriginTriggerIdsTx } from "./automationTriggerCauseChain";
+
+type LifecycleTriggerRow = Readonly<{
+    id: string;
+    automationId: string;
+    revision: number;
+    runLifecycleConfigurationJson: string | null;
+}>;
+
+async function reserveAndAdmitLifecycleMatchesTx(params: Readonly<{
+    tx: Tx;
+    accountId: string;
+    matches: readonly Readonly<{
+        row: LifecycleTriggerRow;
+        evidence: AutomationRunLifecycleOccurrenceEvidenceV1;
+    }>[];
+}>) {
+    const reserved: typeof params.matches[number][] = [];
+    for (const match of params.matches) {
+        const update = await params.tx.automationTrigger.updateMany({
+            where: {
+                id: match.row.id,
+                revision: match.row.revision,
+                enabled: true,
+                deletedAt: null,
+                remainingOccurrences: 1,
+            },
+            data: { remainingOccurrences: 0 },
+        });
+        if (update.count === 1) reserved.push(match);
+    }
+    if (reserved.length === 0) return [];
+    const results = await admitAutomationRunsTx({
+        tx: params.tx,
+        accountId: params.accountId,
+        admissions: reserved.map(({ row, evidence }) => ({
+            automationId: row.automationId,
+            now: new Date(evidence.occurredAt),
+            cause: AutomationRunCauseSchema.parse({
+                kind: "trigger",
+                triggerKind: "runLifecycle",
+                triggerId: row.id,
+                triggerRevision: row.revision,
+                occurredAt: evidence.occurredAt,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: row.id, evidence }),
+                evidence: {
+                    source: evidence.source,
+                    condition: evidence.condition,
+                    sourceRevision: evidence.sourceRevision,
+                    ...(evidence.originRunId !== undefined ? { originRunId: evidence.originRunId } : {}),
+                },
+            }),
+        })),
+    });
+    const out = [];
+    for (let i = 0; i < reserved.length; i += 1) {
+        const { row } = reserved[i]!;
+        const result = results[i]!;
+        if (result.kind === "ineligible") {
+            await params.tx.automationTrigger.updateMany({
+                where: { id: row.id, revision: row.revision, remainingOccurrences: 0 },
+                data: { remainingOccurrences: 1 },
+            });
+        }
+        out.push({ triggerId: row.id, result });
+    }
+    return out;
+}
 
 /** Registration uses the source's existing Account access owner, never the target's placement. */
 export async function validateAutomationRunLifecycleSourceTx(tx: Tx, accountId: string, definition: AutomationRunLifecycleTrigger): Promise<void> {
@@ -40,31 +107,21 @@ async function admitRunLifecycleOccurrenceTx(tx: Tx, accountId: string, occurren
         enabled: true, deletedAt: null, remainingOccurrences: 1,
         automation: { accountId, enabled: true, deletedAt: null } },
         select: { id: true, automationId: true, revision: true, runLifecycleConfigurationJson: true }, orderBy: { id: "asc" } });
-    const originRunId = rows.length > 0 ? await readAutomationLifecycleOriginRunIdTx(tx, evidence) : null;
-    const originTriggerIds = rows.length > 0 ? await readAutomationOriginTriggerIdsTx(tx, evidence, originRunId ?? undefined) : new Set<string>();
-    const admitted = [];
+    if (rows.length === 0) return [];
+    const originRunId = await readAutomationLifecycleOriginRunIdTx(tx, evidence);
+    const originTriggerIds = await readAutomationOriginTriggerIdsTx(tx, evidence, originRunId ?? undefined);
+    const canonicalSource = createCanonicalJsonSigningInput(evidence.source);
+    const matches: Array<{ row: LifecycleTriggerRow; definition: AutomationRunLifecycleTrigger; evidence: AutomationRunLifecycleOccurrenceEvidenceV1 }> = [];
     for (const row of rows) {
         if (originTriggerIds.has(row.id)) continue;
         const definition = decodeAutomationRunLifecycleConfiguration(row);
         if (definition.condition !== evidence.condition
-            || createCanonicalJsonSigningInput(definition.source) !== createCanonicalJsonSigningInput(evidence.source)) continue;
-        await validateAutomationRunLifecycleSourceTx(tx, accountId, definition);
-        const reserved = await tx.automationTrigger.updateMany({ where: { id: row.id, revision: row.revision,
-            enabled: true, deletedAt: null, remainingOccurrences: 1 }, data: { remainingOccurrences: 0 } });
-        if (reserved.count !== 1) continue;
-        const result = await admitAutomationRunTx({ tx, accountId, automationId: row.automationId,
-            now: new Date(evidence.occurredAt), cause: AutomationRunCauseSchema.parse({ kind: "trigger", triggerKind: "runLifecycle",
-                triggerId: row.id, triggerRevision: row.revision, occurredAt: evidence.occurredAt,
-                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: row.id, evidence }),
-                evidence: { source: evidence.source, condition: evidence.condition, sourceRevision: evidence.sourceRevision,
-                    ...(evidence.originRunId !== undefined ? { originRunId: evidence.originRunId } : {}) } }) });
-        if (result.kind === "ineligible") {
-            await tx.automationTrigger.updateMany({ where: { id: row.id, revision: row.revision, remainingOccurrences: 0 },
-                data: { remainingOccurrences: 1 } });
-        }
-        admitted.push({ triggerId: row.id, result });
+            || createCanonicalJsonSigningInput(definition.source) !== canonicalSource) continue;
+        matches.push({ row, definition, evidence });
     }
-    return admitted;
+    if (matches.length === 0) return [];
+    await validateAutomationRunLifecycleSourceTx(tx, accountId, matches[0]!.definition);
+    return reserveAndAdmitLifecycleMatchesTx({ tx, accountId, matches });
 }
 
 /** FIN transition and registration catch-up both re-read the same retained facts and attention predicate. */
@@ -73,7 +130,9 @@ export async function admitWorkflowRunLifecycleAutomationRunsTx(tx: Tx, runId: s
         ...(automationId ? { automationId } : {}),
         sourceRunMachineId: null, deletedAt: null, enabled: true, remainingOccurrences: 1,
         automation: { enabled: true, deletedAt: null } },
-        select: { automation: { select: { accountId: true } } }, distinct: ["automationId"] });
+        select: { id: true, automationId: true, revision: true, runLifecycleConfigurationJson: true,
+            automation: { select: { accountId: true } } },
+        orderBy: { id: "asc" } });
     if (watchers.length === 0) return;
     const source = await tx.automationRun.findUnique({ where: { id: runId }, select: {
         id: true, accountId: true, state: true, revision: true, updatedAt: true, workflowCustodyState: true,
@@ -82,14 +141,44 @@ export async function admitWorkflowRunLifecycleAutomationRunsTx(tx: Tx, runId: s
     const terminal = AUTOMATION_RUN_TERMINAL_STATES.some(state => state === source.state);
     const invocationAttention = source.state !== 'cancelled' && (await readWorkflowRunInvocationAttentionInTx(tx, [runId])).has(runId);
     if (!terminal && !invocationAttention) return;
-    for (const accountId of new Set(watchers.map(row => row.automation.accountId))) {
+    const watchersByAccount = new Map<string, LifecycleTriggerRow[]>();
+    for (const row of watchers) {
+        const list = watchersByAccount.get(row.automation.accountId) ?? [];
+        list.push(row);
+        watchersByAccount.set(row.automation.accountId, list);
+    }
+    const baseSource = { kind: "workflow_run", runId } as const;
+    const canonicalSource = createCanonicalJsonSigningInput(baseSource);
+    const occurredAt = source.updatedAt.getTime();
+    let originTriggerIds: ReadonlySet<string> | undefined;
+    for (const [accountId, accountWatchers] of watchersByAccount) {
         if (!await resolveWorkflowRunAccessInTx(tx, { actorAccountId: accountId, runId })) continue;
         const attention = invocationAttention || workflowRunFailureUnseen(source, accountId);
-        for (const condition of ["terminal", "needs_attention"] as const) {
-            if (condition === "terminal" ? !terminal : !attention) continue;
-            await admitRunLifecycleOccurrenceTx(tx, accountId, { v: 1, kind: "runLifecycle", source: { kind: "workflow_run", runId },
-                condition, sourceRevision: source.revision, occurredAt: source.updatedAt.getTime() }, automationId);
+        if (originTriggerIds === undefined) {
+            const sample = AutomationRunLifecycleOccurrenceEvidenceV1Schema.parse({
+                v: 1, kind: "runLifecycle", source: baseSource,
+                condition: terminal ? "terminal" : "needs_attention",
+                sourceRevision: source.revision, occurredAt,
+            });
+            const originRunId = await readAutomationLifecycleOriginRunIdTx(tx, sample);
+            originTriggerIds = await readAutomationOriginTriggerIdsTx(tx, sample, originRunId ?? undefined);
         }
+        const matches: Array<{ row: LifecycleTriggerRow; evidence: AutomationRunLifecycleOccurrenceEvidenceV1 }> = [];
+        for (const row of accountWatchers) {
+            if (originTriggerIds.has(row.id)) continue;
+            const definition = decodeAutomationRunLifecycleConfiguration(row);
+            if (definition.condition === "terminal" ? !terminal : !attention) continue;
+            if (createCanonicalJsonSigningInput(definition.source) !== canonicalSource) continue;
+            matches.push({
+                row,
+                evidence: AutomationRunLifecycleOccurrenceEvidenceV1Schema.parse({
+                    v: 1, kind: "runLifecycle", source: baseSource,
+                    condition: definition.condition, sourceRevision: source.revision, occurredAt,
+                }),
+            });
+        }
+        if (matches.length === 0) continue;
+        await reserveAndAdmitLifecycleMatchesTx({ tx, accountId, matches });
     }
 }
 

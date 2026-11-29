@@ -5,8 +5,9 @@ import { serializeAutomationStoredWorkflowDefinitionRecipeV2, AutomationRunCause
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { admitExecutionRunLifecycleAutomationRunsTx, catchUpAutomationRunLifecycleSourcesTx,
+import { admitExecutionRunLifecycleAutomationRunsTx, admitWorkflowRunLifecycleAutomationRunsTx, catchUpAutomationRunLifecycleSourcesTx,
   validateAutomationRunLifecycleSourceTx } from './automationRunLifecycleAdmission';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { decodeAutomationRunCause, encodeAutomationRunCause } from './automationRunCauseCodec';
 import { automationRunCauseSelect } from './automationPersistenceSelect';
 import { cancelWorkflowRun } from '@/app/workflows/workflowRunService';
@@ -242,5 +243,56 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
     expect(await db.automationRun.count({ where: { triggerId: unrelatedTrigger.id } })).toBe(0);
     await inTx(tx => clearMachineReplacement({ tx, accountId: f.accountId, oldMachineId: f.machineId }));
     expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(1);
+  });
+
+  it('NDP-08: batches multiple workflow_run lifecycle watchers in one access check and one admission pass without self-re-read', async () => {
+    const f = await fixture();
+    const run = await db.automationRun.create({ data: { accountId: f.accountId, originKind: 'direct', causeKind: null,
+      state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'settled',
+      workflowAcceptedSnapshotEnvelope: '{}', revision: 4, finishedAt: new Date() } });
+    const recipe = await db.automation.findUniqueOrThrow({ where: { id: f.automationId } });
+    const automationIds = [f.automationId];
+    for (let i = 0; i < 3; i += 1) {
+      const child = await db.automation.create({ data: {
+        accountId: f.accountId, name: `Watcher ${i + 2}`, enabled: true,
+        templateCiphertext: recipe.templateCiphertext, templateVersion: recipe.templateVersion,
+        assignments: { create: { machineId: f.machineId, enabled: true } },
+      } });
+      automationIds.push(child.id);
+    }
+    const triggerIds = await Promise.all(automationIds.map(async (automationId) => (await db.automationTrigger.create({
+      data: {
+        automationId, kind: 'runLifecycle', enabled: true, sourceRunId: run.id, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle', source: { kind: 'workflow_run', runId: run.id }, condition: 'terminal' }),
+      },
+    })).id));
+
+    let automationRunFindMany = 0;
+    let automationFindMany = 0;
+    let runSelfRereads = 0;
+    let accessRecipientsQueries = 0;
+    const stopObserving = observeSqliteRequests({
+      before: (request) => {
+        if (request.model === 'AutomationRun' && request.action === 'findMany') automationRunFindMany += 1;
+        if (request.model === 'Automation' && request.action === 'findMany') automationFindMany += 1;
+        if (request.model === 'AutomationRun' && request.action === 'findUnique') {
+          const select = (request.args as { select?: Record<string, unknown> } | undefined)?.select;
+          if (select && 'executionInputEnvelope' in select) runSelfRereads += 1;
+        }
+        if (request.model === 'WorkflowRunRecipient' && request.action === 'findMany') accessRecipientsQueries += 1;
+      },
+    });
+    try {
+      await inTx(tx => admitWorkflowRunLifecycleAutomationRunsTx(tx, run.id));
+    } finally {
+      stopObserving();
+    }
+    expect(await db.automationRun.count({ where: { triggerId: { in: triggerIds } } })).toBe(4);
+    expect(runSelfRereads).toBe(0);
+    // Access for workflow_run is checked once per account (not 1 + 4 times across rows), and batched into 1 admission pass.
+    expect(accessRecipientsQueries).toBe(0);
+    // 1 findMany for existing occurrences + 1 for batched lookup if needed, never 4x individual admitAutomationRunTx passes.
+    expect(automationRunFindMany).toBe(1);
+    expect(automationFindMany).toBe(1);
   });
 });

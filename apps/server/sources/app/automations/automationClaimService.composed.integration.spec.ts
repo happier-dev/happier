@@ -3163,4 +3163,64 @@ describe("automationClaimService (integration)", () => {
             attempt: 1,
         });
     });
+
+    it("NDP-08: claims and replays a Run without redundant Account currentness reads after the transition fence", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        await publishInstalledTestMachine(machineId);
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { installationId: true } });
+        if (!installationId) throw new Error("Expected installed machine");
+        const automation = await createAutomationWithAssignments({
+            accountId,
+            machineIds: [machineId],
+            name: "Bounded account fence reads",
+        });
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId),
+                accountId,
+                state: "queued",
+                executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
+                scheduledAt: new Date(Date.now() - 5_000),
+                dueAt: new Date(Date.now() - 1_000),
+                assignments: frozenRunAssignments([machineId]),
+            },
+            select: { id: true },
+        });
+
+        const claimRequest = { machineInstallationId: installationId, nonce: "claim-nonce-1", expiresAt: new Date(Date.now() + 300_000) };
+        let accountReads = 0;
+        const stopObserving = observePrismaRequests(db, {
+            before: (request) => {
+                if (request.model === "Account" && (request.action === "findUnique" || request.action === "findUniqueOrThrow" || request.action === "findFirst")) {
+                    accountReads += 1;
+                }
+            },
+        });
+        try {
+            const first = await claimAutomationRun({
+                accountId,
+                machineId,
+                leaseDurationMs: 30_000,
+                claimRequest,
+            });
+            expect(first.run?.id).toBe(run.id);
+            expect(first.accountCurrentness?.mode).toBe("plain");
+            // Exactly 1 Account read inside acquireAccountEncryptionTransitionFenceInTx.
+            expect(accountReads).toBe(1);
+
+            accountReads = 0;
+            const replay = await claimAutomationRun({
+                accountId,
+                machineId,
+                leaseDurationMs: 30_000,
+                claimRequest,
+            });
+            expect(replay.receiptReplay?.run.id).toBe(run.id);
+            expect(accountReads).toBe(1);
+        } finally {
+            stopObserving();
+        }
+    });
 });

@@ -40,18 +40,24 @@ export function deriveAutomationAccountCurrentnessWitness(
     });
 }
 
-export function matchesAutomationAccountContentIdentityAtFence(
+export function projectAutomationAccountCurrentnessWitnessFromFence(
     fence: AccountEncryptionTransitionFenceResult,
-    witness: AutomationAccountCurrentnessWitnessV1,
-): boolean {
-    if (fence.status !== "ready") return false;
+): AutomationAccountCurrentnessWitnessV1 | null {
+    if (fence.status !== "ready") return null;
 
     const { account } = fence;
-    const current = projectAutomationAccountCurrentnessWitnessV1({
+    return projectAutomationAccountCurrentnessWitnessV1({
         mode: account.currentness.encryptionMode,
         version: account.version,
         contentKeyFingerprint: account.contentKeyFingerprint,
     });
+}
+
+export function matchesAutomationAccountContentIdentityAtFence(
+    fence: AccountEncryptionTransitionFenceResult,
+    witness: AutomationAccountCurrentnessWitnessV1,
+): boolean {
+    const current = projectAutomationAccountCurrentnessWitnessFromFence(fence);
     return current !== null && sameAutomationAccountContentIdentityV1(current, witness);
 }
 

@@ -22,7 +22,10 @@ import { lockScopedAutomationTriggerInTx } from "./automationScopedTrigger";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
 import { leasedAutomationRunClaimWhere, readAutomationRunClaimEligibilityWhereInTx } from './automationRunClaimEligibility';
 import { expectedRunTriggerCauseWhere, tryClaimAutomationRunInTx } from './automationRunClaim';
-import { fetchAutomationAccountCurrentnessWitnessTx } from "./automationAccountCurrentness";
+import {
+    fetchAutomationAccountCurrentnessWitnessTx,
+    projectAutomationAccountCurrentnessWitnessFromFence,
+} from "./automationAccountCurrentness";
 import { freezeAutomationRunInput } from "./automationRunAdmissionService";
 import {
     automationRunCauseSelect,
@@ -520,6 +523,7 @@ async function fetchClaimedRun(tx: Tx, runId: string): Promise<AutomationClaimRu
 async function projectClaimedRunWithTriggerCurrentness(
     tx: Tx,
     run: AutomationClaimRun,
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null,
 ): Promise<AutomationClaimRun> {
     if (run.originKind === "direct") return { ...run, triggerRetired: false };
     assertAutomationClaimRun(run);
@@ -536,13 +540,14 @@ async function projectClaimedRunWithTriggerCurrentness(
     return {
         ...run,
         triggerRetired: run.triggerId !== null && currentTrigger === null,
-        ...await readLastSucceededTriggerRunTx(tx, run),
+        ...await readLastSucceededTriggerRunTx(tx, run, accountCurrentness),
     };
 }
 
 /** Private checkpoint bytes always come from their transition-managed Run owner. */
 async function readSucceededCheckpointTx(tx: Tx, params: Readonly<{
     accountId: string; runId: string; triggerId: string;
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null;
 }>): Promise<Readonly<{ runId: string; checkpointEnvelope: string }> | undefined> {
     const previous = await tx.automationRun.findFirst({
         where: { id: params.runId, accountId: params.accountId, triggerId: params.triggerId, state: "succeeded" },
@@ -551,7 +556,9 @@ async function readSucceededCheckpointTx(tx: Tx, params: Readonly<{
     if (!previous) return undefined;
     const checkpointEnvelope = decodeStoredText(previous.workflowCheckpointEnvelope, previous.workflowCheckpointEnvelopeBytes);
     if (!checkpointEnvelope) return undefined;
-    const witness = await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
+    const witness = params.accountCurrentness !== undefined
+        ? params.accountCurrentness
+        : await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
     const parsed = parseWorkflowStoredContentEnvelopeV1(checkpointEnvelope);
     if (!witness || parsed === null
         || validateWorkflowStoredEnvelopeOuterForModeV1({ mode: witness.mode,
@@ -561,7 +568,11 @@ async function readSucceededCheckpointTx(tx: Tx, params: Readonly<{
     return { runId: previous.id, checkpointEnvelope };
 }
 
-async function readLastSucceededTriggerRunTx(tx: Tx, run: AutomationClaimRun) {
+async function readLastSucceededTriggerRunTx(
+    tx: Tx,
+    run: AutomationClaimRun,
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null,
+) {
     if (run.triggerId === null || run.automation?.scopeSessionId == null) return {};
     // Do not filter missing checkpoints: an uncertified latest success means always review.
     const previous = await tx.automationRun.findFirst({
@@ -570,7 +581,7 @@ async function readLastSucceededTriggerRunTx(tx: Tx, run: AutomationClaimRun) {
     });
     if (!previous) return {};
     const lastSucceededRun = await readSucceededCheckpointTx(tx, {
-        accountId: run.accountId, runId: previous.id, triggerId: run.triggerId,
+        accountId: run.accountId, runId: previous.id, triggerId: run.triggerId, accountCurrentness,
     });
     return lastSucceededRun ? { lastSucceededRun } : {};
 }
@@ -626,6 +637,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
     claimRequestNonceDigest: string;
     now: Date;
     expectedTriggerKind?: AutomationTriggerKind;
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null;
 }>): Promise<AutomationClaimResult | undefined> {
     const receipt = await params.tx.automationWorkerClaimReceipt.findUnique({
         where: { id: params.claimRequestNonceDigest },
@@ -696,10 +708,12 @@ async function resolveClaimReceiptTx(params: Readonly<{
         : run.automationId !== null && run.cause.kind === "trigger" && run.cause.triggerKind === "schedule"
             ? "scheduled" as const
             : undefined;
-    const replayWitness = await fetchAutomationAccountCurrentnessWitnessTx(
-        params.tx,
-        params.accountId,
-    );
+    const replayWitness = params.accountCurrentness !== undefined
+        ? params.accountCurrentness
+        : await fetchAutomationAccountCurrentnessWitnessTx(
+            params.tx,
+            params.accountId,
+        );
     if (!replayWitness || !hasClaimableFrozenRecipe({
         accountId: params.accountId,
         runId: run.id,
@@ -712,7 +726,10 @@ async function resolveClaimReceiptTx(params: Readonly<{
     })) return { run: null, accountCurrentness: null };
     const lastSucceededRun = run.automationId !== null && run.lastSucceededRun && run.triggerId !== null
         ? await readSucceededCheckpointTx(params.tx, {
-            accountId: params.accountId, runId: run.lastSucceededRun.runId, triggerId: run.triggerId,
+            accountId: params.accountId,
+            runId: run.lastSucceededRun.runId,
+            triggerId: run.triggerId,
+            accountCurrentness: replayWitness,
         }) : undefined;
     return {
         run: null,
@@ -855,6 +872,7 @@ export async function claimAutomationRun(params: {
         if (accountFence.status === "account_not_found") {
             return { run: null, accountCurrentness: null };
         }
+        const fencedCurrentness = projectAutomationAccountCurrentnessWitnessFromFence(accountFence);
         const now = await readCurrentMachineClaimTime();
         if (!now) return { run: null, accountCurrentness: null };
         if (claimRequestNonceDigest) {
@@ -866,10 +884,11 @@ export async function claimAutomationRun(params: {
                 claimRequestNonceDigest,
                 now,
                 expectedTriggerKind: params.expectedTriggerKind,
+                accountCurrentness: fencedCurrentness,
             });
             if (replayed !== undefined) return replayed;
         }
-        if (accountFence.status !== "ready") {
+        if (accountFence.status !== "ready" || !fencedCurrentness) {
             return await settleClaimRequest({ run: null, accountCurrentness: null });
         }
         const leaseExpiresAt = resolveClaimLeaseExpiresAt({ now, leaseDurationMs: params.leaseDurationMs });
@@ -906,10 +925,7 @@ export async function claimAutomationRun(params: {
             })) {
                 continue;
             }
-            const preclaimCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
-            if (!preclaimCurrentness) {
-                return await settleClaimRequest({ run: null, accountCurrentness: null });
-            }
+            const preclaimCurrentness = fencedCurrentness;
             const originalExecutionInputEnvelope = candidate.executionInputEnvelope;
             let firstFreeze: Awaited<ReturnType<typeof prepareUnstartedPredecessorInputTx>> = null;
             if ((params.scope === "workflow" || params.scope === "execution") && candidate.workflowCustodyState === null && candidate.executionInputEnvelope === null) {
@@ -1052,7 +1068,7 @@ export async function claimAutomationRun(params: {
             if (!run) {
                 continue;
             }
-            const projectedRun = await projectClaimedRunWithTriggerCurrentness(tx, run);
+            const projectedRun = await projectClaimedRunWithTriggerCurrentness(tx, run, preclaimCurrentness);
 
             let cursor: AccountChangePublication;
             if (run.originKind === "direct") {
@@ -1069,12 +1085,7 @@ export async function claimAutomationRun(params: {
                     runId: run.id,
                 });
             }
-            const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
-            if (!accountCurrentness) {
-                // Returning after the claim would commit a Run a worker cannot
-                // safely start, so abort the transaction instead.
-                throw new Error("Automation Account currentness became unavailable during claim");
-            }
+            const accountCurrentness = preclaimCurrentness;
 
             if (candidateState === "pause_requested") {
                 // Workflow control states use the existing machine-only

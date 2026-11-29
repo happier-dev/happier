@@ -181,6 +181,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Automation batc
         }
         expect(phases.filter(phase => phase === 'db.SessionGrant.findMany'),
             'Workflow attachment consumes the batch admission instead of resolving the same Session audience per Run').toHaveLength(1);
+        expect(phases.filter(phase => phase === 'db.AutomationRun.findUnique'),
+            'insertPreparedAutomationRunTx issues zero self-re-reads across the 5 batched Workflow Runs (15 vs 20 baseline)').toHaveLength(15);
     });
 
     it('rejects an encrypted Workflow body for a plain Account without persisting a Run', async () => {
