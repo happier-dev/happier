@@ -1,8 +1,8 @@
 import type { ResolvedCustomHappierTool, ResolvedCustomHappierToolWarning } from '@/agent/tools/happierTools/customMcp/listResolvedCustomHappierTools';
 import type { callResolvedCustomHappierTool } from '@/agent/tools/happierTools/customMcp/callResolvedCustomHappierTool';
-import { CallToolRequestSchema, CallToolResultSchema, ErrorCode, ListToolsRequestSchema, ListToolsResultSchema, McpError, ProgressSchema, ToolSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, CallToolResultSchema, ErrorCode, ListToolsRequestSchema, ListToolsResultSchema, McpError, ProgressSchema } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolRequest, CallToolResult, ListToolsRequest, ListToolsResult, Progress, RequestMeta, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
-import type { RequestMeta } from '@modelcontextprotocol/sdk/types.js';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -86,7 +86,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
           do {
             const result = await entry.client.listTools(cursor ? { cursor } : undefined, { signal: poolSignal });
             const exposed = result.tools.filter(tool => isExposedCustomMcpTool(server.settings?.tools, tool.name));
-            const page = ListToolsResultSchema.parse(entry.redactOutput({ tools: exposed }, ListToolsResultSchema));
+            const page = entry.redactOutput({ tools: exposed }, ListToolsResultSchema) as Pick<ListToolsResult, 'tools'>;
             tools.push(...page.tools.map(tool => ({ ...tool, source: server.source })));
             cursor = result.nextCursor;
           } while (cursor);
@@ -147,10 +147,10 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
         const result = await callMcpToolWithResolvedTimeout({
           client: entry.client, toolName: request.toolName, args: request.args,
           signal: active, requestMetadata: request.requestMetadata,
-          onprogress: request.onprogress && (progress => request.onprogress!(ProgressSchema.parse(entry!.redactOutput(progress, ProgressSchema)))),
+          onprogress: request.onprogress && (progress => request.onprogress!(entry!.redactOutput(progress, ProgressSchema) as Progress)),
         });
         admission.recordUsage?.(startMs, Date.now());
-        return { ok: true, result: CallToolResultSchema.parse(entry.redactOutput(result, CallToolResultSchema)) };
+        return { ok: true, result: entry.redactOutput(result, CallToolResultSchema) as CallToolResult };
       } catch (error) {
         active.throwIfAborted();
         if (error instanceof PluginError) throw error;
@@ -177,27 +177,46 @@ async function invokeSelectedProfile<Result>(operation: () => Promise<Result>): 
   }
 }
 
+function readListToolsRequest(request: unknown): ListToolsRequest {
+  if (request && typeof request === 'object' && 'method' in request && request.method === 'tools/list') {
+    return request as ListToolsRequest;
+  }
+  return ListToolsRequestSchema.parse(request);
+}
+
+function readCallToolRequest(request: unknown): CallToolRequest {
+  if (request && typeof request === 'object'
+    && 'method' in request && request.method === 'tools/call'
+    && 'params' in request && request.params && typeof request.params === 'object'
+    && 'name' in request.params && typeof request.params.name === 'string') {
+    return request as CallToolRequest;
+  }
+  return CallToolRequestSchema.parse(request);
+}
+
 /** Extends the SDK's existing handlers, never a second registry or native catalog. */
 export function sessionMcpCustomToolsHandler(input: Readonly<{
   schema: unknown; native: McpHandler; bridge: SessionMcpCustomToolsBridge;
   executionSignal?: AbortSignal; toolCallIdMetaKey?: string;
 }>): McpHandler {
   if (input.schema === ListToolsRequestSchema) return async (request, extra) => {
-    const parsed = ListToolsRequestSchema.parse(request);
+    const parsed = readListToolsRequest(request);
     const marker = parsed.params?._meta?.[SESSION_MCP_TOOL_SOURCES_META_KEY];
     if (marker === undefined) return input.native(request, extra);
     if (marker !== true) throw new McpError(ErrorCode.InvalidParams, 'Invalid Session tool source selection');
-    const native = ListToolsResultSchema.parse(await input.native(request, extra));
+    const native = (await input.native(request, extra)) as ListToolsResult;
     const signal = readRequestSignal(extra);
     const custom = await invokeSelectedProfile(() => input.bridge.list(signal));
-    return { ...native, tools: [...native.tools, ...custom.tools.map(tool => ToolSchema.parse({
-      name: tool.name, description: tool.description, inputSchema: tool.inputSchema ?? { type: 'object' },
+    return { ...native, tools: [...native.tools, ...custom.tools.map((tool): Tool => ({
+      name: tool.name,
+      ...(tool.description !== undefined ? { description: tool.description } : {}),
+      inputSchema: (tool.inputSchema ?? { type: 'object' }) as Tool['inputSchema'],
       _meta: { [SESSION_MCP_TOOL_SOURCE_META_KEY]: tool.source },
     }))], _meta: { ...native._meta, [SESSION_MCP_TOOL_WARNINGS_META_KEY]: custom.warnings } };
   };
   if (input.schema !== CallToolRequestSchema) return input.native;
   return async (request, extra) => {
-    const parsed = CallToolRequestSchema.parse(request);
+    const parsed = readCallToolRequest(request);
     const source = parsed.params._meta?.[SESSION_MCP_TOOL_SOURCE_META_KEY];
     if (source === undefined) return input.native(request, extra);
     if (typeof source !== 'string' || !source || source !== source.trim()) {

@@ -1,4 +1,4 @@
-import { actionSearchText } from '@happier-dev/protocol/actions/actionCatalog';
+import { actionSearchText, readCachedActionSpecSearchText } from '@happier-dev/protocol/actions/actionCatalog';
 import { findActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionSpecSections';
 import { normalizeToolSearchQueryV1, scoreToolSearchMatchV1 } from '@happier-dev/protocol/tools/toolCatalogSearchV1';
@@ -38,10 +38,11 @@ export function bindSessionToolActions(params: Readonly<{
           .filter(action => !isSessionToolsBootstrapAction(action.id))
           .map(action => {
             const item = summary('happier', action.id, action.description);
+            const hostSpec = findActionSpec(action.id);
             const match = scoreToolSearchMatchV1({
               id: item.id,
               title: action.title,
-              searchText: actionSearchText(findActionSpec(action.id) ?? action),
+              searchText: hostSpec ? readCachedActionSpecSearchText(hostSpec) : actionSearchText(action),
             }, normalized);
             // `action.spec.search` already matched this Action against full daemon/plugin metadata.
             return { item, title: action.title, score: match.score > 0 ? match.score : 1, matchesAllTokens: match.matchesAllTokens };

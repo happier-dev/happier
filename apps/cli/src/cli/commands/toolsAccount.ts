@@ -93,7 +93,7 @@ async function resolveToolsBaseContext(
 }
 
 async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, deps: ToolsCommandDeps,
-  options?: Readonly<{ requireSessionId?: boolean; signal?: AbortSignal;
+  options?: Readonly<{ requireSessionId?: boolean; signal?: AbortSignal; credentials?: StoredCredentials;
     readCodeMode?: (features: CliServerFeaturesSnapshot | undefined) => void }>): Promise<{
   credentials: StoredCredentials;
   sessionId: string | null;
@@ -107,7 +107,9 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
   cleanup: () => void;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
 }> {
-  const { credentials, sessionId, directory } = await resolveToolsBaseContext(request, deps);
+  const { credentials, sessionId, directory } = options?.credentials
+    ? { credentials: options.credentials, sessionId: request.sessionId, directory: request.directory }
+    : await resolveToolsBaseContext(request, deps);
   if (options?.requireSessionId && !sessionId) throw new Error('Missing required flag: --session-id');
   const localWorkflow = request.surface === 'cli';
   const accountAutomation = localWorkflow && credentials.credentialProvenance === 'api_token'
@@ -142,6 +144,11 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
       withHeldHome(() => loadFreshMcpAccountSettingsContext(credentials, deps)),
     ]);
     options.readCodeMode(serverFeatures);
+  } else if (request.surface === 'agent' && sessionId) {
+    [serverFeatures, accountSettingsContext] = await Promise.all([
+      withHeldHome(() => api.getServerFeaturesSnapshot({ refresh: true, signal: options?.signal }).catch(() => undefined)),
+      withHeldHome(() => loadFreshMcpAccountSettingsContext(credentials, deps)),
+    ]);
   } else {
     accountSettingsContext = await withHeldHome(() => loadFreshMcpAccountSettingsContext(credentials, deps));
   }
@@ -161,9 +168,7 @@ async function resolveCustomToolsRuntimeContext(request: ToolsRequestContext, de
       return apiSource;
     } } : {}),
   }));
-  const serverFeaturesSnapshot = request.surface === 'agent' && sessionId
-    ? await api.getServerFeaturesSnapshot({ refresh: true }).catch(() => undefined)
-    : undefined;
+  const serverFeaturesSnapshot = request.surface === 'agent' && sessionId ? serverFeatures : undefined;
   return {
     credentials,
     sessionId,
@@ -192,17 +197,28 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
     import('@/mcp/runtime/sessionToolActions'), import('./toolsSessionMcp'),
   ]);
   if (!request.sessionId) return refuseToolsScript('invalid_arguments', 'Pass --session-id to select a Session.');
-  const context = await resolveCustomToolsRuntimeContext({ ...request, surface: 'cli' }, deps, { signal, readCodeMode(snapshot) {
-    if (snapshot?.status !== 'ready' || readServerEnabledBit(snapshot.features, 'sessions.codeMode') !== true) {
-      refuseToolsScript('feature_disabled', 'Script runner is disabled for this Home.');
-    }
-  } });
+  const credentials = await deps.readCredentials();
+  if (!credentials) throw new Error('Not authenticated. Run "happier auth login" first.');
+  const [contextResult, targetResult] = await Promise.allSettled([
+    resolveCustomToolsRuntimeContext({ ...request, surface: 'cli' }, deps, {
+      credentials,
+      signal,
+      readCodeMode(snapshot) {
+        if (snapshot?.status !== 'ready' || readServerEnabledBit(snapshot.features, 'sessions.codeMode') !== true) {
+          refuseToolsScript('feature_disabled', 'Script runner is disabled for this Home.');
+        }
+      },
+    }),
+    resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: request.sessionId, signal }),
+  ]);
+  if (contextResult.status === 'rejected') throw contextResult.reason;
+  const context = contextResult.value;
   const pool = createSessionCustomMcpClientPool({ processEnv: process.env, prepareTransport: context.prepareTransport,
     isCurrent: context.operationContext.isCurrent, signal });
   const close = async () => { try { await pool.dispose(); } finally { context.cleanup(); } };
   try {
-    const target = await resolveSessionTransportContext({ reason: 'session-action', credentials: context.credentials,
-      idOrPrefix: request.sessionId, signal });
+    if (targetResult.status === 'rejected') throw targetResult.reason;
+    const target = targetResult.value;
     if (!target.ok) return refuseToolsScript(target.code, target.code);
     const harness = await openCliHappierToolActionHarness({ credentials: context.credentials, rawSession: target.rawSession,
       readCredentials: deps.readCredentials });
@@ -253,15 +269,17 @@ export async function listAccountTools(request: ToolsRequestContext, overrides?:
       scopeKey: resolveAccountSettingsScopeKeyForToken(context.credentials.token),
     });
     const actionsSettings = actionsSettingsProvider.getActionsSettings();
-    const builtInTools = await deps.listBuiltInHappierTools({
-      surface: request.surface,
-      actionsSettings,
-      isActionEnabled: (id) => isActionEnabledByActionsSettings(id, actionsSettings, { surface: request.surface }),
-    });
-    const { tools: customTools, warnings } = await deps.listResolvedCustomHappierTools({ mcpServers: context.mcpServers,
-      ...(context.settingsByName ? { settingsByName: context.settingsByName } : {}),
-      ...(context.prepareTransport ? { prepareTransport: context.prepareTransport } : {}),
-    });
+    const [builtInTools, { tools: customTools, warnings }] = await Promise.all([
+      deps.listBuiltInHappierTools({
+        surface: request.surface,
+        actionsSettings,
+        isActionEnabled: (id) => isActionEnabledByActionsSettings(id, actionsSettings, { surface: request.surface }),
+      }),
+      deps.listResolvedCustomHappierTools({ mcpServers: context.mcpServers,
+        ...(context.settingsByName ? { settingsByName: context.settingsByName } : {}),
+        ...(context.prepareTransport ? { prepareTransport: context.prepareTransport } : {}),
+      }),
+    ]);
     if (!await context.operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
     return { builtInTools, customTools, warnings };
   } finally {

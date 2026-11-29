@@ -34,7 +34,8 @@ import { readActionSecretInputPaths } from './actionInputHintsRuntime.js';
 import type { InputHintsDescriptor } from '../inputs/inputFields.js';
 import type { WorkflowMaterializedLeafV1 } from '../workflows/workflowDefinitionV1.js';
 import { readDatabaseActionAutomationMetadataV1 } from './databaseActionMetadata.js';
-import { normalizeToolSearchQueryV1, rankToolCatalogSearchV1, scoreToolSearchMatchV1 } from '../tools/toolCatalogSearchV1.js';
+import { readActionFailureCauseV1 } from './actionExecutionResult.js';
+import { rankToolCatalogSearchV1 } from '../tools/toolCatalogSearchV1.js';
 
 export { readCompleteActionSpecV1 } from './actionSpecSections.js';
 
@@ -43,6 +44,8 @@ export type SerializedActionSpec = ActionDefinitionSummaryV1;
 /** A failed optional catalog is not an authoritative empty inventory. */
 export class ActionCatalogUnavailableError extends Error {
   readonly code = 'catalog_unavailable';
+  readonly failureCause = readActionFailureCauseV1({ phase: 'dispatch', errorClass: 'Error',
+    errorCode: this.code, httpStatus: null });
   constructor() { super('catalog_unavailable'); }
 }
 
@@ -505,6 +508,13 @@ function getHostActionSearchSummary(
   return summary;
 }
 
+export function readCachedActionSpecSearchText(
+  spec: ActionSpec,
+  surface?: keyof ActionSurfaces | null,
+): string {
+  return getHostActionSearchSummary(spec, surface === 'api' ? { surface: 'api' } : {}).searchText;
+}
+
 export function searchSerializedActionSpecsForSurface(params: Readonly<{
   surface?: keyof ActionSurfaces | null;
   purpose?: 'workflow_step' | 'automation';
@@ -515,16 +525,11 @@ export function searchSerializedActionSpecsForSurface(params: Readonly<{
   isActionEnabled?: (id: ActionId) => boolean;
   additionalDefinitions?: readonly ActionDefinitionSummaryV1[];
 }>): readonly SerializedActionSpec[] {
-  const query = normalizeToolSearchQueryV1(params.query);
   const catalog = params.purpose === 'automation' ? { ...params, surface: null }
     : params.purpose === 'workflow_step' ? { ...params, surface: 'agent' as const } : params;
   const hostDefinitions = listActionSpecsForCatalogSurface(catalog)
     .filter(spec => params.purpose !== 'workflow_step' || isWorkflowStepActionSpecV1(spec))
-    .map((spec) => getHostActionSearchSummary(spec, params))
-    // Search the immutable cached summary so repeated request-current filters
-    // do not rebuild the same host projection or its normalized search text.
-    .filter(({ definition, searchText }) => !query.text
-      || scoreToolSearchMatchV1({ id: definition.id, title: definition.title, searchText }, query).score > 0);
+    .map((spec) => getHostActionSearchSummary(spec, params));
   const hostIds = new Set(hostDefinitions.map((summary) => summary.definition.id));
   const additionalDefinitions = (params.additionalDefinitions ?? [])
     .filter((definition) => (

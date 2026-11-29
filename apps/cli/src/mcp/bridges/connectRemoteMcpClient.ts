@@ -71,10 +71,22 @@ class McpResourceMismatchError extends Error {
 // Keep issued values protected through late responses and credential rotations.
 export function createRemoteMcpOutputRedaction(config?: RemoteBridgeConfig) {
   const lease = createProviderRedactionLease({ values: [] });
-  if (config) addRemoteMcpRedactionValues(lease, config);
+  let hasValues = false;
+  const add: typeof lease.add = (values) => {
+    if (values.length === 0 && lease.isActive()) return;
+    lease.add(values);
+    if (values.length > 0) hasValues = true;
+  };
+  const close: typeof lease.close = () => {
+    hasValues = false;
+    lease.close();
+  };
+  const wrapped = { ...lease, add, close };
+  if (config) addRemoteMcpRedactionValues(wrapped, config);
   return {
-    ...lease,
-    project: (value: unknown, schema?: z.core.$ZodType) => projectRedactedBridgeOutput(lease, value, schema),
+    ...wrapped,
+    project: (value: unknown, schema?: z.core.$ZodType) =>
+      hasValues ? projectRedactedBridgeOutput(lease, value, schema) : value,
   };
 }
 
@@ -97,26 +109,36 @@ export async function connectRemoteMcpClient(
   const headers = { ...config.headers };
   // Configured headers can contain materialized Saved Secrets under arbitrary names.
   const configuredPrivateHeaderNames = new Set(new Headers(headers).keys());
-  if (config.auth && canonicalMcpOAuthResourceUrlV1(config.auth.resource) !== canonicalMcpOAuthResourceUrlV1(config.url)) throw new McpResourceMismatchError();
+  const canonicalResource = config.auth ? canonicalMcpOAuthResourceUrlV1(config.auth.resource) : null;
+  if (canonicalResource && canonicalResource !== canonicalMcpOAuthResourceUrlV1(config.url)) throw new McpResourceMismatchError();
   const requestAuth = config.auth ? await createConnectedAccountRequestAuthClient({ capabilityFile: config.auth.capabilityFile }) : null;
-  const fetchRemoteRequest: FetchLike = requestAuth && config.auth ? async (target, init) => {
+  let lastRedactedHeaders: Map<string, string> | null = null;
+  const fetchRemoteRequest: FetchLike = requestAuth && canonicalResource ? async (target, init) => {
     const destination = canonicalMcpOAuthResourceUrlV1(String(target));
-    const resource = canonicalMcpOAuthResourceUrlV1(config.auth!.resource);
     // SSE advertises a same-origin POST endpoint after the initial connection.
     // The capability remains bound to the exact initial resource above; this
     // transport path does not select a different grant or bearer audience.
     if (config.transport === 'sse'
       ? new URL(destination).origin !== url.origin
-      : destination !== resource) throw new McpResourceMismatchError();
+      : destination !== canonicalResource) throw new McpResourceMismatchError();
     const signal = init?.signal ?? undefined;
     const lookup = async () => {
       try {
         const lease = await requestAuth.lookupConnectedAccountRequestAuth({ purpose: MCP_REQUEST_AUTH_PURPOSE, signal });
         // The lease carries the complete declared request-auth headers (the
         // Authorization bearer included); redact each credential and its JSON form.
-        const credentials = Object.entries(lease.headers).flatMap(([name, value]) => readCredentialRedactionValues(
-          name.toLowerCase() === 'authorization' ? { authorizationValue: value } : { rawCredential: value }));
-        outputRedaction.add(credentials.flatMap(value => [value, JSON.stringify(value).slice(1, -1)]));
+        const headerEntries = Object.entries(lease.headers);
+        const unchanged = lastRedactedHeaders !== null
+          && lastRedactedHeaders.size === headerEntries.length
+          && headerEntries.every(([name, value]) => lastRedactedHeaders!.get(name) === value);
+        if (!unchanged) {
+          const credentials = headerEntries.flatMap(([name, value]) => readCredentialRedactionValues(
+            name.toLowerCase() === 'authorization' ? { authorizationValue: value } : { rawCredential: value }));
+          if (credentials.length > 0) {
+            outputRedaction.add(credentials.flatMap(value => [value, JSON.stringify(value).slice(1, -1)]));
+          }
+          lastRedactedHeaders = new Map(headerEntries);
+        }
         return lease;
       }
       catch (error) { if (signal?.aborted) throw error; throw new Error('Sign in to this MCP server in Happier.'); }

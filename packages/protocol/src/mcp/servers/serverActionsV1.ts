@@ -45,6 +45,8 @@ export type McpServerToolAgentFactV1 = Readonly<{ agentId: string }>
   & Pick<PluginAgentToolsCapabilityV2, 'mcpToolControl' | 'mcpToolLoading'>;
 
 const mcpServerListProjection = lazyZodSchema(() => z.object(McpServerListEntryV1Schema.shape));
+const mcpServerRuleProjection = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) =>
+  z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(McpServerRuleV1Schema));
 
 function projectMcpServerPromptDelivery(server: z.infer<typeof McpServerPluginSettingsV1Schema> | undefined) {
   const loading = resolveMcpToolLoadingV1(server?.tools);
@@ -150,12 +152,19 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
       if (inputRules.expectedRevision !== undefined && inputRules.expectedRevision !== snapshot.revision) {
         return { ok: true, result: { ok: false, code: 'conflict' } };
       }
-      const ids = inputRules.items.map(item => 'serverId' in item ? item.serverId
-        : snapshot.catalog.servers.find(server => server.name === item.name)?.id);
-      const pluginAdmissionNeeded = ids.some(id => id !== undefined && isMcpPluginItemIdV1(id) && !snapshot.catalog.servers.some(server => server.id === id));
+      const serverIdsInCatalog = new Set<string>();
+      const serverIdByName = new Map<string, string>();
+      for (const server of snapshot.catalog.servers) {
+        const { id, name } = server;
+        serverIdsInCatalog.add(id);
+        if (!serverIdByName.has(name)) serverIdByName.set(name, id);
+      }
+      const ids = inputRules.items.map(item => 'serverId' in item ? item.serverId : serverIdByName.get(item.name));
+      const pluginAdmissionNeeded = ids.some(id => id !== undefined && isMcpPluginItemIdV1(id) && !serverIdsInCatalog.has(id));
       const plugins = pluginAdmissionNeeded && ports.readPluginItems ? await ports.readPluginItems(context) : [];
       if (pluginAdmissionNeeded && plugins == null) return { ok: true, result: { ok: false, code: 'catalog_unavailable' } };
-      if (ids.some(id => id === undefined || !snapshot.catalog.servers.some(server => server.id === id) && !plugins?.some(item => item.id === id))) {
+      const pluginIds = plugins && plugins.length > 0 ? new Set(plugins.map(item => item.id)) : null;
+      if (ids.some(id => id === undefined || (!serverIdsInCatalog.has(id) && !pluginIds?.has(id)))) {
         return { ok: true, result: { ok: false, code: 'not_found' } };
       }
       const serverIds = [...new Set(ids.filter((id): id is string => id !== undefined))];
@@ -198,8 +207,10 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
     let result: unknown;
     switch (actionId) {
       case 'mcp.servers.list': {
-        const snapshot = await ports.readCatalog(context);
-        const pluginItems = await ports.readPluginItems?.(context);
+        const [snapshot, pluginItems] = await Promise.all([
+          ports.readCatalog(context),
+          ports.readPluginItems?.(context),
+        ]);
         // Configuration stays private to the domain owner and explicit read.
         // Lists disclose metadata without guessing which literals are secrets.
         result = snapshot.status === 'ready' || snapshot.status === 'partial'
@@ -209,7 +220,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
               ...(pluginItems ?? []).map(item => ({ ...McpPluginItemMetadataV1Schema.parse(item),
                 ...projectMcpServerPromptDelivery(snapshot.catalog.pluginServers?.[item.id]).delivery }))],
             ...(ports.readPluginItems ? { pluginItemsStatus: pluginItems === null ? 'unavailable' : 'ready' } : {}),
-            bindings: snapshot.catalog.bindings.map(entry => lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(McpServerRuleV1Schema)).parse(entry)),
+            bindings: snapshot.catalog.bindings.map(entry => mcpServerRuleProjection.parse(entry)),
           } } : snapshot;
         break;
       }
@@ -238,7 +249,15 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
       }
       case 'mcp.servers.tools.list': {
         const { serverId } = MCP_SERVER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
-        const catalog = await ports.readCatalog(context);
+        const [catalog, factsSettled] = await Promise.all([
+          ports.readCatalog(context),
+          ports.readToolAgentFacts
+            ? ports.readToolAgentFacts(context).then(
+              value => ({ ok: true as const, value }),
+              error => ({ ok: false as const, error }),
+            )
+            : Promise.resolve({ ok: true as const, value: undefined }),
+        ]);
         if (catalog.status !== 'ready' || catalog.authority !== 'active') {
           return { ok: false, errorCode: 'mcp_catalog_unavailable', error: 'mcp_catalog_unavailable' };
         }
@@ -249,7 +268,8 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
         if (!server) return { ok: false, errorCode: 'mcp_server_not_found', error: 'mcp_server_not_found' };
         const overrides: z.infer<typeof McpToolSettingsV1Schema> = server.tools?.overrides ?? {};
         const { tokens, delivery } = projectMcpServerPromptDelivery(server);
-        const facts = await ports.readToolAgentFacts?.(context);
+        if (!factsSettled.ok) throw factsSettled.error;
+        const facts = factsSettled.value;
         context.signal?.throwIfAborted();
         const onDemand = delivery.loading === 'on_demand';
         const visibleTokenCost = !onDemand && facts?.agents.some(agent => agent.mcpToolControl?.off === 'hidden')
@@ -353,10 +373,12 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
       case 'mcp.servers.import': case 'mcp.found.adopt': {
         const snapshot = await ports.readCatalog(context);
         if (snapshot.status !== 'ready' || snapshot.authority !== 'active') return projectMcpServerActionFailureV1({ code: 'mcp_catalog_unavailable' });
-        const request = MCP_SERVER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+        let request: z.infer<typeof MCP_SERVER_ACTION_INPUT_SCHEMAS_V1['mcp.servers.import']>
+          | z.infer<typeof MCP_SERVER_ACTION_INPUT_SCHEMAS_V1['mcp.found.adopt']>;
         let parsed: ReturnType<typeof parseMcpServerImportV1>;
         if (actionId === 'mcp.servers.import') {
           const imported = MCP_SERVER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+          request = imported;
           let text = imported.source.kind === 'paste' ? imported.source.text : imported.source.url;
           // Install links decode locally; only an HTTPS config document needs host HTTP.
           if (imported.source.kind === 'link' && /^https:\/\//u.test(text) && !new URL(text).searchParams.has('install')) {
@@ -367,6 +389,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
           if (imported.dryRun) { result = prepareMcpServerImportV1({ parsed, catalog: snapshot.catalog, values: imported.values }); break; }
         } else {
           const adopted = MCP_SERVER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+          request = adopted;
           parsed = prepareDetectedMcpServerImportV1(adopted.items, adopted.machineId);
         }
         const values = McpImportValuesV1Schema.safeParse(request.values);
