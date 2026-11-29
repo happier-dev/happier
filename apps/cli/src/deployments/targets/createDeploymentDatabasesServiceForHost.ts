@@ -391,6 +391,13 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             if (!decision.ok) return refuse(decision.refusal);
         },
         async admit(request, operation) {
+            const { target, subscriptionId } = request;
+            if (operation === 'read' && subscriptionId
+                && (target.kind === 'deployment_service' || target.kind === 'managed_deployment')) {
+                const signedAccess = readSignedAccess(target, operation);
+                if (signedAccess) return { access: signedAccess.summary, environment: { serverId: target.environment.serverId,
+                    environmentId: signedAccess.policyEnvironmentId, revision: signedAccess.policyRevision } };
+            }
             const { admission, summary, signedAccess } = await admitTarget(request, operation);
             const environment = admission.detail.environment;
             return { access: summary, environment: { serverId: environment.serverId,

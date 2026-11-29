@@ -3,7 +3,10 @@ import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { logger } from '@/ui/logger';
-import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -47,6 +50,46 @@ vi.mock('mysql2', () => ({ createConnection }));
 afterEach(() => { vi.restoreAllMocks(); createConnection.mockReset(); });
 
 describe('managed database attachment at the deployment owner', () => {
+    it('uses the Home admission for a held read and rejects a different target without an Environment read', async () => {
+        const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
+        const { id: environmentId, projectSourceId, revision } = stored.state.environment.environment;
+        const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId, projectSourceId },
+            deploymentId: 'deployment-a', targetLinkId: 'target-link', serviceId: 'db', database: 'selected' } as const;
+        const request = { operation: 'statement.run', target, subscriptionId: 'held', mode: 'read',
+            statement: { sql: 'select 1', parameters: [] } } satisfies DatabaseOperationInputV1;
+        const action = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+        const machine = { kind: 'machine', machineId: stored.host.machineId } as const;
+        const summary = { canRead: true, canWrite: false, reason: 'database_agent_access_read_only' } as const;
+        const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'admitted-by-home', binding: {
+                serverIdentityId: 'home', accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: machine.machineId, installationId: stored.host.installationId, custodianAccountId: 'owner',
+                actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'held-read', requestEnvelopeDigest: 'a'.repeat(43), target: machine,
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, { action, input: request }),
+                deploymentDatabaseAccess: { agentLevel: 'read', policyEnvironmentId: 'inherited-policy', policyRevision: revision, summary },
+            },
+        });
+        const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
+        let hostReads = 0;
+        const service = createDeploymentDatabasesServiceForHost({ seed: {
+            plugin: { id: 'happier.database', version: '0.0.0' }, contribution: { id: action.localId, qualifiedId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 },
+            occurrenceId: 'dbw', correlationId: 'held-read', surface: 'agent', signal: new AbortController().signal,
+            approvalContext: { ...stored.request.context, surface: 'agent', authority: 'account_automation', externalActionExecutionAuthorization },
+            isOccurrenceCurrent: () => true,
+        }, contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [],
+        readHost: async () => { hostReads++; return stored.host; },
+        createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy });
+        try {
+            await expect(service.admit(request, 'read')).resolves.toEqual({
+                access: summary, environment: { serverId: 'home', environmentId: 'inherited-policy', revision },
+            });
+            expect(hostReads).toBe(0);
+            await expect(service.admit({ ...request, target: { ...target, database: 'different' } }, 'read'))
+                .rejects.toMatchObject({ code: 'target_mismatch' });
+            expect(hostReads).toBe(0);
+        } finally { await owners.dispose(); }
+    });
+
     it('admits telemetry by R16 even when database agent access is off, and refuses withdrawn access or another collector', async () => {
         const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
         stored.state.environment.environment.controllerMachineId = 'app-machine';
