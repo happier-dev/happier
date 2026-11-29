@@ -17,10 +17,11 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useSettingReveal } from '@/components/settings/shell/SettingRow';
+import { REVEAL_DELAY_MS, useSettingReveal } from '@/components/settings/shell/SettingRow';
 import { t } from '@/text';
 import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import {
@@ -238,7 +239,8 @@ export function MachineSecurityView(
       <ItemGroup
         testID="machine-security-updates-group"
         title={t('machineDetailPage.security.updatesTitle')}
-        description={t('machineDetailPage.security.updatesDescription')}
+        // It tells when to press Install now, so it stands only while there is something to install.
+        description={status.install && canManage && props.online === true ? t('machineDetailPage.security.updatesDescription') : undefined}
         action={
           updates.stale ? undefined : (
             <TextLinkButton
@@ -319,8 +321,10 @@ export function MachineSecurityView(
           <StoreUpdateRow key={entry.key} entry={entry} host={props.store!.host} rowRole="item" testID={`machine-security-store-${entry.key}`} />
         ))}
       </ItemGroup>
-      <UpdatesReviewCard machineName={machine} controls={controls} serverId={props.serverId ?? null}
-        canHold={canManage && props.online === true} />
+      <UpdatesReviewHost review={controls.review}>
+        <UpdatesReviewCard machineName={machine} controls={controls} serverId={props.serverId ?? null}
+          canHold={canManage && props.online === true} />
+      </UpdatesReviewHost>
     </View>
   );
 }
@@ -659,6 +663,18 @@ const BLOCKED_KEYS = {
   coverage_unknown: 'machineDetailPage.security.blocked.coverageUnknown',
 } as const;
 
+/**
+ * Where the review opens: under Updates, which can be far below the control that opened it (the grade's Fix sits at the
+ * top of the page). Each review that opens is brought into view there, so the press always shows its result.
+ */
+function UpdatesReviewHost(props: Readonly<{ review: MachineUpdatesReview; children: React.ReactNode }>) {
+  const { review } = props;
+  const opened = review.kind === 'idle' ? null
+    : `${review.scope}:${review.hold ? `${review.hold.operation}:${review.hold.name}` : ''}`;
+  const { hostRef } = useSettingReveal(opened, REVEAL_DELAY_MS);
+  return <View ref={hostRef} nativeID="machine-security-review" collapsable={false}>{props.children}</View>;
+}
+
 /** The reviewed install opens under the section: exactly what the Machine planned, then its own progress. */
 function UpdatesReviewCard(
   props: Readonly<{ machineName: string; controls: MachineSecurityControls; serverId: string | null; canHold: boolean }>,
@@ -794,13 +810,18 @@ function UpdatesReviewCard(
                 detail={item.version ?? undefined}
                 showChevron={false}
                 accessoryLayout="adaptive"
+                // Holding is rare: it waits in the row's … menu, not as a button on every package.
                 rightElement={props.canHold && review.kind === 'review' && review.canHold && item.version !== null ? (
-                  <RoundButton
-                    testID={`machine-security-hold-${item.name}`}
-                    size="small"
-                    display="secondary"
-                    title={t(`${s}.holdPackage`)}
-                    onPress={() => props.controls.onPrepare(review.scope, { name: item.name, operation: 'hold' })}
+                  <ItemRowActions
+                    title={item.name}
+                    overflowOnly
+                    overflowTriggerTestID={`machine-security-package-${item.name}.more`}
+                    actions={[{
+                      id: 'hold',
+                      title: t(`${s}.holdPackage`),
+                      icon: 'lock',
+                      onPress: () => props.controls.onPrepare(review.scope, { name: item.name, operation: 'hold' }),
+                    }]}
                   />
                 ) : undefined}
               />

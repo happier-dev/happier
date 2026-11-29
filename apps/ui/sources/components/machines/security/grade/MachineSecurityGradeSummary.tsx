@@ -225,7 +225,8 @@ function GradeCard(
         })
       : t('machineDetailPage.security.grade.gradeUnknownLabel');
   return (
-    <ItemGroup testID={props.testID} header="none">
+    // An untitled page block: it starts one section gap below the tab's sentence, as every block on a page does.
+    <ItemGroup testID={props.testID}>
       <BareSectionContent>
         <View style={styles.card}>
           <View

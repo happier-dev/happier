@@ -5,6 +5,8 @@ import { findTestInstanceByTypeWithProps, renderScreen } from '@/dev/testkit';
 import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/machines/machinesSettingsTestHelpers';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
 
@@ -94,6 +96,42 @@ describe('Machine → Security page', () => {
     const reader = await render(observation, true, controls(), false);
     expect(row(reader, 'machine-security-held-openssl')).toBeDefined();
     expect(findTestInstanceByTypeWithProps(reader, RoundButton, { testID: 'machine-security-release-openssl' })).toBeUndefined();
+  });
+
+  it('says when to install only while something waits to install', async () => {
+    const waiting = await render(model({ status: 'drifted', backend: 'apt', pendingSecurity: 0, pendingAll: 3 }), true);
+    expect(findTestInstanceByTypeWithProps(waiting, ItemGroup, { testID: 'machine-security-updates-group' })?.props.description)
+      .toBe(t('machineDetailPage.security.updatesDescription'));
+    const clean = await render(model({ status: 'satisfied', backend: 'apt', pendingSecurity: 0, pendingAll: 0,
+      heldPackages: ['openssl'] }), true);
+    expect(findTestInstanceByTypeWithProps(clean, ItemGroup, { testID: 'machine-security-updates-group' })?.props.description)
+      .toBeUndefined();
+  });
+
+  it('keeps Hold in each package row’s … menu and brings the opened review into view', async () => {
+    const { MachineSecurityView } = await import('./MachineSecuritySection');
+    const plan = { v: 1 as const, basis: { kind: 'updates' as const, machineId: 'shop', scope: 'all' as const }, steps: [], nativeFacts: [],
+      planDigest: 'c'.repeat(64) };
+    const onPrepare = vi.fn();
+    const revealed: string[] = [];
+    const screen = await renderScreen(React.createElement(MachineSecurityView, {
+      updates: model({ status: 'drifted', backend: 'apt', pendingSecurity: 0, pendingAll: 1 }),
+      machineName: 'shop-prod', online: true, canManage: true,
+      controls: controls({ onPrepare, review: { kind: 'review', scope: 'all', plan, canHold: true,
+        packages: [{ name: 'openssl', version: '3.0.2' }] } }),
+    }), {
+      // The scroll boundary: the review's host reports itself when the page scrolls it into view.
+      createNodeMock: (element) => (element.props as { nativeID?: unknown }).nativeID === 'machine-security-review'
+        ? { scrollIntoView: () => { revealed.push('machine-security-review'); } } : null,
+    });
+    expect(findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-security-hold-openssl' })).toBeUndefined();
+    const menu = findTestInstanceByTypeWithProps(screen, ItemRowActions, { title: 'openssl' });
+    const hold = (menu?.props.actions as { id: string; title: string; onPress?: () => void }[] | undefined)
+      ?.find(action => action.title === t('machineDetailPage.security.holdPackage'));
+    expect(menu?.props.overflowOnly).toBe(true);
+    hold?.onPress?.();
+    expect(onPrepare).toHaveBeenCalledWith('all', { name: 'openssl', operation: 'hold' });
+    await vi.waitFor(() => expect(revealed).toEqual(['machine-security-review']));
   });
 
   it('offers the existing reviewed Apply for pending configuration with zero upgrades, but not a clean machine', async () => {
