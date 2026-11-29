@@ -68,6 +68,38 @@ const [{ WorkspaceProvider }, { AppPaneProvider }, { resolveCompactAppDestinatio
     import('@/sync/domains/workspaces/files/recentWorkspaceFiles'), import('@/sync/domains/workspaces/workspaceScope'),
 ]);
 
+it('keeps the closed palette stable across an equivalent keyboard preference refresh', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const before = storage.getState().settings;
+    let commits = 0;
+    storage.setState({ settings: { ...settingsDefaults, keyboardShortcutDisabledCommandIdsV1: [] } });
+    try {
+        await act(async () => root.render(<InjectedAuthProvider credentials={null}>
+            <ModalProvider>
+                <React.Profiler id="palette" onRender={() => { commits += 1; }}>
+                    <CommandPaletteProvider><button>Home</button></CommandPaletteProvider>
+                </React.Profiler>
+            </ModalProvider>
+        </InjectedAuthProvider>));
+        const settled = commits;
+        expect(settled).toBeGreaterThan(0);
+
+        await act(async () => storage.setState({ settings: { ...storage.getState().settings,
+            keyboardShortcutDisabledCommandIdsV1: [] } }));
+        expect(commits - settled).toBe(0);
+
+        await act(async () => storage.setState({ settings: { ...storage.getState().settings,
+            keyboardShortcutDisabledCommandIdsV1: ['commandPalette.open'] } }));
+        expect(commits).toBeGreaterThan(settled);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        storage.setState({ settings: before });
+    }
+});
+
 it('opens Search with legacy gates off while honoring individual command opt-out in the Session composer', async () => {
     const [{ SessionHeaderActionMenu }, { CurrentUiContextProvider }, { MainAppTabStateProvider },
         { PluginSurfaceFocusEligibilityProvider }, { createSessionFixture }, { TokenStorage }, { Modal },

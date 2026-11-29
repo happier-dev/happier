@@ -776,6 +776,33 @@ describe('UI Profile Action front door', () => {
         expect(f.settings()).toEqual(settingsBefore);
     });
 
+    it('keeps the mounted Profile favorites stable across an equivalent Account refresh', async () => {
+        const f = await fixture();
+        await f.mountHome();
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return useProfileFavoriteIdsMutable();
+        });
+        const before = renders;
+        await act(async () => {
+            const state = getStorage().getState();
+            getStorage().setState({ settings: {
+                ...state.settings, useProfiles: !state.settings.useProfiles,
+                favoriteProfiles: [...state.settings.favoriteProfiles],
+            } });
+        });
+        expect(renders - before).toBe(0);
+
+        await act(async () => {
+            const state = getStorage().getState();
+            getStorage().setState({ settings: { ...state.settings, favoriteProfiles: ['new-favorite'] } });
+        });
+        expect(renders - before).toBe(1);
+        expect(hook.getCurrent()[0]).toEqual(['new-favorite']);
+        await hook.unmount();
+    });
+
     it('acknowledges the mounted machine-environment favorite without replacing concurrent Account preferences', async () => {
         const f = await fixture();
         await f.mountHome();

@@ -7,7 +7,7 @@ import { useFindSurfaceRegistrationWithHost, type FindSurfaceRegistrationHost } 
 import { Platform } from 'react-native';
 
 import { Modal } from '@/modal';
-import { useLocalSetting, useSettingsValues } from '@/sync/store/settingsReadHooks';
+import { useLocalSetting, useSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { FocusReturnProvider } from './focusReturn';
@@ -416,14 +416,9 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     const platform = React.useMemo(resolveKeyboardPlatform, []);
     const surface: KeyboardSurface = Platform.OS === 'web' ? 'web' : 'native';
     const webHost = isDesktopHost() ? 'desktop' as const : 'browser' as const;
-    const {
-        keyboardSingleKeyShortcutsEnabled,
-        keyboardShortcutOverridesV1,
-        keyboardShortcutDisabledCommandIdsV1,
-    } = useSettingsValues([
-        'keyboardSingleKeyShortcutsEnabled',
-        'keyboardShortcutOverridesV1', 'keyboardShortcutDisabledCommandIdsV1',
-    ]);
+    const keyboardSingleKeyShortcutsEnabled = useSetting('keyboardSingleKeyShortcutsEnabled');
+    const keyboardShortcutOverridesV1 = useSetting('keyboardShortcutOverridesV1');
+    const keyboardShortcutDisabledCommandIdsV1 = useSetting('keyboardShortcutDisabledCommandIdsV1');
     const singleKeyShortcutsEnabled = keyboardSingleKeyShortcutsEnabled === true;
     const disabledCommandIds = keyboardShortcutDisabledCommandIdsV1 ?? NO_DISABLED_COMMAND_IDS;
     const overrides = keyboardShortcutOverridesV1 ?? NO_SHORTCUT_OVERRIDES;

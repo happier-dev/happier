@@ -28,8 +28,7 @@ import {
     type UniversalSearchOpenOptions,
     type UniversalSearchScopeSeed,
 } from '@/components/appShell/search/UniversalSearchRuntimeContext';
-import { storage } from '@/sync/domains/state/storage';
-import { useShallow } from 'zustand/react/shallow';
+import { storage, useSetting } from '@/sync/domains/state/storage';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -141,16 +140,9 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
     // Sessions are read when commands are built (`buildCommands`) and followed only while the palette
     // is open (below). This provider is always mounted around the whole app shell: subscribing it to
     // every session update re-created its runtime context on each one and re-rendered every consumer.
-    const {
-        keyboardSingleKeyShortcutsEnabled,
-        keyboardShortcutDisabledCommandIdsV1,
-        keyboardShortcutOverridesV1,
-    } = storage(useShallow((state) => ({
-        keyboardSingleKeyShortcutsEnabled: state.settings.keyboardSingleKeyShortcutsEnabled,
-        keyboardShortcutDisabledCommandIdsV1: state.settings.keyboardShortcutDisabledCommandIdsV1,
-        keyboardShortcutOverridesV1: state.settings.keyboardShortcutOverridesV1,
-    })), { settings: ['keyboardSingleKeyShortcutsEnabled',
-        'keyboardShortcutDisabledCommandIdsV1', 'keyboardShortcutOverridesV1'] });
+    const keyboardSingleKeyShortcutsEnabled = useSetting('keyboardSingleKeyShortcutsEnabled');
+    const keyboardShortcutDisabledCommandIdsV1 = useSetting('keyboardShortcutDisabledCommandIdsV1');
+    const keyboardShortcutOverridesV1 = useSetting('keyboardShortcutOverridesV1');
     const navigateToSession = useNavigateToSession();
     const segments = useCurrentRouteSegments();
     const routeParams = useCurrentRouteParamsSelector(selectPaletteRouteParams);

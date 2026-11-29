@@ -102,7 +102,7 @@ vi.mock('@/sync/domains/state/storage', async () => {
             destroy: () => undefined,
         },
     );
-    return createStorageModuleStub({ storage });
+    return createStorageModuleStub({ storage, useSetting: (key: keyof Settings) => readSnapshot().settings[key] });
 });
 
 vi.mock('@/auth/context/AuthContext', () => ({
