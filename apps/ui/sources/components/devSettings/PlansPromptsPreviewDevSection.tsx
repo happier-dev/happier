@@ -9,6 +9,7 @@ import type { SupporterPassIdentity } from '@/components/plans/pass/SupporterPas
 import { showKeepOrLetGoPreview, type KeepOrLetGoPreview } from '@/components/sessions/keepOrLetGo/KeepOrLetGoSheet';
 import { formatLeavingDate } from '@/components/sessions/keepOrLetGo/keepOrLetGoCopy';
 import { StarAskCard, type StarAskPresentation } from '@/components/sessions/shell/view/StarAskCard';
+import { StarAskCorner } from '@/components/sessions/shell/view/StarAskCorner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -27,12 +28,6 @@ import { t } from '@/text';
 
 const DAY_MS = 86_400_000;
 const PREVIEW_SUPPORTER_NUMBER = 42;
-/**
- * The corner card's width per ask, inset from the window's bottom-right edges: each is sized so its
- * subtitle sets as a clean block beside the button, with no dead zone and no orphan word.
- */
-const CORNER_CARD_MAX_PX = { star: 490, supporter_prompt: 580 } as const satisfies Record<StarAskPresentation['kind'], number>;
-const CORNER_INSET_PX = 24;
 /** A star press settles after a beat, like the GitHub round trip. */
 const STAR_SETTLES_MS = 900;
 
@@ -53,8 +48,9 @@ function keepOrLetGoSample(): KeepOrLetGoPreview {
 }
 
 /**
- * The card floating in the bottom-right corner over the page itself: no dialog box and no scrim.
- * Pressing anywhere off the card (or Escape on the web) closes the preview.
+ * The card floating in the window's bottom-right corner over the page itself, through the same
+ * corner the session uses: no dialog box and no scrim. Pressing anywhere off the card (or Escape on
+ * the web) closes the preview.
  */
 function StarAskCornerPreview(props: CustomModalInjectedProps & Readonly<{ presentation: StarAskPresentation }>) {
     const [state, setState] = React.useState<'ready' | 'pending' | 'done'>('ready');
@@ -65,20 +61,10 @@ function StarAskCornerPreview(props: CustomModalInjectedProps & Readonly<{ prese
         const settle = setTimeout(() => setState('done'), STAR_SETTLES_MS);
         return () => clearTimeout(settle);
     }, [state]);
-    const cardWidth = Math.min(CORNER_CARD_MAX_PX[presentation.kind], stage.width - CORNER_INSET_PX * 2);
     return (
         <View style={stage.style} testID="dev-preview-star-ask-corner">
             <Pressable accessibilityLabel={t('common.close')} style={StyleSheet.absoluteFill} onPress={onClose} />
-            <View
-                style={[
-                    styles.corner,
-                    {
-                        width: cardWidth,
-                        right: stage.insets.right + CORNER_INSET_PX,
-                        bottom: stage.insets.bottom + CORNER_INSET_PX,
-                    },
-                ]}
-            >
+            <StarAskCorner kind={presentation.kind} availableWidth={stage.width}>
                 <StarAskCard
                     presentation={presentation}
                     state={state}
@@ -87,7 +73,7 @@ function StarAskCornerPreview(props: CustomModalInjectedProps & Readonly<{ prese
                     dismiss={onClose}
                     onThanksFinished={onClose}
                 />
-            </View>
+            </StarAskCorner>
         </View>
     );
 }
@@ -148,9 +134,3 @@ export function PlansPromptsPreviewDevSection() {
         </ItemGroup>
     );
 }
-
-const styles = StyleSheet.create(() => ({
-    corner: {
-        position: 'absolute',
-    },
-}));

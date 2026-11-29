@@ -6252,9 +6252,6 @@ function SessionViewLoaded({
     }, [setDraftValue]);
     const input = shouldShowInput ? (
         <View onTouchStart={touchSessionSupporterAsk}>
-            {!session.accessLevel ? (
-                <SessionSupporterAsk sessionId={sessionId} serverId={session.serverId ?? sessionRouteServerId} />
-            ) : null}
             {voiceEnabled && voiceProviderId !== 'off' && !isHiddenSystemSessionSession ? <VoiceSurface variant="session" sessionId={sessionId} /> : null}
             {authSurfaceState && !authRecoveryBanner.collapsed ? (
                 <ComposerAuxiliaryFrame>
@@ -6533,16 +6530,17 @@ function SessionViewLoaded({
             currentWidth === nextWidth ? currentWidth : nextWidth
         ));
     }, [contentWidthSurfaceId, windowWidth]);
+    const sessionViewAvailableWidth = resolveSessionViewAvailableWidth({
+        measuredContentWidthPx: measuredContentWidth,
+        windowWidthPx: windowWidth,
+    });
     const contentPaddingBottom = resolveSessionViewContentBottomSpacing({
         chatBottomSpacing,
         // AgentContentView's keyboard scaffold owns the native safe-area inset for
         // the composer and transcript. Keeping the native inset out of this outer
         // layout avoids lifting the composer twice in classic/no-cockpit sessions.
         safeAreaBottomPx: Platform.OS === 'web' ? safeArea.bottom : 0,
-        availableWidthPx: resolveSessionViewAvailableWidth({
-            measuredContentWidthPx: measuredContentWidth,
-            windowWidthPx: windowWidth,
-        }),
+        availableWidthPx: sessionViewAvailableWidth,
         contentMaxWidthPx: layout.maxWidth,
         defaultContentBottomGapPx: (isRunningOnMac() || Platform.OS === 'web')
             ? SESSION_VIEW_DEFAULT_CONTENT_BOTTOM_GAP_PX
@@ -6624,6 +6622,15 @@ function SessionViewLoaded({
                     </TranscriptQuoteProvider>
                 </TranscriptMessageSelectionProvider>
             </View >
+
+            {/* The Star Ask floats in the pane's bottom-right corner, over the transcript, like a toast. */}
+            {shouldShowInput && !session.accessLevel ? (
+                <SessionSupporterAsk
+                    sessionId={sessionId}
+                    serverId={session.serverId ?? sessionRouteServerId}
+                    availableWidth={sessionViewAvailableWidth}
+                />
+            ) : null}
 
             {/* Back button for landscape phone mode when header is hidden */}
             {
