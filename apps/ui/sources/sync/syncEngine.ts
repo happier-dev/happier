@@ -4281,8 +4281,13 @@ class Sync {
                 : Boolean(preferredServerId && storage.getState().sessionListRowsByServerId[preferredServerId]?.[normalized]);
             if (!forceRefresh && isKnownOnRequestedServer && existingSession) {
                 const encryptionMode: 'e2ee' | 'plain' = existingSession.encryptionMode === 'plain' ? 'plain' : 'e2ee';
-                const scopedEncryption = options?.authority ? options.authority.context.encryption : prefersActiveServer
-                    ? this.encryption : readScopedAccountEncryption(preferredServerId!);
+                // The route read installs the Session key in the applied Account's material. A captured
+                // authority for that same Account reads it there; another Home or Account brings its own.
+                const capturedAuthority = options?.authority;
+                const scopedEncryption = capturedAuthority
+                    && !(prefersActiveServer && this.isServerAccountSessionAuthorityCurrent(capturedAuthority))
+                    ? capturedAuthority.context.encryption
+                    : prefersActiveServer ? this.encryption : readScopedAccountEncryption(preferredServerId!);
                 const readSessionEncryption = () => scopedEncryption?.getSessionEncryption(normalized) ?? null;
                 const hasEncryption = encryptionMode === 'plain'
                     ? false

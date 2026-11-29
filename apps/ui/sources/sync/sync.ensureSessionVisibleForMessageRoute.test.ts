@@ -437,6 +437,60 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect({ titleReads, routeReads, revealReads }).toEqual({ titleReads: 1, routeReads: 1, revealReads: 0 });
     });
 
+    it.each([['plain', 'route-only'], ['plain', 'list-page-after-route'], ['e2ee', 'route-only'], ['e2ee', 'list-page-after-route']] as const)(
+        'lets a mounted %s Session record observer borrow the route read instead of reading the Session again (%s)', async (mode, order) => {
+        const sessionId = `deeplink-record-observer-${mode}-${order}`;
+        const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
+        const { sync } = await import('./sync');
+        const selected = getActiveServerSnapshot();
+        const serverId = selected.serverId!;
+        const encrypted = await createEncryptedSessionFixture(sessionId);
+        const credentials = mode === 'plain' ? { token: tokenForSub('account-a') } : encrypted.credentials;
+        const currentness = mode === 'plain' ? createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 })
+            : createLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(7) });
+        const plain = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 1 });
+        const row = mode === 'plain' ? plain : { ...encrypted.row, effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+            capabilities: createSessionAccessFixture().capabilities } };
+        if (mode === 'e2ee') {
+            // The deep link opens on an end-to-end encrypted Account, like the cold-open fixture.
+            Reflect.set(sync, 'credentials', credentials);
+            Reflect.set(sync, 'encryption', encrypted.encryption);
+        }
+        const transport = countTransportRequests(sessionHttpBoundary, (input, init) =>
+            `${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`);
+        const originalFetch = runtimeFetchMock.getMockImplementation()!;
+        runtimeFetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+            new URL(url).pathname === '/v1/account/encryption/currentness' ? Response.json(currentness) : originalFetch(url, init));
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(transport.request);
+        onTestFinished(() => setRuntimeFetch(sessionHttpBoundary));
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json({ session: row });
+            if (path === `/v1/sessions/${sessionId}/turns`) return Response.json(buildSessionTurnsProjectionV1({ sessionId, updatedAt: 1, turns: [] }));
+            if (path.startsWith(`/v1/sessions/${sessionId}/messages`)) return Response.json({
+                messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+            });
+            return undefined;
+        });
+        // The route owner reads the deep-linked Session it opens ...
+        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { hydrateMessages: false, includeTurnsProjection: true }))
+            .resolves.toMatchObject({ kind: 'available' });
+        const routeReads = transport.read()['POST /v2/sessions/read-batch'] ?? 0;
+        if (order === 'list-page-after-route') {
+            // ... the Session list's first page lands with the same server state for this row ...
+            storage.getState().applyServerScopedSessionListRows(serverId,
+                [buildRenderableFromRowAndCache(createCompactSessionListRowFixture(row), credentials, currentness,
+                    undefined, storage.getState().sessions[sessionId], undefined,
+                    resolveSessionListDocumentAdmissionScopes(serverId, credentials, currentness))],
+                { source: 'ordinary', mode: 'append' });
+        }
+        // ... then a mounted surface binds its Session records through the same exact-Session owner.
+        await expect(sync.withSessionSystemRecordRuntime({ serverId, sessionId }, async runtime => runtime.session.id))
+            .resolves.toEqual({ status: 'ok', value: sessionId });
+        const observerReads = (transport.read()['POST /v2/sessions/read-batch'] ?? 0) - routeReads;
+        expect({ routeReads, observerReads }).toEqual({ routeReads: 1, observerReads: 0 });
+    });
+
     it.each(['plain', 'e2ee'] as const)('presents a freshly created %s Session regardless of list order or stored witness', async (mode) => {
         const { sync } = await import('./sync');
         for (const order of ['list-first', 'detail-first'] as const) {
