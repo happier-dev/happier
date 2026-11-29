@@ -54,6 +54,16 @@ describe('external Action mint availability classification', () => {
         await expect(auth.mintExternalActionExecutionAuthorization(input)).rejects.toMatchObject({ code: 'target_unavailable' });
     });
 
+    it('retains the malformed contributed Action envelope cause at Machine admission', async () => {
+        const { account, machine, envelope } = await fixture();
+        const admission = await resolveExternalActionExecutionMachineAdmissionInTx(db, {
+            actorAccountId: account.id, machineId: machine.id, actionId: 'action.invoke',
+            carrier: 'select', envelope,
+        });
+        expect(admission).toMatchObject({ kind: 'denied', code: 'invalid_envelope',
+            failureCause: { phase: 'external_action.envelope_admission', errorClass: expect.stringMatching(/^\$?ZodError$/) } });
+    });
+
     it('uses one current Machine row for installation admission and dispatch capability', async () => {
         const { account, machine, envelope, input } = await fixture();
         const admission = await resolveExternalActionExecutionMachineAdmissionInTx(db, {

@@ -927,6 +927,8 @@ export function registerExternalActionRoutes(
                 app.log.warn({ event: 'external_action_machine_admission_refused',
                     actionId: actionId.data, reasonCode: admission?.code ?? 'machine_unavailable' });
                 const failureCause = admission ? projectExternalActionMachineAdmissionRefusalCause(admission) : undefined;
+                if (admission?.code === 'invalid_envelope') return sendExternalActionHttpError(reply,
+                    admission.code, body.data.envelope.requestId, undefined, undefined, undefined, undefined, failureCause);
                 if (admission?.requiredRole === 'manage' && !admission.diagnostic) return sendExternalActionHttpError(reply,
                     'credential_scope_denied', body.data.envelope.requestId, undefined, undefined, undefined, undefined,
                     failureCause);

@@ -54,7 +54,7 @@ import { isExternalActionConnectedAccountInventoryHttpPurpose } from './external
 import { isExternalActionConnectedSubscriptionPriceHttpPurpose } from './externalActionConnectedMetadataPurpose';
 import * as z from 'zod/mini';
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
-import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactReadBatchHttpInputV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactTemplateAcceptedVersionInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -461,10 +461,25 @@ export type ExternalActionExecutionMachineAdmissionFacts =
         selectedInstallationPublicKey?: Uint8Array | null;
     }>;
 
+type InvalidExternalActionMachineEnvelope = Readonly<{
+    kind: 'denied';
+    code: 'invalid_envelope';
+    failureCause: ActionFailureCauseV1;
+    diagnostic?: never;
+    requiredRole?: never;
+}>;
+type ExternalActionExecutionMachineAdmission = Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>
+    & ExternalActionExecutionMachineAdmissionFacts;
+
+export function resolveExternalActionExecutionMachineAdmissionInTx(
+    reader: Tx, input: ExternalActionExecutionMachineAdmissionInput & Required<Pick<ExternalActionExecutionMachineAdmissionInput, 'nativePurpose'>>,
+): Promise<ExternalActionExecutionMachineAdmission>;
+export function resolveExternalActionExecutionMachineAdmissionInTx(
+    reader: Tx, input: ExternalActionExecutionMachineAdmissionInput,
+): Promise<ExternalActionExecutionMachineAdmission | InvalidExternalActionMachineEnvelope>;
 export async function resolveExternalActionExecutionMachineAdmissionInTx(
     reader: Tx, input: ExternalActionExecutionMachineAdmissionInput,
-): Promise<Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>
-    & ExternalActionExecutionMachineAdmissionFacts> {
+): Promise<ExternalActionExecutionMachineAdmission | InvalidExternalActionMachineEnvelope> {
     const admission = await resolveExternalActionExecutionMachineAccessInTx(reader, input);
     if (admission.kind !== 'admitted' || !input.carrier) return admission;
     const origin = input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin;
@@ -493,8 +508,9 @@ export async function resolveExternalActionExecutionMachineAdmissionInTx(
  * missing Machine; `machine_unavailable` keeps its own unavailability result.
  */
 export function projectExternalActionMachineAdmissionRefusalCause(
-    denial: Extract<MachineAdmission, { kind: 'denied' }>,
+    denial: Extract<MachineAdmission, { kind: 'denied' }> | InvalidExternalActionMachineEnvelope,
 ): ActionFailureCauseV1 | undefined {
+    if (denial.code === 'invalid_envelope') return denial.failureCause;
     if (!isMachineAdmissionDenialAfterAccess(denial)) return undefined;
     return { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null,
         errorCode: denial.requiredRole === 'manage' ? 'machine_manage_required' : denial.code };
@@ -516,8 +532,7 @@ function isEnvironmentDatabaseAction(input: ExternalActionExecutionMachineAdmiss
 
 async function resolveExternalActionExecutionMachineAccessInTx(
     reader: Tx, input: ExternalActionExecutionMachineAdmissionInput,
-): Promise<Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>
-    & ExternalActionExecutionMachineAdmissionFacts> {
+): Promise<ExternalActionExecutionMachineAdmission | InvalidExternalActionMachineEnvelope> {
     if (input.nativePurpose) {
         const action = SignedRootActionIdSchema.safeParse(input.actionId);
         if (!action.success || getActionSpec(action.data).originalExecution?.nativePurpose !== input.nativePurpose) {
@@ -626,8 +641,9 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         try {
             const contribution = projectExternalActionContributedActionEnvelopeV1({ actionId: input.actionId, envelope: input.envelope });
             contributedMachineRole = contribution && readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(contribution));
-        } catch {
-            return { kind: 'denied', code: 'unsupported_operation' };
+        } catch (error) {
+            return { kind: 'denied', code: 'invalid_envelope',
+                failureCause: projectActionFailureCauseV1(error, 'external_action.envelope_admission') };
         }
     }
     // This Machine carries an Account Action; it does not execute its domain
