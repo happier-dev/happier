@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { isPluginError, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
-import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { TriageAdministerActionResultV1Schema, type TriageAdministerActionInputV1 } from '../../actions/actionsCatalogProtocol.js';
 import type { TriageActionV1, TriageActionsReadV1 } from '../../settings/actions.js';
 import {
@@ -170,12 +170,13 @@ export function useTriageActions(): TriageMountedActionsV1 {
     }
   }, [hostApi, text, transport, readiness.pending, readiness.ready]);
 
+  const loadCatalog = useEffectEvent(load);
   useEffect(() => {
     if (!active || readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
-    void load(controller.signal);
+    void loadCatalog(controller.signal);
     return () => { controller.abort(); };
-  }, [active, load, readiness.pending, readiness.ready, readiness.revision]);
+  }, [active, transport, readiness.pending, readiness.ready, readiness.revision]);
 
   const retry = useCallback(() => {
     if (readiness.pending || readiness.ready === false) return;

@@ -1,5 +1,5 @@
 import { CORPUS_SOURCE_INSTANCES_COLLECTION } from '../../corpus/collections/definitions.js';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { usePluginHostApi, usePluginTranslation, usePluginSurfaceActivity, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
 
@@ -67,6 +67,7 @@ export function useTriageConfiguredSources(): TriageMountedConfiguredSourcesV1 {
       ?.protocols.find(protocol => protocol.protocol.id === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1
         && protocol.protocol.version === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1)?.contributions ?? [],
   )), [surface.targetedContributions]);
+  const accountDataSourcesKey = useMemo(() => JSON.stringify(accountDataSources), [accountDataSources]);
   const dataClient = usePluginUiDataClientOrNull();
   const durable = useTriageDurableAccount();
   const text = usePluginTranslation();
@@ -123,24 +124,28 @@ export function useTriageConfiguredSources(): TriageMountedConfiguredSourcesV1 {
     }
   }, [accountDataSources, durable.collections, host, setUnavailableReason, text]);
 
+  const readConfiguredSources = useEffectEvent(read);
+  const reportWatchFailure = useEffectEvent(async (error: unknown) => {
+    setUnavailableReason(text('plugins.triage.surface.sources.unavailable', UNAVAILABLE_REASON));
+    await presentTriageMountedUiActionFailure(host, error, text);
+  });
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
     let watch: Readonly<{ dispose(): void }> | undefined;
     if (dataClient) {
       void dataClient.watchAccountData({ kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id },
-        () => { void read(controller.signal); }, { signal: controller.signal }).then(opened => {
+        () => { void readConfiguredSources(controller.signal); }, { signal: controller.signal }).then(opened => {
           if (controller.signal.aborted) { opened.dispose(); return; }
           watch = opened;
-          void read(controller.signal);
+          void readConfiguredSources(controller.signal);
         }).catch(async (error: unknown) => {
           if (controller.signal.aborted) return;
-          setUnavailableReason(text('plugins.triage.surface.sources.unavailable', UNAVAILABLE_REASON));
-          await presentTriageMountedUiActionFailure(host, error, text);
+          await reportWatchFailure(error);
         });
-    } else void read(controller.signal);
+    } else void readConfiguredSources(controller.signal);
     return () => { controller.abort(); watch?.dispose(); };
-  }, [active, dataClient, host, read, setUnavailableReason, text]);
+  }, [active, dataClient, durable.collections, accountDataSourcesKey]);
 
   const remove = useCallback(async (sourceInstanceId: string): Promise<boolean> => {
     if (!loaded || durable.collections === null || busySourceInstanceId !== null || unavailableReason !== null) {

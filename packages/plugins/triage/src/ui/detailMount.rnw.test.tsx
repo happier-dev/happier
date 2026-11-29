@@ -12,7 +12,7 @@ import type { PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { Button, Text, defineUiSurface } from '@happier-dev/plugin-ui';
+import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import { useTriageEntryDetail, type TriageEntryDetailInputSourceV1 } from './detail/useTriageEntryDetail.js';
@@ -21,6 +21,7 @@ import { useTriageFixPullRequests } from './detail/useTriageFixPullRequests.js';
 import { useTriageActions } from './actions/useTriageActions.js';
 import { useTriageSavedViews } from './views/useTriageSavedViews.js';
 import { useTriagePinnedEntries } from './marks/useTriagePinnedEntries.js';
+import { useTriageConfiguredSources } from './configuration/useTriageConfiguredSources.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
 import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../settings/actions.js';
 import { TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 } from '../settings/savedViews.js';
@@ -2179,7 +2180,7 @@ describe('opening a row into the source detail', () => {
                     firstReadCaptured = true;
                     await pendingRead;
                 }
-                if (readSignals.length === 5) await withdrawnRead;
+                if (readSignals.length === 4) await withdrawnRead;
                 return result;
             } },
         });
@@ -2223,31 +2224,32 @@ describe('opening a row into the source detail', () => {
 
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
-                updateSource({ ...reobserved, observation: { ...reobserved.observation, observedAtMs: 6_000 } });
+                updateSource({ ...reobserved, observation: { ...reobserved.observation, observedAtMs: 6_000, sourceUpdatedAtMs: 3_500 } });
             });
             expect(currentObservation?.observedAtMs).toBe(6_000);
-            await vi.waitFor(() => expect(readSignals).toHaveLength(3));
+            // Pattern 21: observedAtMs-only tick with unchanged sourceUpdatedAtMs/version triggers 0 redundant reads.
+            expect(readSignals).toHaveLength(2);
 
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
                 updateSource({ ...reobserved, observation: { ...reobserved.observation, sourceUpdatedAtMs: 7_000 } });
             });
-            await vi.waitFor(() => expect(readSignals).toHaveLength(4));
+            await vi.waitFor(() => expect(readSignals).toHaveLength(3));
             await vi.waitFor(() => expect(currentObservation?.sourceUpdatedAtMs).toBe(7_000));
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
                 updateSource({ ...reobserved, observation: { ...reobserved.observation, sourceUpdatedAtMs: 8_000 } });
             });
-            await vi.waitFor(() => expect(readSignals).toHaveLength(5));
+            await vi.waitFor(() => expect(readSignals).toHaveLength(4));
             await act(async () => {
                 if (!updateSource) throw new Error('Detail source setter was not mounted');
                 updateSource(null);
             });
-            expect(readSignals[4]?.aborted).toBe(true);
+            expect(readSignals[3]?.aborted).toBe(true);
             expect(document.body.textContent).toBe('none');
             await act(async () => { releaseWithdrawnRead(); await withdrawnRead; });
             expect(document.body.textContent).toBe('none');
-            expect(readSignals).toHaveLength(5);
+            expect(readSignals).toHaveLength(4);
         } finally {
             releaseRead();
             releaseWithdrawnRead();
@@ -2265,7 +2267,7 @@ describe('opening a row into the source detail', () => {
         let currentInstance: TriageConfiguredSourceInstanceV1 | undefined;
         const surface = defineUiSurface(() => {
             const [source, setSource] = React.useState<TriageEntryDetailInputSourceV1>(initial);
-            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000 } });
+            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000, sourceUpdatedAtMs: 4_000 } });
             const detail = useTriageEntryDetail(source);
             currentInstance = detail?.kind === 'ready' ? detail.input.instance : undefined;
             return <Text value={detail?.kind ?? 'none'} />;
@@ -2309,7 +2311,7 @@ describe('opening a row into the source detail', () => {
         };
         const surface = defineUiSurface(() => {
             const [source, setSource] = React.useState<TriageEntryDetailInputSourceV1>(initial);
-            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000 } });
+            reobserve = () => setSource({ ...initial, observation: { ...initial.observation, observedAtMs: 5_000, sourceUpdatedAtMs: 4_000 } });
             detail.current = useTriageEntryDetail(source);
             return <Text value={detail.current?.kind ?? 'none'} />;
         });
@@ -2443,6 +2445,64 @@ describe('opening a row into the source detail', () => {
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'retry-catalogs' })); });
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'resolve-action' })); });
         expect(calls).toHaveLength(3);
+    });
+
+    it('keeps mounted Account reads stable across presentation changes and reacts to a real Account change', async () => {
+        const harness = createHarness();
+        const initial = { ...surfaceContext(), translations: { 'fixture.caption': 'Before' } };
+        const sourceQuery = vi.spyOn(harness.collections.sourceInstances, 'query');
+        const marksQuery = vi.spyOn(harness.collections.userMarks, 'query');
+        const kvKeys: string[] = [];
+        const data = harnessDataClient(harness);
+        const observers = new Map<string, Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        const dataClient: PluginUiDataClient = {
+            ...data,
+            async watchAccountData(selection, listener) {
+                const key = selection.kind === 'collection' ? selection.collectionId : selection.kind === 'kv' ? selection.key : selection.kind;
+                observers.set(key, listener);
+                return { dispose() { if (observers.get(key) === listener) observers.delete(key); } };
+            },
+            accountKv: { ...data.accountKv, get: <TValue extends JsonValue = JsonValue>(key: string, options?: { signal?: AbortSignal }) => {
+                kvKeys.push(key);
+                return data.accountKv.get<TValue>(key, options);
+            } },
+        };
+        const readCounts = () => ({
+            sources: sourceQuery.mock.calls.length,
+            marks: marksQuery.mock.calls.length,
+            actions: kvKeys.filter(key => key === TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1).length,
+            views: kvKeys.filter(key => key === TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1).length,
+        });
+        const surface = defineUiSurface(() => {
+            const text = usePluginTranslation();
+            const sources = useTriageConfiguredSources();
+            const marks = useTriagePinnedEntries();
+            const actions = useTriageActions();
+            const views = useTriageSavedViews();
+            return <Text value={sources.loaded && marks.loadMore.kind !== 'loading' && actions.loaded && views.saved !== null
+                ? text('fixture.caption') : 'reading'} />;
+        });
+        const shell = await createPluginUiTestkit({ identity: { instanceId: 'stable-account-reads', mountNonce: 'stable-account-reads' },
+            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' },
+            surface: renderContext => React.cloneElement(surface(renderContext) as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient }),
+            surfaceContext: initial, adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        });
+        mounted.push(shell);
+        await shell.getByText('Before');
+        const acquired = { sources: 1, marks: 1, actions: 1, views: 1 };
+        expect(readCounts()).toEqual(acquired);
+        await act(async () => { await shell.updateSurface({ ...initial, translations: { 'fixture.caption': 'After' } }); });
+        await shell.getByText('After');
+        expect(readCounts()).toEqual(acquired);
+
+        await act(async () => {
+            for (const key of ['source-instances', 'user-marks', TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1]) {
+                const notify = observers.get(key);
+                if (notify === undefined) throw new Error('Expected Account watch for ' + key);
+                notify();
+            }
+        });
+        expect(readCounts()).toEqual({ sources: 2, marks: 2, actions: 1, views: 2 });
     });
 
     it.each([false, true])('reads Account catalogs without a Machine and recovers an actual host refusal (withdrawn: %s)', async (initiallyWithdrawn) => {
@@ -3219,7 +3279,6 @@ describe('opening a row into the source detail', () => {
         await act(async () => {
             await shell.updatePageLocation(buildTriageRouteSubPathV1({
                 ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
-                selectionSourceInstanceId: INSTANCE,
                 selection: {
                     source: SOURCE,
                     kindId: 'pull-request',
@@ -3667,8 +3726,6 @@ describe('opening a row into the source detail', () => {
         const entryId = '4';
         const entryRef = { source: SOURCE, kindId: 'dependabot-alert', collisionScope: 'example/repository', entryId };
         const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
-        const qualifiedSubPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
-            selection: entryRef, selectionSourceInstanceId: INSTANCE });
         const requestId = 'A89C:E6813:2EE25D2:4481C49:6AEB94CC';
         // The native GitHub get reports HTTP404/410 as unresolved, preserving
         // its bounded provider detail rather than asserting source absence.
@@ -3687,11 +3744,11 @@ describe('opening a row into the source detail', () => {
         expect(currentHarness?.exactReads).toHaveLength(1);
         expect(currentHarness?.readDetailInstanceIds).toEqual([]);
         expect(currentHarness?.continuedScanPages).toEqual([]);
-        expect(lastPageLocation?.subPath ?? subPath).toEqual(qualifiedSubPath);
+        expect(lastPageLocation?.subPath ?? subPath).toEqual(subPath);
         // A context publication cannot retire the route or repeat the settled read.
         await act(async () => { await shell.updateSurface(surfaceContext({ securityAlert: true })); });
         expect(currentHarness?.getEntryIds).toEqual([entryId]);
-        expect(lastPageLocation?.subPath ?? subPath).toEqual(qualifiedSubPath);
+        expect(lastPageLocation?.subPath ?? subPath).toEqual(subPath);
         await expect(shell.getByText(detail)).resolves.toBeDefined();
     });
 
@@ -4413,7 +4470,6 @@ describe('opening a row into the source detail', () => {
         expect(settled.subPath).toBe(buildTriageRouteSubPathV1({
             ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
             selection: entryB,
-            selectionSourceInstanceId: INSTANCE,
         }));
 
         // The launch is consumed once. A mount that re-read it on every render
@@ -4452,7 +4508,7 @@ describe('opening a row into the source detail', () => {
         await act(async () => { await shell.updatePageLocation(''); });
         await expect(shell.getByText(LONG_REF_ROW_TITLE)).resolves.toBeDefined();
         await expect(shell.queryByText('Replace the duplicated normalizer')).resolves.toBeUndefined();
-        expect(lastPageLocation?.subPath).toBe(buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryB, selectionSourceInstanceId: INSTANCE }));
+        expect(lastPageLocation?.subPath).toBe(buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryB }));
     });
 
     it('never substitutes the window connection for a launched connection whose full observation is absent', async () => {
@@ -4643,7 +4699,7 @@ describe('opening a row into the source detail', () => {
         const settled = lastPageLocation;
         if (settled === null) throw new Error('the launch selection wrote no page location');
         expect(settled.subPath).toBe(buildTriageRouteSubPathV1({
-            ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query, selection: entryB, selectionSourceInstanceId: INSTANCE,
+            ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query, selection: entryB,
         }));
 
         // Closing returns to the list the page's lens really does produce: the

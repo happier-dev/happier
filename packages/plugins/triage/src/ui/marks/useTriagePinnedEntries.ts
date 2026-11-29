@@ -1,5 +1,5 @@
 import { CORPUS_USER_MARKS_COLLECTION } from '../../corpus/collections/definitions.js';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk';
 import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
@@ -226,13 +226,18 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
     setReading(false);
   }, [hostApi, text, transport, readiness.pending, readiness.ready]);
 
+  const readRequestedPins = useEffectEvent(read);
   useEffect(() => {
     if (!active || readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
-    void read(controller.signal, demand);
+    void readRequestedPins(controller.signal, demand);
     return () => { controller.abort(); };
-  }, [active, demand, read, readiness.pending, readiness.ready, readiness.revision]);
+  }, [active, demand, transport, readiness.pending, readiness.ready, readiness.revision]);
 
+  const reportWatchFailure = useEffectEvent(async (error: unknown) => {
+    setUnavailableReason(text('plugins.triage.surface.pins.unavailable', UNAVAILABLE_REASON));
+    await presentTriageMountedUiActionFailure(hostApi, error, text);
+  });
   useEffect(() => {
     if (!active || !dataClient || readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
@@ -243,11 +248,10 @@ export function useTriagePinnedEntries(): TriageMountedPinsV1 {
       else controller.signal.addEventListener('abort', () => watch.dispose(), { once: true });
     }).catch(async (error: unknown) => {
       if (controller.signal.aborted) return;
-      setUnavailableReason(text('plugins.triage.surface.pins.unavailable', UNAVAILABLE_REASON));
-      await presentTriageMountedUiActionFailure(hostApi, error, text);
+      await reportWatchFailure(error);
     });
     return () => controller.abort();
-  }, [active, dataClient, hostApi, readiness.pending, readiness.ready, readiness.revision, text]);
+  }, [active, dataClient, readiness.pending, readiness.ready, readiness.revision]);
 
   const loadMorePins = useCallback((): void => {
     if (reading || readiness.pending || readiness.ready === false) return;
