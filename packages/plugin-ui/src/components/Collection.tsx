@@ -3091,7 +3091,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     // Retention preserves hidden rows, never overrides a present row's exclusion.
     multipleStore?.setVisibleRows({ visibleOrderedKeys: selectableKeys, eligibleKeys });
   }, [eligibleKeys, multipleStore, selectableKeys]);
-  const selectedKey = singleChoice === undefined ? openKey : singleChoice.value;
+  // The landing detail is only a preview. Leave the row available for explicit activation.
+  const navigationSelectedKey = props.detailOpenIntent === 'landing' ? null : openKey;
+  const selectedKey = singleChoice === undefined ? navigationSelectedKey : singleChoice.value;
   const tabStopIndex = resolveHappierRovingTabStop({
     entries: navigationKeys.map(() => ({ disabled: false })),
     selectedIndex: model.focusKey !== null && navigationKeys.includes(model.focusKey)
@@ -3663,7 +3665,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     : NO_TRACKS;
 
   const listSelection: ListSelectionProps<CollectionCell<Item>> = singleChoice === undefined ? {
-    selectedKey: openKey,
+    selectedKey: navigationSelectedKey,
     onSelectedKeyChange,
     onFocusedKeyChange,
     isItemActivatable,

@@ -21,7 +21,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useProjectPageBack } from '@/components/projects/detail/projectPageBack';
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
 import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
-import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
+import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { CollectionDraftTitleScope } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -383,6 +383,7 @@ const ProjectDeploymentsPage = React.memo(
     // Without a Project bar to host it (the standalone deployments route), the open Environment draws the
     // receipt's same page Back so a phone can return to the list.
     const environmentBack = usePageBackControl('project-deployments.environment.back', back);
+    const parentBack = useNavigationBackControl();
     // One approval continuation for the page: Deploy, Roll back and Add review on the existing approval
     // page, and a decided review refreshes the rail, whose current receipt then speaks.
     const refresh = collection.refresh;
@@ -775,9 +776,16 @@ const ProjectDeploymentsPage = React.memo(
               />
             </>
           )}
-          detail={phone && !hostedBack && (environmentId !== null || selection.defaults) && !selection.deploymentId && !draft ? (
-            <NavigationBackChromeProvider control={environmentBack}>{detail}</NavigationBackChromeProvider>
-          ) : detail}
+          detail={(
+            // Keep the detail mounted when responsive navigation changes its back control.
+            <NavigationBackChromeProvider control={
+              phone && !hostedBack && (environmentId !== null || selection.defaults) && !selection.deploymentId && !draft
+                ? environmentBack
+                : parentBack
+            }>
+              {detail}
+            </NavigationBackChromeProvider>
+          )}
           detailActive={environmentId !== null || selection.drafting === true || selection.defaults === true}
           stackedPane="detail"
         />

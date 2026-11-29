@@ -1,7 +1,8 @@
 import { Profiler } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import {
   createDeploymentEnvironmentHeaderV1,
 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -24,8 +25,11 @@ import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceSto
 import { clearBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
 import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 
+const viewport = vi.hoisted(() => ({ width: 1440, height: 950, scale: 1, fontScale: 1 }));
 vi.mock('react-native', async () =>
-  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    useWindowDimensions: () => viewport, Dimensions: { get: () => viewport },
+  }),
 );
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
@@ -628,6 +632,74 @@ describe('Environment Telemetry tabs', () => {
       ).not.toBeNull();
     } finally {
       await screen.unmount();
+    }
+  });
+
+  it('keeps the selected trace detail when the Environment folds into the phone page and back', async () => {
+    const { ProjectDeploymentsView } = await import('./ProjectDeploymentsBody');
+    const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
+    const { invoke } = collector(answers);
+    const base = setUpDetail();
+    const detail = {
+      ...base,
+      targetLinks: base.targetLinks.map(link => ({
+        ...link, targetLink: { ...link.targetLink, environmentId: base.environment.id },
+      })),
+    };
+    const scope = { ...lifetime.scope, projectSourceId: detail.environment.projectSourceId };
+    const controller = createDeploymentReadControllerV1({ scope, transport: {
+      listEnvironments: async () => ({ ok: true, value: {
+        items: [{ environment: detail.environment, title: detail.content.name }], nextCursor: null,
+      } }),
+      readEnvironment: async () => ({ ok: true, value: detail }),
+      listDomains: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
+    } });
+    router.module.router.setParams({ deploymentEnvironment: detail.environment.id, deploymentTab: 'telemetry' });
+    const page = () => (
+      <AppPresentationPlatformProvider><ModalProvider><AccountNoticeInvestigationBoundary>
+        <TelemetryCaptureFixtureProvider invoke={invoke}>
+          <ProjectDeploymentsView controller={controller} lifetime={lifetime} sourceId={scope.projectSourceId}
+            serverId={scope.serverId} accountId={scope.accountId} demand={{ mounted: true, visible: true, focused: true }} />
+        </TelemetryCaptureFixtureProvider>
+      </AccountNoticeInvestigationBoundary></ModalProvider></AppPresentationPlatformProvider>
+    );
+    const screen = await renderScreen(page());
+    const row = 'telemetry.capture.trace.req-1';
+    const traceDetail = 'project-deployments.telemetry.request';
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:traces');
+      await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.traces');
+      await screen.pressByTestIdAsync(row);
+      await settle();
+      expect(screen.findByTestId(traceDetail)).not.toBeNull();
+
+      // The browser keeps focus outside the trace list while its geometry changes.
+      vi.stubGlobal('document', Object.assign(new EventTarget(), { activeElement: null }));
+      await act(async () => {
+        viewport.width = 390;
+        await screen.update(page());
+      });
+      expect(screen.findByTestId(traceDetail)).not.toBeNull();
+      await reportCollectionLayout(screen, 'telemetry.capture.traces', { width: 390, height: 800 });
+      expect(screen.findByTestId(traceDetail)).not.toBeNull();
+
+      await act(async () => {
+        viewport.width = 1440;
+        await screen.update(page());
+      });
+      await reportCollectionLayout(screen, 'telemetry.capture.traces');
+      expect(screen.findByTestId(traceDetail)).not.toBeNull();
+      expect(screen.findByTestId(row)).not.toBeNull();
+    } finally {
+      await screen.unmount();
+      controller.retire();
+      viewport.width = 1440;
+      router.resetParams();
+      vi.unstubAllGlobals();
     }
   });
 
