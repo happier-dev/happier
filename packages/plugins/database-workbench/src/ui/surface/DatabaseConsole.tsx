@@ -306,27 +306,30 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
           )}
         />
       ) : null}
-      <Stack grow>
-        <CodeEditor
-          {...sql.editorProps}
-          ref={setEditor}
-          presentation="framed"
-          showLineNumbers
-        />
+      {/* A blur can publish pending SQL during a Run press. Keep parameter changes inside the editor pane so they cannot move the toolbar under the pointer. */}
+      <Stack gap="medium" grow style={EDITOR_PANE_STYLE}>
+        <Stack grow>
+          <CodeEditor
+            {...sql.editorProps}
+            ref={setEditor}
+            presentation="framed"
+            showLineNumbers
+          />
+        </Stack>
+        {/* One field per placeholder of each selected statement, from the dialect lexer (D41). */}
+        {sql.parameterSlots.map((slots, statement) => (
+          <ConsoleParameters
+            key={statement}
+            slots={slots}
+            inputs={sql.parameterInputs[statement] ?? NO_PARAMETERS}
+            onChange={(inputs) =>
+              sql.setParameterInputs(
+                sql.parameterSlots.map((_slots, at) => (at === statement ? inputs : sql.parameterInputs[at] ?? NO_PARAMETERS)),
+              )
+            }
+          />
+        ))}
       </Stack>
-      {/* One field per placeholder of each selected statement, from the dialect lexer (D41). */}
-      {sql.parameterSlots.map((slots, statement) => (
-        <ConsoleParameters
-          key={statement}
-          slots={slots}
-          inputs={sql.parameterInputs[statement] ?? NO_PARAMETERS}
-          onChange={(inputs) =>
-            sql.setParameterInputs(
-              sql.parameterSlots.map((_slots, at) => (at === statement ? inputs : sql.parameterInputs[at] ?? NO_PARAMETERS)),
-            )
-          }
-        />
-      ))}
       <Row gap="small" align="center">
         <Select
           label={translate('plugins.database.console.mode', 'Mode')}
@@ -382,3 +385,5 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
     </Stack>
   );
 }
+
+const EDITOR_PANE_STYLE = { minHeight: 0 } as const;

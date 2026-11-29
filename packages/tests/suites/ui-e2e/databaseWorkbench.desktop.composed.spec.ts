@@ -62,12 +62,19 @@ test('F2 mounted Console stops native SQL, reviews writes and restores history',
     expect(await readNative()).toBe('before');
     await approval.getByRole('button', { name: /^(Run SQL|Run a plugin action)$/ }).click();
     await expect.poll(readNative).toBe(parameter);
+    await expect(approval).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden();
     await page.getByRole('radio', { name: 'Read', exact: true }).click();
 
     const activeQueryCount = () => fixture.sql('dbw_selected', `SELECT count(*) FROM pg_stat_activity
       WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%DBW_DESKTOP_F2_STOP%'`);
+    const run = page.getByRole('button', { name: 'Run', exact: true });
+    await expect(run).toBeEnabled();
+    const runPosition = await run.boundingBox();
+    if (!runPosition) throw new Error('Run must be in the Console viewport');
     await replaceSql('SELECT pg_sleep(600) /* DBW_DESKTOP_F2_STOP */');
-    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    // Press the displayed control without waiting for a pending editor blur to move it.
+    await page.mouse.click(runPosition.x + runPosition.width / 2, runPosition.y + runPosition.height / 2);
     await expect.poll(activeQueryCount).toBe('1');
     await page.getByRole('button', { name: 'Stop', exact: true }).click();
     await expect.poll(activeQueryCount).toBe('0');
