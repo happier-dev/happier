@@ -11,6 +11,7 @@ import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plu
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { isPrismaErrorCode } from "@/storage/db";
 import { afterTx, inTx } from "@/storage/inTx";
+import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 
 import {
     PLUGIN_WEBHOOK_ACCOUNT_TERMINAL_ROWS_V1,
@@ -445,30 +446,35 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             });
         if (target.kind !== "current") return { kind: "targetUnavailable" };
 
-        const payloadStates = ["queued", "claimed", "dead_letter"];
-        let [endpointPayloadRows, accountPayloadRows, endpointPayloadBytes, accountPayloadBytes, accountTerminalRows] = await Promise.all([
-            tx.pluginWebhookDelivery.count({
-                where: { endpointId: endpoint.id, state: { in: payloadStates }, payloadBytes: { gt: 0n } },
-            }),
-            tx.pluginWebhookDelivery.count({
-                where: { accountId: endpoint.accountId, state: { in: payloadStates }, payloadBytes: { gt: 0n } },
-            }),
-            tx.pluginWebhookDelivery.aggregate({
-                where: { endpointId: endpoint.id, state: { in: payloadStates }, payloadBytes: { gt: 0n } },
-                _sum: { payloadBytes: true },
-            }),
-            tx.pluginWebhookDelivery.aggregate({
-                where: { accountId: endpoint.accountId, state: { in: payloadStates }, payloadBytes: { gt: 0n } },
-                _sum: { payloadBytes: true },
-            }),
-            tx.pluginWebhookDelivery.count({
-                where: {
-                    accountId: endpoint.accountId,
-                    state: { in: ["succeeded", "dead_letter", "discarded"] },
-                    payloadBytes: 0n,
-                },
-            }),
-        ]);
+        const { sql, raw } = prismaRuntime;
+        const mysql = getDbProviderFromEnv(process.env, "postgres") === "mysql";
+        const column = (name: string) => raw(mysql ? `\`${name}\`` : `"${name}"`);
+        const table = column("PluginWebhookDelivery");
+        const bytes = column("payloadBytes");
+        const payload = sql`${bytes} > 0 AND state IN ('queued', 'claimed', 'dead_letter')`;
+        const terminal = sql`${bytes} = 0 AND state IN ('succeeded', 'dead_letter', 'discarded')`;
+        const [quota] = await tx.$queryRaw<Array<{
+            endpoint_rows: bigint | number;
+            account_rows: bigint | number;
+            endpoint_bytes: unknown;
+            account_bytes: unknown;
+            terminal_rows: bigint | number;
+        }>>(sql`
+            SELECT endpoint_rows, account_rows, endpoint_bytes, account_bytes, terminal_rows
+            FROM (
+                SELECT COUNT(*) AS endpoint_rows, COALESCE(SUM(${bytes}), 0) AS endpoint_bytes
+                FROM ${table}
+                WHERE ${column("endpointId")} = ${endpoint.id} AND ${payload}
+            ) AS endpoint_quota
+            CROSS JOIN (
+                SELECT COUNT(CASE WHEN ${payload} THEN 1 END) AS account_rows,
+                    COALESCE(SUM(CASE WHEN ${payload} THEN ${bytes} END), 0) AS account_bytes,
+                    COUNT(CASE WHEN ${terminal} THEN 1 END) AS terminal_rows
+                FROM ${table}
+                WHERE ${column("accountId")} = ${endpoint.accountId} AND ((${payload}) OR (${terminal}))
+            ) AS account_quota
+        `);
+        let accountTerminalRows = Number(quota.terminal_rows);
 
         let compactedTerminalRows = 0;
         if (accountTerminalRows >= PLUGIN_WEBHOOK_ACCOUNT_TERMINAL_ROWS_V1) {
@@ -498,10 +504,10 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
         }
 
         const quotaRejection = resolvePluginWebhookDeliveryQuotaRejectionV1({
-            endpointPayloadRows,
-            accountPayloadRows,
-            endpointPayloadBytes: endpointPayloadBytes._sum.payloadBytes ?? 0n,
-            accountPayloadBytes: accountPayloadBytes._sum.payloadBytes ?? 0n,
+            endpointPayloadRows: Number(quota.endpoint_rows),
+            accountPayloadRows: Number(quota.account_rows),
+            endpointPayloadBytes: BigInt(String(quota.endpoint_bytes)),
+            accountPayloadBytes: BigInt(String(quota.account_bytes)),
             accountTerminalRows,
             candidatePayloadBytes: BigInt(payloadBytes),
         });

@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => {
         findUnique: vi.fn(),
         findMany: vi.fn(),
         count: vi.fn(),
-        aggregate: vi.fn(),
         create: vi.fn(),
         updateMany: vi.fn(),
     };
@@ -37,6 +36,11 @@ vi.mock("@/storage/db", () => ({
         $transaction: createPrismaTransactionBoundary(() => ({
             ...inTxPostgresControlStatementMock, ...mocks.tx,
             $queryRawUnsafe: createAccountCursorRawQueryTransactionModel(mocks.tx),
+            $queryRaw: async (query: TemplateStringsArray | { sql: string }, ...values: unknown[]) => {
+                if ("raw" in query) return inTxPostgresControlStatementMock.$queryRaw(query, ...values);
+                if (!query.sql.includes("AS endpoint_quota")) throw new Error("Unexpected webhook fixture SQL");
+                return [{ endpoint_rows: 0, account_rows: 0, endpoint_bytes: 0n, account_bytes: 0n, terminal_rows: 0 }];
+            },
         })) },
     isPrismaErrorCode: (error: unknown, code: string) => (
         typeof error === "object"
@@ -120,7 +124,6 @@ describe("plugin webhook delivery store exact-target admission", () => {
         });
         mocks.resolveTarget.mockResolvedValue({ kind: "current", materialization: {} });
         mocks.delivery.count.mockResolvedValue(0);
-        mocks.delivery.aggregate.mockResolvedValue({ _sum: { payloadBytes: 0n } });
         mocks.delivery.create.mockResolvedValue({ id: "delivery-1" });
         mocks.tx.pluginWebhookEndpoint.updateMany.mockResolvedValue({ count: 1 });
     });
@@ -220,7 +223,6 @@ describe("plugin webhook delivery store exact-target admission", () => {
         });
         mocks.resolveTarget.mockResolvedValue({ kind: "current", materialization: {} });
         mocks.delivery.count.mockResolvedValue(0);
-        mocks.delivery.aggregate.mockResolvedValue({ _sum: { payloadBytes: 0n } });
         mocks.delivery.create.mockResolvedValue({ id: "delivery-2" });
 
         await expect(admitPluginWebhookDeliveryV1({
