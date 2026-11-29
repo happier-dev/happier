@@ -5,6 +5,7 @@ import type { ReviewCommentUiActionExecutor } from '@/sync/domains/reviews/comme
 import { observeReviewCommentChanges } from '@/sync/domains/reviews/comments/commentChanges';
 import {
     EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT,
+    createReviewCommentExecutor,
     decideReviewRunFinding,
     decideReviewRunFindings,
     ensureReviewRunComments,
@@ -17,6 +18,7 @@ import {
     type ReviewRunCommentsTarget,
     type ReviewFindingBulkDecisionResult,
 } from '@/sync/domains/reviews/comments/reviewRunComments';
+import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -139,6 +141,7 @@ export function useReviewComments(params: Readonly<{
     runId?: string | null;
     enabled: boolean;
     refresh?: boolean;
+    openedContent?: OpenedArtifactViewContent;
 }>): ReviewCommentsModel {
     const serverId = params.scope?.serverId ?? null;
     const accountId = params.scope?.accountId ?? null;
@@ -147,6 +150,9 @@ export function useReviewComments(params: Readonly<{
         ? { scope: { serverId, accountId }, reviewId, ...(runId ? { runId } : {}) } : null,
     [serverId, accountId, reviewId, runId]);
     const targets = React.useMemo(() => target ? [target] : [], [target]);
-    const snapshots = useReviewCommentTargets({ targets, enabled, refresh });
+    const openedContent = params.openedContent;
+    const execute = React.useMemo(() => target && openedContent ? createReviewCommentExecutor(target.scope, openedContent) : undefined,
+        [target, openedContent]);
+    const snapshots = useReviewCommentTargets({ targets, enabled, refresh, execute });
     return snapshots[0] ?? EMPTY_REVIEW_COMMENTS_MODEL;
 }

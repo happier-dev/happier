@@ -1,13 +1,14 @@
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readReviewDetail } from '@/sync/api/reviews/detail';
+import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
 import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
 import { applyReviewDetail, applyReviewDetailFailure, beginReviewDetailLoad, getReviewDetailSnapshot,
     invalidateReviewDetail, retireReviewDetail, reviewDetailKey } from '@/sync/store/domains/reviews/detail';
 
-type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; reviewId: string }>;
+type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; reviewId: string; takeOpenedContent?: () => OpenedArtifactViewContent | undefined }>;
 const kinds = Object.freeze([REVIEW_ARTIFACT_KIND_V1]);
 // The Workflow page needs the opened history; ordinary summaries need only metadata and a current partial round.
 const recordConsumers = new Map<string, number>();
@@ -21,7 +22,7 @@ const loader = createScopedSnapshotLoader<Target>({
     load: async (target, context) => {
         beginReviewDetailLoad(target.key);
         const result = await readReviewDetail(target.scope, target.reviewId, context.signal,
-            { includeRecord: () => recordConsumers.has(target.key) });
+            { includeRecord: () => recordConsumers.has(target.key), openedContent: target.takeOpenedContent?.() });
         if (context.signal.aborted) return;
         if (result.kind === 'completed') applyReviewDetail(target.key, result.value, context.isCurrent());
         else applyReviewDetailFailure(target.key, result.failure);
@@ -38,14 +39,23 @@ const loader = createScopedSnapshotLoader<Target>({
 });
 
 export function observeReviewDetail(scope: ServerAccountScope, reviewId: string,
-    options?: Readonly<{ includeRecord?: boolean }>): () => void {
-    const target = targetFor(scope, reviewId);
+    options?: Readonly<{ includeRecord?: boolean; openedContent?: OpenedArtifactViewContent }>): () => void {
+    const identity = targetFor(scope, reviewId);
+    // Borrow only for the cold admission. A wake or explicit Retry reads through
+    // the normal owner after this finite continuation has been consumed.
+    let openedContent = getReviewDetailSnapshot(identity.key).status === 'idle' ? options?.openedContent : undefined;
+    const target = openedContent ? { ...identity, takeOpenedContent: () => {
+        const borrowed = openedContent;
+        openedContent = undefined;
+        return borrowed;
+    } } : identity;
     if (options?.includeRecord) recordConsumers.set(target.key, (recordConsumers.get(target.key) ?? 0) + 1);
     const release = loader.observe(target);
     let released = false;
     return () => {
         if (released) return;
         released = true;
+        openedContent = undefined;
         if (options?.includeRecord) {
             const count = (recordConsumers.get(target.key) ?? 1) - 1;
             if (count > 0) recordConsumers.set(target.key, count);

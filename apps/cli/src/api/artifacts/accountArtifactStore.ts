@@ -31,7 +31,7 @@ import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/p
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
-  ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, StorageInventoryV1Schema, createStorageInventoryQueryV1,
+  ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, createStorageInventoryQueryV1, parseStorageInventoryResultV1, storageInventoryAcceptV1,
   type StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
@@ -1432,8 +1432,12 @@ export function createAccountArtifactStore(params: Readonly<{
     },
     storageInventory: async (input: StorageInventoryInputV1, signal?: AbortSignal) => {
       signal?.throwIfAborted();
-      const response = await axios.get(`${resolveServerHttpBaseUrl()}/v1/artifacts/storage/usage?${createStorageInventoryQueryV1(input)}`, accessConfig(signal));
-      const parsed = StorageInventoryV1Schema.safeParse(response.data);
+      const accept = storageInventoryAcceptV1(input);
+      const config = accessConfig(signal);
+      const response = await axios.get(`${resolveServerHttpBaseUrl()}/v1/artifacts/storage/usage?${createStorageInventoryQueryV1(input)}`, {
+        ...config, ...(accept ? { headers: { ...config.headers, Accept: accept } } : {}),
+      });
+      const parsed = parseStorageInventoryResultV1(response.data, accept);
       if (response.status < 200 || response.status >= 300 || !parsed.success) {
         throw Object.assign(new Error('artifact_storage_usage_unavailable'), { code: 'artifact_storage_usage_unavailable' });
       }

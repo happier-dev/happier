@@ -39,7 +39,7 @@ import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol
 import { DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
-import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
+import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
     DiscussionExactMessagesResponseV1Schema, type DiscussionAttentionQueryV1, type DiscussionExactMessagesRequestV1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionAttentionResultV1Schema, type DiscussionAttentionResultV1 } from '@happier-dev/protocol/discussions/actions';
@@ -391,9 +391,13 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 return options.request(path, init);
             } };
             const messageRead = actionId === 'discussion.read' ? DiscussionReadInputV1Schema.parse(input) : undefined;
+            const listRead = actionId === 'discussion.list' ? DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.list'].parse(input) : undefined;
+            const archiveDemand = listRead?.state === 'active' && listRead.cursor === undefined
+                && listRead.anchorDocArtifactId === undefined && listRead.creationLocalId === undefined && listRead.anchorTask === undefined;
             const payload = byteUpload ? await requestDiscussionAttachmentUpload(dispatchOptions, byteUpload.metadata, byteUpload.segments, signal)
                 : await readJson(dispatchOptions, actionId, input, signal, body,
-                    messageRead?.messageId === undefined ? undefined : DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1);
+                    archiveDemand ? DISCUSSION_LIST_ARCHIVE_ACCEPT_V1
+                        : messageRead?.messageId === undefined ? undefined : DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1);
             assertCurrent();
             if (actionId === 'discussion.settings.get' || actionId === 'discussion.settings.set') {
                 const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
@@ -405,6 +409,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const value = DiscussionListResponseV1Schema.parse(payload);
                 const discussions = await Promise.all(value.discussions.map(row => openSummary(options, row, context, 'bulk')));
                 return DiscussionListResultV1Schema.parse({ ...envelope, discussions, nextCursor: value.nextCursor,
+                    ...(value.hasArchived === undefined ? {} : { hasArchived: value.hasArchived }),
                     incomplete: discussions.some(row => row.title === null || row.latestMessage.content === null) });
             }
             if (actionId === 'discussion.get' || actionId === 'discussion.rename' || actionId === 'discussion.archive' || actionId === 'discussion.restore') {

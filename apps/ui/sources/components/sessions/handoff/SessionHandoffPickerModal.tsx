@@ -41,7 +41,7 @@ import {
     type WorkspaceSyncRelationshipSummary,
 } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 import { resolveWorkspaceSyncModeTranslationKey } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
-import { useWorkspaceSyncRelationshipSummaries } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
+import { useWorkspaceSyncRelationshipTopology } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
 import { useWorkspaceSyncEngineReadiness } from '@/sync/domains/sessionHandoff/useWorkspaceSyncEngineReadiness';
 import {
     resolveSessionHandoffStartBlockedTranslationKey,
@@ -160,7 +160,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const [favoriteMachineIds, toggleFavoriteMachineId] = useMachineFavorites('first');
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
     const [sessionHandoffDefaultsRaw] = useSettingMutable('sessionHandoffDefaultsV1');
-    const relationshipSummaries = useWorkspaceSyncRelationshipSummaries(undefined, serverId ?? undefined);
+    const relationshipSummaries = useWorkspaceSyncRelationshipTopology(serverId ?? undefined);
     const sessionHandoffDefaults = React.useMemo(
         () => normalizeSessionHandoffDefaults(sessionHandoffDefaultsRaw),
         [sessionHandoffDefaultsRaw],
@@ -237,12 +237,8 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         });
     }, [allServerMachines]);
     React.useEffect(() => {
-        // Machine storage is the authoritative hydration/event boundary. Its
-        // subscription rerenders this picker when the first machine snapshot
-        // arrives, so one credential-backed refresh is sufficient.
-        if (sync.getCredentials()) {
-            void sync.refreshMachinesThrottled({ force: true });
-        }
+        // The Machine owner joins hydration or refreshes when the census is stale.
+        if (sync.getCredentials()) void sync.refreshMachinesThrottled();
     }, [serverId]);
 
     const favoriteMachines = React.useMemo(() => {

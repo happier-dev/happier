@@ -43,7 +43,7 @@ import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresen
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { ArtifactCallerAccessV1Schema, ArtifactAccessGrantSetStorageInputV1Schema, ArtifactAccessGrantRemoveInputV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactStorageUsageV1Schema, ArtifactQuotaExceededV1Schema,
-    StorageInventoryV1Schema, StorageInventoryKindV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+    STORAGE_INVENTORY_PAGE_ACCEPT_V1, StorageInventoryContinuationV1Schema, StorageInventoryV1Schema, StorageInventoryKindV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactStoredSizeBytesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
@@ -190,7 +190,7 @@ export function artifactsRoutes(app: Fastify) {
         schema: { querystring: z.strictObject({ inventory: z.optional(z.literal('true')), paged: z.optional(z.literal('true')),
                 discussionId: z.optional(z.string().check(z.minLength(1))), kinds: z.optional(z.string()),
                 sort: z.optional(z.literal('size_desc')), cursor: z.optional(z.string().check(z.minLength(1))) }),
-            response: { 200: z.union([ArtifactStorageUsageV1Schema, StorageInventoryV1Schema]),
+            response: { 200: z.union([ArtifactStorageUsageV1Schema, StorageInventoryV1Schema, StorageInventoryContinuationV1Schema]),
             400: z.strictObject({ error: z.enum(['invalid_storage_inventory_cursor', 'invalid_storage_inventory_kinds']) }),
             404: z.strictObject({ error: z.literal('discussion_not_found') }),
             503: z.object({ error: z.literal('storage_size_out_of_range') }) } },
@@ -204,7 +204,10 @@ export function artifactsRoutes(app: Fastify) {
             const paged = query.paged === 'true' || scoped !== undefined;
             const result = await inReadSnapshot(async tx => {
                 const selection = { kinds: query.kinds === undefined ? undefined : kinds.data, cursor: query.cursor };
-                if (!scoped) return readStorageInventoryInTx(tx, request.userId, paged ? selection : undefined);
+                if (!scoped) {
+                    if (!paged) return readStorageInventoryInTx(tx, request.userId);
+                    return readStorageInventoryInTx(tx, request.userId, selection, request.headers.accept === STORAGE_INVENTORY_PAGE_ACCEPT_V1);
+                }
                 if (!await isServerFeatureEnabledForHome('sessions.conversations', { tx })) return null;
                 const authentication = readSessionAccessAuthenticationFromRequest(request);
                 const discussion = await resolveDiscussionContextInTx(tx, { discussionId: scoped, accountId: request.userId, authentication });

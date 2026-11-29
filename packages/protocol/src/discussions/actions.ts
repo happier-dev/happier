@@ -314,6 +314,7 @@ export const DiscussionListResultV1Schema = lazyZodSchema(() => z.strictObject({
   ...ResultEnvelopeShape,
   discussions: z.array(DiscussionOpenedSummaryV1Schema),
   nextCursor: z.nullable(z.string()),
+  hasArchived: z.optional(z.boolean()),
   /** At least one row on this page could not be opened for the caller. */
   incomplete: z.boolean(),
 }));

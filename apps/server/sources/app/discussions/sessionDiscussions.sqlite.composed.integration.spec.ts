@@ -2768,6 +2768,18 @@ describe('First-class Discussions service (SQLite)', () => {
         expect(await readDiscussionMessages({ authentication, actorAccountId: invitee.id, discussionId })).toMatchObject({ ok: true });
         expect(await restoreDiscussion({ authentication, actorAccountId: owner.id, discussionId })).toMatchObject({ ok: true, value: { discussion: { archivedAt: null } } });
     });
+    it('projects archived existence only for an admitted viewer of the active list', async () => {
+        const { owner, invitee, outsider, discussionId } = await fixture();
+        const read = (actorAccountId: string) => listDiscussions({
+            authentication, actorAccountId, state: 'active', includeArchivedExistence: true,
+        });
+        expect(await read(owner.id)).toMatchObject({ ok: true, value: { hasArchived: false } });
+        expect(await archiveDiscussion({ authentication, actorAccountId: owner.id, discussionId })).toMatchObject({ ok: true });
+        expect(await read(invitee.id)).toEqual({ ok: true, value: { discussions: [], nextCursor: null, hasArchived: true } });
+        expect(await read(outsider.id)).toEqual({ ok: true, value: { discussions: [], nextCursor: null, hasArchived: false } });
+        expect(await listDiscussions({ authentication, actorAccountId: invitee.id, state: 'active' }))
+            .toEqual({ ok: true, value: { discussions: [], nextCursor: null } });
+    });
     it('lists only independent grants and keeps local retry IDs private to their author', async () => {
         const { owner, invitee, outsider, request, created, discussionId } = await fixture();
         expect(await listDiscussions({ authentication, actorAccountId: outsider.id })).toMatchObject({ ok: true, value: { discussions: [] } });

@@ -15,6 +15,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 import { installSessionHandoffCommonModuleMocks } from './sessionHandoffTestHelpers';
@@ -133,13 +134,18 @@ async function applyFixtureState() {
     if (getActiveServerSnapshot().serverId !== activeServerIdState) {
         await setActiveServerId(activeServerIdState);
     }
-    const machines = allMachinesState.map(machine => createMachineFixture({
-        ...machine, metadata: { ...createMachineFixture().metadata!, ...machine.metadata },
-    }));
+    const admittedMachine = (serverId: string, candidate: Partial<Machine>) => {
+        const machine = createHydratedPlainMachineFixture({
+            id: candidate.id ?? createMachineFixture().id,
+            accountId: serverId === homeA.id ? 'account-a' : 'account-b',
+            machine: { ...candidate, metadata: { ...createMachineFixture().metadata!, ...candidate.metadata } },
+        });
+        publishMachineActivity(machine, machine, []);
+        return machine;
+    };
+    const machines = allMachinesState.map(machine => admittedMachine(activeServerIdState, machine));
     const scoped = Object.fromEntries(Object.entries(machineListByServerIdState).map(([id, values]) =>
-        [id, values.map((machine: Partial<Machine>) => createMachineFixture({
-            ...machine, metadata: { ...createMachineFixture().metadata!, ...machine.metadata },
-        }))]));
+        [id, values.map((machine: Partial<Machine>) => admittedMachine(id, machine))]));
     storage.setState({ isDataReady: true, machineListByServerId: scoped, machines: Object.fromEntries(machines.map(machine => [machine.id, machine])) });
     for (const [serverId, inventory] of Object.entries(scoped)) {
         for (const machine of inventory) home.answer(serverId, `/v1/machines/${machine.id}`, {
@@ -293,6 +299,12 @@ describe('SessionHandoffPickerModal', () => {
             ignoredIncludeGlobs: ['dist/**'],
             directTargetMode: 'convert_to_persisted',
         };
+    });
+
+    it('does not load the target path browser until the user asks to choose a directory', async () => {
+        await import('./SessionHandoffPickerModal');
+
+        expect(pathBrowserModuleLoadedMock).not.toHaveBeenCalled();
     });
 
     it('sends the starred Machine id to the settings owner', async () => {
@@ -512,12 +524,6 @@ describe('SessionHandoffPickerModal', () => {
         expect(onResolve.mock.calls[0]?.[0]).not.toHaveProperty('targetPath');
     });
 
-    it('does not load the target path browser until the user asks to choose a directory', async () => {
-        await import('./SessionHandoffPickerModal');
-
-        expect(pathBrowserModuleLoadedMock).not.toHaveBeenCalled();
-    });
-
     it('keeps the advanced text fields reachable when the software keyboard is open', async () => {
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
         const screen = await renderScreen(<SessionHandoffPickerModal
@@ -631,11 +637,12 @@ describe('SessionHandoffPickerModal', () => {
         screen.unmount();
     });
 
-    it('refreshes an empty cached machine inventory while mounted', async () => {
+    it('keeps a settled empty Machine inventory without a second HTTP census', async () => {
         machineListByServerIdState = { [homeA.id]: [] };
         allMachinesState = [];
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
         await applyFixtureState();
+        await sync.refreshMachinesThrottled({ force: true });
         const requestStart = home.requests.length;
 
         const screen = await renderScreenBase(<SessionHandoffPickerModal
@@ -646,14 +653,26 @@ describe('SessionHandoffPickerModal', () => {
             sourceMachineId="machine_source"
             serverId={homeA.id}
         />);
-        await act(async () => {
-            await vi.waitFor(() => expect(home.requests.slice(requestStart)).toEqual(expect.arrayContaining([
-                expect.objectContaining({ serverId: homeA.id, path: '/v1/machines?includeRevoked=true' }),
-            ])));
-        });
+        await act(async () => {});
+        expect(home.requests.slice(requestStart).filter(request => request.path.startsWith('/v1/machines?'))).toHaveLength(0);
 
         expect(screen.tree.findByType(MachineSelector).props.machines).toEqual([]);
         screen.unmount();
+    });
+
+    it('opens against a settled Machine inventory without a second HTTP census', async () => {
+        await applyFixtureState();
+        await sync.refreshMachinesThrottled({ force: true });
+        const start = home.requests.length;
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const screen = await renderScreenBase(<SessionHandoffPickerModal
+            onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()}
+            sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id}
+        />);
+        await act(async () => {});
+        expect(home.requests.slice(start).filter(request => request.path.startsWith('/v1/machines?'))).toHaveLength(0);
+        expect(screen.tree.findByType(MachineSelector).props.machines).toHaveLength(2);
+        await screen.unmount();
     });
 
     it('returns the selected machine and default handoff options', async () => {
@@ -999,6 +1018,7 @@ describe('SessionHandoffPickerModal', () => {
         readinessStore.applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_hub' }, {
             engine: { state: 'ready' }, carrier: { state: 'ready' },
         });
+        const watchStatuses = vi.spyOn(workspaceOps, 'watchWorkspaceSyncStatuses');
         const onResolve = vi.fn();
         let chrome: CustomModalChromeConfig | null = null;
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
@@ -1016,6 +1036,8 @@ describe('SessionHandoffPickerModal', () => {
             });
             screen.changeTextByTestId('path-selection-list:header:input', '/home/target/happier');
         });
+        expect(watchStatuses).toHaveBeenCalledTimes(0);
+        watchStatuses.mockRestore();
         const menu = screen.tree.findAllByType(DropdownMenu)
             .find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
         const linkedChoice = menu?.props.items.find((item: any) => item.id === 'linked_workspace');
@@ -1580,8 +1602,12 @@ describe('SessionHandoffPickerModal', () => {
         const onClose = vi.fn();
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
 
+        await applyFixtureState();
+        storage.setState(state => ({ machineListStatusByServerId: {
+            ...state.machineListStatusByServerId, [homeA.id]: 'loading',
+        } }));
         let tree!: ReactTestRenderer;
-        tree = (await renderScreen(<SessionHandoffPickerModal
+        tree = (await renderScreenBase(<SessionHandoffPickerModal
                     onClose={onClose}
                     onResolve={onResolve}
                     sessionId="sess_1"

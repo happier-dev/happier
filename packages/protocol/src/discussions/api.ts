@@ -101,9 +101,12 @@ export const DISCUSSION_HTTP_PATHS_V1 = Object.freeze({
   recipientEnvelopes: '/v1/discussions/:discussionId/data-key/envelopes',
 } as const);
 
+export const DISCUSSION_LIST_ARCHIVE_ACCEPT_V1 = 'application/vnd.happier.discussion-list-archive+json';
+
 export const DiscussionListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   discussions: z.array(DiscussionSummaryV1Schema),
   nextCursor: z.nullable(z.string()),
+  hasArchived: z.optional(z.boolean()),
 }));
 export type DiscussionListResponseV1 = z.infer<typeof DiscussionListResponseV1Schema>;
 

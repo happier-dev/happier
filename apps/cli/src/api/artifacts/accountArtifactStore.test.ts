@@ -102,6 +102,26 @@ vi.mock('@/configuration', async (importOriginal) => {
 });
 
 describe('createAccountArtifactStore', () => {
+  it('reads an opted-in Account continuation through one authorized Action request', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const page = { items: [], nextCursor: 'next-page' };
+    const requests: unknown[] = [];
+    mockGet.mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+      requests.push({ path: new URL(url).pathname, cursor: new URL(url).searchParams.get('cursor'),
+        accept: config?.headers?.Accept });
+      return { status: 200, data: { page } };
+    });
+    const store = createAccountArtifactStore({ credentials: { token, encryption: null }, getAccountEncryptionMode: async () => 'plain' });
+    const executor = createActionExecutor({ artifactAction: createCliArtifactActions({
+      store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null,
+    }) });
+    const result = await executor.execute(STORAGE_INVENTORY_READ_ACTION_ID_V1, { cursor: 'previous-page', rowsOnly: true },
+      { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } });
+    expect(requests).toEqual([{ path: '/v1/artifacts/storage/usage', cursor: 'previous-page',
+      accept: 'application/vnd.happier.storage-inventory-page+json' }]);
+    expect(result).toMatchObject({ ok: true, result: { page } });
+  });
+
   it.each(['plain', 'e2ee'] as const)('reads selected %s Review headers through the CLI Action in one batch without opening bodies', async mode => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(32).fill(13);

@@ -16,7 +16,7 @@ import { publicProfilePictureAppliedReuseKey, publicProfilePictureRejectedReuseK
 import { z } from 'zod/mini';
 import { StorageInventoryKindV1Schema, type ArtifactQuotaExceededV1, type ArtifactStorageUsageV1,
     type StorageInventoryItemV1, type StorageInventoryKindV1,
-    type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+    type StorageInventoryContinuationV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 
 export type ArtifactQuotaExceeded = ArtifactQuotaExceededV1;
 
@@ -206,17 +206,15 @@ function projectInventoryItem(row: InventoryItemRow, viewerAccountId: string): S
 }
 
 /** Only authenticated or already-admitted identities may reach this projection. */
-export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection?: InventorySelection): Promise<StorageInventoryV1> {
+export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection?: InventorySelection): Promise<StorageInventoryV1>;
+export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection: InventorySelection, rowsOnly: boolean):
+    Promise<StorageInventoryV1 | StorageInventoryContinuationV1>;
+export async function readStorageInventoryInTx(tx: Tx, accountId: string, selection?: InventorySelection, rowsOnly = false):
+    Promise<StorageInventoryV1 | StorageInventoryContinuationV1> {
     const dialect = storageSql();
     const { sql, identifier: name, mysql } = dialect;
     const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
     const discussionId = selection?.discussion?.id;
-    const artifactLimitBytes = discussionId ? null
-        : (await readArtifactBudgetInTx(tx, accountId, await readHomeEffectiveEnv({ tx }))).limitBytes;
-    const billed = artifactLimitBytes === null ? sql.empty : sql.sql`,
-        SUM(CASE WHEN kind IN ('artifacts', 'artifactOldVersions')
-            AND ${artifactKindBillsSql(dialect, name("artifactStoredKind"))}
-            THEN ${name("storedSizeBytes")} ELSE 0 END) AS ${name("artifactBilledBytes")}`;
     const withheldMessageIds = selection?.discussion?.withheldMessageIds ?? [];
     let readable = sql.empty;
     if (withheldMessageIds.length > 0) {
@@ -295,6 +293,41 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
         return sql.sql`WITH ${artifactUsage} inventory (${inventoryColumns}) AS (${sql.join(arms, ' UNION ALL ')})`;
     };
     const inventory = inventoryRows();
+    let after: z.infer<typeof inventoryCursor> | undefined;
+    if (selection?.cursor) {
+        try { after = inventoryCursor.parse(JSON.parse(Buffer.from(selection.cursor, 'base64url').toString('utf8'))); }
+        catch { throw new InvalidStorageInventoryCursorError(); }
+    }
+    const readPage = async (selection: InventorySelection, after: z.infer<typeof inventoryCursor> | undefined):
+        Promise<StorageInventoryContinuationV1['page']> => {
+        if (selection.kinds?.length === 0 || (discussionId && selection.kinds && !selection.kinds.includes('discussionAttachments'))) {
+            return { items: [] };
+        }
+
+        const size = sql.sql`COALESCE(${name("storedSizeBytes")}, -1)`;
+        const position = sql.sql`kind, ${name("parentKey")}, ${name("itemId")}`;
+        const seek = after ? sql.sql`WHERE (${size} < ${after[0]} OR (${size} = ${after[0]}
+            AND (${position}) > (${after[1]}, ${after[2]}, ${after[3]})))` : sql.empty;
+        const found = await tx.$queryRaw<InventoryItemRow[]>(sql.sql`
+            ${discussionId || selection.kinds === undefined ? inventory : inventoryRows(selection.kinds)}
+            SELECT * FROM inventory ${seek}
+            ORDER BY ${size} DESC, ${position} LIMIT ${inventoryPageSize + 1}`);
+        const visible = found.slice(0, inventoryPageSize);
+        const last = visible.at(-1);
+        const nextCursor = found.length > inventoryPageSize && last
+            ? Buffer.from(JSON.stringify([last.storedSizeBytes === null ? -1 : storageSize(last.storedSizeBytes),
+                last.kind, last.parentKey, last.itemId])).toString('base64url') : undefined;
+        return { items: visible.map(row => projectInventoryItem(row, accountId)),
+            ...(nextCursor ? { nextCursor } : {}) };
+    };
+    if (rowsOnly && selection && after) return { page: await readPage(selection, after) };
+
+    const artifactLimitBytes = discussionId ? null
+        : (await readArtifactBudgetInTx(tx, accountId, await readHomeEffectiveEnv({ tx }))).limitBytes;
+    const billed = artifactLimitBytes === null ? sql.empty : sql.sql`,
+        SUM(CASE WHEN kind IN ('artifacts', 'artifactOldVersions')
+            AND ${artifactKindBillsSql(dialect, name("artifactStoredKind"))}
+            THEN ${name("storedSizeBytes")} ELSE 0 END) AS ${name("artifactBilledBytes")}`;
     const rows = await tx.$queryRaw<Array<{
         kind: StorageInventoryKindV1;
         measuredBytes: ByteCount;
@@ -330,32 +363,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
         ...(artifactLimitBytes === null ? {} : { artifactBilledBytes: storageSize(
             storageSize(byRowKind.get('artifacts')?.artifactBilledBytes ?? 0)
             + storageSize(byRowKind.get('artifactOldVersions')?.artifactBilledBytes ?? 0)) }) };
-    if (!selection) return summary;
-
-    let after: z.infer<typeof inventoryCursor> | undefined;
-    if (selection.cursor) {
-        try { after = inventoryCursor.parse(JSON.parse(Buffer.from(selection.cursor, 'base64url').toString('utf8'))); }
-        catch { throw new InvalidStorageInventoryCursorError(); }
-    }
-    if (selection.kinds?.length === 0 || (discussionId && selection.kinds && !selection.kinds.includes('discussionAttachments'))) {
-        return { ...summary, kinds, page: { items: [] } };
-    }
-
-    const size = sql.sql`COALESCE(${name("storedSizeBytes")}, -1)`;
-    const position = sql.sql`kind, ${name("parentKey")}, ${name("itemId")}`;
-    const seek = after ? sql.sql`WHERE (${size} < ${after[0]} OR (${size} = ${after[0]}
-        AND (${position}) > (${after[1]}, ${after[2]}, ${after[3]})))` : sql.empty;
-    const found = await tx.$queryRaw<InventoryItemRow[]>(sql.sql`
-        ${discussionId || selection.kinds === undefined ? inventory : inventoryRows(selection.kinds)}
-        SELECT * FROM inventory ${seek}
-        ORDER BY ${size} DESC, ${position} LIMIT ${inventoryPageSize + 1}`);
-    const visible = found.slice(0, inventoryPageSize);
-    const last = visible.at(-1);
-    const nextCursor = found.length > inventoryPageSize && last
-        ? Buffer.from(JSON.stringify([last.storedSizeBytes === null ? -1 : storageSize(last.storedSizeBytes),
-            last.kind, last.parentKey, last.itemId])).toString('base64url') : undefined;
-    return { ...summary, kinds, page: { items: visible.map(row => projectInventoryItem(row, accountId)),
-        ...(nextCursor ? { nextCursor } : {}) } };
+    return selection ? { ...summary, kinds, page: await readPage(selection, after) } : summary;
 }
 
 /** Same snapshot as the admitted page. Work is proportional to page rows and their stored versions. */

@@ -232,7 +232,7 @@ it.each([false, true])('revalidates a demanded archived page on snapshot repair 
         } else {
             expect(archived).toMatchObject({ status: 'idle', items: [] });
             expect(requests.filter(path => new URL(path, 'https://home.invalid').searchParams.get('state') === 'archived'))
-                .toEqual(['/v1/discussions?state=archived&limit=1']);
+                .toEqual([]);
         }
     } finally { leave(); repository.clear(); }
 });
@@ -447,8 +447,8 @@ it('preserves non-content round and comment summaries from the list transport wi
         expect(repository.getSnapshot().lists.active.items[0]).toMatchObject({ openCommentCount: 3,
             roundOutcomeV1: row.roundOutcomeV1 });
         const urls = requests.map(path => new URL(path, 'https://home.invalid'));
-        expect(urls.map(url => url.pathname)).toEqual(['/v1/discussions', '/v1/discussions']);
-        expect(urls.map(url => url.searchParams.get('state'))).toEqual(['active', 'archived']);
+        expect(urls.map(url => url.pathname)).toEqual(['/v1/discussions']);
+        expect(urls.map(url => url.searchParams.get('state'))).toEqual(['active']);
     } finally { repository.clear(); }
 });
 
@@ -1281,7 +1281,7 @@ describe('Discussion repository', () => {
                 if (refuseList) return response({ error: 'outcome_unknown' }, 503);
                 if (pendingList) await pendingList;
                 return response({ discussions: url.searchParams.get('state') === 'archived' ? []
-                    : [storedSummary('discussion-a'), storedSummary('discussion-b')], nextCursor: null });
+                    : [storedSummary('discussion-a'), storedSummary('discussion-b')], nextCursor: null, hasArchived: archived });
             }
             if (url.pathname.endsWith('/messages')) return response({ messages: [storedMessage('discussion-a', 1)], hasMoreOlder: false, messageSeq: 1 });
             return response({ discussion: { ...storedSummary('discussion-a'), archivedAt: archived ? 1 : null } });
@@ -1755,7 +1755,6 @@ describe('Discussion repository', () => {
 
     it('retains recoverable projections across a transient list failure', async () => {
         const retained = summary('discussion-a', null, 1);
-        // Each active refresh also asks the bounded archived-existence probe.
         const activeOutcomes: Awaited<ReturnType<DiscussionRepositoryClient['list']>>[] = [
             { kind: 'succeeded', value: listResult([retained], null) },
             { kind: 'failed', errorCode: 'offline' },
@@ -2002,10 +2001,8 @@ describe('Discussion repository', () => {
         const snapshot = repository.getSnapshot();
         expect(snapshot.lists.active.items.map((item) => item.id)).toEqual(['discussion-b']);
         expect(snapshot.lists.archived.items.map((item) => item.id)).toEqual(['discussion-a']);
-        // The active refresh's archived-existence probe is one bounded read, not a page.
         expect(list.mock.calls.map(([input]) => input)).toEqual([
             { state: 'active' },
-            { state: 'archived', limit: 1 },
             { state: 'active', cursor: 'next-active' },
             { state: 'archived' },
         ]);
@@ -2501,47 +2498,38 @@ describe('Discussion repository', () => {
         expect(thread).toMatchObject({ status: 'ready', incomplete: false });
     });
 
-    /**
-     * Whether an archived Discussion exists at all is a fact this owner already
-     * has a route for. Answering it with one bounded probe beside the active
-     * refresh keeps the archived disclosure truthful without preloading a page
-     * the reader did not ask for, and without a new wire bit.
-     */
-    it('answers archived existence from one bounded probe beside the active refresh', async () => {
-        const archivedRows = { current: [summary('discussion-archived', null, 1)] };
-        const list = vi.fn<DiscussionRepositoryClient['list']>(async (input) => (
-            input?.state === 'archived'
-                ? { kind: 'succeeded' as const, value: listResult(archivedRows.current, 'archived-page-2') }
-                : { kind: 'succeeded' as const, value: listResult([], null) }
-        ));
-        const repository = createDiscussionRepository({ scope, address, client: client({ list }) });
+    it('learns archived existence from one active HTTP request and leaves archived content lazy', async () => {
+        let hasArchived = true;
+        const requests: string[] = [];
+        const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+            requests.push(path);
+            const archived = new URL(path, 'https://home.invalid').searchParams.get('state') === 'archived';
+            if (archived) return response({ discussions: [{ ...storedSummary('discussion-archived'), archivedAt: 1 }], nextCursor: null });
+            const acceptsArchive = new Headers(init?.headers).get('accept') === 'application/vnd.happier.discussion-list-archive+json';
+            return response({ discussions: [], nextCursor: null, ...(acceptsArchive ? { hasArchived } : {}) });
+        }) });
 
         expect(repository.getSnapshot().archivedExistence).toBe('unknown');
         await repository.refreshList('active');
-
-        // One bounded probe, not a page: the archived list itself stays idle and
-        // is still loaded lazily when the reader opens the disclosure.
-        expect(list).toHaveBeenCalledWith({ state: 'archived', limit: 1 }, undefined);
+        expect(requests).toEqual(['/v1/discussions?state=active']);
         expect(repository.getSnapshot().archivedExistence).toBe('present');
         expect(repository.getSnapshot().lists.archived).toMatchObject({ status: 'idle', items: [] });
 
-        archivedRows.current = [];
+        hasArchived = false;
         await repository.refreshList('active');
+        expect(requests).toEqual(['/v1/discussions?state=active', '/v1/discussions?state=active']);
         expect(repository.getSnapshot().archivedExistence).toBe('empty');
     });
 
-    it('never claims archived emptiness from a refused probe', async () => {
-        const list = vi.fn<DiscussionRepositoryClient['list']>(async (input) => (
-            input?.state === 'archived'
-                ? { kind: 'failed' as const, errorCode: 'offline' }
-                : { kind: 'succeeded' as const, value: listResult([], null) }
-        ));
-        const repository = createDiscussionRepository({ scope, address, client: client({ list }) });
-
+    it('leaves the archived list available when an older Home omits existence', async () => {
+        const requests: string[] = [];
+        const repository = createDiscussionRepository({ scope, address, client: httpClient(async path => {
+            requests.push(path);
+            return response({ discussions: [], nextCursor: null });
+        }) });
         await repository.refreshList('active');
 
-        // An unanswered probe is not an answer: the disclosure keeps offering the
-        // archived list rather than telling the reader there is nothing there.
+        expect(requests).toEqual(['/v1/discussions?state=active']);
         expect(repository.getSnapshot().archivedExistence).toBe('unknown');
         expect(repository.getSnapshot().lists.active.status).toBe('ready');
     });

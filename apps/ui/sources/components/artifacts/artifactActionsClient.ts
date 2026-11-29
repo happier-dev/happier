@@ -3,7 +3,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { v5 as uuidv5 } from 'uuid';
 import type { z } from 'zod/mini';
 import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, type ArtifactActionInputV1, type StorageInventoryInputV1, type StorageInventoryItemV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, type ArtifactActionInputV1, type StorageInventoryInputV1, type StorageInventoryItemV1, type StorageInventoryContinuationV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { DocCollaborationActionInputSchemasV1, DocCollaborationActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { ArtifactAccessActionOutputSchemasV1, type ArtifactAccessGrantSetInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
@@ -243,7 +243,7 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
         ...(selection?.scope ? { scope: selection.scope } : {}), ...(selection?.kinds ? { kinds: [...selection.kinds] } : {}), sort: 'size_desc',
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the selection's value, not its identity, keys the read.
     }), [key]);
-    const [snapshot, setSnapshot] = React.useState<Readonly<{ client: ArtifactActionsClient; key: string; pages: readonly StorageInventoryV1[] }> | null>(null);
+    const [snapshot, setSnapshot] = React.useState<Readonly<{ client: ArtifactActionsClient; key: string; pages: readonly [StorageInventoryV1, ...(StorageInventoryV1 | StorageInventoryContinuationV1)[]] }> | null>(null);
     const [failed, setFailed] = React.useState<Readonly<{ client: ArtifactActionsClient; key: string; failure: ArtifactActionFailure }> | null>(null);
     const [moreFailed, setMoreFailed] = React.useState<Readonly<{ client: ArtifactActionsClient; key: string; cursor: string;
         failure: ArtifactActionFailure }> | null>(null);
@@ -253,8 +253,8 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
         let current = true;
         void client.storageUsage(input).then((outcome) => {
             if (!current) return;
-            if (outcome.ok) { setSnapshot({ client, key, pages: [outcome.value] }); setFailed(null); setMoreFailed(null); }
-            else setFailed({ client, key, failure: outcome.failure });
+            if (outcome.ok && 'totalBytes' in outcome.value) { setSnapshot({ client, key, pages: [outcome.value] }); setFailed(null); setMoreFailed(null); }
+            else setFailed({ client, key, failure: outcome.ok ? { code: 'artifact_action_failed' } : outcome.failure });
         }, () => { if (current) setFailed({ client, key, failure: { code: 'artifact_action_failed' } }); });
         return () => { current = false; };
     }, [client, input, key, storageRevision, attempt]);
@@ -265,7 +265,8 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
         setLoadingMore(true);
         // A refused next page keeps the pages already read and the same cursor: More (the Retry) asks for it again.
         const refused = (failure: ArtifactActionFailure) => setMoreFailed({ client, key, cursor: nextCursor, failure });
-        void client.storageUsage({ ...input, cursor: nextCursor }).then((outcome) => {
+        void client.storageUsage({ ...input, cursor: nextCursor,
+            ...(input.scope?.kind === 'discussion' ? {} : { rowsOnly: true }) }).then((outcome) => {
             if (!outcome.ok) { refused(outcome.failure); return; }
             setMoreFailed(null);
             setSnapshot((previous) => previous && previous.client === client && previous.key === key

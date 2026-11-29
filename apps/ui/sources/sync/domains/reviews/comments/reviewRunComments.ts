@@ -11,6 +11,7 @@ import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAc
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 import type { ReviewCommentUiActionExecutor } from './api';
+import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 
 /**
  * The durable `ReviewComment`s one review run materialized, shared by every surface that shows that
@@ -72,11 +73,16 @@ const writeChains = new Map<string, CommentWriteChain>();
 let frontDoor: ReturnType<typeof createFrontDoorActionExecute> | null = null;
 
 /** The review-comment Actions for one exact Home, refused unless that Home still signs in as the Account. */
-function scopedExecutor(scope: ServerAccountScope): ReviewCommentUiActionExecutor {
+export function createReviewCommentExecutor(scope: ServerAccountScope, openedContent?: OpenedArtifactViewContent): ReviewCommentUiActionExecutor {
     frontDoor ??= createFrontDoorActionExecute();
     const execute = frontDoor;
     return async (actionId, input, options) => {
-        const result = await execute(actionId, input, {
+        // Only the first list borrows the Artifact codec. The comments Action
+        // still goes through its own admission and authenticated HTTP request.
+        const opened = actionId === 'reviews.comments.list' ? openedContent : undefined;
+        if (opened) openedContent = undefined;
+        const read = opened ? createFrontDoorActionExecute(undefined, { openedReviewCommentListContent: opened }) : execute;
+        const result = await read(actionId, input, {
             surface: 'ui',
             serverId: scope.serverId,
             expectedAccountId: scope.accountId,
@@ -88,7 +94,7 @@ function scopedExecutor(scope: ServerAccountScope): ReviewCommentUiActionExecuto
 }
 
 export function resolveReviewCommentExecutor(scope: ServerAccountScope, execute?: ReviewCommentUiActionExecutor): ReviewCommentUiActionExecutor {
-    return execute ?? scopedExecutor(scope);
+    return execute ?? createReviewCommentExecutor(scope);
 }
 
 function queryOf(target: ReviewRunCommentsTarget) {

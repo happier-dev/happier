@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0c7678e6d4d79877, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_201313031c7c8e48, ActionDtoShape_2c4761e366cb336f, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_968a7793d24a089b, ActionDtoShape_a9992be6a0621417, ActionDtoShape_ada07d5e41881a4c, ActionDtoShape_b5b87876125ff2e1, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_ca999ad83317f9a8, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_00d26ddc7cdd3350, ActionDtoShape_0c7678e6d4d79877, ActionDtoShape_13967b31fb9c1bf7, ActionDtoShape_201313031c7c8e48, ActionDtoShape_2c4761e366cb336f, ActionDtoShape_371a5fb2096803df, ActionDtoShape_3c9604df80ad667b, ActionDtoShape_43ff8ea337fa3619, ActionDtoShape_968a7793d24a089b, ActionDtoShape_a9992be6a0621417, ActionDtoShape_c1e23f91831b23bd, ActionDtoShape_ca999ad83317f9a8, ActionDtoShape_cefc2e8b4aea04a0, ActionDtoShape_ecb7808c9463ba5e } from './pluginActionDtoShapes.generated.js';
 
 export type ArtifactsActionInputById = {
     readonly "artifact.create": {
@@ -96,6 +96,7 @@ export type ArtifactsActionInputById = {
         kinds?: ('accountPets' | 'artifactOldVersions' | 'artifacts' | 'avatars' | 'discussionAttachments' | 'pluginArtifacts' | 'pluginCollections' | 'profilePictures' | 'teamLogos')[] | undefined;
         sort?: 'size_desc' | undefined;
         cursor?: string | undefined;
+        rowsOnly?: true | undefined;
     };
     readonly "artifact.public_link.create": {
         artifactId: string;
@@ -198,6 +199,8 @@ export type ArtifactsActionResultById = {
         artifactId: string;
     };
     readonly "storage.inventory.read": {
+        page: ActionDtoShape_00d26ddc7cdd3350;
+    } | {
         totalBytes: number;
         byKind: {
             artifacts: number;
@@ -213,32 +216,7 @@ export type ArtifactsActionResultById = {
             storedSizeBytes: null | number;
             itemCount?: number | undefined;
         }>> | undefined;
-        page?: undefined | {
-            items: {
-                id: string;
-                kind: 'accountPets' | 'artifactOldVersions' | 'artifacts' | 'avatars' | 'discussionAttachments' | 'pluginArtifacts' | 'pluginCollections' | 'profilePictures' | 'teamLogos';
-                storedSizeBytes: null | number;
-                createdAt: null | number;
-                location: {
-                    kind: 'accountPet';
-                    petId: string;
-                } | ActionDtoShape_ada07d5e41881a4c | {
-                    kind: 'discussion';
-                    discussionId: string;
-                    messageId: string;
-                    attachmentId?: string | undefined;
-                } | {
-                    kind: 'pluginCollection';
-                    pluginId: string;
-                    collectionId: string;
-                } | {
-                    kind: 'profile';
-                } | ActionDtoShape_b5b87876125ff2e1;
-                viewerMayRemove?: boolean | undefined;
-                viewerMayTrim?: boolean | undefined;
-            }[];
-            nextCursor?: string | undefined;
-        };
+        page?: undefined | ActionDtoShape_00d26ddc7cdd3350;
     };
     readonly "artifact.public_link.create": {
         publicShare: ActionDtoShape_0c7678e6d4d79877;

@@ -155,8 +155,14 @@ export const StorageInventoryInputV1Schema = z.strictObject({
   kinds: z.optional(z.array(StorageInventoryKindV1Schema)),
   sort: z.optional(z.literal('size_desc')),
   cursor: z.optional(z.string().check(z.minLength(1))),
+  rowsOnly: z.optional(z.literal(true)),
 });
 export type StorageInventoryInputV1 = z.infer<typeof StorageInventoryInputV1Schema>;
+
+export function storageInventoryAcceptV1(input: StorageInventoryInputV1): string | undefined {
+  return input.rowsOnly === true && input.cursor !== undefined && input.scope?.kind !== 'discussion'
+    ? STORAGE_INVENTORY_PAGE_ACCEPT_V1 : undefined;
+}
 
 export function createStorageInventoryQueryV1(input: StorageInventoryInputV1): string {
   const query = new URLSearchParams({ inventory: 'true', paged: 'true' });
@@ -187,6 +193,17 @@ export const StorageInventoryItemV1Schema = lazyZodSchema(() => {
 });
 export type StorageInventoryItemV1 = z.infer<typeof StorageInventoryItemV1Schema>;
 
+export const STORAGE_INVENTORY_PAGE_ACCEPT_V1 = 'application/vnd.happier.storage-inventory-page+json';
+
+const StorageInventoryPageV1Schema = lazyZodSchema(() => z.strictObject({
+  items: z.array(StorageInventoryItemV1Schema),
+  nextCursor: z.optional(z.string().check(z.minLength(1))),
+}));
+export const StorageInventoryContinuationV1Schema = lazyZodSchema(() => z.strictObject({
+  page: StorageInventoryPageV1Schema,
+}));
+export type StorageInventoryContinuationV1 = z.infer<typeof StorageInventoryContinuationV1Schema>;
+
 export const StorageInventoryV1Schema = lazyZodSchema(() => {
   const bytes = z.number().check(z.int(), z.nonnegative());
   return z.strictObject({
@@ -202,13 +219,15 @@ export const StorageInventoryV1Schema = lazyZodSchema(() => {
       storedSizeBytes: z.nullable(bytes),
       itemCount: z.optional(bytes),
     }))),
-    page: z.optional(z.strictObject({
-      items: z.array(StorageInventoryItemV1Schema),
-      nextCursor: z.optional(z.string().check(z.minLength(1))),
-    })),
+    page: z.optional(StorageInventoryPageV1Schema),
   });
 });
 export type StorageInventoryV1 = z.infer<typeof StorageInventoryV1Schema>;
+const StorageInventoryResultV1Schema = z.union([StorageInventoryV1Schema, StorageInventoryContinuationV1Schema]);
+
+export function parseStorageInventoryResultV1(payload: unknown, accept: string | undefined) {
+  return (accept === STORAGE_INVENTORY_PAGE_ACCEPT_V1 ? StorageInventoryResultV1Schema : StorageInventoryV1Schema).safeParse(payload);
+}
 export const ArtifactStoredBodyRevisionV1Schema = lazyZodSchema(() => z.strictObject({
   bodyVersion: z.number().check(z.int(), z.positive()), body: z.string(), createdAt: z.number().check(z.int(), z.nonnegative()),
   sizeBytes: z.number().check(z.int(), z.nonnegative()),
@@ -268,7 +287,7 @@ export const ArtifactActionOutputSchemasV1 = {
     z.strictObject({ ...subject.shape, ...ArtifactRevisionHeadersResponseV1Schema.shape }),
   ])),
   'artifact.revisions.restore': acknowledgement,
-  [STORAGE_INVENTORY_READ_ACTION_ID_V1]: StorageInventoryV1Schema,
+  [STORAGE_INVENTORY_READ_ACTION_ID_V1]: StorageInventoryResultV1Schema,
   'artifact.public_link.create': lazyZodSchema(() => z.strictObject({ publicShare: StoredContentPublicShareV1Schema, url: z.optional(z.string().check(z.url())) })),
   'artifact.public_link.list': lazyZodSchema(() => StoredContentPublicSharesListResponseV1Schema),
   'artifact.public_link.join': ArtifactSignedInLinkJoinResultV1Schema,

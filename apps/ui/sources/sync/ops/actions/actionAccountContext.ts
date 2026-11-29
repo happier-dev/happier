@@ -22,6 +22,7 @@ import type { ArtifactBlobReferenceV1, ArtifactSavedByV1, ArtifactWorkspaceSourc
 import type { ArtifactPublicLinkKeyholdingResourceV1, WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
 import type { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -41,7 +42,7 @@ import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createArtifactWithHeaderViaApi, decryptArtifactListItems, fetchArtifactWithBodyFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, updateArtifactWithHeaderViaApi,
-    fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, type ArtifactDataKeyCache } from '@/sync/engine/artifacts/syncArtifacts';
+    fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, type ArtifactDataKeyCache, type ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
 import { HappyError } from '@/utils/errors/errors';
@@ -165,7 +166,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             },
             fetchArtifact: async (_artifactId: string, _options?: ArtifactReadOptions) => unavailable(),
             readArtifact: async (_artifactId: string, _options?: ArtifactReadOptions): Promise<DecryptedArtifact | null> => artifactUnavailable(),
-            prepareArtifactView: async (_artifact: DecryptedArtifact, _signal?: AbortSignal): ReturnType<typeof prepareOpenedArtifactViewFromApi> => artifactUnavailable(),
+            prepareArtifactView: async (_artifact: DecryptedArtifact, _signal?: AbortSignal): Promise<ArtifactViewRead> => artifactUnavailable(),
             readArtifactHeader: async (_artifactId: string, _options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<DecryptedArtifact | null> => artifactUnavailable(),
             readArtifactHeaders: async (_artifactIds: readonly string[], _options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<PromiseSettledResult<DecryptedArtifact | null>[]> => artifactUnavailable(),
             readArtifactContent: async (_artifactId: string, _options?: ArtifactContentReadOptions): Promise<ArtifactContentRead | null> => artifactUnavailable(),
@@ -701,7 +702,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 }
         };
         const projectArtifactDocument = async (artifact: DecryptedArtifact | null,
-            options?: ArtifactContentReadOptions): Promise<ArtifactContentRead | null> => {
+            options?: ArtifactContentReadOptions, assertAssociatedContentCurrent = assertCurrent): Promise<ArtifactContentRead | null> => {
                 if (!artifact) return null;
                 const artifactId = artifact.id;
                 const header = readableRawArtifactHeader(artifact);
@@ -724,26 +725,26 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 return { artifactId: artifact.id, header, body: artifact.body, storageMode: artifact.storageMode,
                     ...(options?.includeAssociatedContentOpener ? { openAssociatedContent: async (content: Readonly<
                         { t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>): Promise<unknown> => {
-                        assertCurrent(); throwIfAborted(options?.signal);
+                        assertAssociatedContentCurrent(); throwIfAborted(options?.signal);
                         if (content.t === 'plain') {
                             if (artifact.storageMode !== 'plain') throw artifactContentUnavailable();
                             return content.v;
                         }
                         if (artifact.storageMode !== 'e2ee' || !associatedDataKey) throw artifactContentUnavailable();
                         const opened = await new ArtifactEncryption(associatedDataKey).decryptHeaderRaw(content.c);
-                        assertCurrent(); throwIfAborted(options?.signal);
+                        assertAssociatedContentCurrent(); throwIfAborted(options?.signal);
                         if (opened === null) throw artifactContentUnavailable();
                         return opened;
                     }, sealAssociatedContent: async (value: unknown) => {
-                        assertCurrent(); throwIfAborted(options?.signal);
+                        assertAssociatedContentCurrent(); throwIfAborted(options?.signal);
                         if (artifact.storageMode === 'plain') return { t: 'plain' as const, v: value };
                         if (!associatedDataKey) throw artifactContentUnavailable();
                         if (!value || typeof value !== 'object' || Array.isArray(value)) throw artifactContentUnavailable();
                         const c = await new ArtifactEncryption(associatedDataKey).encryptHeader(value as Record<string, unknown>);
-                        assertCurrent(); throwIfAborted(options?.signal);
+                        assertAssociatedContentCurrent(); throwIfAborted(options?.signal);
                         return { t: 'encrypted' as const, c };
                     }, associatedContentCommitment: (domain: string, components: readonly string[]) => {
-                        assertCurrent(); throwIfAborted(options?.signal);
+                        assertAssociatedContentCurrent(); throwIfAborted(options?.signal);
                         if (artifact.storageMode === 'plain') return computeCanonicalDomainSeparatedDigest(domain, [artifactId, ...components]);
                         if (!associatedDataKey) throw artifactContentUnavailable();
                         return computeCanonicalDomainSeparatedKeyedDigest(associatedDataKey, domain, [artifactId, ...components]);
@@ -899,9 +900,20 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             },
             fetchArtifact,
             readArtifact,
-            prepareArtifactView: (artifact: DecryptedArtifact, operationSignal?: AbortSignal) =>
-                withArtifactReadSignal(operationSignal, async borrowerSignal =>
-                    prepareOpenedArtifactViewFromApi({ ...await artifactParams(), artifactId: artifact.id, artifact, signal: borrowerSignal })),
+            prepareArtifactView: (artifact: DecryptedArtifact, operationSignal?: AbortSignal): Promise<ArtifactViewRead> =>
+                withArtifactReadSignal(operationSignal, async borrowerSignal => {
+                    const view = await prepareOpenedArtifactViewFromApi({
+                        ...await artifactParams(), artifactId: artifact.id, artifact, signal: borrowerSignal,
+                    });
+                    if (artifact.rawHeader?.kind !== REVIEW_ARTIFACT_KIND_V1 || typeof artifact.body !== 'string') return view;
+                    // The next reader owns cancellation after this admitted view has settled.
+                    const content = await projectArtifactDocument(artifact, { includeAssociatedContentOpener: true }, assertAccountCurrent);
+                    return { ...view, openedReviewContent: { scope, artifactId: artifact.id, read: async (signal) => {
+                        signal?.throwIfAborted();
+                        assertAccountCurrent();
+                        return content;
+                    } } };
+                }),
             readArtifactHeader,
             // Finite content observations use the same codec and authority without
             // invalidating the list that is currently reading them.

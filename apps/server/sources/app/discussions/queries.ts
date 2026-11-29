@@ -465,7 +465,7 @@ async function listExactTaskDiscussionInTx(tx: Tx, input: Reader & Readonly<{ an
     return projected.ok ? discussionSuccess({ discussions: projected.value, nextCursor: null }) : projected;
 }
 
-export async function listDiscussions(input: Reader & Readonly<DiscussionListQueryV1>): Promise<DiscussionResult<DiscussionListResponseV1>> {
+export async function listDiscussions(input: Reader & Readonly<DiscussionListQueryV1 & { includeArchivedExistence?: boolean }>): Promise<DiscussionResult<DiscussionListResponseV1>> {
     if (input.anchorTask !== undefined) {
         const anchorTask = input.anchorTask;
         return inReadSnapshot(tx => listExactTaskDiscussionInTx(tx, { ...input, anchorTask }));
@@ -480,94 +480,106 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
             ...input, sharedWithTeamId: input.sharedWithTeamId,
         });
         if (scope && !scope.ok) return scope;
-        const take = pageSize(input.limit);
-        const docSourceAdmissions: DiscussionDocSourceAdmissions = new Map();
-        const discussions: DiscussionSummaryV1[] = [];
-        const anchorKind = discussionJsonText(sql.sql`d.${name('anchorV1')}`, ['kind']);
-        const exactSelector = input.anchorDocArtifactId !== undefined || input.anchorSessionId !== undefined
-            || input.creationLocalId !== undefined || input.sharedWithTeamId !== undefined;
-        const kindPredicate = input.anchorKinds !== undefined
-            ? sql.sql`AND ${anchorKind} IN (${sql.join(input.anchorKinds)})`
-            : exactSelector ? sql.empty
-                : sql.sql`AND COALESCE(${anchorKind}, '') NOT IN (${sql.join([...DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1])})`;
-        const usesJsonWindow = input.anchorDocArtifactId !== undefined || input.anchorKinds !== undefined || !exactSelector;
-        let frontier = cursor;
-        // Access may disappear between candidate discovery and read. Continue
-        // keyset traversal rather than making a denied row hide later results.
-        for (;;) {
-            // SQLite's Prisma connector has no JSON-path filter. Narrow the
-            // bounded candidate window before reading full rows or admitting content.
-            const position = frontier ? discussionSqlTimestamp(new Date(frontier.at)) : sql.empty;
-            const readJsonWindow = (candidateIds?: readonly string[]) => tx.$queryRaw<{ id: string }[]>(sql.sql`
-                SELECT d.${name('id')} AS id FROM ${name('Discussion')} d
-                WHERE ${candidateIds ? sql.sql`d.${name('id')} IN (${sql.join([...candidateIds])})`
-                    : input.creationLocalId ? sql.sql`d.${name('createdByAccountId')} = ${input.actorAccountId}`
-                        : discussionCandidateSql(input.actorAccountId, input.anchorKinds?.includes('task') === true)}
-                    AND d.${name('archivedAt')} ${input.state === 'archived' ? sql.sql`IS NOT NULL` : sql.sql`IS NULL`}
-                    ${kindPredicate}
-                    ${input.anchorDocArtifactId === undefined ? sql.empty : sql.sql`AND ${anchorKind} = 'doc'
-                        AND ${discussionJsonText(sql.sql`d.${name('anchorV1')}`, ['doc', 'ref', 'artifactId'])} = ${input.anchorDocArtifactId}`}
-                    ${input.anchorSessionId ? sql.sql`AND d.${name('anchorSessionId')} = ${input.anchorSessionId}` : sql.empty}
-                    ${input.creationLocalId ? sql.sql`AND d.${name('createdByAccountId')} = ${input.actorAccountId} AND d.${name('creationLocalId')} = ${input.creationLocalId}` : sql.empty}
-                    ${frontier ? sql.sql`AND (d.${name('lastMessageAt')} < ${position} OR (d.${name('lastMessageAt')} = ${position} AND d.${name('id')} < ${frontier.id}))` : sql.empty}
-                ORDER BY d.${name('lastMessageAt')} DESC, d.${name('id')} DESC LIMIT ${take + 1}`);
-            let scopedIds: Awaited<ReturnType<typeof readJsonWindow>> | null = null;
-            if (usesJsonWindow) {
-                if (scope?.ok) {
-                    scopedIds = [];
-                    for (const ids of portableQueryChunks({ values: scope.resourceIds, bindingsPerValue: 1,
-                        fixedBindings: take + 1 + (input.anchorKinds?.length ?? DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1.length) + 16 })) {
-                        scopedIds = await readJsonWindow([...ids, ...scopedIds.map(row => row.id)]);
-                    }
-                } else scopedIds = await readJsonWindow();
-            }
-            if (scopedIds?.length === 0) return discussionSuccess({ discussions, nextCursor: null });
-            const readWindow = (candidateIds?: readonly string[]) => tx.discussion.findMany({
-                where: {
-                    AND: [candidateIds ? { id: { in: [...candidateIds] } } : input.creationLocalId === undefined ? discussionCandidateWhere(input.actorAccountId) : {},
-                        ...(frontier ? [buildDiscussionListCursorPredicate(frontier)] : [])],
-                    archivedAt: input.state === 'archived' ? { not: null } : null,
-                    ...(input.anchorSessionId ? { anchorSessionId: input.anchorSessionId } : {}),
-                    ...(input.creationLocalId ? { createdByAccountId: input.actorAccountId, creationLocalId: input.creationLocalId } : {}),
-                }, select: DISCUSSION_SELECT, orderBy: [{ lastMessageAt: 'desc' }, { id: 'desc' }], take: take + 1,
-            });
-            let rows: Awaited<ReturnType<typeof readWindow>> = [];
-            if (scopedIds) rows = await readWindow(scopedIds.map(row => row.id));
-            else if (scope?.ok) {
-                // The next window merges each identity chunk with the current
-                // leading window. Its bind budget includes both that window
-                // and the optional Doc/cursor filters; valid large Teams page
-                // without exceeding SQLite's portable parameter boundary.
-                for (const ids of portableQueryChunks({ values: scope.resourceIds, bindingsPerValue: 1,
-                    fixedBindings: take + 1 + 12 })) {
-                    rows = await readWindow([...ids, ...rows.map(row => row.id)]);
+        const readPage = async (state: DiscussionListQueryV1['state'], take: number,
+            initialCursor: typeof cursor, existenceOnly = false): Promise<DiscussionResult<DiscussionListResponseV1>> => {
+            const docSourceAdmissions: DiscussionDocSourceAdmissions = new Map();
+            const discussions: DiscussionSummaryV1[] = [];
+            const anchorKind = discussionJsonText(sql.sql`d.${name('anchorV1')}`, ['kind']);
+            const exactSelector = input.anchorDocArtifactId !== undefined || input.anchorSessionId !== undefined
+                || input.creationLocalId !== undefined || input.sharedWithTeamId !== undefined;
+            const kindPredicate = input.anchorKinds !== undefined
+                ? sql.sql`AND ${anchorKind} IN (${sql.join(input.anchorKinds)})`
+                : exactSelector ? sql.empty
+                    : sql.sql`AND COALESCE(${anchorKind}, '') NOT IN (${sql.join([...DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1])})`;
+            const usesJsonWindow = input.anchorDocArtifactId !== undefined || input.anchorKinds !== undefined || !exactSelector;
+            let frontier = initialCursor;
+            // Access may disappear between candidate discovery and read. Continue
+            // keyset traversal rather than making a denied row hide later results.
+            for (;;) {
+                // SQLite's Prisma connector has no JSON-path filter. Narrow the
+                // bounded candidate window before reading full rows or admitting content.
+                const position = frontier ? discussionSqlTimestamp(new Date(frontier.at)) : sql.empty;
+                const readJsonWindow = (candidateIds?: readonly string[]) => tx.$queryRaw<{ id: string }[]>(sql.sql`
+                    SELECT d.${name('id')} AS id FROM ${name('Discussion')} d
+                    WHERE ${candidateIds ? sql.sql`d.${name('id')} IN (${sql.join([...candidateIds])})`
+                        : input.creationLocalId ? sql.sql`d.${name('createdByAccountId')} = ${input.actorAccountId}`
+                            : discussionCandidateSql(input.actorAccountId, input.anchorKinds?.includes('task') === true)}
+                        AND d.${name('archivedAt')} ${state === 'archived' ? sql.sql`IS NOT NULL` : sql.sql`IS NULL`}
+                        ${kindPredicate}
+                        ${input.anchorDocArtifactId === undefined ? sql.empty : sql.sql`AND ${anchorKind} = 'doc'
+                            AND ${discussionJsonText(sql.sql`d.${name('anchorV1')}`, ['doc', 'ref', 'artifactId'])} = ${input.anchorDocArtifactId}`}
+                        ${input.anchorSessionId ? sql.sql`AND d.${name('anchorSessionId')} = ${input.anchorSessionId}` : sql.empty}
+                        ${input.creationLocalId ? sql.sql`AND d.${name('createdByAccountId')} = ${input.actorAccountId} AND d.${name('creationLocalId')} = ${input.creationLocalId}` : sql.empty}
+                        ${frontier ? sql.sql`AND (d.${name('lastMessageAt')} < ${position} OR (d.${name('lastMessageAt')} = ${position} AND d.${name('id')} < ${frontier.id}))` : sql.empty}
+                    ORDER BY d.${name('lastMessageAt')} DESC, d.${name('id')} DESC LIMIT ${take + 1}`);
+                let scopedIds: Awaited<ReturnType<typeof readJsonWindow>> | null = null;
+                if (usesJsonWindow) {
+                    if (scope?.ok) {
+                        scopedIds = [];
+                        for (const ids of portableQueryChunks({ values: scope.resourceIds, bindingsPerValue: 1,
+                            fixedBindings: take + 1 + (input.anchorKinds?.length ?? DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1.length) + 16 })) {
+                            scopedIds = await readJsonWindow([...ids, ...scopedIds.map(row => row.id)]);
+                        }
+                    } else scopedIds = await readJsonWindow();
                 }
-            } else rows = await readWindow();
-            if (rows.length === 0) return discussionSuccess({ discussions, nextCursor: null });
-            const contexts = await resolveDiscussionContextsInTx(tx, { discussionIds: rows.map(row => row.id), accountId: input.actorAccountId,
-                authentication: input.authentication, includeActorAudience: true,
-                ...(input.sharedWithTeamId === undefined ? {} : { qualifiedTeamIds: new Set([input.sharedWithTeamId]) }) });
-            const admitted = rows.filter(row => {
-                if (!contexts.has(row.id)) return false;
-                if (input.anchorDocArtifactId === undefined) return true;
-                const anchor = DiscussionAnchorV1Schema.safeParse(row.anchorV1);
-                return row.archivedAt === null && anchor.success && anchor.data.kind === 'doc'
-                    && anchor.data.doc.ref.artifactId === input.anchorDocArtifactId;
-            });
-            const selected = admitted.slice(0, take - discussions.length);
-            const projected = await projectDiscussionsForViewerInTx(tx, { contexts, discussions: selected, docSourceAdmissions,
-                viewerAccountId: input.actorAccountId, authentication: input.authentication,
-                ...(input.anchorDocArtifactId === undefined ? {} : { anchorDocArtifactId: input.anchorDocArtifactId }) });
-            if (!projected.ok) return projected;
-            discussions.push(...projected.value.map(row => scope?.ok
-                ? { ...row, sharedWithTeamScope: scope.shareScopes.get(row.id) } : row));
-            const lastSelected = selected[selected.length - 1];
-            if (lastSelected) frontier = { v: 1, at: lastSelected.lastMessageAt.getTime(), id: lastSelected.id };
-            if (admitted.length > selected.length) return discussionSuccess({ discussions, nextCursor: frontier ? encodeDiscussionListCursorV1(frontier) : null });
-            const last = rows[rows.length - 1]!;
-            frontier = { v: 1, at: last.lastMessageAt.getTime(), id: last.id };
-            if (rows.length <= take) return discussionSuccess({ discussions, nextCursor: null });
-        }
+                if (scopedIds?.length === 0) return discussionSuccess({ discussions, nextCursor: null });
+                const readWindow = (candidateIds?: readonly string[]) => tx.discussion.findMany({
+                    where: {
+                        AND: [candidateIds ? { id: { in: [...candidateIds] } } : input.creationLocalId === undefined ? discussionCandidateWhere(input.actorAccountId) : {},
+                            ...(frontier ? [buildDiscussionListCursorPredicate(frontier)] : [])],
+                        archivedAt: state === 'archived' ? { not: null } : null,
+                        ...(input.anchorSessionId ? { anchorSessionId: input.anchorSessionId } : {}),
+                        ...(input.creationLocalId ? { createdByAccountId: input.actorAccountId, creationLocalId: input.creationLocalId } : {}),
+                    }, select: DISCUSSION_SELECT, orderBy: [{ lastMessageAt: 'desc' }, { id: 'desc' }], take: take + 1,
+                });
+                let rows: Awaited<ReturnType<typeof readWindow>> = [];
+                if (scopedIds) rows = await readWindow(scopedIds.map(row => row.id));
+                else if (scope?.ok) {
+                    // The next window merges each identity chunk with the current
+                    // leading window. Its bind budget includes both that window
+                    // and the optional Doc/cursor filters; valid large Teams page
+                    // without exceeding SQLite's portable parameter boundary.
+                    for (const ids of portableQueryChunks({ values: scope.resourceIds, bindingsPerValue: 1,
+                        fixedBindings: take + 1 + 12 })) {
+                        rows = await readWindow([...ids, ...rows.map(row => row.id)]);
+                    }
+                } else rows = await readWindow();
+                if (rows.length === 0) return discussionSuccess({ discussions, nextCursor: null });
+                const contexts = await resolveDiscussionContextsInTx(tx, { discussionIds: rows.map(row => row.id), accountId: input.actorAccountId,
+                    authentication: input.authentication, includeActorAudience: true,
+                    ...(input.sharedWithTeamId === undefined ? {} : { qualifiedTeamIds: new Set([input.sharedWithTeamId]) }) });
+                const admitted = rows.filter(row => {
+                    if (!contexts.has(row.id)) return false;
+                    if (input.anchorDocArtifactId === undefined) return true;
+                    const anchor = DiscussionAnchorV1Schema.safeParse(row.anchorV1);
+                    return row.archivedAt === null && anchor.success && anchor.data.kind === 'doc'
+                        && anchor.data.doc.ref.artifactId === input.anchorDocArtifactId;
+                });
+                if (existenceOnly && admitted.length > 0) {
+                    return discussionSuccess({ discussions, nextCursor: null, hasArchived: true });
+                }
+                const selected = admitted.slice(0, take - discussions.length);
+                if (selected.length > 0) {
+                    const projected = await projectDiscussionsForViewerInTx(tx, { contexts, discussions: selected, docSourceAdmissions,
+                        viewerAccountId: input.actorAccountId, authentication: input.authentication,
+                        ...(input.anchorDocArtifactId === undefined ? {} : { anchorDocArtifactId: input.anchorDocArtifactId }) });
+                    if (!projected.ok) return projected;
+                    discussions.push(...projected.value.map(row => scope?.ok
+                        ? { ...row, sharedWithTeamScope: scope.shareScopes.get(row.id) } : row));
+                }
+                const lastSelected = selected[selected.length - 1];
+                if (lastSelected) frontier = { v: 1, at: lastSelected.lastMessageAt.getTime(), id: lastSelected.id };
+                if (admitted.length > selected.length) return discussionSuccess({ discussions, nextCursor: frontier ? encodeDiscussionListCursorV1(frontier) : null });
+                const last = rows[rows.length - 1]!;
+                frontier = { v: 1, at: last.lastMessageAt.getTime(), id: last.id };
+                if (rows.length <= take) return discussionSuccess({ discussions, nextCursor: null });
+            }
+        };
+        const page = await readPage(input.state, pageSize(input.limit), cursor);
+        if (!page.ok || !input.includeArchivedExistence || cursor || input.state === 'archived'
+            || input.anchorDocArtifactId !== undefined || input.creationLocalId !== undefined) return page;
+        const archived = await readPage('archived', 1, null, true);
+        return archived.ok ? discussionSuccess({ ...page.value, hasArchived: archived.value.hasArchived === true }) : archived;
     });
 }
 

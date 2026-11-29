@@ -4,7 +4,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
-import type { StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { STORAGE_INVENTORY_PAGE_ACCEPT_V1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
 import {
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
   encodePlainArtifactStoredContent,
@@ -161,6 +162,8 @@ function filterTabs(screen: Awaited<ReturnType<typeof renderScreen>>): Array<Rea
 /** Every storage inventory read the view made, in order (the count contract: one read per page). */
 let inventoryReads: URL[] = [];
 let artifactListReads = 0;
+let folderReads: string[] = [];
+let inventoryAccepts: (string | null)[] = [];
 /** The view's own gestures reach the Home only through their Actions' requests. */
 let mutations: Array<Readonly<{ method: string; path: string }>> = [];
 const BLOB = '33333333-3333-4333-8333-000000000001';
@@ -267,6 +270,8 @@ async function serve(limit: number | null, options: Readonly<{
   let refuseNext = options.refuseNextOnce === true;
   let refuseNames = options.refuseNamesOnce === true;
   inventoryReads = [];
+  inventoryAccepts = [];
+  folderReads = [];
   artifactListReads = 0;
   mutations = [];
   exactReads = [];
@@ -287,8 +292,13 @@ async function serve(limit: number | null, options: Readonly<{
         for (const id of ['sharing.session', 'sharing.public', 'sessions.conversations', 'teams'] as const) tryWriteServerEnabledBitInPlace(features, id, true);
         return Response.json(features);
       }
+      if (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1 || request.path.startsWith(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/`)) {
+        folderReads.push(request.path);
+        if (request.path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/folders`) return Response.json({ status: 'deleted', revision: 1 });
+      }
       if (request.path === '/v1/artifacts/storage/usage') {
         inventoryReads.push(request.url);
+        inventoryAccepts.push(request.headers.get('accept'));
         const next = request.url.searchParams.get('cursor') === 'page-2';
         if (!next && refuseFirst) {
           refuseFirst = false;
@@ -297,6 +307,9 @@ async function serve(limit: number | null, options: Readonly<{
         if (next && refuseNext) {
           refuseNext = false;
           return Response.json({ error: 'invalid_storage_inventory_cursor' }, { status: 400 });
+        }
+        if (next && request.headers.get('accept') === STORAGE_INVENTORY_PAGE_ACCEPT_V1) {
+          return Response.json({ page: { items: second } });
         }
         return Response.json({ ...(options.summary ?? { ...inventory(limit), ...(options.counts ? { kinds: COUNTED_KINDS } : {}) }),
           ...(options.artifactBilledBytes === undefined ? {} : { artifactBilledBytes: options.artifactBilledBytes }),
@@ -479,12 +492,17 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         // One inventory read per page, however many Artifacts the Account owns; no whole-library list read.
         expect(inventoryReads).toHaveLength(1);
         expect(artifactListReads).toBe(0);
+        await vi.waitFor(() => expect(folderReads).toEqual([`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/folders`]));
         await act(async () => {
           invokeTestInstanceHandler(screen.findHostByTestId('storage:items:more'), 'onPress');
         });
         await vi.waitFor(() => expect(itemOrder(screen)).toContain(UNKNOWN));
         expect(inventoryReads).toHaveLength(2);
         expect(inventoryReads[1]!.searchParams.get('cursor')).toBe('page-2');
+        expect(inventoryAccepts[0]).not.toBe(STORAGE_INVENTORY_PAGE_ACCEPT_V1);
+        expect(inventoryAccepts[1]).toBe(STORAGE_INVENTORY_PAGE_ACCEPT_V1);
+        expect(textOf(screen.findHostByTestId('storage:account-figure'))).toContain(storage(265_000_000));
+        expect(folderReads).toEqual([`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/folders`]);
         expect(textOf(screen.findHostByTestId(`storage:item:${UNKNOWN}:size`))).toBe('—');
       } finally {
         await screen.unmount();
@@ -735,6 +753,7 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         await layOut(screen, 'storage:collection:stage');
         const row = (id: string) => textOf(screen.findHostByTestId(`storage:item:discussionAttachments-${id}`));
         await vi.waitFor(() => expect(row(BLOB)).toContain('checkout-bug-repro.mov'));
+        expect(folderReads).toHaveLength(0);
         // Where it lives reads after the name: its Discussion, then who sent it.
         expect(row(BLOB)).toContain('Checkout bug triage · artifacts.browser.storageView.items.fromAuthor(author=Mika Tanaka)');
         expect(row(BLOB3)).toContain('api-trace-export.har');

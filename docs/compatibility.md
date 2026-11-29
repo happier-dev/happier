@@ -4949,6 +4949,12 @@ no persisted shape, compatibility adapter or new protocol epoch.
 
 ## Discussion list outcomes (0.3 development)
 
+A Home can return `hasArchived` on the first active Discussion list page when
+the client requests `application/vnd.happier.discussion-list-archive+json`.
+The bit uses the same audience and scope as the corresponding archived list.
+It carries no archived titles or messages. Earlier Homes omit the bit, so the
+client keeps Archive available and loads it on demand.
+
 Signed Task-comment Actions bind the closed `TriageEntryRefV1` operand as
 `discussionTask`. Plain requests derive the operand from `anchorTask`. Sealed
 requests carry only that routing identity beside the ciphertext and verify it
@@ -6109,6 +6115,13 @@ storage, and the per-document limit still applies. Load matching Home,
 Protocol, CLI, Plugin SDK and app sources for this closed read projection.
 The current app reads the physical Artifact amount when an earlier Home omits
 the billed field.
+
+A client holding the Account summary can request
+`application/vnd.happier.storage-inventory-page+json` with its continuation
+cursor. The Home validates the cursor and may return just `page`. Initial reads,
+Discussion-scoped reads and clients using the standard media type receive the
+full shape. A newer client also accepts a full continuation from an earlier
+Home and retains the summary from its first page.
 
 ## Artifact query hints (0.3 development)
 

@@ -1425,8 +1425,15 @@ export async function fetchArtifactHtmlPreviewFromApi(params: Readonly<{
     return Object.freeze({ bundle });
 }
 
+export type OpenedArtifactViewContent = Readonly<{
+    scope: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
+    artifactId: string;
+    read: (signal?: AbortSignal) => ReturnType<import('@/sync/ops/actions/actionAccountContext').LazyActionAccountContext['readArtifactContent']>;
+}>;
+
 export type ArtifactViewRead = Readonly<{
     artifact: DecryptedArtifact;
+    openedReviewContent?: OpenedArtifactViewContent;
     binaryBytes?: Uint8Array;
     htmlPreview?: ArtifactHtmlPreview;
 }>;

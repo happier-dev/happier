@@ -25,6 +25,7 @@ import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeE
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useReviewDetail } from '../useReviewDetail';
+import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { ReviewReadFailure } from '../ReviewReadFailure';
 import { useReviewHumanActions } from '../useReviewHumanActions';
@@ -273,6 +274,7 @@ export function projectPeople(input: Readonly<{
  */
 export function ReviewDetailHost(props: Readonly<{
   artifact: DecryptedArtifact;
+  openedContent?: OpenedArtifactViewContent;
   bodyState: 'ready' | 'loading' | 'missing' | 'failed';
   onRetry: () => void;
   pluginPageSelection?: PluginReviewPageSelection | null;
@@ -291,7 +293,7 @@ export function ReviewDetailHost(props: Readonly<{
     }
   }, [artifact.body, artifact.header, artifact.id, artifact.rawHeader]);
   const artifactScope = useActiveServerAccountScope(artifact.sourceServerId ?? null);
-  const detail = useReviewDetail(artifact.id, { scope: artifactScope });
+  const detail = useReviewDetail(artifact.id, { scope: artifactScope, openedContent: props.openedContent });
   const scope = detail.scope;
   const homeNotice = <HomeReachabilityGate variant="line" presentation="inline"
     relevantServerIds={artifactScope ? [artifactScope.serverId] : []}>
@@ -341,7 +343,7 @@ export function ReviewDetailHost(props: Readonly<{
   ], [round]);
   const activeTab = tabs.some(item => item.id === tab) ? tab : tabs[0]!.id;
   const presented = useLayoutPresentationActive();
-  const comments = useReviewComments({ scope, reviewId: record?.reviewId ?? null,
+  const comments = useReviewComments({ scope, reviewId: record?.reviewId ?? null, openedContent: props.openedContent,
     enabled: presented && activeTab !== 'runs' });
   const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
   const canEdit = readArtifactAccessCapabilities(artifact.access).canEdit;

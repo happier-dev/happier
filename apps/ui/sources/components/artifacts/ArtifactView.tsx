@@ -90,7 +90,7 @@ function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): Rea
                     title={t('reviewWalkthrough.detail.failedTitle')} replacesContent />}
             </>;
         }
-        return <ReviewDetailHost artifact={artifact} bodyState={body.state} onRetry={body.retry}
+        return <ReviewDetailHost artifact={artifact} openedContent={body.result?.openedReviewContent} bodyState={body.state} onRetry={body.retry}
             focusThreadId={props.focusThreadId} pluginPageSelection={props.pluginPageSelection} onDeleted={props.onDeleted} />;
     }
     return <ArtifactDocumentView {...props} body={body} />;

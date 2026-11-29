@@ -77,7 +77,8 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useArtifactRows } from '@/sync/store/hooks';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
+import { usePromptLibraryCatalogSelection } from '@/sync/store/usePromptLibraryCatalog';
+import type { PromptLibraryCatalogValueSnapshot } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -122,6 +123,8 @@ const KIND_ICONS: Readonly<Record<AccountStorageKindId, IconName>> = {
 const formatBytes = (bytes: number) =>
   formatHappierDataBytes(bytes, { kind: 'storage' });
 
+const selectFolders = (snapshot: PromptLibraryCatalogValueSnapshot<'folders'>) => snapshot.value;
+
 /**
  * The Account's Storage view (owner 11-19/11-20, lab `storage-view-1119` scenes 1–3): one view, built once, opened
  * from Settings with no filter and from the Artifacts page and the quota notices filtered to Artifacts. It binds the
@@ -133,10 +136,11 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
   // It refreshes after its own deletions (`onChanged`), not on the header reads its page triggers.
   const selection = React.useMemo(() => ({ followStorageRevision: false, ...(filter === 'all' ? {} : { kinds: [filter] }) }), [filter]);
   const read = useStorageInventoryRead(selection);
-  const { value: folders } = usePromptLibraryCatalogValue('folders');
   // Titles live in each Artifact's header: read exactly the page's Artifacts, never the whole library.
   const artifactIds = React.useMemo(() => readAccountStorageItemArtifactIds(read.items), [read.items]);
   const rows = useArtifactRows(artifactIds);
+  const folders = usePromptLibraryCatalogSelection('folders', selectFolders, undefined,
+    { rowOnly: true, enabled: artifactIds.length > 0 });
   // One exact-id header batch for the page's Artifacts this device has not read yet (the Artifacts read owner's
   // `refreshArtifactsByIds`); rows already in the store are not read again.
   const missing = artifactIds.filter((_, index) => rows[index] === null).join('\u0000');

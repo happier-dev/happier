@@ -922,6 +922,7 @@ type VoiceActionExecutorBinding = Readonly<{
   consumeArtifactSignedInLinkSecret?: (lookupId: string) => Promise<string | null>;
   onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   artifactView?: ArtifactViewCapture;
+  openedReviewCommentListContent?: import('@/sync/engine/artifacts/syncArtifacts').OpenedArtifactViewContent;
   /** Optional Session human-discussion family port bound by a mounted surface. */
   discussionAction?: NonNullable<ActionExecutorDeps['discussionAction']>;
   /** Exact mounted canvas for local pane interactions; external callers use the focused publication. */
@@ -1498,10 +1499,12 @@ type VoiceActionExecutorBinding = Readonly<{
       isCurrent: async () => accountContext.credentialAuthorityKind === 'account' && accountContext.accountLifetime.isCurrent(),
     } } : {}) };
   };
-  const executeReviewCommentAction = createReviewCommentsHttpActionExecutor(accountContext ? {
+  const executeReviewCommentAction = (opened?: NonNullable<typeof opts>['openedReviewCommentListContent']) => createReviewCommentsHttpActionExecutor(accountContext ? {
     request: accountContext.request,
     resolveReviewResourceContext: async (reviewId, signal) => {
-      const artifact = await accountContext.readArtifactContent(reviewId, { includeAssociatedContentOpener: true, signal });
+      const artifact = opened?.artifactId === reviewId && areServerAccountScopesEqual(opened.scope, accountContext.accountLifetime.scope)
+        ? await opened.read(signal)
+        : await accountContext.readArtifactContent(reviewId, { includeAssociatedContentOpener: true, signal });
       if (!artifact?.openAssociatedContent || !artifact.sealAssociatedContent || !artifact.associatedContentCommitment) {
         throw Object.assign(new Error('review_comment_encryption_material_unavailable'), { code: 'review_comment_encryption_material_unavailable' });
       }
@@ -4045,7 +4048,8 @@ type VoiceActionExecutorBinding = Readonly<{
     },
     reviewCommentAction: async ({ actionId, input, signal }) => {
       try {
-        const result = await executeReviewCommentAction(actionId, input, signal ? { signal } : undefined);
+        const opened = actionId === 'reviews.comments.list' ? opts?.openedReviewCommentListContent : undefined;
+        const result = await executeReviewCommentAction(opened)(actionId, input, signal ? { signal } : undefined);
         if (accountContext) {
           accountContext.assertCurrent();
           // The HTTP transport has already opened and validated these exact response schemas.

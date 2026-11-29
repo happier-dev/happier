@@ -111,6 +111,7 @@ export function discussionMutationBlocksComposer(mutation: DiscussionRepositoryM
 
 type ListPage = Readonly<{
     requestCursor: string | null;
+    hasArchived?: boolean;
     rows: readonly DiscussionOpenedSummaryV1[];
     nextCursor: string | null;
     incomplete: boolean;
@@ -754,6 +755,7 @@ export function createDiscussionRepository(options: Readonly<{
         }
         return { kind: 'succeeded' as const, value: {
             requestCursor: cursor,
+            hasArchived: outcome.value.hasArchived,
             rows,
             nextCursor: outcome.value.nextCursor,
             // Scoped roots, not an unreadable title/latest preview, establish
@@ -764,27 +766,6 @@ export function createDiscussionRepository(options: Readonly<{
                     || (row.firstMessage !== null && row.firstMessage.content === null))
                 : outcome.value.incomplete,
         } satisfies ListPage };
-    };
-
-    /**
-     * One bounded archived read taken beside the active refresh, so a reader can
-     * tell whether an archived Discussion exists before deciding to offer the
-     * archived disclosure. It loads no page: the archived list stays lazy and
-     * keeps its own pagination for when the reader actually opens it.
-     */
-    const probeArchivedExistence = async (signal?: AbortSignal, anchorSessionId?: ListAnchor): Promise<void> => {
-        if (isDocListAnchor(anchorSessionId)) return;
-        if (pagesFor(anchorSessionId).archived.length > 0) return;
-        const operationEpoch = accessLossEpoch;
-        const epochs = new Map(resourceEpochs);
-        const outcome = await client.list({ state: 'archived', limit: 1, ...listAnchorInput(anchorSessionId) }, signal);
-        if (operationEpoch !== accessLossEpoch || signal?.aborted) return;
-        if (outcome.kind !== 'succeeded') {
-            if (outcome.kind === 'failed' && isExplicitAccessLoss(outcome.errorCode)) purgeAccessLost(outcome.errorCode);
-            return;
-        }
-        const visible = outcome.value.discussions.some(row => (epochs.get(row.id) ?? 0) === (resourceEpochs.get(row.id) ?? 0));
-        updateArchivedExistence(visible ? 'present' : outcome.value.discussions.length > 0 ? 'unknown' : 'empty', anchorSessionId);
     };
 
     const listReadKey = (state: 'active' | 'archived', anchorSessionId?: ListAnchor) => JSON.stringify([anchorSessionId ?? null, state]);
@@ -860,7 +841,13 @@ export function createDiscussionRepository(options: Readonly<{
                     }
                 }
             }
-            if (state === 'active' && !append && !signal?.aborted) await probeArchivedExistence(signal, anchorSessionId);
+            const hasArchived = replacement[0]?.hasArchived;
+            if (state === 'active' && !append && !signal?.aborted && !isDocListAnchor(anchorSessionId)
+                && queryPages.archived.length === 0) {
+                const archivedRowHeld = getListSnapshot(anchorSessionId).lists.archived.items.length > 0;
+                updateArchivedExistence(archivedRowHeld || hasArchived === true ? 'present'
+                    : hasArchived === false ? 'empty' : 'unknown', anchorSessionId);
+            }
         }).finally(() => { if (listInFlight.get(key) === pending) listInFlight.delete(key); });
         listInFlight.set(key, pending);
         updateList(state, { ...retained, status: retained.status === 'ready' || retained.status === 'locked' ? retained.status : 'loading', errorCode: null }, anchorSessionId);

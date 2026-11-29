@@ -668,7 +668,7 @@ describe('Artifact composed view reads', () => {
                 || request.path.startsWith('/v1/actions/execution.run.') || request.path.startsWith('/v1/actions/workflow.run.'))).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
-    it('opens human detail with the requested Review codec when the Home substitutes another Review state', async () => {
+    it.each(['plain', 'e2ee', 'substituted'] as const)('opens cold Review detail through one exact Artifact body read (%s)', async scenario => {
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
         const { readReviewDetail } = await import('@/sync/api/reviews/detail');
@@ -678,32 +678,39 @@ describe('Artifact composed view reads', () => {
         const encryption = await Encryption.create(secret);
         const requestedId = 'requested-review';
         const substitutedId = 'substituted-review';
+        const mode = scenario === 'plain' ? 'plain' : 'e2ee';
+        const verdictId = scenario === 'substituted' ? substitutedId : requestedId;
+        const prose = { reviewId: verdictId, roundOrdinal: 1, accountId: 'owner', revision: 1, body: 'Saved review verdict prose' };
+        const record = JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1,
+            finishedAt: 2, reviewerIds: [], runs: [] }] });
         const artifacts = new Map<string, Artifact>();
-        const artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'e2ee' });
-        let substitutedContent = '';
+        const artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: mode });
+        let verdictCiphertext = '';
         for (const [id, keyByte] of [[requestedId, 21], [substitutedId, 22]] as const) {
             const key = new Uint8Array(32).fill(keyByte);
             const codec = new ArtifactEncryption(key);
-            artifacts.set(id, { id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
-                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
-                header: await codec.encryptHeader({ kind: 'review.v1', title: id, reviewId: id, v: 1 }),
-                body: await codec.encryptBody({ body: 'Retained review' }), headerVersion: 1, bodyVersion: 1,
+            const header = { kind: 'review.v1', title: id, reviewId: id, v: 1 };
+            artifacts.set(id, { id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: mode,
+                dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : encodeBase64(await encryption.encryptEncryptionKey(key)),
+                header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : await codec.encryptHeader(header),
+                body: mode === 'plain' ? encodePlainArtifactStoredContent({ body: record }) : await codec.encryptBody({ body: record }), headerVersion: 1, bodyVersion: 1,
                 seq: 1, createdAt: 1, updatedAt: 1 });
-            if (id === substitutedId) substitutedContent = await codec.encryptHeader({ reviewId: id, roundOrdinal: 1,
-                accountId: 'owner', revision: 1, body: 'Prose belonging to another Review' });
+            if (id === verdictId && mode === 'e2ee') verdictCiphertext = await codec.encryptHeader(prose);
         }
         for (const artifact of artifacts.values()) artifactStore.replaceStoredRow(artifact);
         const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://review-codec-binding.test', accountId: 'owner',
-            accountMode: 'e2ee', credentials: { token: createServedHomeAccountToken('owner'), secret: encodeBase64(secret, 'base64url') },
-            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) }], route: request => {
+            accountMode: mode,
+            ...(mode === 'e2ee' ? { credentials: { token: createServedHomeAccountToken('owner'), secret: encodeBase64(secret, 'base64url') },
+                encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) } : {}) }], route: request => {
             if (request.path.startsWith('/v1/artifacts/')) return artifactStore.handle(request.path,
                 { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
+            if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
             if (request.path === '/v1/reviews/get') return Response.json({ review: { reviewId: requestedId,
                 projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
                 currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
-                human: { reviewId: substitutedId, roundOrdinal: 1, requests: [], verdicts: [{ accountId: 'owner', roundOrdinal: 1,
-                    verdict: 'approve', revision: 1, submittedAt: 2, content: { t: 'encrypted', c: substitutedContent } }],
-                    needsYou: { reviewId: substitutedId, roundOrdinal: 1, reason: 'review_needs_you', requestedVerdict: false,
+                human: { reviewId: verdictId, roundOrdinal: 1, requests: [], verdicts: [{ accountId: 'owner', roundOrdinal: 1,
+                    verdict: 'approve', revision: 1, submittedAt: 2, content: mode === 'plain' ? { t: 'plain', v: prose } : { t: 'encrypted', c: verdictCiphertext } }],
+                    needsYou: { reviewId: verdictId, roundOrdinal: 1, reason: 'review_needs_you', requestedVerdict: false,
                         pendingDecisions: false, needsYou: false, canSubmitVerdict: false } } });
             return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method }) ?? undefined;
         } });
@@ -712,12 +719,27 @@ describe('Artifact composed view reads', () => {
         await upsertAndActivateServer({ serverUrl: served.homes.owner!.serverUrl, scope: 'device' });
         const initialized = sync as unknown as { credentials: AuthCredentials | null; encryption: Encryption | null };
         initialized.credentials = await TokenStorage.getCredentialsForServerUrl(served.homes.owner!.serverUrl);
-        initialized.encryption = encryption;
+        initialized.encryption = mode === 'e2ee' ? encryption : null;
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-        const result = await readReviewDetail({ serverId: served.homes.owner!.id, accountId: 'owner' }, requestedId, new AbortController().signal);
-        expect(result).toMatchObject({ kind: 'failed', failure: { code: 'action_failed' } });
-        expect(served.requests.filter(request => request.path === '/v1/artifacts/read').map(request => request.body))
-            .toEqual([expect.objectContaining({ artifactIds: [requestedId] })]);
+        const scope = { serverId: served.homes.owner!.id, accountId: 'owner' };
+        if (scenario === 'substituted') {
+            const result = await readReviewDetail(scope, requestedId, new AbortController().signal);
+            expect(result).toMatchObject({ kind: 'failed', failure: { code: 'action_failed' } });
+            expect(served.requests.filter(request => request.path === '/v1/artifacts/read').map(request => request.body))
+                .toEqual([expect.objectContaining({ artifactIds: [requestedId] })]);
+            return;
+        }
+        const screen = await renderScreen(<OpenView id={requestedId} />);
+        try {
+            const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
+            await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(reviewDetailKey(scope, requestedId))
+                .data?.human.verdicts[0]?.body).toBe(prose.body));
+            await waitForHomeGovernance(() => expect(served.requests.filter(request => request.path === '/v1/reviews/comments')).toHaveLength(1));
+            const exact = served.requests.filter(request => request.path === '/v1/artifacts/read'
+                || request.path === `/v1/artifacts/${requestedId}`);
+            expect(exact).toHaveLength(1);
+            expect(served.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(1);
+        } finally { await screen.unmount(); }
     });
     it('keeps a retained human verdict visible after requests move to a later Review round', async () => {
         const reviewId = 'review-retained-human-verdict';

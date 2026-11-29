@@ -123,6 +123,24 @@ describe('Account storage and admitted Artifact page', () => {
                 { kind: 'discussionAttachments', storedSizeBytes: 41 },
                 { kind: 'artifactOldVersions', storedSizeBytes: historyBytes },
             ].sort((left, right) => right.storedSizeBytes - left.storedSizeBytes));
+            const cursor = Buffer.from(JSON.stringify([Number.MAX_SAFE_INTEGER, 'artifacts', '', ''])).toString('base64url');
+            const continuationUrl = `${inventoryPath}&paged=true&kinds=artifacts&cursor=${cursor}`;
+            let continuationQueries = 0;
+            const stopContinuation = observePrismaRequests(db, { before: ({ action }) => {
+                if (action === 'queryRaw') continuationQueries += 1;
+            } });
+            const continuation = await app.inject({ url: continuationUrl, headers: {
+                ...headers, accept: 'application/vnd.happier.storage-inventory-page+json',
+            } }).finally(stopContinuation);
+            expect(continuation.statusCode, continuation.body).toBe(200);
+            expect(continuationQueries).toBe(1);
+            expect(continuation.json()).toEqual({ page: { items: [
+                expect.objectContaining({ id: own.id, kind: 'artifacts' }),
+            ] } });
+            expect((await app.inject({ url: continuationUrl, headers })).json()).toMatchObject({ totalBytes });
+            expect((await app.inject({ url: `${inventoryPath}&paged=true&cursor=invalid`, headers: {
+                ...headers, accept: 'application/vnd.happier.storage-inventory-page+json',
+            } })).statusCode).toBe(400);
             const inventoryResults: unknown[] = [];
             const stop = observePrismaRequests(db, { after: ({ action }, result) => {
                 if (action === 'queryRaw' && Array.isArray(result) && result.some(row => row && Object.hasOwn(row, 'kind'))) {

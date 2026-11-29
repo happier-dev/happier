@@ -264,6 +264,7 @@ export type DiscussionActionResultById = {
         incomplete: boolean;
         v: 1;
         serverId: string;
+        hasArchived?: boolean | undefined;
     };
     readonly "discussion.get": ActionDtoShape_14173cfabe096ac5;
     readonly "discussion.read": {

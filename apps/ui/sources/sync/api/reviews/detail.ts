@@ -2,7 +2,8 @@ import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewL
 import { openReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
@@ -16,14 +17,18 @@ export type ReviewDetailReadResult = Readonly<{ kind: 'completed'; value: Review
 
 /** Metadata and person state use the existing Account-bound Action front door. */
 export async function readReviewDetail(scope: ServerAccountScope, reviewId: string, signal: AbortSignal,
-    options?: Readonly<{ includeRecord: () => boolean }>): Promise<ReviewDetailReadResult> {
+    options?: Readonly<{ includeRecord: () => boolean; openedContent?: OpenedArtifactViewContent }>): Promise<ReviewDetailReadResult> {
     const execute = scopedHomeActionExecutor(scope, {
         hostActionApprovalLifetime: { actionId: 'review.get', signal, surface: 'ui' },
     });
     let account: LazyActionAccountContext | undefined;
     let artifact: ReturnType<LazyActionAccountContext['readArtifactContent']> | undefined;
     let contentArtifact: ReturnType<typeof ReviewGetResponseV1Schema.parse>['contentArtifact'];
+    const borrowed = options?.openedContent;
     const readArtifact = () => artifact ??= (async () => {
+        if (borrowed?.artifactId === reviewId && areServerAccountScopesEqual(borrowed.scope, scope)) {
+            return borrowed.read(signal);
+        }
         account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
         const openOptions = { includeAssociatedContentOpener: true, signal };
         if (contentArtifact?.id !== reviewId) return account.readArtifactContent(reviewId, openOptions);

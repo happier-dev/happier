@@ -31,7 +31,7 @@ function scopeFor(summary: WorkspaceSyncRelationshipSummary): WorkspaceSyncStatu
 }
 
 /** Relationship definitions with their endpoints named, before any daemon status: the one projection every reader shares. */
-function useWorkspaceSyncBaseSummaries(serverId?: string): readonly WorkspaceSyncRelationshipSummary[] {
+export function useWorkspaceSyncRelationshipTopology(serverId?: string): readonly WorkspaceSyncRelationshipSummary[] {
     const rawRelationships = useWorkspaceSyncRelationships();
     const workspaceRefs = useWorkspaceRefs();
     const relationshipModel = React.useMemo(
@@ -74,7 +74,7 @@ export function useWorkspaceSyncRelationshipSummaries(
     workspaceRefId?: string | null,
     serverId?: string,
 ): readonly WorkspaceSyncRelationshipSummary[] {
-    const baseSummaries = useWorkspaceSyncBaseSummaries(serverId);
+    const baseSummaries = useWorkspaceSyncRelationshipTopology(serverId);
     const scopedBaseSummaries = React.useMemo(
         () => workspaceRefId === undefined
             ? baseSummaries
