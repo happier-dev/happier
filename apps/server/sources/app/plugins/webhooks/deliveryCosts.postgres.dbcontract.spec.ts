@@ -212,6 +212,18 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             const reads = statements.filter(sql => /^\s*SELECT\b/i.test(sql)
                 && /\bFROM\s+"(?:public"\.)?"?PluginMachineMaterialization"/i.test(sql));
             expect(reads).toHaveLength(1);
+            const claim = () => claimPluginWebhookDeliveryV1({
+                accountId, machine: { machineId, machineInstallationId: INSTALLATION_ID }, now: NOW,
+            });
+            statements.length = 0;
+            await expect(claim()).resolves.toMatchObject({ kind: "none", retryAfterMs: 120_000 });
+            const deliveryReads = statements.filter(sql => /^\s*SELECT\b/i.test(sql)
+                && /\bFROM\s+"(?:public"\.)?"?PluginWebhookDelivery"/i.test(sql));
+            expect(deliveryReads).toHaveLength(2);
+            await db.pluginWebhookDelivery.update({ where: { id: delivery.id }, data: {
+                state: "queued", leaseExpiresAt: null, nextAttemptAt: new Date(NOW.getTime() + 10_000),
+            } });
+            await expect(claim()).resolves.toMatchObject({ kind: "none", retryAfterMs: 10_000 });
         } finally {
             await db.pluginWebhookDelivery.delete({ where: { id: delivery.id } });
         }

@@ -12,7 +12,7 @@ import {
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
-import { getActivePrismaRuntime } from "@/storage/prisma";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { resolvePluginWebhookRetryDelayMsV1 } from "./retryPolicy";
 import {
     resolveCurrentPluginWebhookClaimAuthoritiesTxV1,
@@ -328,30 +328,37 @@ async function readNextOwnedClaimDeadlineMsTx(params: Readonly<{
     machine: ClaimMachineInstallationV1;
     now: Date;
 }>): Promise<number | null> {
-    const scope = {
-        accountId: params.accountId,
-        targetMachineId: params.machine.machineId,
-        targetMachineInstallationId: params.machine.machineInstallationId,
-        payloadBytes: { gt: 0n },
-        endpoint: {
-            enabled: true,
-            revokedAt: null,
-            releasedAt: null,
-            route: { enabled: true, revokedAt: null },
-        },
-    } as const;
-    const retry = await params.tx.pluginWebhookDelivery.findFirst({
-        where: { ...scope, state: "queued", nextAttemptAt: { gt: params.now }, metadataDeleteAt: { gt: params.now } },
-        orderBy: { nextAttemptAt: "asc" },
-        select: { nextAttemptAt: true },
-    });
-    const lease = await params.tx.pluginWebhookDelivery.findFirst({
-        where: { ...scope, state: "claimed", leaseExpiresAt: { gt: params.now } },
-        orderBy: { leaseExpiresAt: "asc" },
-        select: { leaseExpiresAt: true },
-    });
-    const deadlines = [retry?.nextAttemptAt, lease?.leaseExpiresAt]
-        .flatMap(at => at ? [at.getTime() - params.now.getTime()] : []);
+    const { sql, raw } = getActivePrismaRuntime();
+    const mysql = getDbProviderFromEnv(process.env, "postgres") === "mysql";
+    const name = (identifier: string) => raw(mysql ? `\`${identifier}\`` : `"${identifier}"`);
+    const eligible = sql`
+        FROM ${name("PluginWebhookDelivery")} AS delivery
+        JOIN ${name("PluginWebhookEndpoint")} AS endpoint ON endpoint.id = delivery.${name("endpointId")}
+        JOIN ${name("PluginWebhookRoute")} AS route_row ON route_row.id = endpoint.${name("routeId")}
+        WHERE delivery.${name("accountId")} = ${params.accountId}
+          AND delivery.${name("targetMachineId")} = ${params.machine.machineId}
+          AND delivery.${name("targetMachineInstallationId")} = ${params.machine.machineInstallationId}
+          AND delivery.${name("payloadBytes")} > 0
+          AND endpoint.enabled AND endpoint.${name("revokedAt")} IS NULL AND endpoint.${name("releasedAt")} IS NULL
+          AND route_row.enabled AND route_row.${name("revokedAt")} IS NULL`;
+    const retryAt = sql`delivery.${name("nextAttemptAt")}`;
+    const leaseAt = sql`delivery.${name("leaseExpiresAt")}`;
+    type StoredDate = Date | bigint | number | string | null;
+    const [row] = await params.tx.$queryRaw<Array<{ retry_at: StoredDate; lease_at: StoredDate }>>(sql`
+        SELECT (
+            SELECT ${retryAt} ${eligible}
+              AND delivery.state = 'queued' AND ${retryAt} > ${params.now}
+              AND delivery.${name("metadataDeleteAt")} > ${params.now}
+            ORDER BY ${retryAt} LIMIT 1
+        ) AS retry_at, (
+            SELECT ${leaseAt} ${eligible}
+              AND delivery.state = 'claimed' AND ${leaseAt} > ${params.now}
+            ORDER BY ${leaseAt} LIMIT 1
+        ) AS lease_at
+    `);
+    const deadlines = [row.retry_at, row.lease_at].flatMap(at => at === null ? [] : [
+        new Date(typeof at === "bigint" ? Number(at) : at).getTime() - params.now.getTime(),
+    ]);
     return deadlines.length === 0 ? null
         : Math.min(PLUGIN_WEBHOOK_MAX_CLAIM_DEADLINE_MS_V1, Math.max(1, Math.min(...deadlines)));
 }
