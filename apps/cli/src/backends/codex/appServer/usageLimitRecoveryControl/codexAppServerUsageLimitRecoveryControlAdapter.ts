@@ -232,16 +232,7 @@ export function createCodexAppServerUsageLimitRecoveryControlAdapter(deps: Reado
       ...(runtimeDescriptor?.homePath ? { CODEX_HOME: runtimeDescriptor.homePath } : {}),
     };
   };
-  const reportRateLimitSnapshot: ReportRateLimitSnapshot = deps.reportRateLimitSnapshot
-    ?? (async (input) => {
-      const { reportCodexRateLimitSnapshotToDaemon } = await import('../../connectedServices/reportCodexRateLimitSnapshotToDaemon');
-      await reportCodexRateLimitSnapshotToDaemon({
-        env: input.env,
-        session: input.session,
-        sessionId: input.sessionId,
-        rawSnapshot: input.rawSnapshot,
-      });
-    });
+  const reportRateLimitSnapshot = deps.reportRateLimitSnapshot;
   const resolveNativeResetCreditAuth = (
     params: SessionUsageLimitRecoveryControlAdapterParams,
   ): Readonly<{ accessToken: string; accountId: string | null }> | null => {
@@ -318,7 +309,7 @@ export function createCodexAppServerUsageLimitRecoveryControlAdapter(deps: Reado
     // the canonical daemon quota-observation seam so the account usage store (and
     // early-recovery fan-out for other waiting sessions on this account) sees it.
     // Reporting is best-effort: the probe result must never depend on daemon reachability.
-    try {
+    if (reportRateLimitSnapshot) try {
       await reportRateLimitSnapshot({
         sessionId: params.sessionId,
         rawSnapshot: controlResult.value,
@@ -416,4 +407,14 @@ export function createCodexAppServerUsageLimitRecoveryControlAdapter(deps: Reado
 }
 
 export const codexAppServerUsageLimitRecoveryControlAdapter =
-  createCodexAppServerUsageLimitRecoveryControlAdapter();
+  createCodexAppServerUsageLimitRecoveryControlAdapter({
+    reportRateLimitSnapshot: async (input) => {
+      const { reportCodexRateLimitSnapshotToDaemon } = await import('../../connectedServices/reportCodexRateLimitSnapshotToDaemon');
+      await reportCodexRateLimitSnapshotToDaemon({
+        env: input.env,
+        session: input.session,
+        sessionId: input.sessionId,
+        rawSnapshot: input.rawSnapshot,
+      });
+    },
+  });
