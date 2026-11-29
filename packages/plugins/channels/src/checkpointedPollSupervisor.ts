@@ -237,6 +237,12 @@ export function createIngressSupervisor(
     // Collection pushes may wake maintenance during recovery; they do not
     // bring a failed due-work attempt forward from the owner's retry time.
     let dueWorkRetryAt = 0;
+    // An unset deadline parks the due queue until one of its inputs changes.
+    let dueWorkAt: number | undefined = 0;
+    const invalidateDueWork = () => {
+      dueWorkAt = 0;
+      wake.wake();
+    };
     let reconcileHeldBots = true;
     const heldBotObservations = new Map<string, { dispose(): void }>();
     const changedHeldBotIds = new Set<string>();
@@ -250,18 +256,18 @@ export function createIngressSupervisor(
         const session = event.kind === 'snapshot' ? event.items[0] : event.kind === 'upserted' ? event.item : undefined;
         if (session?.botPausedAt != null) return;
         changedHeldBotIds.add(sessionId);
-        wake.wake();
+        invalidateDueWork();
       });
       heldBotObservations.set(sessionId, observation);
     };
     const retainDiscussionAttempt = (attempt: Promise<unknown>): void => {
       // Dispatch releases row custody before notifying us. A Collection wake
       // alone can run earlier, skip the busy row and park its next due attempt.
-      void attempt.then(() => wake.wake(), error => {
+      void attempt.then(invalidateDueWork, error => {
         if (supervisorController.signal.aborted) return;
         logIngressSupervisorFailure(context, 'due-work', error);
         dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
-        wake.wake();
+        invalidateDueWork();
       });
     };
     const runPoll = options.runPoll ?? (async (input, workerContext) => await runConversationCheckpointedPollForInvocation(
@@ -286,7 +292,7 @@ export function createIngressSupervisor(
         observations.push(collection.watch({ index: CHANNEL_STATE_INDEX_ID.byKind,
           prefix: [CHANNEL_STATE_RECORD_KIND.ingressObligation], order: 'asc' }, notice => {
             if (notice.kind === 'reset') reconcileHeldBots = true;
-            wake.wake();
+            invalidateDueWork();
           }));
         const invalidateProviderConnections = () => {
           context.services.logger.info('[Channels] Provider connections invalidated', { phase: 'connectionsInvalidated' });
@@ -305,7 +311,8 @@ export function createIngressSupervisor(
         observations.push(collection.watch({ index: CHANNEL_STATE_INDEX_ID.byKind,
           prefix: [CHANNEL_STATE_RECORD_KIND.connection], order: 'asc' }, () => {
           discoverConnections = true;
-          wake.wake();
+          // Connection placement also decides which due rows this runner owns.
+          invalidateDueWork();
           invalidateProviderConnections();
         }));
         while (!supervisorController.signal.aborted) {
@@ -315,7 +322,9 @@ export function createIngressSupervisor(
             signal: supervisorController.signal,
           } satisfies BackgroundServiceContext;
           const now = clock.now();
-          if (now >= dueWorkRetryAt) {
+          const serviceDueWork = dueWorkAt !== undefined && now >= Math.max(dueWorkAt, dueWorkRetryAt);
+          if (serviceDueWork) {
+            dueWorkAt = undefined;
             const heldBotIds = reconcileHeldBots ? null : [...changedHeldBotIds];
             if (reconcileHeldBots) for (const sessionId of heldBotObservations.keys()) releaseHeldBot(sessionId);
             reconcileHeldBots = false;
@@ -328,6 +337,7 @@ export function createIngressSupervisor(
               else for (const id of heldBotIds) changedHeldBotIds.add(id);
               logIngressSupervisorFailure(workerContext, 'due-work', error);
               dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
+              dueWorkAt = 0;
             }
           }
           try {
@@ -406,6 +416,7 @@ export function createIngressSupervisor(
           } catch (error) {
             if (supervisorController.signal.aborted) break;
             discoverConnections = true;
+            if (serviceDueWork) dueWorkAt = 0;
             logIngressSupervisorFailure(workerContext, 'connection-discovery', error);
             try {
               await wake.wait(clock, now + reconciliationIntervalMs);
@@ -466,25 +477,28 @@ export function createIngressSupervisor(
               inFlightPollsByConnectionId.delete(connectionId);
               // Releasing poll custody also releases retained due work, even
               // when the provider itself is now ineligible or parked.
-              wake.wake();
+              invalidateDueWork();
             });
           }
           if (supervisorController.signal.aborted) break;
-          let dueAt: number | undefined;
-          try {
-            dueAt = await readNextConversationIngressDueAtForInvocation(workerContext);
-          } catch (error) {
-            if (supervisorController.signal.aborted) break;
-            logIngressSupervisorFailure(workerContext, 'due-work', error);
-            dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
+          if (serviceDueWork) {
+            try {
+              const nextDueAt = await readNextConversationIngressDueAtForInvocation(workerContext);
+              // A push during the read still owns the next wake.
+              dueWorkAt ??= nextDueAt;
+            } catch (error) {
+              if (supervisorController.signal.aborted) break;
+              logIngressSupervisorFailure(workerContext, 'due-work', error);
+              dueWorkRetryAt = clock.now() + reconciliationIntervalMs;
+              dueWorkAt = 0;
+            }
           }
           // An in-flight predecessor already wakes its successor on completion.
           const deadlines = [...pollDeadlines]
             .filter(([connectionId]) => !inFlightPollsByConnectionId.has(connectionId))
             .map(([, schedule]) => schedule.deadline)
             .filter((value): value is number => value !== null && Number.isFinite(value));
-          if (dueAt !== undefined) deadlines.push(Math.max(dueAt, dueWorkRetryAt));
-          else if (dueWorkRetryAt > now) deadlines.push(dueWorkRetryAt);
+          if (dueWorkAt !== undefined) deadlines.push(Math.max(dueWorkAt, dueWorkRetryAt));
           try {
             await wake.wait(clock, deadlines.length === 0 ? undefined : Math.min(...deadlines));
           } catch {

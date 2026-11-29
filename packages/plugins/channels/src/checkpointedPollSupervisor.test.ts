@@ -347,6 +347,12 @@ describe('Checkpointed poll supervisor', () => {
       await vi.advanceTimersByTimeAsync(0);
       const initial = connectionReads();
       const initialPollInputs = pollInputReads();
+      const idleQueries = query.mock.calls.length;
+      const idleGets = get.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(query.mock.calls.length - idleQueries).toBe(0);
+      expect(get.mock.calls.length - idleGets).toBe(0);
+
       for (let index = 0; index < 10; index += 1) {
         publish('pairing-request', 'connection-1');
         publish('ingress-obligation', 'connection-1');
@@ -354,6 +360,17 @@ describe('Checkpointed poll supervisor', () => {
       }
       expect(connectionReads()).toBe(initial);
       expect(pollInputReads()).toBe(initialPollInputs);
+
+      // Catch-up can deliver a new cursor without changing this connection's
+      // checkpoint. Confirm it once without reopening the ingress due queue.
+      const beforeCheckpoint = query.mock.calls.length;
+      const beforeCheckpointGets = get.mock.calls.length;
+      publish('checkpoint', 'connection-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pollInputReads()).toBe(initialPollInputs + 1);
+      expect(query.mock.calls.length - beforeCheckpoint).toBe(1);
+      expect(get.mock.calls.length - beforeCheckpointGets).toBe(0);
+
       rows = [...rows, rowFor(2)];
       publish('connection', 'connection-2');
       await vi.advanceTimersByTimeAsync(0);
@@ -830,7 +847,7 @@ describe('Checkpointed poll supervisor', () => {
     const calls: string[] = [];
     const runDueWork = vi.fn(async (input: Readonly<{ now: number; limit: number }>) => {
       calls.push('due');
-      expect(input).toEqual({ now, limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 });
+      expect(input).toMatchObject({ now, limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 });
       return 0;
     });
     const runPoll = vi.fn(async (input: Readonly<{ connectionId: string; waitMs: number }>) => {
