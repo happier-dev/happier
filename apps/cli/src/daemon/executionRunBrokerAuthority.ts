@@ -20,10 +20,9 @@ type AuthorityMarker = Readonly<{
 export async function resolveDaemonExecutionRunBrokerAuthority(
   request: DaemonExecutionRunBrokerAuthorityRequestV1,
   deps: Readonly<{
-    currentIdentity: Readonly<{ serverIdentityId: string; accountId: string; machineId: string }> | null;
+    currentIdentity: Readonly<{ serverIdentityId: string; machineId: string }> | null;
     listMarkers: () => Promise<readonly AuthorityMarker[]>;
     isPidAlive: (pid: number) => boolean | Promise<boolean>;
-    resolveDetachedWorkflowRequesterAccountId?: (runId: string) => string | undefined;
     resolveLiveAuthority: (input: Readonly<{
       sessionId: string | null;
       requestingAccountId: string;
@@ -46,14 +45,7 @@ export async function resolveDaemonExecutionRunBrokerAuthority(
   }
   const marker = (await deps.listMarkers()).find(candidate => candidate.runId === request.executionRunId);
   if (!marker) return deny('not_found');
-  // A detached Workflow reviewer keeps the admitted starter even when the
-  // Machine belongs to another Account. Ordinary detached Runs use the daemon.
-  if (marker.happySessionId === null
-    && (deps.resolveDetachedWorkflowRequesterAccountId?.(marker.runId) ?? deps.currentIdentity.accountId)
-      !== request.requestingAccountId) {
-    return deny('identity_mismatch');
-  }
-  // Markers route to the owner; only its live occurrence decides currentness.
+  // Markers route to the owner; the live owner checks requester scope and occurrence.
   // A resume provisions credentials before publishing its updated marker.
   if (!await deps.isPidAlive(marker.pid)) return deny('runtime_unavailable');
 

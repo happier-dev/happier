@@ -5,7 +5,8 @@ import { randomBytes } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { FeaturesResponseSchema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DaemonExecutionRunBrokerAuthorityResponseV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
 import { ApiClient } from '@/api/api';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -29,6 +30,10 @@ import { decodeBase64 } from '@/api/encryption';
 import { prepareRequesterAccountActionContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createDetachedRunTeamCredentialProviderBindingPreparer } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { registerMachineRpcHandlers, type MachineRpcHandlerDeps } from './rpcHandlers';
 
 async function startRunAdmissionServer() {
@@ -200,10 +205,10 @@ it('uses admitted Workflow requester credentials and purpose ports for detached 
     details: { executionRunStart: { runCreation: 'noRunCreated' } } });
 });
 
-it('starts a signed brokered detached Run for the Machine Use requester and keeps it private', async () => {
+it('dispatches a signed brokered detached Run for the Machine Use requester and keeps it private', async () => {
   onTestFinished(() => vi.restoreAllMocks());
   const { f, finite, machine } = await createInstalledProjectAgentLaunchFixture({ prepareProject: false,
-    machineAccess: { custodianAccountId: 'custodian', role: 'use' } });
+    machineAccess: { custodianAccountId: 'custodian', role: 'use' }, agentIsolationEnabled: false });
   const nativeAxiosRequest = axios.request.bind(axios);
   vi.spyOn(axios, 'request').mockImplementation(async config => {
     if (config.url === `https://session-home.test${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`) {
@@ -251,15 +256,57 @@ it('starts a signed brokered detached Run for the Machine Use requester and keep
   const resolveRunSnapshot = Reflect.get(machine, 'executionRunAccountSnapshots') as AccountSettingsSnapshotResolver | undefined;
   if (!resolveRunSnapshot) throw new Error('Missing installed Machine Account snapshot owner');
   const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
+  const prepareRunTeamCredentialProviderBinding = createDetachedRunTeamCredentialProviderBindingPreparer(async open => {
+    // Stand in for Home's broker-open transport. Resolve currentness through the installed daemon RPC.
+    if (!open.consumer || open.consumer.kind !== 'execution_run') throw new Error('Expected detached Run broker open');
+    const token = open.providerSettingsOperationContext?.credentials.token;
+    const requestingAccountId = token ? readAccountIdFromToken(token) : null;
+    if (!requestingAccountId) throw new Error('Missing requester Account');
+    const authorityRequest = { v: 1, requestNonce: '11111111-1111-4111-8111-111111111111',
+      serverIdentityId: 'srv_session_home', requestingAccountId, workerMachineId: target.machineId,
+      executionRunId: open.consumer.executionRunId, expectedOccurrenceId: null } as const;
+    const resolveAuthority = async (accountId: string) => DaemonExecutionRunBrokerAuthorityResponseV1Schema.parse(
+      await rpc.invokeLocal(RPC_METHODS.DAEMON_EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE,
+        { ...authorityRequest, requestingAccountId: accountId }, { signal: f.signal }));
+    const current = await resolveAuthority(requestingAccountId);
+    if (current.status !== 'current') {
+      throw Object.assign(new Error(current.reason), { code: 'operation_not_current' });
+    }
+    expect(current).toMatchObject({ requestingAccountId: 'requester', parentSessionId: null,
+      teamCredentialProviderModel: { resourceId: selection.resourceId, deliveryMode: 'brokered' } });
+    for (const accountId of ['custodian', 'outsider']) {
+      await expect(resolveAuthority(accountId)).resolves.toMatchObject({ status: 'not_current', reason: 'identity_mismatch' });
+    }
+    return {
+      providerBinding: { source: { kind: 'team_resource', resourceId: selection.resourceId,
+        resourceRevision: selection.expectedResourceRevision }, model: { id: selection.modelId, name: 'Model A' },
+      upstream: { protocol: 'openai-responses', normalizedUrl: 'https://broker.test/v1', credential: 'apiKey' },
+      materialization: { v: 1, kind: 'spawnEnv' } },
+      environmentOverlay: [], additionalRedactionValues: [], cleanup: async () => {},
+    };
+  }, () => target.machineId);
+  const agentIsolation: HostAgentIsolationLaunchContext = {
+    read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+  };
+  const resolveHostHomeServerIdentityId = async () => 'srv_session_home';
+  const filesystemEffectAdmission = createFilesystemEffectAdmission({
+    readAgentIsolation: agentIsolation.read, resolveHomeServerIdentityId: resolveHostHomeServerIdentityId,
+    resolveHostIdentity: async () => ({ machineId: target.machineId, installationId: f.installation.installationId,
+      custodianAccountId: 'custodian' }),
+  });
   const registration = registerMachineRpcHandlers({ rpcHandlerManager: rpc,
     handlers: { spawnSession: async () => { throw new Error('No Session expected'); }, stopSession: async () => true, requestShutdown() {} },
     deps: { currentMachineId: 'machine', currentServerId: 'session-home', workingDirectory: f.directory,
-      executionRunRuntimeAccountId: 'custodian', createProjectFiniteRuntime: finite,
+      executionRunRuntimeAccountId: 'custodian', createProjectFiniteRuntime: finite, prepareRunTeamCredentialProviderBinding,
+      agentIsolation, filesystemEffectAdmission, resolveHostHomeServerIdentityId,
+      nativeOperationRuntime: { prepareNativeOperation: input => machine.prepareNativeOperation(input),
+        readMemberFolderOwner: path => machine.readMemberFolderOwner(path) },
       executionRunAccountSettings: { serverUrl, resolveAccountSettingsSnapshot: resolveRunSnapshot,
         resolveAccountSettings: () => null,
         actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }) },
       getServerFeaturesSnapshot: () => ({ status: 'ready',
-        features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }) }),
+        features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } },
+          capabilities: { serverIdentity: { serverIdentityId: 'srv_session_home' } } }) }),
       actionOperations: createHostActionOperationRuntime({ machineId: 'machine',
         resolveAccountId: async () => 'custodian',
         custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } }),
@@ -294,4 +341,7 @@ it('starts a signed brokered detached Run for the Machine Use requester and keep
   } });
   await expect(readRun({ machineAdmission: { ...machineAdmission, actorAccountId: 'custodian', role: 'manage' },
     verifyMachineAdmissionCurrent: async () => true })).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+  const waited = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId, timeoutSeconds: 10 },
+    { signal: f.signal, rpcContext: ingress });
+  expect(waited, JSON.stringify(waited)).toMatchObject({ ok: true, status: 'succeeded' });
 });

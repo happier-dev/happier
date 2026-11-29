@@ -1216,14 +1216,11 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
         currentIdentity: serverIdentityId && params.deps?.executionRunRuntimeAccountId && params.deps.currentMachineId
           ? {
               serverIdentityId,
-              accountId: params.deps.executionRunRuntimeAccountId,
               machineId: params.deps.currentMachineId,
             }
           : null,
         listMarkers: listExecutionRunMarkersForRehydration,
         isPidAlive: isPidPresent,
-        resolveDetachedWorkflowRequesterAccountId: runId =>
-          detachedExecutionRunManager?.captureWorkflowRequester(runId)?.bootstrap.attribution.accountId,
         resolveLiveAuthority: async (input) => {
           if (input.sessionId === null) {
             return detachedExecutionRunManager?.resolveLiveBrokerAuthority({
@@ -1234,7 +1231,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
               ...(input.expectedDirectMaterialUse
                 ? { expectedDirectMaterialUse: input.expectedDirectMaterialUse }
                 : {}),
-            }) ?? { status: 'not_current', reason: 'runtime_unavailable' };
+            }, input.requestingAccountId) ?? { status: 'not_current', reason: 'runtime_unavailable' };
           }
           if (!params.deps?.resolveExecutionRunLiveBrokerAuthority) {
             return { status: 'not_current', reason: 'runtime_unavailable' };

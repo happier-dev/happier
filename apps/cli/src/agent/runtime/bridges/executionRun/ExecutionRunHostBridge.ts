@@ -590,6 +590,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   /** Resolve broker/Follow authority from the exact live controller owner. */
   resolveLiveBrokerAuthority(
     request: SessionExecutionRunBrokerAuthorityRequestV1,
+    detachedRequesterAccountId?: string,
   ): SessionExecutionRunBrokerAuthorityResponseV1 {
     const deny = (reason: Extract<SessionExecutionRunBrokerAuthorityResponseV1, { status: 'not_current' }>['reason']) => ({
       status: 'not_current' as const,
@@ -597,6 +598,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
     const run = this.runs.get(request.executionRunId);
     if (!run) return deny('not_found');
+    if (detachedRequesterAccountId !== undefined
+      && (run.sessionId !== null || !isExecutionRunInRequesterAccountScope(run, detachedRequesterAccountId, this.runtimeAccountId))) {
+      return deny('identity_mismatch');
+    }
     if (request.expectedIntent !== undefined && run.intent !== request.expectedIntent) return deny('identity_mismatch');
     if (run.status !== 'running') return deny('terminal');
     const controller = this.controllers.get(run.runId);
