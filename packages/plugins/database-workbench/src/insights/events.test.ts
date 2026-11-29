@@ -62,6 +62,7 @@ describe('native completed observation admission', () => {
 
     it.each([false, true])('admits a completed native stats read through AE (held demand: %s) without database content', async held => {
         const admissions: unknown[] = [];
+        const bothAdmitted = Promise.withResolvers<void>();
         const managedTarget = { kind: 'managed_deployment', environment: { serverId: 'server', environmentId: 'environment',
             projectSourceId: 'source' }, targetLinkId: 'link', contribution: { pluginId: 'happier.deployment.neon', contributionId: 'database' },
             platformProjectId: 'provider-project', branchId: 'provider-branch', database: 'private_database_name' } as const;
@@ -102,7 +103,11 @@ describe('native completed observation admission', () => {
                 return { kind: 'page', revision: '1', nextCursor: null,
                     definitions: definitions.filter(definition => definition.sourceInstanceId === source.sourceInstanceId) };
             }
-            if (actionId === 'automation.event.admit') { admissions.push(input); return { results: [{ kind: 'admitted', checkpointSafe: true, runId: 'run-1' }] }; }
+            if (actionId === 'automation.event.admit') {
+                admissions.push(input);
+                if (admissions.length === 2) bothAdmitted.resolve();
+                return { results: [{ kind: 'admitted', checkpointSafe: true, runId: 'run-1' }] };
+            }
             if (actionId === 'automation.event.source.status.report') return {};
             throw new Error(`Unexpected host Action ${actionId}`);
         } } as unknown as NonNullable<PluginTestServicesFixture['actions']>;
@@ -113,6 +118,7 @@ describe('native completed observation admission', () => {
                 { operation: 'stats.read', target: selected, ...(held ? { subscriptionId: 'fixture' } : {}),
                     request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20 } } } }, invocation))
                 .toMatchObject({ ok: true, observation: { status: 'available', group: 'tables' } });
+            await bothAdmitted.promise;
             expect(admissions).toEqual(expect.arrayContaining([
                 expect.objectContaining({ definitions: [expect.objectContaining({ triggerId: 'exact' })] }),
                 expect.objectContaining({ definitions: [expect.objectContaining({ triggerId: 'any' })] }),

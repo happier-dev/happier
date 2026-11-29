@@ -35,6 +35,7 @@ import { createDatabaseActions } from './actions.js';
 import { openManualDatabaseConnection } from './connection.js';
 import { createDatabaseConnectionResourceRuntime, DATABASE_CONNECTION_RESOURCE_ID_V1 } from './resources.js';
 import { createDatabaseRuntime } from './runtime.js';
+import { createNativeFindingFixture } from './insights/nativeFixture.testkit.js';
 import { plugin as databasePlugin } from './manifest.js';
 
 const target: DatabaseManualTargetV1 = { kind: 'manual', accountId: 'alice', installationId: 'installation',
@@ -46,6 +47,38 @@ afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(p
 const runId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
 
 describe('semantic database Action runtime', () => {
+    it('returns completed stats while observation delivery is pending and logs unsettled delivery', async () => {
+        const native = await createNativeFindingFixture();
+        const entered = Promise.withResolvers<void>();
+        const catalog = Promise.withResolvers<never>();
+        const warned = Promise.withResolvers<void>();
+        const warnings: unknown[] = [];
+        const unavailable = async (): Promise<never> => { throw new Error('Unexpected Action service operation'); };
+        const actions: ActionsService = {
+            async execute() { entered.resolve(); return catalog.promise; },
+            observe: unavailable, observeAdmittedTargetedOperation: unavailable,
+            executeAdmittedTargetedOperation: unavailable, executeWithExecutionOrigin: unavailable,
+            executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+        };
+        const runtime = createDatabaseRuntime({ async admit() {}, resolve: native.resolve });
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions,
+            logger: { debug() {}, info() {}, error() {}, diagnostic() {}, warn(_message, fields) { warnings.push(fields); warned.resolve(); } },
+        } });
+        const action = kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1), { operation: 'stats.read', target,
+            request: { kind: 'stats.read', group: 'tables', selection: { schema: 'main', page: { rows: 20 } } } },
+        { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
+            agentCaller: false, authority: 'present_user' });
+        const failDelivery = () => catalog.reject(new PluginError({ code: 'plugin_service_unavailable' }));
+        try {
+            await entered.promise;
+            expect(await Promise.race([action, new Promise(resolve => setImmediate(() => resolve('pending')))]))
+                .toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'available' } });
+            failDelivery();
+            await warned.promise;
+            expect(warnings).toEqual([{ code: 'action_failed' }]);
+        } finally { failDelivery(); await action.catch(() => {}); await kit.dispose(); await native.dispose(); }
+    });
     it('activates the actual manifest through public Connect, held reads, committed writes and Forget', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'dbw-manifest-')); directories.push(directory);
         const path = join(directory, 'selected.sqlite');
@@ -203,7 +236,8 @@ describe('semantic database Action runtime', () => {
                 }) };
             } });
             const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
-            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions } });
+            const logger = { debug() {}, info() {}, error() {}, diagnostic() {}, warn: vi.fn() };
+            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions, logger } });
             // A native Action always carries the routed Machine and invocation identity.
             const identity = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
                 agentCaller: false, authority: 'present_user' as const };
@@ -225,6 +259,7 @@ describe('semantic database Action runtime', () => {
                 expect(readSourceCatalog).toHaveBeenCalledTimes(12);
                 expect(readSourceCatalog).toHaveBeenLastCalledWith('automation.event.sources.list',
                     expect.objectContaining({ transport: { kind: 'checkpointedPull' } }), expect.anything());
+                await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(6));
             } finally { await kit.dispose(); }
         });
         it('preserves native settlement when connection cleanup rejects', async () => {

@@ -62,7 +62,7 @@ export async function emitDatabaseFindingObservation(input: Readonly<{
     /** The producer retains this fact when replaying the same evidence. */
     observationReceivedAt: number;
     observedDelta: 0 | 1;
-}>, context: PluginInvocationContext): Promise<void> {
+}>, context: PluginInvocationContext): Promise<Readonly<{ code: string }> | undefined> {
     const subject = AutomationDatabaseFindingSubjectV1ProtocolSchema.parse(input.subject);
     const observation = input.observation;
     const source = { v: 1 as const, subject, sourceScope: observation.sourceScope };
@@ -78,8 +78,10 @@ export async function emitDatabaseFindingObservation(input: Readonly<{
         subjectContexts: [{ role: 'operand', subject }],
     };
     // One completed read supplies the Machine-wide source and its exact Database source.
-    await Promise.all([
+    const dispositions = await Promise.all([
         databaseFindingEventSourceInstanceId({ v: 1, sourceScope: observation.sourceScope }),
         databaseFindingEventSourceInstanceId(source),
     ].map(sourceInstanceId => admitCheckpointedPluginEventObservationV1({ ...evidence, sourceInstanceId }, context)));
+    const unsettled = dispositions.find(disposition => disposition.kind === 'unsettled');
+    return unsettled && (unsettled.failure ?? { code: 'action_failed' });
 }

@@ -79,17 +79,19 @@ export function createDatabaseRuntime(options: Readonly<{
         }
         if (result.ok && result.operation === 'stats.read' && result.observation.status === 'available'
             && result.observation.group !== 'indexAdvice') {
-            try {
-                const observation = projectDatabaseFindingObservation(result.observation, sourceScope, context);
+            // Finding delivery consumes the completed observation under the original invocation.
+            const stats = result.observation;
+            void (async () => {
+                const observation = projectDatabaseFindingObservation(stats, sourceScope, context);
                 const subject = projectAutomationDatabaseFindingSubjectV1(observation.sourceScope.serverId, input.target);
-                await emitDatabaseFindingObservation({ observation, subject,
+                const unsettled = await emitDatabaseFindingObservation({ observation, subject,
                     observationReceivedAt: Date.now(), observedDelta: 1 }, context);
-            } catch (error) {
-                // The read has settled; finding emission cannot replace the result.
+                if (unsettled) context.services.logger.warn('Database finding observation was not emitted', { code: unsettled.code });
+            })().catch((error: unknown) => {
                 context.services.logger.warn('Database finding observation was not emitted', {
                     code: error instanceof PluginError ? error.code : 'action_failed',
                 });
-            }
+            });
         }
         if (writeAudit) {
             context.services.logger.info('Database write committed', {
