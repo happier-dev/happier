@@ -1,3 +1,4 @@
+import type { SessionTurnsProjectionV1, SessionTurnV1 } from '@happier-dev/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 describe('sendSessionMessage', () => {
@@ -17,6 +18,8 @@ describe('sendSessionMessage', () => {
     type SendWaitRowsOptions = Readonly<{
         limit100RowsByCall?: readonly (readonly unknown[])[];
         sessionSnapshot?: Record<string, unknown>;
+        fetchTurns?: () => Promise<SessionTurnsProjectionV1 | null>;
+        timeoutMs?: number;
     }>;
 
     async function sendAndWaitForRowsAfterCurrentUser(
@@ -65,10 +68,12 @@ describe('sendSessionMessage', () => {
             pendingPermissionRequestCount: 0,
             pendingUserActionRequestCount: 0,
         };
+        const fetchSessionTurnsProjection = vi.fn(options.fetchTurns ?? (async () => null));
         const fetchSessionById = vi.fn(async () => ({
             ...defaultSessionSnapshot,
             ...(options.sessionSnapshot ?? {}),
         }));
+        vi.doMock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionById, fetchSessionTurnsProjection }));
         const callSessionRpc = vi.fn(async (params: { request: { selector: { localId: string } } }) => ({ ok: true, result: 'dispatch_issued', localId: params.request.selector.localId }));
         const waitForIdleViaSocket = vi.fn(async () => ({ idle: true as const, observedAt: 456 }));
 
@@ -78,9 +83,6 @@ describe('sendSessionMessage', () => {
         }));
         vi.doMock('@/api/session/transcriptMessageLookup', () => ({
             waitForTranscriptEncryptedMessageByLocalId,
-        }));
-        vi.doMock('@/session/transport/http/sessionsHttp', () => ({
-            fetchSessionById,
         }));
         vi.doMock('@/session/transport/rpc/sessionRpc', () => ({
             callSessionRpc,
@@ -117,7 +119,7 @@ describe('sendSessionMessage', () => {
             idOrPrefix: 'sess-1',
             message: 'hello',
             wait: true,
-            timeoutMs: 50,
+            timeoutMs: options.timeoutMs ?? 50,
             localId: 'local-user',
         });
 
@@ -125,6 +127,7 @@ describe('sendSessionMessage', () => {
             result,
             fetchEncryptedTranscriptPageAfterSeq,
             waitForIdleViaSocket,
+            fetchSessionTurnsProjection,
         };
     }
 
@@ -710,6 +713,82 @@ describe('sendSessionMessage', () => {
             code: 'wait_failed',
         });
         expect(readPendingQueueV2DeliveryByLocalIdFromServer).toHaveBeenCalled();
+    });
+
+    describe('anchored turns projection fallback', () => {
+        const codexRows = [
+            { ...rawAcpMessage('reply'), meta: { happierStreamSegmentV1: { v: 1, segmentId: 'stream' } } },
+            { role: 'agent', content: { type: 'codex', data: { type: 'token_count' } } },
+            { role: 'agent', content: { type: 'event', data: { type: 'ready' } } },
+        ];
+        const completedTurn: SessionTurnV1 = {
+            turnId: 'turn-1', provider: 'codex', status: 'completed',
+            startedAt: 100, updatedAt: 103, terminalAt: 103,
+            transcriptAnchors: { startUserMessageSeq: 7, endSeqInclusive: 9 },
+        };
+        const failedTurn: SessionTurnV1 = {
+            ...completedTurn,
+            status: 'failed',
+            lastRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', code: 'unknown',
+                source: 'provider_session_error', occurredAt: 103, sanitizedPreview: 'Provider failed',
+            },
+        };
+        const projection = (turn: SessionTurnV1): SessionTurnsProjectionV1 => ({
+            v: 1, sessionId: 'sess-1', updatedAt: 103, turns: [turn],
+        });
+
+        it.each([
+            ['completion by start sequence', completedTurn, { ok: true, waited: true }],
+            ['completion by included user sequence', { ...completedTurn, transcriptAnchors: { userMessageSeqs: [6, 7], endSeqInclusive: 9 } }, { ok: true, waited: true }],
+            ['completion without an end anchor', { ...completedTurn, transcriptAnchors: { startUserMessageSeq: 7 } }, { ok: false, code: 'timeout' }],
+            ['completion for another prompt', { ...completedTurn, transcriptAnchors: { startUserMessageSeq: 6, userMessageSeqs: [6], endSeqInclusive: 9 } }, { ok: false, code: 'timeout' }],
+            ['unanchored completion', { ...completedTurn, transcriptAnchors: undefined }, { ok: false, code: 'timeout' }],
+            ['failure', failedTurn, { ok: false, code: 'wait_failed', message: 'Current turn failed: Provider failed' }],
+            ['cancellation', { ...completedTurn, status: 'cancelled' }, { ok: false, code: 'wait_failed', message: 'Current turn cancelled' }],
+        ] as const)('handles projected %s', async (_label, turn, expected) => {
+            const { result } = await sendAndWaitForRowsAfterCurrentUser(codexRows, {
+                fetchTurns: async () => projection(turn),
+            });
+
+            expect(result).toMatchObject(expected);
+        });
+
+        it('prefers transcript failure over projected completion', async () => {
+            const { result, fetchSessionTurnsProjection } = await sendAndWaitForRowsAfterCurrentUser(
+                [...codexRows, rawLifecycle('turn_failed')],
+                { fetchTurns: async () => projection(completedTurn) },
+            );
+
+            expect(result).toEqual({ ok: false, code: 'wait_failed', message: 'Current turn failed' });
+            expect(fetchSessionTurnsProjection).not.toHaveBeenCalled();
+        });
+
+        it('rechecks a throttled projection at the deadline', async () => {
+            const fetchTurns = vi.fn<() => Promise<SessionTurnsProjectionV1 | null>>()
+                .mockResolvedValueOnce(null)
+                .mockResolvedValue(projection(completedTurn));
+            const { result } = await sendAndWaitForRowsAfterCurrentUser(codexRows, { fetchTurns });
+
+            expect(result).toMatchObject({ ok: true, waited: true });
+            expect(fetchTurns).toHaveBeenCalledTimes(2);
+        });
+
+        it('retries projection read errors at most once per 500 ms', async () => {
+            const readTimes: number[] = [];
+            const { result } = await sendAndWaitForRowsAfterCurrentUser(codexRows, {
+                timeoutMs: 2_000,
+                fetchTurns: async () => {
+                    readTimes.push(Date.now());
+                    if (readTimes.length === 1) throw new Error('temporary projection read error');
+                    return projection(completedTurn);
+                },
+            });
+
+            expect(result).toMatchObject({ ok: true, waited: true });
+            expect(readTimes).toHaveLength(2);
+            expect(readTimes[1] - readTimes[0]).toBeGreaterThanOrEqual(500);
+        });
     });
 
     it('does not report waited success when socket idle only observed a bare ready event after the current user turn', async () => {

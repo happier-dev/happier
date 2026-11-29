@@ -33,7 +33,7 @@ import {
   isSessionUserMessage,
   type SessionTurnActivity,
 } from '@/session/query/detectSessionTurnInFlight';
-import { commitSessionStoredMessage, fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import { commitSessionStoredMessage, fetchSessionById, fetchSessionTurnsProjection, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import { PROVIDER_OBSERVED_USER_PROMPT_META_KEY } from '@/session/shared/providerObservedUserPrompt';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
@@ -406,6 +406,7 @@ async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Readonly<{
   localId: string;
   materializedSeq: number;
   ctx: SessionEncryptionContext;
+  readTurnsProjection: () => ReturnType<typeof fetchSessionTurnsProjection>;
 }>): Promise<AssistantTurnOutcome> {
   const afterSeq = Math.max(0, Math.trunc(params.materializedSeq) - 1);
   const rows = await fetchEncryptedTranscriptPageAfterSeq({
@@ -435,24 +436,36 @@ async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Readonly<{
     }
   }
 
-  return sawCompletion ? { kind: 'completed' } : { kind: 'missing' };
+  if (sawCompletion) return { kind: 'completed' };
+
+  // Some providers publish only streamed text and a bare ready in the transcript.
+  const projection = await params.readTurnsProjection();
+  const turn = projection?.turns.find(({ transcriptAnchors }) =>
+    transcriptAnchors?.startUserMessageSeq === currentUserSeq
+    || transcriptAnchors?.userMessageSeqs?.includes(currentUserSeq),
+  );
+  if (turn?.status === 'completed' && typeof turn.transcriptAnchors?.endSeqInclusive === 'number') {
+    return { kind: 'completed' };
+  }
+  if (turn?.status === 'failed' || turn?.status === 'cancelled') {
+    return {
+      kind: 'failed',
+      message: formatStructuredTurnFailureMessage(turn.status, readStructuredIssuePreview(turn.lastRuntimeIssue)),
+    };
+  }
+  return { kind: 'missing' };
 }
 
 async function waitForAssistantOutcomeAfterCurrentUserTurn(params: Readonly<{
-  token: string;
-  sessionId: string;
-  localId: string;
-  materializedSeq: number;
-  ctx: SessionEncryptionContext;
+  readOutcome: (finalAttempt: boolean) => Promise<AssistantTurnOutcome>;
   maxWaitMs: number;
 }>): Promise<AssistantTurnOutcome> {
   const deadlineMs = Date.now() + Math.max(1, Math.trunc(params.maxWaitMs));
-  let lastAttempt = false;
 
-  while (Date.now() <= deadlineMs) {
-    lastAttempt = true;
+  for (;;) {
+    const finalAttempt = Date.now() >= deadlineMs;
     try {
-      const outcome = await readAssistantTurnOutcomeAfterCurrentUserTurn(params);
+      const outcome = await params.readOutcome(finalAttempt);
       if (outcome.kind !== 'missing') {
         return outcome;
       }
@@ -460,18 +473,10 @@ async function waitForAssistantOutcomeAfterCurrentUserTurn(params: Readonly<{
       // Missing proof is not success. Keep polling until the caller's wait budget expires.
     }
 
+    if (finalAttempt) return { kind: 'missing' };
     const remainingMs = deadlineMs - Date.now();
-    if (remainingMs <= 0) {
-      break;
-    }
-    await sleep(Math.min(100, remainingMs));
+    if (remainingMs > 0) await sleep(Math.min(100, remainingMs));
   }
-
-  if (!lastAttempt) {
-    return readAssistantTurnOutcomeAfterCurrentUserTurn(params)
-      .catch((): AssistantTurnOutcome => ({ kind: 'missing' }));
-  }
-  return { kind: 'missing' };
 }
 
 export async function sendSessionMessage(params: Readonly<{
@@ -771,14 +776,22 @@ export async function sendSessionMessage(params: Readonly<{
         message: projectedFailure,
       };
     }
-    const assistantTurnOutcomeParams = {
+    let nextTurnsProjectionReadAt = 0;
+    const readOutcome = (finalAttempt = false) => readAssistantTurnOutcomeAfterCurrentUserTurn({
       token: params.credentials.token,
-      sessionId: sessionId,
+      sessionId,
       localId: materialized.localId,
       materializedSeq: materialized.seq,
       ctx: sessionTarget.ctx,
-    };
-    const initialAssistantTurnOutcome = await readAssistantTurnOutcomeAfterCurrentUserTurn(assistantTurnOutcomeParams)
+      readTurnsProjection: async () => {
+        const now = Date.now();
+        // The deadline check must see fresh proof even if the previous read was recent.
+        if (!finalAttempt && now < nextTurnsProjectionReadAt) return null;
+        nextTurnsProjectionReadAt = now + 500;
+        return fetchSessionTurnsProjection({ token: params.credentials.token, sessionId });
+      },
+    });
+    const initialAssistantTurnOutcome = await readOutcome()
       .catch((): AssistantTurnOutcome => ({ kind: 'missing' }));
     if (initialAssistantTurnOutcome.kind === 'failed') {
       return {
@@ -796,7 +809,7 @@ export async function sendSessionMessage(params: Readonly<{
       };
     }
     const assistantTurnOutcome = await waitForAssistantOutcomeAfterCurrentUserTurn({
-      ...assistantTurnOutcomeParams,
+      readOutcome,
       maxWaitMs: Math.max(1, deadlineMs - Date.now()),
     });
     if (assistantTurnOutcome.kind === 'failed') {
