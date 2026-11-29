@@ -194,7 +194,10 @@ export function buildActionExecutorContextForRpc(
         ...(runtimeAccountId ? { runtimeAccountId } : {}),
         ...(externalActionExecutionAuthorization
             ? { externalActionExecutionAuthorization,
-                serverIdentityId: externalActionExecutionAuthorization.binding.serverIdentityId } : {}),
+                serverIdentityId: externalActionExecutionAuthorization.binding.serverIdentityId,
+                ...(localActionContext?.externalActionExecutionAuthorization === externalActionExecutionAuthorization
+                    && localActionContext.signExternalActionApprovalInput
+                    ? { signExternalActionApprovalInput: localActionContext.signExternalActionApprovalInput } : {}) } : {}),
         ...(localActionContext?.presentUserConfirmation
             ? { presentUserConfirmation: localActionContext.presentUserConfirmation } : {}),
         ...(params.signal ? { signal: params.signal } : {}),

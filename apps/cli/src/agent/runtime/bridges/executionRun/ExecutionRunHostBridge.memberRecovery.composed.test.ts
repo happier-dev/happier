@@ -6,6 +6,9 @@ const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
+import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { completeExecutionRunServiceActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -47,6 +50,10 @@ import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatch
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import nacl from 'tweetnacl';
 
@@ -55,7 +62,7 @@ it.each([
   { ambientAccountId: 'custodian', machineIngress: false, cliIngress: false },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: true },
-  { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false, hosted: true },
+  { ambientAccountId: 'custodian', machineIngress: true, cliIngress: true, hosted: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false, hosted: true, agentIngress: true },
 ])('starts a new Review round with retained requester and authored Role under ambient Account $ambientAccountId (Machine ingress $machineIngress, CLI $cliIngress, hosted $hosted, Session Agent $agentIngress)', async ({ ambientAccountId, machineIngress, cliIngress, hosted, agentIngress }) => {
   const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-round-account-' });
@@ -79,7 +86,9 @@ it.each([
       const sessionId = agentIngress || ambientAccountId && !machineIngress ? fixture.session.sessionId : null;
       const useRequesterModelReader = machineIngress && !agentIngress;
       const locator = { providerId: 'github', repository: 'example/reviewer', number: 1 };
-      const sourceAction = { action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' }, input: { number: 1 } };
+      const directHostedIngress = hosted && cliIngress;
+      const sourceAction = { action: { pluginId: directHostedIngress ? 'example.review-forge' : 'happier.scm.forge.github',
+        localId: 'triage/list-github-changed-files' }, input: { number: 1 } };
       const baseOid = 'a'.repeat(40);
       const hostedPage = (headOid: string, added: string) => ({ kind: 'changedFiles',
         rows: [{ path: 'remote-only.ts', status: 'modified', diffAvailable: true,
@@ -135,6 +144,7 @@ it.each([
       } });
       const custody = machineIngress ? await admitRequesterAccountActionContext({ authorization, credentials: fixture.credentials,
         serverId: requester.serverId, serverIdentityId: 'fixture-home', serverHttpBaseUrl: fixture.serverHttpBaseUrl,
+        ...(directHostedIngress ? { invocation: { surface: 'cli', authority: 'present_user', caller: { kind: 'host' } } } : {}),
         isCurrent: async () => true }) : null;
       const originalAuthorization = custody?.authorization;
       const requesterContext = readRequesterAccountActionContext(originalAuthorization);
@@ -143,6 +153,25 @@ it.each([
         ? rebindRequesterAccountActionContext(originalAuthorization, originalAuthorization, { ...requesterContext, readNativeOfferedModel })
         : undefined;
       if (hosted && !roundAuthorization) throw new Error('Missing requester authorization');
+      // Use a committed contribution at the forge boundary so the signed-context
+      // check runs before the fixture supplies the page from the hosted repository.
+      const forge = directHostedIngress ? definePlugin({ id: sourceAction.action.pluginId, version: '1.0.0',
+        entrypoints: { daemon: './daemon.mjs' }, actions: { [sourceAction.action.localId]: {
+          title: 'Read hosted comparison', dangerLevel: 'safe', readOnly: true, surfaces: ['cli'],
+          inputSchema: { type: 'object', properties: { number: { type: 'integer' }, comparison: { type: 'boolean' } },
+            required: ['number', 'comparison'], additionalProperties: false },
+          run: () => hostedPage('c'.repeat(40), 'fresh hosted evidence'),
+        } }, }) : null;
+      const forgeRuntime = forge ? await runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, () => createAuthoredAdmittedPluginRuntimeFixture({
+        plugins: [{ manifest: forge.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+          instantiateCommittedModule: () => ({ activate: forge.activate }) }],
+        runtimeOptions: { externalActionHomeBinding: { serverId: requester.serverId, serverIdentityId: 'fixture-home' } },
+      })) : null;
+      const forgeExecutor = forgeRuntime && createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        invokeContributedAction: createCommittedContributedActionInvoker({
+          acquireRuntimeRegistryLease: () => forgeRuntime.controller.acquireRuntimeRegistry(),
+        }),
+      });
       const requesterRead = vi.fn<NonNullable<typeof authorization.requesterAccountExecutor>['execute']>(
         async (actionId, input, context) => {
           expect(actionId).toBe('action.invoke');
@@ -151,6 +180,7 @@ it.each([
             custodianAccountId: 'custodian' });
           expect(context?.requiredContributedActionDangerLevel).toBe('safe');
           if (sessionActionOrigin) expect(context?.actionCaller).toEqual(sessionActionOrigin.caller);
+          if (forgeExecutor) return await forgeExecutor.execute(actionId, input, context);
           return { ok: true, result: hostedPage('c'.repeat(40), 'fresh hosted evidence') };
         });
       const admittedRoundAuthorization = hosted && roundAuthorization
@@ -172,14 +202,22 @@ it.each([
         const rpc = new RpcHandlerManager({ scopePrefix: requester.machineId, localMachineId: requester.machineId, encryptionMode: 'plain' });
         registerExecutionRunActionRpcHandlers(rpc, { executor: machineActions, defaultSessionId: null,
           machineId: requester.machineId, serverId: requester.serverId });
+        const privateKey = nacl.sign.keyPair().secretKey;
+        let carryApprovalSigner = true;
         const cli = cliIngress ? createCliActionDeps({ token: fixture.credentials.token, credentials: fixture.credentials,
           sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: requester.serverId,
           serverHttpBaseUrl: fixture.serverHttpBaseUrl, serverIdentityId: 'fixture-home',
           externalActionMachineInstallationId: requester.installationId,
-          externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey }) : null;
+          externalActionMachineRequestPrivateKey: privateKey,
+          ...(directHostedIngress ? { machineActionDirectTargetTransport: { machineId: requester.machineId,
+            invoke: (method, input, options) => rpc.invokeLocal(method, input, { ...options,
+              rpcContext: { callerAuthority: 'present_user', callerInputAuthorization: admittedRoundAuthorization },
+              localActionContext: { ...options?.localActionContext, actionAutomationPort } }),
+          } } : {}),
+        }) : null;
         // Machine RPC is the OS/network boundary. Only the real caller's signed
         // requester context reaches the registered receiver; bare RPC has none.
-        const transport = cliIngress ? vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async input => await rpc.invokeLocal(input.method, input.request, {
+        const transport = cliIngress && !directHostedIngress ? vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async input => await rpc.invokeLocal(input.method, input.request, {
           rpcContext: { callerAuthority: 'present_user',
             ...(input.externalAction?.context.externalActionExecutionAuthorization
               ? { callerInputAuthorization: input.externalAction.context.externalActionExecutionAuthorization } : {}) },
@@ -191,11 +229,18 @@ it.each([
         const startRound = async () => {
           if (cli) {
             try {
+              const roundContext: ActionExecutorContext = directHostedIngress && carryApprovalSigner
+                ? { signExternalActionApprovalInput: ({ actionId, input, target, authorization, requesterConfirmation, sessionTargetsV1 }) => (
+                  signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId, input, target, privateKey,
+                    ...(requesterConfirmation ? { requesterConfirmation } : {}), ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) })) }
+                : {};
               return completeExecutionRunServiceActionResult('execution.run.action', await cli.executionRunAction!(null, request, {
                 surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'next-round',
                 serverId: requester.serverId, exactMachineId: requester.machineId, runtimeAccountId: requester.accountId,
                 externalActionExecutionAuthorization: admittedRoundAuthorization!,
                 externalActionTarget: { kind: 'machine', machineId: requester.machineId },
+                ...(directHostedIngress ? { runtimeAccountContext: { ...roundContext, serverId: requester.serverId,
+                  runtimeAccountId: requester.accountId, externalActionExecutionAuthorization: admittedRoundAuthorization } } : {}),
               }));
             } catch (error) {
               const failure = readActionFailureEnvelope(error);
@@ -248,7 +293,12 @@ it.each([
         const comparisonId = input.comparisonId;
         await expect(runWithScmAccountScope(requester.accountId, () => readCapturedScmComparison({
           cwd: repository.rootPath, ...(sessionId ? { sessionId } : {}), comparisonId }))).resolves.toMatchObject({ comparison: { id: comparisonId } });
-        if (hosted) {
+        if (directHostedIngress) {
+          carryApprovalSigner = false;
+          expect(await executeRound()).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable', effectAttempted: false });
+          expect((await records.read(reviewRound.reviewId))?.rounds).toHaveLength(2);
+          carryApprovalSigner = true;
+        } else if (hosted) {
           const denied = { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden',
             details: { actionHandlerInvocation: 'notStarted' }, effectAttempted: false } as const;
           requesterRead.mockResolvedValueOnce(denied);
@@ -284,6 +334,7 @@ it.each([
       } finally {
         restoreTransport?.();
         actionAutomationPort.dispose();
+        await forgeRuntime?.dispose();
         await custody?.dispose();
       }
     } });

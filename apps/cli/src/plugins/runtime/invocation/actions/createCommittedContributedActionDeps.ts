@@ -176,7 +176,9 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
       context.externalActionExecutionAuthorization !== undefined
       && externalActionContext === null
     ) {
-      return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
+      return projectContributedActionFailure({ errorCode: 'approval_context_unavailable',
+        error: 'The machine did not receive the complete signed approval context for this action.',
+        actionHandlerInvocation: 'notStarted' });
     }
     if (hasCarriedConsent) {
       const wrapper = { action,
