@@ -58,6 +58,8 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSessionDisplayNameProjections, useSetting } from '@/sync/domains/state/storage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
+import { DiscussionListSelection } from './DiscussionListSelection';
 
 const SKELETON_ROWS = [0, 1, 2] as const;
 
@@ -460,6 +462,17 @@ function DiscussionsListReady(props: Readonly<{
     }, [active.items, active.status, archived.items, archived.nextCursor, archived.status, archivedExpanded, attention, collection.archivedExistence,
         column, filters, projection.items, searched, searching, view.bound]);
 
+    const selectableKeys = React.useMemo(() => items.flatMap(item => item.kind === 'human_discussion' || item.kind === 'archived_discussion'
+        ? [item.discussion.id] : []), [items]);
+    const selectionRows = React.useMemo(() => new Map([...active.items, ...archived.items, ...searched.items].map(row => [row.id, row])),
+        [active.items, archived.items, searched.items]);
+    const eligibleKeys = React.useMemo(() => [...selectionRows.keys()], [selectionRows]);
+    const selectionStore = useListMultiSelectionController({
+        scopeKey: JSON.stringify([props.scope.serverId, props.scope.accountId, anchorSessionId ?? null, view.selectedSpaceId]),
+        visibleOrderedKeys: selectableKeys, eligibleKeys,
+    });
+    const selectionBar = <DiscussionListSelection store={selectionStore} rows={selectionRows} repository={repository}
+        serverId={props.scope.serverId} active={focused && focusEligible && presented} />;
     const activeCount = active.nextCursor === null && active.items.length > 0 ? active.items.length : undefined;
     const renderItem = React.useCallback(({ item, index }: Readonly<{ item: DiscussionListItem; index: number }>) => {
         const next = items[index + 1];
@@ -490,6 +503,7 @@ function DiscussionsListReady(props: Readonly<{
             case 'recency_group':
                 return <CollectionListGroupLabel testID={`discussions-column-group-${item.group}`} title={recencyGroupTitle(item.group)} />;
             case 'human_discussion':
+            case 'archived_discussion':
                 return ordered(
                     <DiscussionRow
                         discussion={item.discussion}
@@ -504,6 +518,7 @@ function DiscussionsListReady(props: Readonly<{
                     word={attention.get(item.discussion.id)?.word}
                         agentName={attention.get(item.discussion.id)?.agentName}
                         selected={activeDiscussionKey === item.discussion.id}
+                        multiSelection={selectionStore}
                         onOpenDiscussion={openDiscussion}
                     />
                 );
@@ -572,15 +587,6 @@ function DiscussionsListReady(props: Readonly<{
                         <Text style={styles.archivedLabel}>{t('session.collaboration.discussion.archived')}</Text>
                     </Pressable>
                 );
-            case 'archived_discussion':
-                return ordered(<DiscussionRow discussion={item.discussion} viewerAccountId={viewerAccountId} geometry={column ? 'column' : 'pane'}
-                    serverId={props.address.serverId} approvalArtifactId={attention.get(item.discussion.id)?.approvalArtifactIds[0]}
-                    statusWords={statusWords} presented={presented}
-                    attentionReason={attention.get(item.discussion.id)?.attentionReason ?? null}
-                    attentionType={attention.get(item.discussion.id)?.attentionType ?? null}
-                        word={attention.get(item.discussion.id)?.word}
-                    agentName={attention.get(item.discussion.id)?.agentName}
-                    selected={activeDiscussionKey === item.discussion.id} onOpenDiscussion={openDiscussion} />);
             case 'archived_loading':
                 return <View style={styles.center}><ActivitySpinner size="small" /></View>;
             case 'search_more':
@@ -657,7 +663,7 @@ function DiscussionsListReady(props: Readonly<{
                 title={t('session.collaboration.discussion.title')}
                 // The title names the space and opens its menu (R9, the Sessions title chevron).
                 titleControl={spaceHeader.titleControl}
-                strip={<>{spaceHeader.strip}{spaceHeader.overlays}</>}
+                strip={<>{spaceHeader.strip}{spaceHeader.overlays}{selectionBar}</>}
                 conditions={spaceHeader.conditionRow}
                 // A narrowed column counts what it shows, once that answer is whole.
                 count={searching || filter !== 'all' ? narrowedCount : activeCount ?? null}
@@ -711,6 +717,7 @@ function DiscussionsListReady(props: Readonly<{
         : null;
     return (
         <View style={styles.root} testID="session-discussion-activity-list">
+            {selectionBar}
             {staleReason ? (
                 <View style={styles.freshness}>
                     <SurfaceFreshnessLine

@@ -31,6 +31,9 @@ import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { useSessionDisplayNameProjections } from '@/sync/store/hooks';
 import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
+import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
 
 /** The protocol supplies at most three recent authors. */
 const AUTHOR_AVATAR_PX = 20;
@@ -248,6 +251,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
     viewerAccountId: string;
     onOpenDiscussion: (discussionId: string, title?: string | null) => void;
     selected?: boolean;
+    multiSelection?: ListMultiSelectionStore;
     /** `column`: a row of the Discussions column, on the list anatomy's gutter and selected chip. */
     geometry?: 'pane' | 'column';
     /** What needs the viewer here, from the list's attention projection. */
@@ -262,6 +266,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
     presented?: boolean;
 }>): React.ReactElement {
     const { discussion } = props;
+    const selection = useCollectionRowSelection(props.multiSelection, discussion.id);
     const workStatus = resolveWorkStatusTone({ kind: 'discussion', facts: props });
     const { theme } = useUnistyles();
     const selectedFill = useCollectionRowSelectedOnPlaneFill();
@@ -299,7 +304,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
         accountId,
         { serverId: props.serverId, accountId: props.viewerAccountId },
     );
-    const selected = props.selected ?? false;
+    const selected = selection.isSelectionMode ? selection.isSelected : props.selected ?? false;
     // The amber dot alone says it needs the viewer (ruling 2026-11-01): the "Needs you" heading carries the meaning,
     // and the word sits beside the dot only with status words on; the dot is also the request's peek.
     const statusGlyph = (column || requestRef !== null) && resolveWorkStatusRowMark(workStatus) !== 'none'
@@ -348,7 +353,8 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
         <Item
             rowRole="item"
             testID={`session-discussion-row-${discussion.id}`}
-            accessibilityRole="button"
+            accessibilityRole={selection.isSelectionMode ? 'checkbox' : 'button'}
+            accessibilityChecked={selection.isSelectionMode ? selection.isSelected : undefined}
             accessibilityLabel={buildDiscussionRowAccessibilityLabel({
                 title,
                 // The glyph's state is spoken first, as its word.
@@ -360,7 +366,10 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
             })}
             selected={selected}
             rightElementOutsidePressable={requestRef !== null}
-            onPress={() => props.onOpenDiscussion(discussion.id, discussion.title)}
+            onPress={event => { if (!selection.selectOnPress(event)) props.onOpenDiscussion(discussion.id, discussion.title); }}
+            onLongPress={selection.onLongPress}
+            onFocus={selection.onFocus}
+            onKeyDown={props.multiSelection ? selection.onKeyDown : undefined}
             {...(column ? {
                 pressableStyle: selected ? [collectionListStyles.row, selectedFill] : collectionListStyles.row,
                 style: resolveHappierCollectionListRowPadding(0),
@@ -369,7 +378,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
             density="compact"
             showChevron={false}
             showDivider={false}
-            {...(column ? { leftElement: mark } : {
+            {...(selection.isSelectionMode ? { leftElement: <SelectionCheckGlyph state={selection.isSelected ? 'checked' : 'unchecked'} /> } : column ? { leftElement: mark } : {
                 // A pane row's one face takes the pane's icon slot itself, so its title starts on the same
                 // text edge as Followers and Following beneath it.
                 icon: authors[0] ? <View testID={`session-discussion-row-recent-authors-${discussion.id}`}>

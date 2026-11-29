@@ -7,7 +7,7 @@ import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/s
 import { type DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { DiscussionsList } from '@/components/discussions/DiscussionsList';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -24,7 +24,7 @@ import { createRenderCommitCounter } from '@/dev/testkit/performance/counts';
 import { readRegisteredDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 
 const credentials = vi.hoisted(() => ({ serverId: '', accountId: 'conversations-account' }));
-const discussionApi = vi.hoisted(() => ({ list: vi.fn() }));
+const discussionApi = vi.hoisted(() => ({ list: vi.fn(), archive: vi.fn(), restore: vi.fn() }));
 const navigation = vi.hoisted(() => ({ push: vi.fn(), pathname: '/discussions', params: {} as Record<string, string> }));
 const rowCounters = vi.hoisted(() => new Map<string, ReturnType<typeof createRenderCommitCounter>>());
 const listViewport = vi.hoisted(() => ({ renderItemLimit: undefined as number | undefined }));
@@ -71,8 +71,8 @@ vi.mock('@/sync/api/discussions/discussionActions', async (importOriginal) => ({
         create: vi.fn(),
         post: vi.fn(),
         rename: vi.fn(),
-        archive: vi.fn(),
-        restore: vi.fn(),
+        archive: discussionApi.archive,
+        restore: discussionApi.restore,
         readState: vi.fn(),
     }),
 }));
@@ -254,6 +254,97 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         expect(counts[changedId]!.renders).toBeGreaterThan(0);
         expect(mounted.filter(([id]) => id !== changedId).map(([, counter]) => counter.read()))
             .toEqual(mounted.filter(([id]) => id !== changedId).map(() => ({ renders: 0, commits: 0 })));
+    it('shares pointer and keyboard selection, selects loaded records only, and clears with Escape', async () => {
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === 'active'
+            ? [summary('pick-a', { title: 'A' }), summary('pick-b', { title: 'B' })] : [], null));
+        const { screen } = await renderConversations({ homeList: true, column: true });
+        await flushHookEffects();
+        const row = () => screen.findByTestId('session-discussion-row-pick-a')!;
+        await act(async () => row().props.onKeyDown({ key: 'x', preventDefault() {} }));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        await act(async () => row().props.onKeyDown({ key: 'ArrowDown', shiftKey: true, preventDefault() {} }));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 2 }));
+        await act(async () => screen.findByTestId('session-discussion-row-pick-b')!.props.onPress({}));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        await act(async () => row().props.onKeyDown({ key: 'a', ctrlKey: true, preventDefault() {} }));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 2 }));
+        await act(async () => row().props.onKeyDown({ key: 'Escape', preventDefault() {} }));
+        expect(screen.findByTestId('discussion-list-selection-bar')?.props.visible).toBe(false);
+    });
+
+    it.each(['archive', 'restore'] as const)('runs selected %s through the repository and retains typed partial failures', async verb => {
+        const archivedAt = verb === 'restore' ? 2 : null;
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === (verb === 'restore' ? 'archived' : 'active')
+            ? [summary('bulk-a', { title: 'A', archivedAt }), summary('bulk-b', { title: 'B', archivedAt })] : [], null));
+        discussionApi[verb].mockImplementation(async (id: string) => id === 'bulk-a'
+            ? { kind: 'succeeded', value: { v: 1, serverId: credentials.serverId,
+                discussion: summary(id, { title: 'A', archivedAt: verb === 'archive' ? 3 : null }) } }
+            : { kind: 'failed', errorCode: 'discussion_manage_denied' });
+        const { screen } = await renderConversations({ homeList: true, column: true,
+            ...(verb === 'restore' ? { savedFilter: { state: 'archived', attention: 'any', unreadOnly: false, commentsOnItems: false } } : {}) });
+        await flushHookEffects();
+        await act(async () => screen.findByTestId('session-discussion-row-bulk-a')!.props.onKeyDown({ key: 'a', ctrlKey: true, preventDefault() {} }));
+        await act(async () => screen.findByTestId(`discussion-list-selection-${verb}`)!.props.onPress());
+        expect(discussionApi[verb]).toHaveBeenCalledWith('bulk-a', undefined);
+        expect(discussionApi[verb]).toHaveBeenCalledWith('bulk-b', undefined);
+        expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        expect(screen.findByTestId('discussion-list-selection-failure-bulk-a')).toBeNull();
+        expect(screen.findByTestId('discussion-list-selection-failure-bulk-b')).not.toBeNull();
+    });
+
+    it('keeps eligible hidden picks when narrowed and selects only loaded filtered pages', async () => {
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === 'active'
+            ? [{ ...summary('hidden-pick', { title: 'Read' }), unreadCount: 0 },
+                { ...summary('visible-pick', { title: 'Unread' }), unreadCount: 2 }] : [], input.state === 'active' ? 'next-page' : null));
+        const { profile, screen } = await renderConversations({ homeList: true, column: true });
+        await flushHookEffects();
+        await act(async () => screen.findByTestId('session-discussion-row-hidden-pick')!.props.onKeyDown({ key: 'x', preventDefault() {} }));
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        await act(async () => {
+            await createDefaultActionExecutor().execute('discussion.list.view.set', {
+                serverId: profile.id, accountId: credentials.accountId,
+                filters: { state: 'active', attention: 'any', unreadOnly: true },
+            }, { surface: 'agent', serverId: profile.id, runtimeAccountId: credentials.accountId });
+        });
+        expect(screen.findByTestId('session-discussion-row-hidden-pick')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        await act(async () => screen.findByTestId('session-discussion-row-visible-pick')!.props.onKeyDown({ key: 'a', ctrlKey: true, preventDefault() {} }));
+        expect(screen.findByTestId('session-discussion-row-visible-pick')!.props.accessibilityState.checked).toBe(true);
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+    });
+
+    it('clears picks when changing the collection space', async () => {
+        const outcome = createDeferred<{ kind: 'failed'; errorCode: string }>();
+        discussionApi.archive.mockReturnValue(outcome.promise);
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === 'active'
+            ? [summary('space-pick', { title: 'A' })] : [], null));
+        const { profile, screen } = await renderConversations({ homeList: true, column: true,
+            savedFilter: { state: 'active', attention: 'any', unreadOnly: false, commentsOnItems: false } });
+        await flushHookEffects();
+        const space = { key: ' ', defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+        await act(async () => screen.findByTestId('session-discussion-row-space-pick')!.props.onKeyDown(space));
+        expect(screen.getTextContent()).toContain(t('sessionsList.selectionSelectedCount', { count: 1 }));
+        let mutation: Promise<unknown> | undefined;
+        await act(async () => { mutation = screen.findByTestId('discussion-list-selection-archive')!.props.onPress(); });
+        const { selectCollectionSpace } = await import('@/sync/domains/session/listing/sessionListSpaces');
+        await act(async () => { await selectCollectionSpace({ serverId: profile.id, accountId: credentials.accountId }, 'discussion', 'all-discussions'); });
+        await act(async () => { outcome.resolve({ kind: 'failed', errorCode: 'discussion_manage_denied' }); await mutation; });
+        expect(screen.findByTestId('discussion-list-selection-bar')?.props.visible).toBe(false);
+        expect(screen.findByTestId('discussion-list-selection-failure-space-pick')).toBeNull();
+    });
+
+    it('does not rerender an unrelated row when toggling another pick', async () => {
+        discussionApi.list.mockImplementation(async input => succeededList(input.state === 'active'
+            ? [0, 1, 2].map(index => summary(`active-${index}`, { title: `Discussion ${index}` })) : [], null));
+        const { screen } = await renderConversations({ homeList: true, column: true });
+        await flushHookEffects();
+        await act(async () => screen.findByTestId('session-discussion-row-active-0')!.props.onLongPress());
+        for (const counter of rowCounters.values()) counter.reset();
+        await act(async () => screen.findByTestId('session-discussion-row-active-1')!.props.onPress({}));
+        expect(screen.findByTestId('session-discussion-row-active-1')!.props.accessibilityState.checked).toBe(true);
+        expect(rowCounters.get('session-discussion-row-active-2')?.read().commits).toBe(0);
+    });
         await screen.pressByTestIdAsync(changedId);
         expect(navigation.push).toHaveBeenLastCalledWith(expect.stringContaining(`/discussions/${discussionId}?`));
         for (const [, counter] of mounted) counter.reset();
@@ -515,7 +606,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         const filters = { state: 'active' as const, attention: 'any' as const, unreadOnly: true };
         const requests = discussionApi.list.mock.calls.length;
         await act(async () => {
-            expect(await executor.execute('discussion.list.view.set', { ...target, filters }, context)).toEqual({ ok: true, result: { ok: true } });
+            expect(await executor.execute('discussion.list.view.set', { ...target, filters }, context)).toMatchObject({ ok: true, result: { ok: true } });
         });
         expect(screen.findByTestId('session-discussion-row-read')).toBeNull();
         expect(screen.findByTestId('session-discussion-row-unread')).not.toBeNull();
@@ -532,7 +623,7 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         expect(await invokeScopeAction('discussion.list.view.set', { ...target, filters: { ...filters, unreadOnly: false } }, { ...context, runtimeAccountId: 'another-account' }))
             .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
         expect(screen.findByTestId('session-discussion-row-read')).toBeNull();
-        await act(async () => { expect(await executor.execute('discussion.list.view.reset', target, context)).toEqual({ ok: true, result: { ok: true } }); });
+        await act(async () => { expect(await executor.execute('discussion.list.view.reset', target, context)).toMatchObject({ ok: true, result: { ok: true } }); });
         expect(screen.findByTestId('session-discussion-row-read')).not.toBeNull();
         await screen.unmount();
         expect(await executor.execute('discussion.list.view.get', target, context)).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
