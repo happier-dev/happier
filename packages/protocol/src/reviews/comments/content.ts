@@ -338,7 +338,7 @@ export function splitReviewCommentV1(commentInput: ReviewCommentV1): ReviewComme
       updatedAt: comment.updatedAt,
       serverRevision: comment.serverRevision,
     },
-    sensitive: {
+    sensitive: ReviewCommentSensitiveContentV1Schema.parse({
       anchor: comment.anchor,
       snapshot: comment.snapshot,
       body: comment.body,
@@ -353,7 +353,7 @@ export function splitReviewCommentV1(commentInput: ReviewCommentV1): ReviewComme
       scopeAttribution: comment.scopeAttribution,
       extensions: comment.extensions,
       finding: comment.finding,
-    },
+    }),
   };
 }
 
