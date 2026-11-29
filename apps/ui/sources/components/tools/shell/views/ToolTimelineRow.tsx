@@ -319,15 +319,10 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const { density, iconSize } = deriveToolTimelineDensity(headerDensityDetailLevel);
     const icon = React.useMemo(() => {
         if (iconSize === 18) return headerModel.icon;
-        return buildToolHeaderModel({
-            tool: toolForSession,
-            metadata: props.metadata,
-            iconSize,
-            iconColorPrimary: theme.colors.text.primary,
-            iconColorSecondary: theme.colors.text.secondary,
-            historicalAgentId,
-        }).icon;
-    }, [headerModel.icon, historicalAgentId, iconSize, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
+        return React.isValidElement<{ size?: number }>(headerModel.icon)
+            ? React.cloneElement(headerModel.icon, { size: iconSize })
+            : headerModel.icon;
+    }, [headerModel.icon, iconSize]);
 
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
     const showTaskRunningIndicator = isSubAgentTranscriptTool;

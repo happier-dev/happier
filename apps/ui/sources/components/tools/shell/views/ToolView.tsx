@@ -320,15 +320,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const { density: timelineDensity, iconSize } = deriveToolTimelineDensity(effectiveDetailLevel);
     const icon = React.useMemo(() => {
         if (iconSize === 18) return headerModel.icon;
-        return buildToolHeaderModel({
-            tool,
-            metadata: props.metadata,
-            iconSize,
-            iconColorPrimary: theme.colors.text.primary,
-            iconColorSecondary: theme.colors.text.secondary,
-            historicalAgentId,
-        }).icon;
-    }, [headerModel.icon, historicalAgentId, iconSize, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, tool]);
+        return React.isValidElement<{ size?: number }>(headerModel.icon)
+            ? React.cloneElement(headerModel.icon, { size: iconSize })
+            : headerModel.icon;
+    }, [headerModel.icon, iconSize]);
 
     // Apply the per-tool detail level preference for the timeline card.
     // - title: hide the tool body
