@@ -714,6 +714,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
             isolateInvalidInstalledGenerations: true,
         },
     );
+    const resolveOptionalAccess = (pluginId: string) =>
+        committed?.generations.get(pluginId)?.installation?.optionalAccess
+            ?? Object.freeze([]);
     const committedImmutableGenerationIdsByPluginId = new Map(
         [...(committed?.generations.entries() ?? [])].map(([pluginId, admitted]) => [
             pluginId,
@@ -4454,9 +4457,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             desiredOccurrenceId,
             appliedOccurrenceId,
             applied: appliedOccurrenceId === occurrenceId,
-            selectedAccess: Object.freeze([
-                ...(committed?.generations.get(pluginId)?.installation?.optionalAccess ?? []),
-            ]),
+            selectedAccess: Object.freeze([...resolveOptionalAccess(pluginId)]),
         });
     };
     const resolveVoiceProviderRuntimeLifecycle = (
@@ -4840,10 +4841,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             : {}),
         resolveAutomationEventHistoryGapSource,
         bindAutomationEventWatcherRead: automationAssembly.bindAutomationEventWatcherRead,
-        resolveOptionalAccess(pluginId) {
-            return committed?.generations.get(pluginId)?.installation?.optionalAccess
-                ?? Object.freeze([]);
-        },
+        resolveOptionalAccess,
     });
     const committedTargetActionInvocations = targetActionInvocations;
     const voiceSpeechProviders = createTargetVoiceSpeechRegistry({
@@ -6969,10 +6967,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return resolveCurrentPluginFinalPolicyRuntimes();
         },
         resolveVoiceProviderRuntimeLifecycle,
-        resolveOptionalAccess(pluginId) {
-            return committed?.generations.get(pluginId)?.installation?.optionalAccess
-                ?? Object.freeze([]);
-        },
+        resolveOptionalAccess,
         ...(resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot } : {}),
         get activatedPluginIds() {
             return activatedRegistry.activatedPluginIds;
@@ -7822,8 +7817,19 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 });
             }
 
-            const retainedHostAccess =
-                retainedAgentHostAccessRequests(verified);
+            const optionalAccess = resolveOptionalAccess(binding.pluginId);
+            // The retained declaration bounds the purpose. Current selection
+            // must cover any optional Connected Account request at admission.
+            const retainedHostAccess = retainedAgentHostAccessRequests(verified)
+                .filter(({ request, required }) => (
+                    request.capability !== 'connectedAccounts'
+                    || isPluginHostAccessRequestAuthorizedBySelection({
+                        pluginId: binding.pluginId,
+                        request,
+                        required,
+                        optionalAccess,
+                    })
+                ));
             const currentSourceCustody = readCurrentPluginSourceCustody(
                 binding.pluginId,
             );
