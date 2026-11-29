@@ -242,6 +242,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       // again (for example, a UI typecheck's declaration/compiler phases).
       return await runInherited(env);
     }
+    // Live nested reservations need a value-free discriminator here:
+    // args and cgroups cannot show which inherited field was lost.
+    process.stderr.write(`[admission] inheritance unavailable: ROOT=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT === root ? 'matched' : 'mismatched'} MACHINE=${!env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE ? 'absent' : env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE === machine ? 'matched' : 'mismatched'} SLOT=${env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ? 'present' : 'absent'}\n`);
     if (requireInherited) {
       throw Object.assign(new Error('producer requires inherited native admission'),
         { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });

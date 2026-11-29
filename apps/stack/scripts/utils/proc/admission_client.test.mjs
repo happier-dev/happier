@@ -546,6 +546,32 @@ test('an admitted parent reuses its reservation for its own nested compiler desp
     assert.equal((await fixture.native.brokerStatus()).activeCount, 0);
   });
 
+test('failed modern inheritance diagnoses missing and mismatched fields without their values', async t => {
+  for (const identity of [{}, {
+    HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '/private-parent-root',
+    HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'private-parent-machine',
+    HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: 'private-parent-slot',
+  }]) {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { runAdmittedTask } from ${JSON.stringify(pathToFileURL(clientPath).href)};
+      try {
+        await runAdmittedTask({ root: '/private-child-root', machine: 'private-child-machine',
+          requireInherited: true, env: ${JSON.stringify(identity)} }, () => { throw new Error('unexpected payload'); });
+      } catch (error) { process.stdout.write(error.code ?? error.message); }
+    `], { env: buildNativeAdmissionFixtureEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    assert.deepEqual(await once(child, 'close'), [0, null]);
+    assert.equal(stdout, 'HSTACK_ADMISSION_INHERITANCE_REQUIRED');
+    assert.match(stderr, /ROOT=(?:absent|mismatched)/);
+    assert.match(stderr, /MACHINE=(?:absent|mismatched)/);
+    assert.match(stderr, identity.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT ? /SLOT=present/ : /SLOT=absent/);
+    assert.equal(stderr.trim().split('\n').length, 1);
+    assert.doesNotMatch(stderr, /private-/);
+  }
+});
+
 test('an admitted launcher payload nests hstack-exec without a second broker acquisition',
   { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
     const fixture = await restartFixture(t);
