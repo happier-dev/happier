@@ -821,14 +821,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     } : null;
     // The account this platform acts through, once Configure has named it: Review says which of its plans it is on.
     const platformAccount = onPlatform ? readPreparedPlatformAccount(platformProvider) : null;
+    const authoredCompose = definitionKind === 'compose' && !props.copyFrom && !hasCatalogApp ? composeDocument : undefined;
     const reviewFacts = stepReview ? (
             <ActionConfirmationReviewFacts actionId={stepReview.actionId} actionArgs={stepReview.actionArgs}
-              summaryPlacement="host"
+              summaryPlacement="host" authoredCompose={authoredCompose}
               preview={stepReview.preview} serverId={props.lifetime?.scope.serverId ?? null}
               testID="project-deployments.draft.confirmation" />
           ) : prepared ? (
             <DeploymentCreationReviewFacts review={prepared.review} serverId={props.lifetime?.scope.serverId ?? null}
-              testID="project-deployments.draft" plan={reviewPlan ?? undefined}
+              testID="project-deployments.draft" plan={reviewPlan ?? undefined} authoredCompose={authoredCompose}
               // The chosen platform's declared plans, as its Where card showed them (deploy auto-mode U3).
               cost={onPlatform && platformTarget?.plans?.length ? (platformAccount
                 ? <DeploymentTargetPlansForAccount account={platformAccount} plans={platformTarget.plans} platform={platformTarget.title}

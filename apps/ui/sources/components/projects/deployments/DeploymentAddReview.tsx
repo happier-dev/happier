@@ -9,6 +9,7 @@ import { useStoreAppListing } from '@/components/store/useStoreAppListing';
 import { buildCatalogAppTemplateBindings } from '@/sync/ops/actions/deploymentPublishActions';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { DeploymentAddPortsFacts } from '@/components/approvals/DeploymentAddPortsFacts';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import type { DeploymentTemplateInstantiationReviewV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -40,7 +41,7 @@ type AddOperands = Omit<Parameters<ReturnType<typeof createDeploymentActions>['i
 type AddRefusal = Extract<DeploymentActionOutcome, { kind: 'refused' }>;
 type Preflight = (
   | Readonly<{ status: 'checking' }>
-  | Readonly<{ status: 'ready'; shortOn: readonly ('memoryBytes' | 'freeDiskBytes')[]; firstRun: boolean; document?: string;
+  | Readonly<{ status: 'ready'; shortOn: readonly ('memoryBytes' | 'freeDiskBytes')[]; firstRun: boolean; document?: string; services: readonly string[];
       publicFiles?: readonly Readonly<{ path: string; content: string }>[]; generatedSecrets: number;
       repositoryChange?: DeploymentTemplateInstantiationReviewV1['repositoryChange'] }>
   | Readonly<{ status: 'failed'; refusal: AddRefusal }>) & Readonly<{ connectToServices?: readonly string[] }>;
@@ -103,7 +104,7 @@ export function DeploymentAddReview(props: Readonly<{
           connectToServices: previous.connectToServices }));
         return;
       }
-      setPreflight({ status: 'ready', firstRun: result.review.firstRunSetup === true, document: result.review.document,
+      setPreflight({ status: 'ready', firstRun: result.review.firstRunSetup === true, document: result.review.document, services: result.review.services,
         connectToServices: result.review.connectToServices ?? [], publicFiles: result.review.publicFiles, generatedSecrets: result.review.generatedSecrets.length, repositoryChange: result.review.repositoryChange,
         shortOn: (result.review.capacity ?? []).filter((entry) => entry.state === 'shortfall').map((entry) => entry.resource) });
     }, (error) => {
@@ -206,6 +207,10 @@ export function DeploymentAddReview(props: Readonly<{
                 size="small" display="secondary" title={t('capabilities.store.appPage.review')} disabled={preflight.status === 'checking' || press.running}
                 onPress={reviewChoices} /> : null}
             </> : null}
+            {!props.update && !choicesChanged && preflight.status === 'ready' && preflight.document ? (
+              <DeploymentAddPortsFacts document={preflight.document} services={preflight.services} existingServices={preflight.connectToServices}
+                serverId={props.lifetime.scope.serverId} machineId={props.operands.machineId} testID="project-deployments.add.ports" />
+            ) : null}
             {props.update && preflight.status === 'ready' && preflight.document && props.detail.content.definition.kind === 'stored' ? <>
               <DiffViewer mode="text" oldText={props.detail.content.definition.document} newText={preflight.document}
                 filePath="compose.yaml" testID="project-deployments.template.diff" />

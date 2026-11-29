@@ -1437,6 +1437,7 @@ describe('Environment → Data → Add (P10)', () => {
       const input = DeploymentTemplateInstantiateInputV1Schema.parse(raw);
       previews.push(input);
       return DeploymentTemplateInstantiateResultV1Schema.parse({ kind: 'preview', review: { templateRef: input.templateRef,
+        document: 'services: { postgresql: { container_name: harbor } }',
         profiles: [], services: ['postgresql'], bindings: [], generatedSecrets: [], domains: [], capacity: [] } });
     } });
     homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: { ok: true, environment: detail.environment, targetLinks: [] } });
@@ -1462,6 +1463,7 @@ describe('Environment → Data → Add (P10)', () => {
       await screen.pressByTestIdAsync(rowId);
       if (outcome === 'ready') {
         await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.add.confirm')?.props.disabled).toBe(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.add.ports')).not.toBeNull());
         expect(previews).toEqual([expect.objectContaining({ mode: 'preview', machineId: controller.id,
           templateRef: expect.objectContaining({ sourceId, itemId: 'postgresql' }) })]);
       } else {

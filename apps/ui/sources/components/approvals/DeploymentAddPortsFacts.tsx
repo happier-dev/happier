@@ -20,23 +20,26 @@ type DeclaredPort = DeploymentDeclaredAddInputs['services'][number]['ports'][num
  */
 export function DeploymentAddPortsFacts(props: Readonly<{
   document: string;
-  services: readonly string[];
+  services?: readonly string[];
+  existingServices?: readonly string[];
   serverId: string | null;
   machineId: string | null;
   testID: string;
 }>) {
   const { document, services } = props;
   const [declared, setDeclared] = React.useState<DeploymentDeclaredAddInputs | null>(null);
-  const servicesKey = services.join('\n');
+  const servicesKey = services?.join('\n');
+  const existingServicesKey = props.existingServices?.join('\n');
   React.useEffect(() => {
     let current = true;
     // A definition that does not parse keeps the Add's own invalid_request recovery; this section says nothing.
-    readDeploymentAddDeclaredInputs(document, servicesKey ? servicesKey.split('\n') : []).then(
+    readDeploymentAddDeclaredInputs(document, servicesKey ? servicesKey.split('\n') : [],
+      existingServicesKey ? existingServicesKey.split('\n') : []).then(
       (next) => { if (current) setDeclared(next); },
       () => { if (current) setDeclared(null); },
     );
     return () => { current = false; };
-  }, [document, servicesKey]);
+  }, [document, servicesKey, existingServicesKey]);
   const rows = declared?.services.filter((service) => service.ports.length > 0 || service.name !== null) ?? [];
   if (!declared || rows.length === 0) return null;
   return (

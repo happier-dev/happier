@@ -1501,16 +1501,19 @@ describe('Add review → declared ports (#4)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('warns about a matching visible service name without a published port', async () => {
+    it('warns about a matching visible service name in a custom Compose review without a published port', async () => {
         const selections: unknown[] = [];
-        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('search-1')] }),
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('harbor')] }),
             'machines.services.list', (value, reference) => { selections.push(reference.input); return value; });
-        const { DeploymentAddPortsFacts } = await import('@/components/approvals/DeploymentAddPortsFacts');
-        const screen = await renderScreen(<DeploymentAddPortsFacts document="services: { search: { container_name: search-1 } }"
-            services={['search']} serverId={serverId} machineId={machineId} testID="ports" />);
+        const { DeploymentCreationReviewFacts } = await import('@/components/approvals/ApprovalReviewFacts');
+        const screen = await renderScreen(<DeploymentCreationReviewFacts authoredCompose="services: { web: { container_name: harbor } }"
+            review={{ creationDefaults: { values: { controllerMachineId: machineId, retainPreviousDeployments: 1 },
+                sources: { controllerMachineId: 'explicit', retainPreviousDeployments: 'builtin' } } }}
+            serverId={serverId} testID="custom-compose" />);
         try {
-            await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('ports.clash')).not.toBeNull(); });
-            expect(selections).toContainEqual(expect.objectContaining({ preflight: { ports: [], nativeNames: [], displayNames: ['search-1'] } }));
+            await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('custom-compose.ports.clash')).not.toBeNull(); });
+            expect(screen.getTextContent()).toContain('harbor');
+            expect(selections).toContainEqual(expect.objectContaining({ preflight: { ports: [], nativeNames: [], displayNames: ['harbor'] } }));
         } finally { await screen.unmount(); }
     });
 });

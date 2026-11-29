@@ -58,6 +58,14 @@ describe('deployment preflight warnings', () => {
             .toEqual({ services: [{ service: 'web', name: null, ports: [] }], query: { ports: [], nativeNames: [] }, unresolved: true });
         await expect(readDeploymentAddDeclaredInputs('services: [', ['web'])).rejects.toHaveProperty('code', 'invalid_request');
     });
+    it('checks the newly added services in a merged Compose document without explicit service selectors', async () => {
+        const declarations = await readDeploymentAddDeclaredInputs(JSON.stringify({ services: {
+            existing: { container_name: 'existing', ports: [{ target: 80, published: 8080 }] },
+            web: { container_name: 'harbor', ports: [{ target: 80, published: 8081 }] },
+        } }), [], ['existing']);
+        expect(declarations.services.map(service => service.service)).toEqual(['web']);
+        expect(declarations.query).toEqual({ ports: [8081], nativeNames: [], displayNames: ['harbor'] });
+    });
     it('reads each service\'s literal container ports from expose and the container side of ports', async () => {
         expect(await readDeploymentComposeServiceFacts(JSON.stringify({ services: {
             app: { image: 'nginx', expose: ['80', 80, '9000/udp'] },

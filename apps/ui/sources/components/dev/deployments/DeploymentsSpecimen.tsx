@@ -993,7 +993,7 @@ export function DeploymentsSpecimen(
     ? createTelemetryCaptureFixtureInvoke(props.telemetry === 'offline' || props.telemetry === 'waiting' ? props.telemetry : 'populated')
     : null, [props.telemetry]);
   if (props.state === 'add-name-conflict') return <ListPresentationProvider value="page" pageInsets="contained">
-    <DeploymentAddServiceMatches machine="Home server" names rows={[{ name: 'search-1' }]} testID="review.add.name-conflict" />
+    <DeploymentAddServiceMatches machine="Home server" names rows={[{ name: 'harbor' }]} testID="review.add.name-conflict" />
   </ListPresentationProvider>;
   const investigation = props.state.slice('investigation-'.length);
   if (props.state.startsWith('investigation-') && (investigation === 'working' || investigation === 'inconclusive'

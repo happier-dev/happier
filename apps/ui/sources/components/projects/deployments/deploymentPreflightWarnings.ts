@@ -55,7 +55,11 @@ export type DeploymentDeclaredAddInputs = Readonly<{
     unresolved: true;
 }>;
 
-export async function readDeploymentAddDeclaredInputs(document: string, services: readonly string[]): Promise<DeploymentDeclaredAddInputs> {
+export async function readDeploymentAddDeclaredInputs(
+    document: string,
+    services: readonly string[],
+    existingServices: readonly string[] = [],
+): Promise<DeploymentDeclaredAddInputs> {
     const source = await parseDeploymentComposeSourceV1(document);
     const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
     const scalar = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? value : null;
@@ -63,7 +67,9 @@ export async function readDeploymentAddDeclaredInputs(document: string, services
     const declarations = record(source.services) ? source.services : {};
     const published = new Set<number>();
     const names = new Set<string>();
-    const selected = services.map(service => {
+    // Compose uses an empty selector for all services. An Add to an existing Environment reviews only new services.
+    const existing = new Set(existingServices);
+    const selected = (services.length ? services : Object.keys(declarations)).filter(service => !existing.has(service)).map(service => {
         const declaration = declarations[service];
         const value = record(declaration) ? declaration : {};
         const ports: DeploymentDeclaredAddInputs['services'][number]['ports'][number][] = [];

@@ -21,7 +21,7 @@ import { describeDeploymentBackupConfigureDecision, describeDeploymentReviewDeci
   useDeploymentEnvironmentDecision } from './DeploymentReviewApprovalFacts';
 
 /** The exact review a receiving executor carried back for the person's own press (`{ review, reviewDigest }`). */
-export type ActionConfirmationReviewInput = Pick<ApprovalReviewFactsInput, 'actionId' | 'actionArgs' | 'preview'> & Readonly<{
+export type ActionConfirmationReviewInput = Pick<ApprovalReviewFactsInput, 'actionId' | 'actionArgs' | 'preview' | 'authoredCompose'> & Readonly<{
   principalNames?: ReadonlyMap<string, string>;
   presetSubject?: React.ComponentProps<typeof ApprovalReviewFacts>['presetSubject'];
 }>;

@@ -63,6 +63,7 @@ export type ApprovalReviewFactsInput = Readonly<{
   actionId: ApprovalRequest['actionId'];
   actionArgs: unknown;
   preview: unknown;
+  authoredCompose?: string;
   status?: ApprovalRequest['status'];
   execution?: ApprovalRequest['execution'];
   serverId: string | null;
@@ -155,7 +156,8 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
         serverId={serverId} testID={`${testID}.domain-setup.${machine.machineId}`} />)}
     </ItemGroup> : null}
     {template ? <DeploymentTemplateFacts review={template} serverId={serverId ?? null} testID={`${testID}.template`} /> : null}
-    {creation ? <DeploymentCreationReviewFacts review={creation} serverId={serverId} testID={`${testID}.creation-review`} /> : null}
+    {creation ? <DeploymentCreationReviewFacts review={creation} authoredCompose={props.authoredCompose}
+      serverId={serverId} testID={`${testID}.creation-review`} /> : null}
     {computer ? <ItemGroup title={t('computerUse.approval.sectionTitle')}><SectionContentRow>
       <ComputerActionApprovalCard presentation={computer} titled serverId={serverId} onChooseTarget={props.onChooseComputerTarget}
         media={<ComputerApprovalCapture presentation={computer} serverId={serverId} testID={`${testID}.computer-action-crop`} />} />
@@ -258,6 +260,7 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
   serverId: string | null;
   testID: string;
   plan?: DeploymentCreationReviewPlan;
+  authoredCompose?: string;
   /** A draft's cost facts (the chosen platform's declared plans), their own group before what happens next. */
   cost?: React.ReactNode;
 }>) {
@@ -324,7 +327,10 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
       {review.copy?.omitted.length ? <ItemGroup title={t('projects.deployments.copy.omit')}>
         {review.copy.omitted.map(value => <Item key={value} mode="info" title={deploymentCopyReviewLabel(value)} />)}
       </ItemGroup> : null}
-      {review.template ? <DeploymentTemplateFacts review={review.template} serverId={props.serverId} testID={`${testID}.template`} /> : null}
+      {review.template ? <DeploymentTemplateFacts review={review.template} serverId={props.serverId} testID={`${testID}.template`} />
+        : props.authoredCompose ? <DeploymentAddPortsFacts document={props.authoredCompose}
+          serverId={props.serverId} machineId={review.creationDefaults.values.controllerMachineId ?? null}
+          testID={`${testID}.ports`} /> : null}
       {props.cost ? <ItemGroup testID={`${testID}.cost`} title={t('newApp.deploy.plan.costTitle')}><SectionContentRow>
         {props.cost}
       </SectionContentRow></ItemGroup> : null}

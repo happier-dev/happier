@@ -73,6 +73,7 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
     });
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
+    const document = "services:\n  web:\n    image: nginx:stable\n    container_name: harbor\n";
     const authored: Record<string, unknown>[] = [];
     const committed: unknown[] = [];
     const saved: unknown[] = [];
@@ -214,7 +215,7 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
       );
       await act(async () =>
         field('project-deployments.draft.composeDocument')!.props.onChangeText(
-          'services:\n  web:\n    image: nginx:stable\n',
+          document,
         ),
       );
 
@@ -225,13 +226,14 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
       await settle(() =>
         expect(
           field('project-deployments.draft.composeDocument')?.props.value,
-        ).toBe('services:\n  web:\n    image: nginx:stable\n'),
+        ).toBe(document),
       );
 
       // Review prepares through the draft's own Action; nothing is committed yet.
       await settle(() => expect(frame().primary.disabled).toBe(false));
       await act(async () => frame().press());
       await settle(() => expect(frame().step).toBe('review'));
+      await settle(() => expect(screen.findByTestId('project-deployments.draft.ports')).not.toBeNull());
       expect(
         screen.findByTestId('project-deployments.draft.defaults'),
       ).not.toBeNull();
@@ -267,7 +269,7 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
         await act(async () => setSuspended(false));
         await settle(() => expect(screen.findByTestId('project-deployments.draft.outcome-unknown')).toBeNull());
         expect(frame().step).toBe('configure');
-        expect(field('project-deployments.draft.composeDocument')?.props.value).toBe('services:\n  web:\n    image: nginx:stable\n');
+        expect(field('project-deployments.draft.composeDocument')?.props.value).toBe(document);
         await settle(() => expect(frame().primary.disabled).toBe(false));
         await act(async () => frame().press());
         await settle(() => expect(frame().step).toBe('review'));
