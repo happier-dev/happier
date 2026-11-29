@@ -279,4 +279,65 @@ describe('ScriptView', () => {
     expect(focused.length).toBeGreaterThan(0);
     expect(JSON.stringify(focused[0]?.props.children?.props?.toolMessage?.id)).toBe('"c"');
   });
+
+  it('does not re-parse tool input/result schemas on streaming child arrivals and shares result parsing with subtitle counts', async () => {
+    const { ScriptToolInputV2Schema, ScriptToolResultV2Schema } = await import('@happier-dev/protocol/tools/v2');
+    const { formatScriptSubtitle } = await import('./scriptDisplay');
+    const inputSpy = vi.spyOn(ScriptToolInputV2Schema, 'safeParse');
+    const resultSpy = vi.spyOn(ScriptToolResultV2Schema, 'safeParse');
+    try {
+      const tool = scriptTool({
+        result: {
+          output: { items: [1, 2, 3] },
+          stdout: 'ok\n',
+          calls: [{ id: 'r1', tool: 'Read', status: 'completed', summary: 'Read a.ts' }],
+        },
+      });
+      // Header subtitle reads result.calls once.
+      expect(formatScriptSubtitle(tool, [])).toContain('1');
+      expect(resultSpy).toHaveBeenCalledTimes(1);
+
+      const screen = await render(
+        <ScriptView
+          tool={tool}
+          metadata={null}
+          messages={[]}
+          sessionId="s1"
+          messageId="m1"
+          detailLevel="summary"
+        />,
+      );
+      // Body reuses the already-parsed result from the header subtitle.
+      expect(resultSpy).toHaveBeenCalledTimes(1);
+      expect(inputSpy).toHaveBeenCalledTimes(1);
+
+      // Streaming child arrivals update `messages` while `tool` stays identical → 0 schema re-parses.
+      await screen.update(
+        <ScriptView
+          tool={tool}
+          metadata={null}
+          messages={[child('c1', { id: 'toolu_c1' })]}
+          sessionId="s1"
+          messageId="m1"
+          detailLevel="summary"
+        />,
+      );
+      await screen.update(
+        <ScriptView
+          tool={tool}
+          metadata={null}
+          messages={[child('c1', { id: 'toolu_c1' }), child('c2', { id: 'toolu_c2' })]}
+          sessionId="s1"
+          messageId="m1"
+          detailLevel="summary"
+        />,
+      );
+      expect(resultSpy).toHaveBeenCalledTimes(1);
+      expect(inputSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getTextContent()).toContain('/repo/c2.ts');
+    } finally {
+      inputSpy.mockRestore();
+      resultSpy.mockRestore();
+    }
+  });
 });

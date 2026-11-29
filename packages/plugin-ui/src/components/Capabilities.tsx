@@ -91,10 +91,14 @@ export type CapabilityFactsInput = HappierCapabilityFactsInput;
 
 const KEY = 'happier.plugin-ui.capability';
 
+const statusLabelsCache = new WeakMap<PluginTranslate, HappierCapabilityStatusLabels>();
+
 function statusLabels(
   translate: PluginTranslate,
 ): HappierCapabilityStatusLabels {
-  return {
+  const cached = statusLabelsCache.get(translate);
+  if (cached) return cached;
+  const created: HappierCapabilityStatusLabels = {
     status: (kind, machine) => {
       switch (kind) {
         case 'error':
@@ -166,10 +170,16 @@ function statusLabels(
       }
     },
   };
+  statusLabelsCache.set(translate, created);
+  return created;
 }
 
+const factsLabelsCache = new WeakMap<PluginTranslate, HappierCapabilityFactsLabels>();
+
 function factsLabels(translate: PluginTranslate): HappierCapabilityFactsLabels {
-  return {
+  const cached = factsLabelsCache.get(translate);
+  if (cached) return cached;
+  const created: HappierCapabilityFactsLabels = {
     you: () => translate(`${KEY}.facts.you`, 'You'),
     happier: () => translate(`${KEY}.facts.happier`, 'Happier'),
     trust: (trust) =>
@@ -192,6 +202,8 @@ function factsLabels(translate: PluginTranslate): HappierCapabilityFactsLabels {
       }),
     onDemand: () => translate(`${KEY}.facts.onDemand`, 'On demand'),
   };
+  factsLabelsCache.set(translate, created);
+  return created;
 }
 
 /** The public icon vocabulary's nearest glyph for each fact. */

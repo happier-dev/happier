@@ -43,6 +43,7 @@ type Filter = 'all' | 'read' | 'write' | 'destructive' | 'set';
 const COLLAPSED_ROWS = 9;
 /** A search field once the list no longer reads at a glance (the collections' rule). */
 const SEARCH_THRESHOLD = 8;
+const EMPTY_TOOLS: readonly ToolRow[] = Object.freeze([]);
 
 export type McpToolAgentNotes = Readonly<{
   /** Agents that load tools on demand (cost note). */
@@ -112,12 +113,13 @@ export const McpServerToolsSection = React.memo(function McpServerToolsSection(
   }>,
 ) {
   const { theme } = useUnistyles();
+  const compact = resolveViewportClass(useWindowDimensions()) === 'compact';
   const [filter, setFilter] = React.useState<Filter>('all');
   const [query, setQuery] = React.useState('');
   const [showAll, setShowAll] = React.useState(false);
   const [failure, setFailure] = React.useState<string | null>(null);
   const list = props.list;
-  const tools = list?.tools ?? [];
+  const tools = list?.tools ?? EMPTY_TOOLS;
   const serverDefault: ServerDefault = list?.settings.default ?? 'ask';
   const editable = props.readOnly !== true && !props.stale && list !== null;
 
@@ -171,6 +173,34 @@ export const McpServerToolsSection = React.memo(function McpServerToolsSection(
     setFailure(null);
     void props.onLoadingChange(next).then((error) => { if (error) setFailure(error); });
   });
+  const handleDefaultChange = useEventCallback((next: ServerDefault) => {
+    void change({ default: next });
+  });
+  const handleToolChange = useEventCallback(
+    (toolName: string, value: McpToolSettingV1 | 'inherit') => {
+      void change({ tools: { [toolName]: value } });
+    },
+  );
+  const defaultOptions = React.useMemo(
+    () => [
+      {
+        id: 'ask' as const,
+        label: t('capabilities.mcp.tools.defaultAsk'),
+        description: t('capabilities.mcp.tools.defaultAskDescription'),
+      },
+      {
+        id: 'allow_read_only' as const,
+        label: t('capabilities.mcp.tools.defaultReadOnly'),
+        description: t('capabilities.mcp.tools.defaultReadOnlyDescription'),
+      },
+      {
+        id: 'allow_all' as const,
+        label: t('capabilities.mcp.tools.defaultAll'),
+        description: t('capabilities.mcp.tools.defaultAllDescription'),
+      },
+    ],
+    [],
+  );
 
   // Code Mode on this Home: how the tools reach agents (Every turn or On demand) is this section's first choice.
   const codeMode = useFeatureEnabled('sessions.codeMode');
@@ -253,26 +283,8 @@ export const McpServerToolsSection = React.memo(function McpServerToolsSection(
           title={t('capabilities.mcp.tools.defaultTitle')}
           value={serverDefault}
           disabled={!editable}
-          options={[
-            {
-              id: 'ask',
-              label: t('capabilities.mcp.tools.defaultAsk'),
-              description: t('capabilities.mcp.tools.defaultAskDescription'),
-            },
-            {
-              id: 'allow_read_only',
-              label: t('capabilities.mcp.tools.defaultReadOnly'),
-              description: t(
-                'capabilities.mcp.tools.defaultReadOnlyDescription',
-              ),
-            },
-            {
-              id: 'allow_all',
-              label: t('capabilities.mcp.tools.defaultAll'),
-              description: t('capabilities.mcp.tools.defaultAllDescription'),
-            },
-          ]}
-          onChange={(next) => void change({ default: next })}
+          options={defaultOptions}
+          onChange={handleDefaultChange}
         />
       )}
       {tools.length === 0 ? (
@@ -381,9 +393,8 @@ export const McpServerToolsSection = React.memo(function McpServerToolsSection(
                 serverDefault={serverDefault}
                 editable={editable}
                 dimmed={Boolean(props.stale)}
-                onChange={(value) =>
-                  void change({ tools: { [tool.name]: value } })
-                }
+                compact={compact}
+                onToolChange={handleToolChange}
                 testID={`${props.testID}:tool:${tool.name}`}
               />
             ))
@@ -475,11 +486,12 @@ const McpToolRow = React.memo(function McpToolRow(props: Readonly<{
     serverDefault: ServerDefault;
     editable: boolean;
     dimmed: boolean;
-    onChange: (value: McpToolSettingV1 | 'inherit') => void;
+    compact: boolean;
+    onToolChange: (toolName: string, value: McpToolSettingV1 | 'inherit') => void;
     testID: string;
 }>) {
     const { theme } = useUnistyles();
-    const { tool } = props;
+    const { tool, compact, onToolChange } = props;
     const effect = mcpToolEffect(tool.annotations);
     const set = tool.source === 'tool' && tool.setting !== 'inherit';
     // Normal mode with no tool override can only inherit Ask or Allow.
@@ -490,13 +502,15 @@ const McpToolRow = React.memo(function McpToolRow(props: Readonly<{
         permissionMode: 'default',
     }).approval as 'ask' | 'allow';
     const value: McpToolSettingV1 = set ? tool.setting as McpToolSettingV1 : inherited;
-    const compact = resolveViewportClass(useWindowDimensions()) === 'compact';
     const title = tool.title ?? tool.name;
     const tabs = React.useMemo(() => [
         { id: 'off' as const, label: t('capabilities.mcp.tools.off') },
         { id: 'ask' as const, label: t('capabilities.mcp.tools.ask') },
         { id: 'allow' as const, label: t('capabilities.mcp.tools.allow') },
     ], []);
+    const handleResetToDefault = useEventCallback(() => onToolChange(tool.name, 'inherit'));
+    const handleSelectValue = useEventCallback((id: string) => onToolChange(tool.name, id as McpToolSettingV1 | 'inherit'));
+    const handleSelectTab = useEventCallback((next: McpToolSettingV1) => onToolChange(tool.name, next));
     return (
         <Item
             testID={props.testID}
@@ -515,7 +529,7 @@ const McpToolRow = React.memo(function McpToolRow(props: Readonly<{
                             accessibilityLabel={t('capabilities.mcp.tools.backToDefault', { value: settingLabel(inherited) })}
                             tooltip={t('capabilities.mcp.tools.backToDefault', { value: settingLabel(inherited) })}
                             disabled={!props.editable}
-                            onPress={() => props.onChange('inherit')}
+                            onPress={handleResetToDefault}
                         />
                     ) : null}
                 </View>
@@ -536,7 +550,7 @@ const McpToolRow = React.memo(function McpToolRow(props: Readonly<{
                                 : tabs.map((tab) => ({ id: tab.id, title: tab.label }))}
                             selectedId={value}
                             disabled={!props.editable}
-                            onSelect={(id) => props.onChange(id as McpToolSettingV1 | 'inherit')}
+                            onSelect={handleSelectValue}
                             compact
                         />
                     ) : (
@@ -544,7 +558,7 @@ const McpToolRow = React.memo(function McpToolRow(props: Readonly<{
                         <SegmentedTabBar<McpToolSettingV1>
                             tabs={tabs}
                             activeTabId={value}
-                            onSelectTab={props.onChange}
+                            onSelectTab={handleSelectTab}
                             segmentSizing="content"
                             compact
                             disabled={!props.editable}

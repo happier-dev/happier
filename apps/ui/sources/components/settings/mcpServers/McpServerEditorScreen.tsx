@@ -388,7 +388,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                 brandMark={snapshot.brandMarks?.[serverId]}
                 draftServer={draftServer}
                 configurationBaseServer={draftBaseRef.current?.server}
-                catalogRevision={draftBaseRef.current?.revision ?? null}
+                catalogRevision={draftBaseRef.current?.revision ?? (snapshot.status === 'ready' ? snapshot.revision : null)}
                 secrets={secrets}
                 secretAvailability={secretAvailability}
                 scope={draftBaseRef.current?.scope ?? scope}

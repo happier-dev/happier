@@ -53,19 +53,25 @@ const GLYPH_ICON: Readonly<Record<HappierCapabilityFactGlyph, IconName>> = {
   runs_scripts: 'terminal',
 };
 
-export function CapabilityFacts(
+export const CapabilityFacts = React.memo(function CapabilityFacts(
   props: CapabilityFactsProps,
 ): React.ReactElement | null {
   const { theme } = useUnistyles();
   const { presentation: _presentation, ...input } = props;
+  const renderGlyph = React.useCallback(
+    (glyph: HappierCapabilityFactGlyph) => (
+      <Icon name={GLYPH_ICON[glyph]} size={12} color={theme.colors.text.tertiary} />
+    ),
+    [theme.colors.text.tertiary],
+  );
   return (
     <HappierCapabilityFacts
       facts={buildHappierCapabilityFacts(input, labels)}
       Text={FactsText}
-      renderGlyph={(glyph) => <Icon name={GLYPH_ICON[glyph]} size={12} color={theme.colors.text.tertiary} />}
+      renderGlyph={renderGlyph}
     />
   );
-}
+});
 
 function FactsText(props: HappierCapabilityFactsTextProps): React.ReactElement {
   return (

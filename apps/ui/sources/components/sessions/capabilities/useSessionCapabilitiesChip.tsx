@@ -26,6 +26,7 @@ import {
 } from './SessionCapabilitiesContent';
 import {
   buildSessionCapabilitiesModel,
+  type SessionCapabilitiesChipSummary,
   type SessionCapabilitiesLastKnown,
   type SessionCapabilitiesModel,
   type SessionCapabilitiesModelInput,
@@ -65,6 +66,11 @@ function SessionCapabilitiesSheet(
   }>,
 ) {
   const router = useRouter();
+  const { height } = useWindowDimensions();
+  const sheetMaxHeight = Math.min(
+    props.maxHeight,
+    Math.round(height * SESSION_CAPABILITIES_POPOVER_HEIGHT_RATIO),
+  );
   const [known] = React.useState(props.readKnown);
   const { detail, renderMark } = useSessionCapabilitiesDetail(
     props.serverId,
@@ -119,7 +125,7 @@ function SessionCapabilitiesSheet(
       onOpen={onOpen}
       renderMark={renderMark}
       machineName={props.machineName}
-      maxHeight={props.maxHeight}
+      maxHeight={sheetMaxHeight}
       knownRows={known?.rows}
       testID="session-capabilities"
     />
@@ -131,7 +137,7 @@ function useCapabilitiesChip(
     placementId?: string;
     /** A draft's own attached-skill count (its selection), known before any preview. */
     attachedSkills?: number;
-    model: SessionCapabilitiesModel;
+    summary: SessionCapabilitiesChipSummary;
     modelInput: ModelInput;
     base: Base;
     stabilityKey: string;
@@ -145,11 +151,10 @@ function useCapabilitiesChip(
     undo?: SessionCapabilitiesUndo | null;
   }>,
 ): AgentInputExtraActionChip {
-  const { height } = useWindowDimensions();
   // Last known from the open sheet; the closed chip reads no statuses of its own.
   const [sheetAttention, setSheetAttention] = React.useState(false);
   const {
-    model,
+    summary,
     modelInput,
     base,
     stabilityKey,
@@ -165,10 +170,10 @@ function useCapabilitiesChip(
   // Unknown is never zero: until the first preview the chip names what it holds, not "0 skills".
   // A draft that holds skills names them before its preview ("1 skill"); the preview's own label takes over once loaded.
   const attachedSkills = params.attachedSkills ?? 0;
-  const label = modelInput.view ? model.chipLabel
+  const label = modelInput.view ? summary.chipLabel
     : attachedSkills > 0 ? t('capabilities.session.counts', { skills: attachedSkills, mcp: 0 })
       : `${t('capabilities.skills.title')} · MCP`;
-  const attention = model.attention || sheetAttention;
+  const attention = summary.attention || sheetAttention;
   // What this Session's sheet last knew (its rows and cost facts), in memory only: the chip outlives the open sheet.
   const knownRef = React.useRef<Readonly<{ key: string; known: SessionCapabilitiesLastKnown }> | null>(null);
   const readKnown = React.useCallback(
@@ -191,9 +196,6 @@ function useCapabilitiesChip(
         stabilityKey,
         onIntent: demandPreview,
         openRequest,
-        maxHeightCap: Math.round(
-          height * SESSION_CAPABILITIES_POPOVER_HEIGHT_RATIO,
-        ),
         popoverContent: ({ maxHeight }) => (
           <SessionCapabilitiesSheet
             serverId={serverId}
@@ -225,7 +227,6 @@ function useCapabilitiesChip(
       onRetry,
       demandPreview,
       openRequest,
-      height,
       target,
       undo,
       params.placementId,
@@ -257,7 +258,7 @@ export function useNewSessionCapabilitiesChip(
     () => ({ ...CLOSED_DETAIL, ...(machineOnline === undefined ? {} : { machineOnline }) }),
     [machineOnline],
   );
-  const popover = useNewSessionCapabilitiesPopover(params.draft, closedInput);
+  const popover = useNewSessionCapabilitiesPopover(params.draft, closedInput, { summaryOnly: true });
   const { setItem, refresh } = popover;
   const onChange = React.useCallback<SessionCapabilitiesChange>(
     async (change) => setItem(change.kind, change.id, change.state),
@@ -280,7 +281,7 @@ export function useNewSessionCapabilitiesChip(
   const chip = useCapabilitiesChip({
     placementId: params.placementId,
     attachedSkills,
-    model: popover.model,
+    summary: popover.summary,
     modelInput: popover.modelInput,
     base,
     stabilityKey,
@@ -293,7 +294,13 @@ export function useNewSessionCapabilitiesChip(
   });
   const skillSource = useSkillComposerSource({ serverId: draft.targetServerId ?? null, agentId: draft.agentId,
     machineId: draft.machineId ?? null, machineName: params.machineName, owner: setItem });
-  return { chip, model: popover.model, skillSource };
+  return {
+    chip,
+    get model() {
+      return popover.model;
+    },
+    skillSource,
+  };
 }
 
 /**
@@ -324,7 +331,7 @@ export function useExistingSessionCapabilitiesChip(
     [machineName, machineOnline, turnSettled],
   );
   const input = React.useMemo(() => ({ ...CLOSED_DETAIL, ...base }), [base]);
-  const popover = useExistingSessionCapabilitiesPopover(params.target, input);
+  const popover = useExistingSessionCapabilitiesPopover(params.target, input, { summaryOnly: true });
   const { setItem, refresh } = popover;
   const sessionId = params.target.sessionId;
   const target = React.useMemo<SheetTarget>(() => ({ sessionId, metadata: popover.metadata }), [sessionId, popover.metadata]);
@@ -375,7 +382,7 @@ export function useExistingSessionCapabilitiesChip(
     [route.requested, consume],
   );
   const chip = useCapabilitiesChip({
-    model: popover.model,
+    summary: popover.summary,
     modelInput: popover.modelInput,
     base,
     stabilityKey: `session:${sessionId}`,
@@ -389,7 +396,7 @@ export function useExistingSessionCapabilitiesChip(
     undo,
   });
   const { badge } = useSessionCapabilityRestart({
-    notice: popover.model.applyNotice,
+    notice: popover.summary.applyNotice,
     stop: params.stop,
     resume: params.resume,
   });
@@ -403,7 +410,9 @@ export function useExistingSessionCapabilitiesChip(
     applyTiming: popover.applyTiming?.skills ?? null });
   return {
     chip,
-    model: popover.model,
+    get model() {
+      return popover.model;
+    },
     applyBadge: badge,
     undoLast: popover.undoLast,
     skillSource,

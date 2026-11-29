@@ -465,7 +465,7 @@ export function SessionCapabilitiesContent(
   );
 }
 
-function SessionCapabilityRow(
+const SessionCapabilityRow = React.memo(function SessionCapabilityRow(
   props: Readonly<{
     row: SessionCapabilityRowModel;
     onChange: SessionCapabilitiesChange;
@@ -559,7 +559,7 @@ function SessionCapabilityRow(
       testID={props.testID}
     />
   );
-}
+});
 
 function NativeSkillsRow(
   props: Readonly<{

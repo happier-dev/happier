@@ -4,6 +4,7 @@ import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/s
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 
 import { describeMcpToolAgents, McpServerToolsSection } from './McpServerToolsSection';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import {
   pressTestInstanceAsync,
   renderScreen,
@@ -255,5 +256,47 @@ describe('McpServerToolsSection', () => {
     );
     expect(empty.screen.getTextContent()).not.toContain('new Claude sessions');
     expect(empty.screen.getTextContent()).not.toContain('Claude loads');
+  });
+
+  it('hoists useWindowDimensions once for the section and keeps SegmentedChoiceItem options referentially stable', async () => {
+    const rn = await import('react-native');
+    const dimsSpy = vi.spyOn(rn, 'useWindowDimensions');
+    try {
+      const onChange = vi.fn(async () => null);
+      const onLoadingChange = vi.fn(async () => null);
+      const agentNames = (ids: readonly string[]) => ids.map((id) => NAMES[id] ?? id);
+      const installedAgentIds = ['claude', 'codex', 'kilo'] as const;
+      const element = (nextList: typeof list) => (
+        <McpServerToolsSection
+          testID="tools"
+          status="ready"
+          list={nextList}
+          agentNames={agentNames}
+          installedAgentIds={installedAgentIds}
+          onChange={onChange}
+          loading={nextList.loading}
+          settledTokensPerTurn={nextList.tokens}
+          onLoadingChange={onLoadingChange}
+        />
+      );
+      const screen = await renderScreen(element(list));
+      // 9 visible tool rows must share one section-level useWindowDimensions call instead of 9 per-row calls.
+      expect(dimsSpy.mock.calls.length).toBeLessThanOrEqual(2);
+      const defaultBefore = screen.findAllByType(SegmentedChoiceItem).find(
+        (node) => node.props.testID === 'tools:default',
+      );
+      expect(defaultBefore).toBeTruthy();
+      const optionsBefore = defaultBefore!.props.options;
+      const onChangeBefore = defaultBefore!.props.onChange;
+
+      await screen.update(element({ ...list, revision: list.revision + 1 }));
+      const defaultAfter = screen.findAllByType(SegmentedChoiceItem).find(
+        (node) => node.props.testID === 'tools:default',
+      );
+      expect(defaultAfter!.props.options).toBe(optionsBefore);
+      expect(defaultAfter!.props.onChange).toBe(onChangeBefore);
+    } finally {
+      dimsSpy.mockRestore();
+    }
   });
 });

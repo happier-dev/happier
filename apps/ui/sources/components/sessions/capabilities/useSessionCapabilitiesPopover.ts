@@ -2,7 +2,12 @@ import * as React from 'react';
 import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useNewSessionCapabilities } from '@/sync/domains/capabilities/session/useNewSessionCapabilities';
 import { useSessionCapabilities } from '@/sync/domains/capabilities/session/useSessionCapabilities';
-import { buildSessionCapabilitiesModel, type SessionCapabilitiesModelInput } from './sessionCapabilitiesModel';
+import {
+    buildSessionCapabilitiesChipSummary,
+    buildSessionCapabilitiesModel,
+    type SessionCapabilitiesModel,
+    type SessionCapabilitiesModelInput,
+} from './sessionCapabilitiesModel';
 import { readSessionCapabilityApplyChange, type SessionCapabilityChange } from './sessionCapabilityApplyNotice';
 import { readCapabilitySelectionApplyV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { readSessionCapabilityOverrideV1, setSessionCapabilitySelectionItemV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
@@ -19,8 +24,17 @@ export type SessionCapabilitiesTarget = Readonly<{ kind: 'draft'; draft: NewSess
 export type SessionCapabilityUndoReceipt = Readonly<{ kind: SessionCapabilityChange['kind']; title: string; change: 'added' | 'removed' }>;
 export type SessionCapabilitiesPresentation = Omit<SessionCapabilitiesModelInput, 'view' | 'selection' | 'state' | 'readOnly' | 'change'>;
 
+export type SessionCapabilitiesPopoverOptions = Readonly<{
+    /** Compute only scalar chip facts (skip building groups/rows/addItems while the popover is closed). */
+    summaryOnly?: boolean;
+}>;
+
 /** Detail hooks belong inside the open popover/sheet leaf; P2 remains the only selection store. */
-export function useExistingSessionCapabilitiesPopover(target: Extract<SessionCapabilitiesTarget, { kind: 'session' }>, presentation: SessionCapabilitiesPresentation) {
+export function useExistingSessionCapabilitiesPopover(
+    target: Extract<SessionCapabilitiesTarget, { kind: 'session' }>,
+    presentation: SessionCapabilitiesPresentation,
+    options?: SessionCapabilitiesPopoverOptions,
+) {
     const state = useSessionCapabilities(target.sessionId, undefined, { serverId: target.serverId });
     const [change, setChange] = React.useState<SessionCapabilityChange | null>(null);
     // Undo resends the `previous` override the Action returned (IR-77), so the receipt keeps it beside the words.
@@ -67,7 +81,15 @@ export function useExistingSessionCapabilitiesPopover(target: Extract<SessionCap
             ? presentation.machineOnline === false ? 'machine_unreachable' as const : 'error' as const : 'resolving' as const,
         readOnly: target.readOnly, change: changeForTarget }), [state.preview, state.pendingApply, state.applyTiming, state.selection, state.status,
         presentation.machineOnline, target.readOnly, changeForTarget]);
-    const model = React.useMemo(() => buildSessionCapabilitiesModel({ ...presentation, ...modelInput }), [presentation, modelInput]);
+    const summaryOnly = options?.summaryOnly === true;
+    const summary = React.useMemo(
+        () => buildSessionCapabilitiesChipSummary({ ...presentation, ...modelInput }),
+        [presentation, modelInput],
+    );
+    const eagerModel = React.useMemo(
+        () => (summaryOnly ? null : buildSessionCapabilitiesModel({ ...presentation, ...modelInput })),
+        [summaryOnly, presentation, modelInput],
+    );
     const dismissNotice = React.useCallback(() => setChange(null), []);
     // Undo stays offered while the item still holds what this change wrote (native skills hold only off/inherit); a newer write by any device retires it.
     const undoCurrent = undoOffer && readSessionCapabilityOverrideV1(state.selection, undoOffer.receipt.kind, undoOffer.id)
@@ -81,12 +103,24 @@ export function useExistingSessionCapabilitiesPopover(target: Extract<SessionCap
         if (result.ok && offered && receiptKey.current === key) setChange({ kind: offered.receipt.kind, title: offered.receipt.title, state: offered.previous });
         return result;
     }, [target.readOnly, state.undoLast, undoCurrent, key]);
-    return { model, modelInput, setItem, metadata: state.metadata, selection: state.selection, pendingApply: state.pendingApply, applyTiming: state.applyTiming,
-        undoReceipt: undoCurrent?.receipt ?? null, undoLast, demandPreview: state.demandPreview, refresh: state.refresh, error: state.error, dismissNotice };
+    let lazyModel: SessionCapabilitiesModel | null = eagerModel;
+    return {
+        get model(): SessionCapabilitiesModel {
+            if (lazyModel === null) lazyModel = buildSessionCapabilitiesModel({ ...presentation, ...modelInput });
+            return lazyModel;
+        },
+        summary,
+        modelInput, setItem, metadata: state.metadata, selection: state.selection, pendingApply: state.pendingApply, applyTiming: state.applyTiming,
+        undoReceipt: undoCurrent?.receipt ?? null, undoLast, demandPreview: state.demandPreview, refresh: state.refresh, error: state.error, dismissNotice,
+    };
 }
 
 /** Draft/Workflow/Trigger edits reuse the same P2 draft owner and never write an existing Session. */
-export function useNewSessionCapabilitiesPopover(draft: NewSessionCapabilitiesDraft, presentation: SessionCapabilitiesPresentation) {
+export function useNewSessionCapabilitiesPopover(
+    draft: NewSessionCapabilitiesDraft,
+    presentation: SessionCapabilitiesPresentation,
+    options?: SessionCapabilitiesPopoverOptions,
+) {
     const state = useNewSessionCapabilities(draft);
     const selections = draft.itemEditing?.bulk.selections;
     const bulk = React.useMemo(() => selections ? { selections, policyPreviews: state.policyPreviews, sharedNativeSource: state.sharedNativeSource } : undefined,
@@ -98,7 +132,23 @@ export function useNewSessionCapabilitiesPopover(draft: NewSessionCapabilitiesDr
             : state.previewStatus === 'unreachable' || (state.previewStatus === 'error' && presentation.machineOnline === false) ? 'machine_unreachable' as const
             : state.previewStatus === 'error' ? 'error' as const : 'resolving' as const, readOnly: false }),
         [state.preview, state.selection, state.previewStatus, presentation.machineOnline, bulk]);
-    const model = React.useMemo(() => buildSessionCapabilitiesModel({ ...presentation, ...modelInput }), [presentation, modelInput]);
-    return { model, modelInput, setItem: draft.itemEditing?.setItem ?? state.setItem,
-        demandPreview: state.demandPreview, refresh: state.refresh, error: state.error };
+    const summaryOnly = options?.summaryOnly === true;
+    const summary = React.useMemo(
+        () => buildSessionCapabilitiesChipSummary({ ...presentation, ...modelInput }),
+        [presentation, modelInput],
+    );
+    const eagerModel = React.useMemo(
+        () => (summaryOnly ? null : buildSessionCapabilitiesModel({ ...presentation, ...modelInput })),
+        [summaryOnly, presentation, modelInput],
+    );
+    let lazyModel: SessionCapabilitiesModel | null = eagerModel;
+    return {
+        get model(): SessionCapabilitiesModel {
+            if (lazyModel === null) lazyModel = buildSessionCapabilitiesModel({ ...presentation, ...modelInput });
+            return lazyModel;
+        },
+        summary,
+        modelInput, setItem: draft.itemEditing?.setItem ?? state.setItem,
+        demandPreview: state.demandPreview, refresh: state.refresh, error: state.error,
+    };
 }

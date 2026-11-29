@@ -14,6 +14,7 @@ import { useRegistrySources } from '@/registries/useRegistrySources';
 import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ValueRefEditorModal, getValueRefEditorModalTitle } from '@/components/ui/forms/valueRefs/ValueRefEditorModal';
 import { createMcpServerRecovery } from './mcpServerRecovery';
 import { useMcpServerInstallLink } from './useMcpServerInstallLink';
@@ -83,10 +84,22 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
     secretAvailability,
     recovery,
   );
-  const installLink = useMcpServerInstallLink(detail.execution, server.id, props.catalogRevision);
+  const readInstallLink = useMcpServerInstallLink(detail.execution, server.id, props.catalogRevision);
   const { onDuplicate } = props;
   const writeClipboard = useClipboardWrite(props.scope);
-  // Rare operations behind the header's ⋯. The link is offered only when the Home produced one.
+  const copyInstallLink = useEventCallback(async () => {
+    const installLink = await readInstallLink();
+    const copied = installLink ? await writeClipboard(installLink) : false;
+    publishPresentationNotice({
+      key: INSTALL_LINK_NOTICE_KEY,
+      severity: copied ? 'info' : 'error',
+      message: copied
+        ? t('items.copiedToClipboard', { label: t('capabilities.mcp.detail.installLinkLabel') })
+        : t('items.failedToCopyToClipboard'),
+    });
+  });
+  const canReadInstallLink = detail.execution.ready;
+  // Rare operations behind the header's ⋯. The install link is read lazily when pressed.
   const menuItems = React.useMemo((): readonly PageHeaderMenuAction[] => [
     {
       id: 'duplicate',
@@ -94,24 +107,15 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
       title: t('capabilities.mcp.detail.duplicate'),
       onSelect: onDuplicate,
     },
-    ...(installLink
+    ...(canReadInstallLink
       ? [{
           id: 'copyInstallLink',
           testID: 'mcp.server.copyInstallLink',
           title: t('capabilities.mcp.detail.copyInstallLink'),
-          onSelect: async () => {
-            const copied = await writeClipboard(installLink);
-            publishPresentationNotice({
-              key: INSTALL_LINK_NOTICE_KEY,
-              severity: copied ? 'info' : 'error',
-              message: copied
-                ? t('items.copiedToClipboard', { label: t('capabilities.mcp.detail.installLinkLabel') })
-                : t('items.failedToCopyToClipboard'),
-            });
-          },
+          onSelect: copyInstallLink,
         }]
       : []),
-  ], [installLink, onDuplicate, writeClipboard]);
+  ], [canReadInstallLink, copyInstallLink, onDuplicate]);
   const missingKeys = React.useMemo(
     () => mcpServerMissingKeyNames(server, secretAvailability),
     [secretAvailability, server],

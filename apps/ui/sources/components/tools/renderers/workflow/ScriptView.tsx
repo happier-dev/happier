@@ -25,7 +25,7 @@ import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 
 import type { ToolViewProps } from '../core/_registry';
 import { ToolFindText, useToolFindState } from '../core/ToolFindText';
-import { readScriptDisplay } from './scriptDisplay';
+import { childCalls, parseScriptToolEnvelope } from './scriptDisplay';
 
 /** At rest the card shows the latest calls; earlier ones fold into the tool-calls group's "+N more…". */
 const SUMMARY_CALL_ROWS = 4;
@@ -41,40 +41,45 @@ export { projectScriptDisplayText } from './scriptDisplay';
 export const ScriptView = React.memo<ToolViewProps>(function ScriptView(props) {
   const find = useToolFindState(props.messageId);
   const full = props.detailLevel === 'full' || find.active;
-  const display = React.useMemo(
-    () => readScriptDisplay(props.tool, props.messages),
-    [props.tool, props.messages],
+  const envelope = React.useMemo(
+    () => parseScriptToolEnvelope(props.tool),
+    [props.tool],
   );
-  const hasOutput = display.stdout !== null || display.stderr !== null;
+  const children = React.useMemo(
+    () => childCalls(props.messages),
+    [props.messages],
+  );
+  const calls = children.length > 0 ? children : envelope.recordCalls;
+  const hasOutput = envelope.stdout !== null || envelope.stderr !== null;
 
   if (full) {
     return (
       <View testID="script-view" style={styles.root}>
-        {display.error ? (
+        {envelope.error ? (
           <ToolError
-            message={display.error}
+            message={envelope.error}
             messageId={props.messageId}
             blockId="tool-error"
           />
         ) : null}
-        {display.calls.length > 0 ? (
+        {calls.length > 0 ? (
           <ToolSectionView
             title={t('tools.script.toolCallsCount', {
-              count: display.calls.length,
+              count: calls.length,
             })}
           >
             <ScriptCallRail
-              calls={display.calls}
+              calls={calls}
               metadata={props.metadata}
               all
               focusId={props.jumpChildId ?? null}
             />
           </ToolSectionView>
         ) : null}
-        {display.returned ? (
+        {envelope.returned ? (
           <ToolSectionView title={t('tools.script.returned')}>
             <ScriptReturned
-              text={display.returned}
+              text={envelope.returned}
               messageId={props.messageId}
               full
             />
@@ -82,16 +87,16 @@ export const ScriptView = React.memo<ToolViewProps>(function ScriptView(props) {
         ) : null}
         <ToolSectionView title={t('tools.script.scriptDisclosure')} fullWidth>
           <CodeView
-            code={display.code}
-            language={display.language}
+            code={envelope.code}
+            language={envelope.language}
             findRanges={find.ranges('tool-script-code')}
           />
         </ToolSectionView>
         {hasOutput ? (
           <ToolSectionView title={t('tools.script.outputDisclosure')}>
             <CommandView
-              stdout={display.stdout}
-              stderr={display.stderr}
+              stdout={envelope.stdout}
+              stderr={envelope.stderr}
               stdoutFindRanges={find.ranges('tool-stdout')}
               stderrFindRanges={find.ranges('tool-stderr')}
               hideEmptyOutput
@@ -104,16 +109,16 @@ export const ScriptView = React.memo<ToolViewProps>(function ScriptView(props) {
 
   return (
     <View testID="script-view" style={styles.root}>
-      {display.error ? (
+      {envelope.error ? (
         <ToolError
-          message={display.error}
+          message={envelope.error}
           messageId={props.messageId}
           blockId="tool-error"
         />
       ) : null}
-      {display.calls.length > 0 ? (
+      {calls.length > 0 ? (
         <ScriptCallRail
-          calls={display.calls}
+          calls={calls}
           metadata={props.metadata}
           sessionId={props.sessionId}
           serverId={props.serverId}
@@ -123,14 +128,14 @@ export const ScriptView = React.memo<ToolViewProps>(function ScriptView(props) {
           messageId={props.messageId}
         />
       ) : null}
-      {display.returned ? (
-        <ScriptReturned text={display.returned} messageId={props.messageId} />
+      {envelope.returned ? (
+        <ScriptReturned text={envelope.returned} messageId={props.messageId} />
       ) : null}
       <ScriptDisclosures
-        code={display.code}
-        language={display.language}
-        stdout={display.stdout}
-        stderr={display.stderr}
+        code={envelope.code}
+        language={envelope.language}
+        stdout={envelope.stdout}
+        stderr={envelope.stderr}
       />
     </View>
   );

@@ -56,7 +56,17 @@ export function useReachRulesLookup(requestedScope?: ServerAccountScope | null) 
         (kind === 'skill' ? skills.value : mcp.value) === null ? null
             : (kind === 'skill' ? skillRulesByItem : mcpRulesByItem).get(itemId) ?? emptyRules,
         [skills.value, mcp.value, skillRulesByItem, mcpRulesByItem]);
-    return React.useMemo(() => ({ scope, rules, skillRules: skills.value, mcpCatalog: mcp.value }), [scope, rules, skills.value, mcp.value]);
+    return React.useMemo(
+        () => ({
+            scope,
+            rules,
+            skillRules: skills.value,
+            skillRulesRevision: skills.revision,
+            mcpCatalog: mcp.value,
+            mcpCatalogRevision: mcp.revision,
+        }),
+        [scope, rules, skills.value, skills.revision, mcp.value, mcp.revision],
+    );
 }
 
 /** Select one item's rules from its existing Account row; only the selected catalog is demanded. */

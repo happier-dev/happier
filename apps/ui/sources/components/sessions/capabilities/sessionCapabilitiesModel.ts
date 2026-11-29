@@ -76,6 +76,77 @@ function formatTokenCount(value: number): string {
     return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value).toLowerCase();
 }
 
+export type SessionCapabilitiesChipSummary = Readonly<{
+    chipLabel: string;
+    counts: Readonly<{ skills: number; mcp: number }>;
+    attention: boolean;
+    applyNotice: SessionCapabilityApplyNotice | null;
+    state: SessionCapabilitiesModel['state'];
+}>;
+
+/**
+ * Scalar chip summary for the always-mounted closed composer chip: counts, attention bit, and apply line
+ * using the exact same selection and notice owners as `buildSessionCapabilitiesModel`, without building
+ * groups, rows, sorting, scope words, or add items.
+ */
+export function buildSessionCapabilitiesChipSummary(input: SessionCapabilitiesModelInput): SessionCapabilitiesChipSummary {
+    let skillCount = 0;
+    let mcpCount = 0;
+    let attention = false;
+    const plan = input.skillPlan ?? input.view?.skills.plan;
+    if (input.view) {
+        for (const item of input.view.skills.items) {
+            const override = input.selection
+                ? readSessionCapabilityOverrideV1(input.selection, item.kind, item.id)
+                : item.sessionOverride === 'added' ? 'on' : item.sessionOverride === 'removed' ? 'off' : 'inherit';
+            const selected = input.selection
+                ? resolveSessionCapabilityItemSelected(item, override, true)
+                : item.selected;
+            if (selected) skillCount += 1;
+            if (!attention && (selected || override === 'off')) {
+                const masked = plan?.items.some(fact => fact.skillId === item.id && fact.state === 'masked_by_native') === true;
+                const statuses = input.skillStatus(item.id);
+                const status = pickMostBlockingCapabilityStatus(statuses.filter(s => presentCapabilityStatus(s, 'row').tone !== 'quiet'), 'row')
+                    ?? (masked ? { kind: 'masked' as const, ...(input.machineName ? { machineName: input.machineName } : {}) } : null);
+                if (status && presentCapabilityStatus(status, 'row').tone === 'needs_you') attention = true;
+            }
+        }
+        for (const item of input.view.mcp.items) {
+            const override = input.selection
+                ? readSessionCapabilityOverrideV1(input.selection, item.kind, item.id)
+                : item.sessionOverride === 'added' ? 'on' : item.sessionOverride === 'removed' ? 'off' : 'inherit';
+            const selected = input.selection
+                ? resolveSessionCapabilityItemSelected(item, override, input.selection.mcp?.managedServersEnabled !== false)
+                : item.selected;
+            if (selected) mcpCount += 1;
+            if (!attention && (selected || override === 'off')) {
+                const statuses = input.mcpStatus(item.id);
+                const status = pickMostBlockingCapabilityStatus(statuses.filter(s => presentCapabilityStatus(s, 'row').tone !== 'quiet'), 'row');
+                if (status && presentCapabilityStatus(status, 'row').tone === 'needs_you') attention = true;
+            }
+        }
+    }
+    const pendingApply = input.applyState?.pendingApply ?? (input.view && 'pendingApply' in input.view ? input.view.pendingApply : { mcp: false, skills: false });
+    const timing = input.applyState?.applyTiming ?? input.view?.applyTiming ?? null;
+    const applyTiming = timing && input.change?.kind === 'native_skill'
+        ? { ...timing, skills: input.nativeSkills?.applyTiming ?? timing.mcp } : timing;
+    const applyNotice = sessionCapabilityApplyNotice({
+        pendingApply,
+        applyTiming,
+        change: input.change ?? null,
+        machineOnline: input.machineOnline === undefined ? true : input.machineOnline,
+        machineName: input.machineName ?? '',
+        turnSettled: input.turnSettled === true,
+    });
+    return {
+        chipLabel: t('capabilities.session.counts', { skills: skillCount, mcp: mcpCount }),
+        counts: { skills: skillCount, mcp: mcpCount },
+        attention,
+        applyNotice,
+        state: input.state,
+    };
+}
+
 /** Presentation only. Reach, optimistic overrides, statuses and apply timing retain their existing owners. */
 export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInput): SessionCapabilitiesModel {
     const skills: SessionCapabilityRowModel[] = [], mcp: SessionCapabilityRowModel[] = [], addItems: SessionCapabilityAddItem[] = [];

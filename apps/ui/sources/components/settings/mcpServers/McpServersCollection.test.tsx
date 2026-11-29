@@ -484,6 +484,45 @@ describe('MCP servers collection and tools', () => {
         expect(accountSettingsWrites).toHaveLength(0);
     });
 
+    it('settles own tools.set writes via applyPatch without refetching tools.list, while external revisions still refresh', async () => {
+        const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const originalCreate = frontDoor.createFrontDoorActionExecute;
+        let toolsListCalls = 0;
+        const spy = vi.spyOn(frontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+            const exec = originalCreate(...args);
+            return (async (actionId: string, ...rest: unknown[]) => {
+                if (actionId === 'mcp.servers.tools.list') toolsListCalls += 1;
+                return (exec as (...a: unknown[]) => Promise<unknown>)(actionId, ...rest);
+            }) as typeof exec;
+        });
+        try {
+            const server = settingsState.value.servers[0]!;
+            settingsState.value = { ...settingsState.value, servers: [{ ...server,
+                toolsSnapshot: { checkedAt: 1, machineId: machine.id, tools: [{ name: 'inspect', tokens: 2500 }] },
+            }] };
+            await refreshCatalogFixture();
+            const initialRevision = catalogRevision;
+            const hook = await renderHook(({ rev }: { rev: number }) => useMcpServerTools(server.id, rev), {
+                initialProps: { rev: initialRevision },
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            expect(toolsListCalls).toBe(1);
+
+            await act(async () => { expect(await hook.getCurrent().setLoading('on_demand')).toBeNull(); });
+            // Own write settles via applyPatch; neither the write nor its matching catalog revision push refetches tools.list.
+            await hook.rerender({ rev: catalogRevision });
+            expect(toolsListCalls).toBe(1);
+            expect(hook.getCurrent().loading).toBe('on_demand');
+
+            // An external catalog revision beyond our acknowledged write still triggers a fresh tools.list read.
+            await hook.rerender({ rev: catalogRevision + 1 });
+            await vi.waitFor(() => expect(toolsListCalls).toBe(2));
+            await hook.unmount();
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it('rolls back the optimistic loading mode and publishes a failure notice on a catalog conflict', async () => {
         const server = settingsState.value.servers[0]!;
         const hook = await renderHook(() => useMcpServerTools(server.id, catalogRevision));

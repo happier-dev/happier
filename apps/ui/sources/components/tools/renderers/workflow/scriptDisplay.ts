@@ -1,6 +1,7 @@
 import {
   ScriptToolInputV2Schema,
   ScriptToolResultV2Schema,
+  type ScriptToolInputV2,
   type ScriptToolResultV2,
 } from '@happier-dev/protocol/tools/v2';
 import type {
@@ -93,7 +94,109 @@ function callRecordsAsMessages(
   });
 }
 
-function childCalls(messages: readonly Message[]): ToolCallMessage[] {
+/** Parsed, tool-only facts for a `Script` card: independent of streaming child transcript messages. */
+export type ScriptToolEnvelope = Readonly<{
+  title: string | null;
+  code: string;
+  language: 'javascript' | 'typescript';
+  returned: string | null;
+  stdout: string | null;
+  stderr: string | null;
+  error: string | null;
+  recordCalls: readonly ToolCallMessage[];
+}>;
+
+const parsedInputCache = new WeakMap<object, ScriptToolInputV2 | null>();
+const parsedResultCache = new WeakMap<object, ScriptToolResultV2 | null>();
+type CachedEnvelope = Readonly<{
+  input: unknown;
+  result: unknown;
+  state: ToolCall['state'];
+  envelope: ScriptToolEnvelope;
+}>;
+const parsedEnvelopeCache = new WeakMap<ToolCall, CachedEnvelope>();
+
+function parseScriptToolInput(input: unknown): ScriptToolInputV2 | null {
+  if (input === null || typeof input !== 'object') {
+    const parsed = ScriptToolInputV2Schema.safeParse(input);
+    return parsed.success ? parsed.data : null;
+  }
+  if (parsedInputCache.has(input)) {
+    return parsedInputCache.get(input) ?? null;
+  }
+  const parsed = ScriptToolInputV2Schema.safeParse(input);
+  const value = parsed.success ? parsed.data : null;
+  parsedInputCache.set(input, value);
+  return value;
+}
+
+function parseScriptToolResult(result: unknown): ScriptToolResultV2 | null {
+  if (result === null || typeof result !== 'object') {
+    const parsed = ScriptToolResultV2Schema.safeParse(result);
+    return parsed.success ? parsed.data : null;
+  }
+  if (parsedResultCache.has(result)) {
+    return parsedResultCache.get(result) ?? null;
+  }
+  const parsed = ScriptToolResultV2Schema.safeParse(result);
+  const value = parsed.success ? parsed.data : null;
+  parsedResultCache.set(result, value);
+  return value;
+}
+
+export function parseScriptToolEnvelope(tool: ToolCall): ScriptToolEnvelope {
+  const cached = parsedEnvelopeCache.get(tool);
+  if (
+    cached &&
+    cached.input === tool.input &&
+    cached.result === tool.result &&
+    cached.state === tool.state
+  ) {
+    return cached.envelope;
+  }
+  const input = parseScriptToolInput(tool.input);
+  const result = parseScriptToolResult(tool.result);
+  // A provider that reports failure as plain text (not the typed envelope) still reads as the script's error.
+  const plainError =
+    tool.state === 'error' && typeof tool.result === 'string'
+      ? tool.result
+      : null;
+  const envelope: ScriptToolEnvelope = {
+    title: input ? nonEmpty(input.title) : null,
+    code: input
+      ? input.code
+      : typeof tool.input?.code === 'string'
+        ? tool.input.code
+        : '',
+    language: input?.language ?? 'javascript',
+    returned: formatReturned(result?.output),
+    stdout: nonEmpty(result?.stdout),
+    stderr: nonEmpty(result?.stderr),
+    error: nonEmpty(result?.error) ?? nonEmpty(plainError),
+    recordCalls: result?.calls?.length
+      ? callRecordsAsMessages(tool, result.calls)
+      : EMPTY_CALLS,
+  };
+  parsedEnvelopeCache.set(tool, {
+    input: tool.input,
+    result: tool.result,
+    state: tool.state,
+    envelope,
+  });
+  return envelope;
+}
+
+export function childCalls(
+  messages: readonly Message[],
+): readonly ToolCallMessage[] {
+  let hasToolCall = false;
+  for (const message of messages) {
+    if (message.kind === 'tool-call') {
+      hasToolCall = true;
+      break;
+    }
+  }
+  if (!hasToolCall) return EMPTY_CALLS;
   const calls: ToolCallMessage[] = [];
   for (const message of messages) {
     if (message.kind === 'tool-call') calls.push(message);
@@ -105,34 +208,17 @@ export function readScriptDisplay(
   tool: ToolCall,
   messages: readonly Message[],
 ): ScriptDisplay {
-  const input = ScriptToolInputV2Schema.safeParse(tool.input);
-  const parsedResult = ScriptToolResultV2Schema.safeParse(tool.result);
-  const result = parsedResult.success ? parsedResult.data : null;
-  // A provider that reports failure as plain text (not the typed envelope) still reads as the script's error.
-  const plainError =
-    tool.state === 'error' && typeof tool.result === 'string'
-      ? tool.result
-      : null;
+  const envelope = parseScriptToolEnvelope(tool);
   const children = childCalls(messages);
   return {
-    title: input.success ? nonEmpty(input.data.title) : null,
-    code: input.success
-      ? input.data.code
-      : typeof tool.input?.code === 'string'
-        ? tool.input.code
-        : '',
-    language:
-      input.success && input.data.language ? input.data.language : 'javascript',
-    returned: formatReturned(result?.output),
-    stdout: nonEmpty(result?.stdout),
-    stderr: nonEmpty(result?.stderr),
-    error: nonEmpty(result?.error) ?? nonEmpty(plainError),
-    calls:
-      children.length > 0
-        ? children
-        : result?.calls?.length
-          ? callRecordsAsMessages(tool, result.calls)
-          : EMPTY_CALLS,
+    title: envelope.title,
+    code: envelope.code,
+    language: envelope.language,
+    returned: envelope.returned,
+    stdout: envelope.stdout,
+    stderr: envelope.stderr,
+    error: envelope.error,
+    calls: children.length > 0 ? children : envelope.recordCalls,
   };
 }
 
@@ -142,10 +228,15 @@ export function readScriptDisplay(
  * runner's own call records (`happier tools run`). The one counting rule for the header and the body.
  */
 export function countScriptCalls(tool: ToolCall, messages: readonly Message[] | undefined): number {
-  const children = messages ? childCalls(messages).length : 0;
-  if (children > 0) return children;
-  const parsed = ScriptToolResultV2Schema.safeParse(tool.result);
-  return parsed.success ? (parsed.data.calls?.length ?? 0) : 0;
+  if (messages) {
+    let count = 0;
+    for (const message of messages) {
+      if (message.kind === 'tool-call') count += 1;
+    }
+    if (count > 0) return count;
+  }
+  const result = parseScriptToolResult(tool.result);
+  return result?.calls?.length ?? 0;
 }
 
 export function formatScriptSubtitle(tool: ToolCall, messages?: readonly Message[]): string | null {

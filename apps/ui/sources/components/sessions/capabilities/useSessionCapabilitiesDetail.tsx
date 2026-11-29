@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { getAgentCore, isBundledAgentId, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { MetadataSchema } from '@happier-dev/session-core/state';
-import type { Message } from '@happier-dev/session-core/messages';
 import { SessionSkillCatalogListResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import {
+  readSessionCapabilityNoticeV1,
+  type SessionCapabilityNoticeV1,
+} from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
@@ -26,6 +28,8 @@ import { useSkillPlaces } from '@/components/settings/skills/useSkillPlaces';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import type { StorageState } from '@/sync/store/types';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { useFoundSkillsCache } from '@/sync/domains/skills/useFoundSkills';
 import { skillHref } from '@/components/settings/skills/skillsCollectionModel';
@@ -37,7 +41,8 @@ import type { NewSessionCapabilitiesDraft } from './useSessionCapabilitiesPopove
 export type Detail = Pick<SessionCapabilitiesModelInput, 'rules' | 'mcpProjectScope' | 'mcpStatus' | 'skillStatus' | 'names' | 'context' | 'nativeSkills' | 'cost'>;
 export type SheetTarget = Readonly<{ sessionId?: string; metadata?: unknown; draft?: Pick<NewSessionCapabilitiesDraft, 'machineId' | 'directory' | 'agentId' | 'projectKey'> }>;
 export type ModelInput = Pick<SessionCapabilitiesModelInput, 'view' | 'selection' | 'state' | 'readOnly' | 'change' | 'applyState' | 'bulk'>;
-const EMPTY_MESSAGES: Readonly<Record<string, Message>> = Object.freeze({});
+const EMPTY_NOTICES: readonly SessionCapabilityNoticeV1[] = Object.freeze([]);
+const GRANTS_STORAGE_SCOPE = Object.freeze({ profile: true as const, profileScope: true as const });
 
 const NO_RULES: ReturnType<Detail['rules']> = [];
 const NO_STATUSES: ReturnType<Detail['mcpStatus']> = [];
@@ -80,14 +85,17 @@ export function useSessionCapabilitiesDetail(
     serverId ?? active.serverId,
   );
   const scope = binding?.scope ?? null;
-  const { rules, skillRules, mcpCatalog } = useReachRulesLookup(scope);
+  const { rules, skillRules, skillRulesRevision, mcpCatalog, mcpCatalogRevision } = useReachRulesLookup(scope);
   const pluginAvailability = usePluginAccountAvailabilityReader(scope, undefined, {
     enabled: modelInput.view?.mcp.items.some(item => item.source === 'plugin') === true,
   });
   const savedSecretCatalog = useSavedSecretCatalog({ scope });
   // The Account's sign-in grants (P7's one reading of a grant): a row says "Sign-in expired" or
   // "Sign in" with its fix, as the server page does when no attempt is running.
-  const grants = getStorage()((state) => areServerAccountScopesEqual(scope, state.profileScope) ? state.profile.connectedAccountsV4 : null);
+  const grants = getStorage()(
+    (state) => areServerAccountScopesEqual(scope, state.profileScope) ? state.profile.connectedAccountsV4 : null,
+    GRANTS_STORAGE_SCOPE,
+  );
   const reach = useReachMachines();
   const parsedMetadata = React.useMemo(() => MetadataSchema.safeParse(target.metadata), [target.metadata]);
   const metadata = parsedMetadata.success ? parsedMetadata.data : null;
@@ -97,10 +105,47 @@ export function useSessionCapabilitiesDetail(
   const agentId = target.draft?.agentId ?? (metadata ? resolveAgentIdFromSessionMetadata(metadata) : null);
   const diagnostics = useMcpSignInGrantDiagnostics(grants, scope);
   const library = useSkillsLibrary(scope, demand);
-  // The open detail leaf observes the actual Account inputs; callback identity is not a fact.
-  const factsKey = JSON.stringify([scope?.serverId, scope?.accountId, skillRules, mcpCatalog, machineId, agentId,
-    metadata?.path, metadata?.workspaceId, metadata?.projectId, target.draft ? null : modelInput.selection,
-    demand ? null : library.items.map(item => [item.skillId, item.revision])]);
+  const libraryFactsKey = React.useMemo(
+    () => (demand ? null : library.items.map(item => `${item.skillId}:${item.revision}`).join(',')),
+    [demand, library.items],
+  );
+  const selectionFactsKey = React.useMemo(
+    () => (target.draft ? null : JSON.stringify(modelInput.selection ?? null)),
+    [target.draft, modelInput.selection],
+  );
+  // The open detail leaf observes the actual Account inputs by revision/identity (never serializing full catalogs).
+  const factsKey = React.useMemo(
+    () => JSON.stringify([
+      scope?.serverId,
+      scope?.accountId,
+      skillRulesRevision,
+      skillRules !== null ? 1 : 0,
+      mcpCatalogRevision,
+      mcpCatalog !== null ? 1 : 0,
+      machineId,
+      agentId,
+      metadata?.path,
+      metadata?.workspaceId,
+      metadata?.projectId,
+      selectionFactsKey,
+      libraryFactsKey,
+    ]),
+    [
+      scope?.serverId,
+      scope?.accountId,
+      skillRulesRevision,
+      skillRules,
+      mcpCatalogRevision,
+      mcpCatalog,
+      machineId,
+      agentId,
+      metadata?.path,
+      metadata?.workspaceId,
+      metadata?.projectId,
+      selectionFactsKey,
+      libraryFactsKey,
+    ],
+  );
   const observedFacts = React.useRef(factsKey);
   const factsChanged = React.useRef(onFactsChanged);
   factsChanged.current = onFactsChanged;
@@ -146,12 +191,52 @@ export function useSessionCapabilitiesDetail(
       machineName, agentName: names.agentName(agentId), applyTiming: modelInput.applyState?.applyTiming?.mcp ?? modelInput.view?.applyTiming.mcp ?? { t: 'session_not_running' as const } };
   }, [machineId, agentId, sharedNativeSource, nativeCatalogInput, found, modelInput.view?.skills.plan, modelInput.view?.applyTiming.mcp,
     modelInput.applyState?.applyTiming?.mcp, machine?.agentDeclarationsById, machineName, names]);
-  const messages = getStorage()(state => target.sessionId && areServerAccountScopesEqual(scope, state.sessionLocalStateScope)
-    ? state.sessionMessages[target.sessionId]?.messagesById ?? EMPTY_MESSAGES : EMPTY_MESSAGES);
-  const notices = React.useMemo(() => Object.values(messages).flatMap(message => {
-    const notice = message.kind === 'agent-event' ? readSessionCapabilityNoticeV1(message.event) : null;
-    return notice ? [notice] : [];
-  }), [messages]);
+  const noticesScope = React.useMemo(
+    () => ({
+      sessionMessages: target.sessionId ? [target.sessionId] : ([] as string[]),
+      sessionLocalStateScope: true as const,
+    }),
+    [target.sessionId],
+  );
+  const noticesSelector = React.useMemo(() => {
+    let previousVersion: number | undefined;
+    let previousMatchedScope = false;
+    let previousNotices: readonly SessionCapabilityNoticeV1[] = EMPTY_NOTICES;
+    return (state: StorageState): readonly SessionCapabilityNoticeV1[] => {
+      const matchedScope = Boolean(target.sessionId) && areServerAccountScopesEqual(scope, state.sessionLocalStateScope);
+      if (!matchedScope || !target.sessionId) {
+        previousVersion = undefined;
+        previousMatchedScope = false;
+        previousNotices = EMPTY_NOTICES;
+        return EMPTY_NOTICES;
+      }
+      const transcript = state.sessionMessages[target.sessionId];
+      const version = transcript?.transcriptStructureVersion ?? transcript?.messagesVersion ?? 0;
+      if (previousMatchedScope && previousVersion === version) {
+        return previousNotices;
+      }
+      previousMatchedScope = true;
+      previousVersion = version;
+      const messagesById = transcript?.messagesById;
+      if (!messagesById) {
+        previousNotices = EMPTY_NOTICES;
+        return EMPTY_NOTICES;
+      }
+      const next: SessionCapabilityNoticeV1[] = [];
+      for (const message of Object.values(messagesById)) {
+        if (message.kind !== 'agent-event') continue;
+        const notice = readSessionCapabilityNoticeV1(message.event);
+        if (notice) next.push(notice);
+      }
+      if (next.length === 0 && previousNotices.length === 0) {
+        return previousNotices;
+      }
+      const retained = retainDeep(previousNotices, next);
+      previousNotices = retained;
+      return previousNotices;
+    };
+  }, [scope, target.sessionId]);
+  const notices = getStorage()(noticesSelector, noticesScope);
   const servers = React.useMemo(
     () =>
       new Map((mcpCatalog?.servers ?? []).map((entry) => [entry.id, entry])),

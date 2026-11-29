@@ -470,3 +470,105 @@ it('mounts one Session owner for the chip and the apply line, and adds nothing u
   await act(async () => { hook.getCurrent().chip.onIntent?.(); });
   expect(transport.mock.calls).toHaveLength(callsAfterFacts);
 });
+
+it('does not recompute useSessionCapabilitiesDetail on streaming text deltas or unrelated profile updates', async () => {
+  const sessionId = 'c123456789012345678901288';
+  const scope = { serverId, accountId: 'owner' };
+  const catalog = McpServerCatalogV1Schema.parse({
+    v: 1,
+    servers: [{
+      id: 'linear', name: 'linear', transport: 'stdio',
+      stdio: { command: 'linear', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+      toolsSnapshot: { checkedAt: 1, machineId: 'machine', tools: [{ name: 'search', tokens: 1400 }] },
+    }],
+    bindings: [{ id: 'linear-on', serverId: 'linear', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }],
+  });
+  await act(async () => applyMcpServerCatalogSnapshot(scope, { status: 'ready', revision: 1, catalog, authority: 'active', diagnostics: [] }, true));
+  const initialMsg = normalizeRawMessage('stream-1', null, 1, {
+    role: 'agent',
+    content: { type: 'output', data: { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Hello' }] } } },
+  });
+  getStorage().setState({
+    sessions: { [sessionId]: createSessionFixture({ id: sessionId, serverId, active: true }) },
+    sessionLocalStateScope: scope,
+    profileScope: scope,
+  });
+  if (initialMsg) {
+    getStorage().getState().applyMessages(sessionId, [initialMsg]);
+  }
+  let detailRenders = 0;
+  const target = { sessionId, metadata: { path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex' } };
+  const modelInput = { view: null, selection: {}, state: 'ready' as const, readOnly: false };
+  const onFactsChanged = vi.fn();
+  const hook = await renderHook(() => {
+    detailRenders += 1;
+    return useSessionCapabilitiesDetail(serverId, true, onFactsChanged, target, modelInput, 'MacBook');
+  });
+  const rendersAfterMount = detailRenders;
+
+  // Simulate 5 streaming text delta ticks (same transcriptStructureVersion, bumping messagesVersion).
+  for (let i = 0; i < 5; i++) {
+    await act(async () => {
+      const existing = getStorage().getState().sessionMessages[sessionId]!;
+      getStorage().setState((state) => ({
+        sessionMessages: {
+          ...state.sessionMessages,
+          [sessionId]: {
+            ...existing,
+            messagesById: { ...existing.messagesById },
+            messagesVersion: existing.messagesVersion + 1,
+            transcriptStructureVersion: existing.transcriptStructureVersion,
+          },
+        },
+      }));
+    });
+  }
+  // Unrelated session update should also cause 0 recomputes.
+  await act(async () => {
+    getStorage().setState((state) => ({
+      sessions: {
+        ...state.sessions,
+        otherSession: createSessionFixture({ id: 'otherSession', serverId, active: true }),
+      },
+    }));
+  });
+  expect(detailRenders).toBe(rendersAfterMount);
+  await hook.unmount();
+});
+
+it('does not call buildSessionCapabilitiesModel while the draft or session composer chip is closed', async () => {
+  const sessionCapabilitiesModelModule = await import('./sessionCapabilitiesModel');
+  const buildSpy = vi.spyOn(sessionCapabilitiesModelModule, 'buildSessionCapabilitiesModel');
+  try {
+    const draftHook = await renderHook(() =>
+      useNewSessionCapabilitiesChip({
+        draft: { machineId: 'machine', directory: '/repo', agentId: 'codex', targetServerId: serverId, selection: {}, setSelection: () => {} },
+        machineName: 'MacBook',
+      }),
+    );
+    expect(draftHook.getCurrent().chip.controlId).toBe('capabilities');
+    expect(buildSpy).toHaveBeenCalledTimes(0);
+    await draftHook.unmount();
+
+    const sessionId = 'c123456789012345678901277';
+    getStorage().setState({
+      sessions: { [sessionId]: createSessionFixture({ id: sessionId, serverId, active: true }) },
+      sessionLocalStateScope: { serverId, accountId: 'owner' },
+    });
+    const sessionHook = await renderHook(() =>
+      useExistingSessionCapabilitiesChip({
+        target: React.useMemo(() => ({ kind: 'session' as const, sessionId, serverId, readOnly: false }), []),
+        machineName: 'MacBook',
+        machineOnline: true,
+        turnSettled: true,
+        stop: async () => true,
+        resume: async () => true,
+      }),
+    );
+    expect(sessionHook.getCurrent().chip.controlId).toBe('capabilities');
+    expect(buildSpy).toHaveBeenCalledTimes(0);
+    await sessionHook.unmount();
+  } finally {
+    buildSpy.mockRestore();
+  }
+});
